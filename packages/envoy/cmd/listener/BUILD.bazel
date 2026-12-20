@@ -627,6 +627,7 @@ go_test(
         "role_publish_stored_late_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
+        "role_set_generation_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",
         "role_takeover_crash_rig_test.go",

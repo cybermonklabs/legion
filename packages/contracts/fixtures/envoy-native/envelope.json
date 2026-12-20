@@ -384,6 +384,29 @@
       "sender": "ses_a"
     },
     {
+      "name": "holder_generation 0",
+      "with": {
+        "holder_epoch": "1",
+        "holder_generation": "0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "holder_generation -1",
+      "with": {
+        "holder_epoch": "1",
+        "holder_generation": "-1"
+      },
+      "sender": ""
+    },
+    {
+      "name": "holder_epoch 0",
+      "with": {
+        "holder_epoch": "0"
+      },
+      "sender": ""
+    },
+    {
       "name": "issued_at 1.00000000000000001",
       "with": {
         "issued_at": "1.00000000000000001"

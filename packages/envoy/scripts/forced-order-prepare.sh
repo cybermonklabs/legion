@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order-prepare.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] -out <directory>
+# packages/envoy/scripts/forced-order-prepare.sh [-C <module dir>] [-server 2.15.4|2.10.29] -out <directory>
 #
 # Prepares the build forced-order.sh runs its tests in, and nothing else: it copies nats-server's
 # module at that version out of the module cache, applies
@@ -146,6 +146,7 @@ prepare_tree() {
 
 # Sourced, this file ends here: it defines the steps above and runs neither.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+set -euo pipefail
 
 die() {
   echo "forced-order-prepare.sh: $*" >&2
@@ -153,7 +154,7 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order-prepare.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] -out <directory>" >&2
+  echo "usage: forced-order-prepare.sh [-C <module dir>] [-server 2.15.4|2.10.29] -out <directory>" >&2
   exit 2
 }
 
@@ -170,7 +171,7 @@ while [ $# -gt 0 ]; do
       ;;
     -server)
       [ $# -ge 2 ] || usage
-      [ -n "$2" ] || die "-server '' names no version: give 2.15.1, 2.15.3 or 2.10.29, or leave -server out for the version the build links"
+      [ -n "$2" ] || die "-server '' names no version: give 2.15.4 or 2.10.29, or leave -server out for the version the build links"
       server="$2"
       shift 2
       ;;

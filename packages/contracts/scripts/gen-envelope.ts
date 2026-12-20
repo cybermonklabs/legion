@@ -77,7 +77,7 @@ export function decodeEnvelope(body: string): Envelope & { format: number } {
 function goShape(prop: Property): string {
   const fields = [`kind: ${JSON.stringify(prop.type ?? "enum")}`];
   if (prop.minLength !== undefined) fields.push(`minLength: ${prop.minLength}`);
-  if (prop.minimum !== undefined) fields.push(`minimum: ${prop.minimum}`);
+  if (prop.minimum !== undefined) fields.push(`bounded: true`, `minimum: ${prop.minimum}`);
   if (prop.required)
     fields.push(`required: []string{${prop.required.map((key) => JSON.stringify(key)).join(",")}}`);
   if (prop.enum)
@@ -140,7 +140,7 @@ const schemaReading: ShapeReading = {
   integerValue: `
   var value float64
   if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax { return false }
-  return s.minimum <= 0 || value >= s.minimum`,
+  return !s.bounded || value >= s.minimum`,
   objectValue: `
   fields, ok := jsObjectMembers(raw)
   return ok && s.admitsFields(fields)`,
@@ -246,6 +246,7 @@ function renderEnvelopeShapeGo(schema: Property): string {
 type envelopeShape struct {
  kind string
  minLength int
+ bounded bool
  minimum float64
  required []string
  properties map[string]envelopeShape

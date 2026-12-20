@@ -1,6 +1,6 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne, TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject, TestTheDaemonReadStateDoesNotChangeNoticeOutcome and TestTheDaemonAppliesAStoredExpiryNoticeOnce publish the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed, os.ReadFile, ../../../contracts/fixtures/role-notices)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheDaemonQueuesACopyForALostNoticeAndEndsAnExpiredOne, TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject, TestTheDaemonReadStateDoesNotChangeNoticeOutcome, TestTheDaemonAppliesAStoredExpiryNoticeOnce and TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine publish the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (storedNoticeNamed, os.ReadFile, ../../../contracts/fixtures/role-notices)
 
 import (
 	"bytes"
@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -569,7 +570,7 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		level, copies := "WARN", []storedCopy{}
 		if body.Reason == storedLost {
 			copied := original
-			copied.Resends, copied.ResendOf = 1, row
+			copied.Resends, copied.ResendOf = original.Resends+1, row
 			level, copies = "INFO", []storedCopy{{issue: "INFRA-12", notice: copied, of: row}}
 		}
 		lines := r.keyed(level, record.OutboxKey(row))
@@ -634,5 +635,61 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	}
 	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 		t.Errorf("the stored notices marked processed are %q, want each complete id whole, %q", got, want)
+	}
+}
+
+// A stored notice about a message this daemon's outbox sent to the project's controller, not to an
+// architect, is not one the daemon settles (exceptionNotice declines it at its role check), whatever
+// its reason: an expired one and one of a reason this daemon does not know alike. Each is applied as
+// a fact, so its complete id is marked processed and its message is acknowledged at its first
+// delivery; it writes no line, queues no copy and leaves no give-up record.
+func TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine(t *testing.T) {
+	t.Parallel()
+	r := newStoredNoticeRig(t)
+	controller := notify.RoleTopicPrefix + storedNoticeProject + "." + string(claim.ControllerToken("infra"))
+	expired := storedNoticeNamed(t, "expired")
+	notices := []storedNoticeCase{
+		expired.with(t, "an expired controller notice", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000081:2f6a8c0e4b1d3957",
+			func(body *listenerwire.RoleLaneException) {
+				body.OriginalTopic, body.DedupeKey = controller, "legion-outbox:81"
+			}),
+		expired.with(t, "a controller notice of a later writer's reason", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000082:8d1b5f3a7c9e0246",
+			func(body *listenerwire.RoleLaneException) {
+				body.OriginalTopic, body.DedupeKey, body.Reason = controller, "legion-outbox:82", "a_later_reason"
+			}),
+	}
+	var last uint64
+	for _, c := range notices {
+		last = r.publish(c)
+	}
+	r.run(r.connect(), r.handler())
+	testwait.Eventually(t, fmt.Sprintf("%s acknowledging both controller notices or delivering one again", r.keptConsumer()), func() bool {
+		info := r.keptInfo()
+		return info.NumRedelivered > 0 || info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
+	})
+
+	if info := r.keptInfo(); info.NumRedelivered != 0 {
+		t.Errorf("%s delivered %d controller notices again, want each acknowledged at its first delivery", r.keptConsumer(), info.NumRedelivered)
+	}
+	for _, c := range notices {
+		body := c.body(t)
+		for _, line := range r.lines() {
+			for _, value := range line {
+				if text := fmt.Sprint(value); strings.Contains(text, c.NatsMsgID) || strings.Contains(text, body.DedupeKey) ||
+					strings.Contains(text, body.OriginalTopic) {
+					t.Errorf("%s wrote the line %v, want none", c.Name, line)
+					break
+				}
+			}
+		}
+	}
+	if copies := r.copies(); len(copies) != 0 {
+		t.Errorf("queued %+v, want no copy", copies)
+	}
+	if got, want := r.processed(), slices.Sorted(slices.Values([]string{notices[0].NatsMsgID, notices[1].NatsMsgID})); !slices.Equal(got, want) {
+		t.Errorf("the stored notices marked processed are %q, want both, %q", got, want)
+	}
+	if n := r.givenUp(); n != 0 {
+		t.Errorf("the intake kept %d failure records of the controller notices, want none", n)
 	}
 }

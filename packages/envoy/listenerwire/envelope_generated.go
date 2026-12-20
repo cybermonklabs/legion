@@ -175,6 +175,7 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
 type envelopeShape struct {
 	kind       string
 	minLength  int
+	bounded    bool
 	minimum    float64
 	required   []string
 	properties map[string]envelopeShape
@@ -185,6 +186,7 @@ type envelopeShape struct {
 var envelopeWireShape = envelopeShape{kind: "object",
 	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
 	properties: map[string]envelopeShape{"format": {kind: "integer",
+		bounded: true,
 		minimum: 1},
 		"event_id": {kind: "string",
 			minLength: 1},
@@ -201,8 +203,10 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
 		"holder_epoch": {kind: "integer",
+			bounded: true,
 			minimum: 1},
 		"holder_generation": {kind: "integer",
+			bounded: true,
 			minimum: 0},
 		"read_state": {kind: "string"},
 		"mention_dedupe_keys": {kind: "object",

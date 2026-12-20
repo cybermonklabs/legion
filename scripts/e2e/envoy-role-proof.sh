@@ -3,7 +3,7 @@
 # check's proof, with each command's code under scripts/e2e/lib/role-proof/.
 #
 #   bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture \
-#     --base <commit> --head <commit> --out <directory>
+#     --base <commit> --head <commit> --out <directory> [--base-cache <directory>]
 #   bash scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning \
 #     --head <commit> --out <capture directory>
 #   bash scripts/e2e/envoy-role-proof.sh run --check roles-v-notice-meaning --head <commit> \
@@ -48,7 +48,8 @@
 # and starts its own natsd and listener, with no Postgres, no deployed service, no role service
 # and no lease; the notice-meaning check needs jq and sha256sum and starts nothing. The
 # architecture check starts no NATS, reads no database and reaches no deployed service. It reads
-# the head's tree whole, about half a gigabyte, under ${TMPDIR:-/tmp}.
+# the head's and the base's trees whole, about 1.1 GB under ${TMPDIR:-/tmp}, and about 1.6 GB at
+# its peak, while the base's archive unpacks beside them.
 #
 # At this head the script has no other command and no other check: first-lease-gate and prepare
 # are no commands of it, notice-meaning is the one kind of capture, and roles-v-retention and

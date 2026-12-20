@@ -83,11 +83,14 @@ func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry sessi
 // record, the holder epoch of the grant the claim made (store.RoleClaim.HolderEpoch of the record
 // store.Registry.SetRoleWithPrevious answers, never a later read, which can name a claim that
 // landed since), and a warning when the claim named its role in the old form, its name alone,
-// which names the new form, the project first (store.Registry.ClaimedRole).
+// which names the new form, the project first (store.Registry.ClaimedRole). HolderGeneration
+// stands beside the epoch as listenerwire.RoleHolder's does: the listener writes none, and a
+// reader that passes the answer on keeps it as it came.
 type roleSetResponse struct {
 	store.Interest
-	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
+	HolderEpoch      uint64   `json:"holder_epoch,omitempty"`
+	HolderGeneration *uint64  `json:"holder_generation,omitempty"`
+	Warnings         []string `json:"warnings,omitempty"`
 }
 
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond

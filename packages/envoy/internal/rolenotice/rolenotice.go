@@ -149,7 +149,8 @@ type Drop struct {
 	// forward Envoy never confirmed: the stream may have stored that forward, so the message may
 	// have reached that session. It qualifies a drop of every reason this build knows, since such a
 	// message is dropped at the end of its keep window, inside it because the role's live holder now
-	// does not take its delivery mode, at a key conflict or when it is lost.
+	// does not take its delivery mode, at a key conflict, when it is lost or when a session that held
+	// the role refuses it, which may be another session than the one the forward went to.
 	Forwarded bool
 	// Holder is a session that held the role: for a delivery mode drop, the live session that does
 	// not take the message's delivery mode; for an expired message, the live session a walk for a
@@ -226,15 +227,15 @@ func (d Drop) Summary() string {
 // holder: an expired, lost or refused one.
 const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
 
-// forwardedThen is what the text of a drop for its delivery mode, or of a lost message, adds for a
-// message whose forward may have reached the holder (Forwarded).
+// forwardedThen is what the text of a drop for its delivery mode, of a lost message or of a refused
+// one adds for a message whose forward may have reached the holder (Forwarded).
 const forwardedThen = " Before that, Envoy started to send the message to the session that held the role then. " +
 	"Envoy did not confirm that send. The message may have reached that session."
 
 // Explanation is the reason the dead letter's payload gives, in sentences. A message whose forward
 // may have reached the holder (Forwarded) is told of that forward whichever reason it was dropped
-// for: an expired one in the sentences about its hour, and one dropped for its delivery mode, or
-// lost, after the sentences of its reason. A lost message's text says it is lost and that Envoy
+// for: an expired one in the sentences about its hour, and one dropped for its delivery mode, lost
+// or refused, after the sentences of its reason. A lost message's text says it is lost and that Envoy
 // will not deliver it. A present read state (ReadState) adds that Envoy cannot tell whether a
 // session read or handled the message, and an expired message's text then says only that its hour
 // ended, with the session that holds the role now, if a walk found one, and not that no session
@@ -258,10 +259,14 @@ func (d Drop) Explanation() string {
 		}
 		return text + d.unknownRead() + " " + readRole
 	case RecipientRefused:
+		text := "The session that held the role took the message and refused it."
 		if d.Holder != "" {
-			return "Session " + d.Holder + ", which held the role, took the message and refused it. " + readRole
+			text = "Session " + d.Holder + ", which held the role, took the message and refused it."
 		}
-		return "The session that held the role took the message and refused it. " + readRole
+		if d.Forwarded {
+			text += forwardedThen
+		}
+		return text + " " + readRole
 	}
 	switch {
 	case d.Forwarded:

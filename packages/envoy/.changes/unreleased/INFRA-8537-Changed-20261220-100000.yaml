@@ -4,12 +4,12 @@ body: |-
   body: at most 4,096 bytes plus the sender's escaped bytes past 128 (`rolenotice.MaxBody`). Each
   field it copies renders whole within its cap and past it as its longest prefix, `…~sha256:` and
   32 hex digits of the whole value's SHA-256; a `read_state` past 32 bytes renders as `unknown`; a
-  Dispatch post whose reference would pass 160 runes or 960 bytes is named by its event id alone.
-  The sender is never cut, so the letter's `topic` stays the sender's whole agent subject. The
-  listener's message id and event id still come from the whole role, the trace id is now derived
-  from the event id, so one notice always builds the same bytes, and `rolenotice.DecodeSenderNotice`
-  refuses a sender notice past its bound as malformed. `bus.KeptSessionSubject` now refuses a
-  session id no session can hold. The daemon family of `consumernames` takes
+  Dispatch post whose copied parts (its event, its post id at each place and its reference's owner)
+  would pass 160 runes or 960 escaped bytes is named by its event id alone. The sender is never
+  cut, so the letter's `topic` stays the sender's whole agent subject. The listener's message id
+  and event id still come from the whole role, the trace id is now derived from the event id, so
+  one notice always builds the same bytes, and `rolenotice.DecodeSenderNotice` refuses a sender
+  notice past its bound as malformed. The daemon family of `consumernames` takes
   `legion-go-<project>-kept` as a key, so a daemon on fresh names keeps a selection record for its
   stored-notice durable.
 time: 2026-12-20T10:00:00Z

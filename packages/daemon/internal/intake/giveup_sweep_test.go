@@ -1,5 +1,7 @@
 package intake
 
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable publishes one of the notices internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeNamed)
+
 import (
 	"context"
 	"errors"

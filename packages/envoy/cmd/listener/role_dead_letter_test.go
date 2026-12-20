@@ -26,8 +26,9 @@ import (
 // whose reason the listener itself never writes (keptCopyClaimOf), and what it ends the copy with
 // (judgeKeptRoleCopy). A loss's claim, lost, is a loss's claim, and lost_unconfirmed one with the
 // qualifier of a forward that may have reached the holder; a refusal's claim, recipient_refused, is
-// a refusal's. Each ends the copy with a dead letter of that same reason, the qualifier still on the
-// drop, whatever the copy's age by the walk's clock, and reports no expired copy. A claim that names
+// a refusal's, and recipient_refused_unconfirmed one with the qualifier. Each ends the copy with a
+// dead letter of that same reason, the qualifier still on the drop, whatever the copy's age by the
+// walk's clock, and reports no expired copy. A claim that names
 // a reason this build does not know, qualified or not, falls back to an expiry claim without the
 // qualifier. No claim is refused. Each drop is written back into the claim it was read from
 // (claimReason), so a walk that takes it over again judges it alike, and its dead letter goes to
@@ -67,6 +68,7 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 		{"a loss", "lost", keptCopyClaim{kind: keptCopyLostClaimed}, rolenotice.Lost, false, "lost"},
 		{"a loss of a copy whose forward was claimed", "lost_unconfirmed", keptCopyClaim{kind: keptCopyLostClaimed, unconfirmed: true}, rolenotice.Lost, true, "lost_unconfirmed"},
 		{"a recipient's refusal", "recipient_refused", keptCopyClaim{kind: keptCopyRefusedClaimed}, rolenotice.RecipientRefused, false, "recipient_refused"},
+		{"a refusal of a copy whose forward was claimed", "recipient_refused_unconfirmed", keptCopyClaim{kind: keptCopyRefusedClaimed, unconfirmed: true}, rolenotice.RecipientRefused, true, "recipient_refused_unconfirmed"},
 		{"a reason this build does not know", "retired", keptCopyClaim{kind: keptCopyExpiryClaimed}, rolenotice.Expired, false, "expired"},
 		{"a qualified reason this build does not know", "retired_unconfirmed", keptCopyClaim{kind: keptCopyExpiryClaimed}, rolenotice.Expired, false, "expired"},
 	} {
@@ -115,6 +117,7 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 		{"lost", bus.KeptExpiryFinalReasonLost, false},
 		{"lost_unconfirmed", bus.KeptExpiryFinalReasonLost, true},
 		{"recipient_refused", bus.KeptExpiryFinalReasonRecipientRefused, false},
+		{"recipient_refused_unconfirmed", bus.KeptExpiryFinalReasonRecipientRefused, true},
 		{"expired", "", false},
 	} {
 		verdict := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "", session.SessionEntry{}, dispatchCopy,
@@ -392,11 +395,6 @@ func TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry(t *testing.T) {
 // other packages to decode.
 const roleDeadLetterFixture = "../../../contracts/fixtures/role-notices/session.json"
 
-// roleDeadLetterTraceID is the trace id every letter of the fixture carries in place of the one the
-// builder drew (id.New), so the file is the same bytes on every run; no reader takes a meaning from
-// a trace id.
-const roleDeadLetterTraceID = "7d1e4f0a9c2b48e6b3a5d7c9e1f2a4b6"
-
 // roleDeadLetterCase is one stored dead letter of the fixture as its producer stores it: the
 // subject, the Nats-Msg-Id - the complete notice id of a service's letter, the copy's key of the
 // listener's - and the encoded envelope. Facts names where an unknown read state came from, for the
@@ -479,19 +477,13 @@ func TestWriteTheRoleDeadLetterFixture(t *testing.T) {
 		{"expired-another-nonce", "", publication(11), "d81a3e5c7f9b0246", 11, expired(nil)},
 	}
 
-	// pinned is letter's encoded body with the trace id the builder drew replaced by
-	// roleDeadLetterTraceID, once that id is checked to be one the builder drew.
-	pinned := func(t *testing.T, name string, letter contracts.Envelope) string {
+	encoded := func(t *testing.T, name string, letter contracts.Envelope) string {
 		t.Helper()
-		if len(letter.TraceID) != 32 || strings.Trim(letter.TraceID, "0123456789abcdef") != "" {
-			t.Fatalf("%s: the builder gave trace id %q, want a fresh id of 32 hex characters", name, letter.TraceID)
-		}
-		letter.TraceID = roleDeadLetterTraceID
-		encoded, err := json.Marshal(letter)
+		body, err := json.Marshal(letter)
 		if err != nil {
 			t.Fatalf("%s: encode the letter: %v", name, err)
 		}
-		return string(encoded)
+		return string(body)
 	}
 	cases := make([]roleDeadLetterCase, 0, len(service)+1)
 	states := map[string]*string{}
@@ -501,13 +493,13 @@ func TestWriteTheRoleDeadLetterFixture(t *testing.T) {
 			Role: role, Copy: copyOf(c.n), Key: "infra-12-design-approved-" + strconv.Itoa(c.n),
 			KeptAt: kept.Add(time.Duration(c.n) * time.Minute), DroppedAt: kept.Add(time.Duration(c.n)*time.Minute + time.Hour + time.Minute), Drop: c.drop,
 		}, id)
-		cases = append(cases, roleDeadLetterCase{Name: c.name, Facts: c.facts, Subject: letter.Topic, NatsMsgID: id, Body: pinned(t, c.name, letter)})
+		cases = append(cases, roleDeadLetterCase{Name: c.name, Facts: c.facts, Subject: letter.Topic, NatsMsgID: id, Body: encoded(t, c.name, letter)})
 		states[c.name] = c.drop.ReadState
 	}
 	droppedCopy := copyOf(31)
 	stored := bus.StoredMessage{Sequence: 31, Time: kept.Add(31 * time.Minute), MsgID: bus.KeptMsgID(droppedCopy.DedupeKey, role)}
 	letter, msgID := keptRoleDeadLetter(role, stored, droppedCopy, stored.Time.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired})
-	cases = append(cases, roleDeadLetterCase{Name: "listener-dead-letter", Subject: letter.Topic, NatsMsgID: msgID, Body: pinned(t, "listener-dead-letter", letter)})
+	cases = append(cases, roleDeadLetterCase{Name: "listener-dead-letter", Subject: letter.Topic, NatsMsgID: msgID, Body: encoded(t, "listener-dead-letter", letter)})
 
 	var rendered bytes.Buffer
 	encoder := json.NewEncoder(&rendered)

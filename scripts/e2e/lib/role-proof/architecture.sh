@@ -70,7 +70,7 @@ role_proof_open_out() {
   fi
   mkdir -p "$1/logs" 2>/dev/null || role_proof_refuse "--out '$1' cannot be made"
   role_proof_out=$(cd "$1" && pwd)
-  : >"$role_proof_out/run-times.txt"
+  : 2>/dev/null >"$role_proof_out/run-times.txt" || role_proof_refuse "--out '$1' cannot be written"
 }
 
 role_proof_architecture() {
@@ -110,7 +110,7 @@ role_proof_architecture() {
   [ -n "$head_ref" ] || role_proof_refuse "roles-v-architecture needs --head: the commit the range ends at, the pull request's head"
   [ -n "$out_arg" ] || role_proof_refuse "roles-v-architecture needs --out: the directory architecture.json and logs/ go to"
   local tool
-  for tool in git go tar date; do
+  for tool in git go tar tee date; do
     command -v "$tool" >/dev/null || role_proof_refuse "$tool is not on PATH, and roles-v-architecture needs it"
   done
 
@@ -128,9 +128,11 @@ role_proof_architecture() {
     cache=(-base-cache "$(cd "$cache_arg" && pwd)")
   fi
 
-  role_proof_work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-proof.XXXXXXXX")
+  role_proof_work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-proof.XXXXXXXX" 2>/dev/null) ||
+    role_proof_setup_failed "mktemp could not make a scratch directory under ${TMPDIR:-/tmp}"
   trap role_proof_cleanup EXIT
-  mkdir -p "$role_proof_work/head" "$role_proof_work/base" "$role_proof_work/src" "$role_proof_work/bin"
+  mkdir -p "$role_proof_work/head" "$role_proof_work/base" "$role_proof_work/src" "$role_proof_work/bin" 2>/dev/null ||
+    role_proof_setup_failed "the scratch directories under $role_proof_work could not be made"
   printf 'roles-v-architecture: base %s, head %s, out %s\n' "$base" "$head" "$role_proof_out"
 
   # The committed range alone: rename detection with no limit, so a large range keeps its renames.
@@ -166,11 +168,13 @@ role_proof_architecture() {
   local -a sources=()
   local file
   for file in "$role_proof_root"/scripts/e2e/lib/role-proof/*.go; do
-    cp "$file" "$role_proof_work/src/"
+    [ -e "$file" ] || continue
+    cp "$file" "$role_proof_work/src/" 2>/dev/null || role_proof_setup_failed "$file could not be copied to $role_proof_work/src"
     sources+=("./${file##*/}")
   done
   [ "${#sources[@]}" -gt 0 ] || role_proof_setup_failed "no Go file of the inventory is in $role_proof_root/scripts/e2e/lib/role-proof"
-  printf 'module roleproofinventory\n\ngo 1.23\n' >"$role_proof_work/src/go.mod"
+  printf 'module roleproofinventory\n\ngo 1.23\n' 2>/dev/null >"$role_proof_work/src/go.mod" ||
+    role_proof_setup_failed "the inventory's go.mod could not be written in $role_proof_work/src"
   # The inventory type-checks the head's packages against the export data the head's go list
   # writes, which only the toolchain that wrote it reads: the program builds, and its go list
   # runs, with the toolchain go picks in the head tree.

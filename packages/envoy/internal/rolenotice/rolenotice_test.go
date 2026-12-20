@@ -476,3 +476,21 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 		}
 	})
 }
+
+// A drop of every reason this build knows, with a holder named or not, tells a forward Envoy did
+// not confirm (Drop.Forwarded): its text with the flag set is not its text without it, so a sender
+// learns that a session may hold the message. A refusal is told too, since the session that
+// refused it may be another than the one the unconfirmed forward went to. A reason this build does
+// not know reads as an expiry without the qualifier, as the listener reads its claim.
+func TestEveryKnownReasonTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.Lost, rolenotice.RecipientRefused} {
+		for _, holder := range []string{"", "ses_refuser"} {
+			told := rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}.Explanation()
+			untold := rolenotice.Drop{Reason: reason, Holder: holder}.Explanation()
+			if told == untold {
+				t.Errorf("%s with holder %q: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told)
+			}
+		}
+	}
+}

@@ -730,8 +730,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
-	// exists for, and admission runs second in any case. The stored notices' handler (storedNotices)
-	// comes after the chain, which passes every such notice over.
+	// exists for, and admission runs second in any case. The stored notices' handler
+	// (storedNotices) comes after the chain.
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first

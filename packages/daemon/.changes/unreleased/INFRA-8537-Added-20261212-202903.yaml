@@ -16,7 +16,8 @@ body: |-
   warning, `outbox notice ended undelivered: Envoy reported it <reason>`; any other reason is logged
   once and changes nothing, and the stored notice is acknowledged. An optional `read_state` changes
   no outcome and is named beside the reason on the outcome's line. A stored notice with no
-  `Nats-Msg-Id`, or whose body is not a JSON object, is given up as undecodable. A role-lane
+  `Nats-Msg-Id`, or whose body does not decode as a role-lane exception (null, no JSON object, or a
+  field of another JSON type), is given up as undecodable. A role-lane
   exception whose reason the daemon does not know is now logged once with its reason and dedupe key
   and changes nothing, where it was refused as malformed.
 time: 2026-12-12T20:29:03Z

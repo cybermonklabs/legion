@@ -805,8 +805,9 @@ func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.Ro
 }
 
 // The reasons a stored notice gives for a message Envoy kept and did not deliver
-// (intake.KeptNotice): lost before anyone could read it, expired unread, or refused by the session
-// it reached. Envoy's bus.KeptExpiryFinalReason names them, which this module cannot import.
+// (intake.KeptNotice): lost, expired, or refused by the session it reached. Envoy's
+// bus.KeptExpiryFinalReasonLost, KeptExpiryFinalReasonExpired and
+// KeptExpiryFinalReasonRecipientRefused name them, which this module cannot import.
 const (
 	storedLost             = "lost"
 	storedExpired          = "expired"

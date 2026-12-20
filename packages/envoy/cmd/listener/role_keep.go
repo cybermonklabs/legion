@@ -2325,7 +2325,7 @@ func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 // and no expiry notice), and, for such a copy, whether a forward of it may have reached the holder
 // (forwarded: keptCopyClaim.forwardUnconfirmed). The walk logs at ERROR and counts the end on
 // envoy_role_kept_expired_unaccounted_total at the copy's hour, for a delivery mode the holder
-// does not take, or at a terminal key conflict.
+// does not take, or at a terminal claim: a key conflict, a loss or a refusal (keptTerminalVerdict).
 type keptCopyUntold struct{ untold, forwarded bool }
 
 func unaccountedKeptCopy(kind bus.KeptCopyKind, forwarded bool) keptCopyUntold {
@@ -2590,9 +2590,8 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 // keptCopyFinalReason is the final reason an expiry notice names for a drop of reason: a loss's
 // (bus.KeptExpiryFinalReasonLost) or a refusal's (bus.KeptExpiryFinalReasonRecipientRefused), which
 // a walk only takes over from a claim another writer made (keptCopyLostClaimed,
-// keptCopyRefusedClaimed), so Dispatch reads the end that writer found and not an expiry. The
-// listener's own ends - an expiry, a delivery mode refusal, a key conflict - name none, so their
-// notice is the body it was before final reasons existed.
+// keptCopyRefusedClaimed), so the notice names the end that writer found and not an expiry. The
+// listener's own ends - an expiry, a delivery mode refusal, a key conflict - name none.
 func keptCopyFinalReason(reason rolenotice.Reason) string {
 	switch reason {
 	case rolenotice.Lost:
