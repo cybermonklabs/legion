@@ -19,13 +19,14 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim   claim.Token `json:"claim,omitempty"`
-	Phase   phase.Phase `json:"phase,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Verdict string      `json:"verdict,omitempty"`
-	Version int         `json:"version,omitempty"`
-	Reason  string      `json:"reason,omitempty"`
-	Topic   string      `json:"topic,omitempty"`
+	Claim      claim.Token    `json:"claim,omitempty"`
+	Phase      phase.Phase    `json:"phase,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Verdict    string         `json:"verdict,omitempty"`
+	Version    int            `json:"version,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Topic      string         `json:"topic,omitempty"`
+	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -233,6 +234,28 @@ type Notice struct {
 	// as the alert route keys an alert of no issue, so this names the issue the role is held on. Only
 	// a refresh-held-alert carries it (validateOutboxPayload).
 	HeldIssue string `json:"heldIssue,omitempty"`
+}
+
+// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
+// owner notice without its obligation or without a recipient claim of issue's project, and a claim
+// on any other kind but a refresh-held notice, which names the held claim (validateOutboxPayload
+// holds that claim to issue).
+func (n Notice) validateObligation(issue string) error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if n.Kind != CoreObligationOwnerNotice {
+		if n.Claim != "" && n.Kind != RefreshHeldNotice {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does, and a refresh-held notice, which names the held claim where it is not its role's own", n.Kind)
+		}
+		return nil
+	}
+	project, ok := n.Claim.Project()
+	_, _, valid := n.Claim.Cut()
+	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
+		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	}
+	return nil
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the

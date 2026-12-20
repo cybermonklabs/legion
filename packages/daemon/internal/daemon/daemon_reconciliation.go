@@ -507,9 +507,9 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
 // the claims the daemon has not retired, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
-// (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
-// differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
-// tells the owner of each claim whose refresh its machine holds past the limit
+// (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
+// without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
+// needs — tells the owner of each claim whose refresh its machine holds past the limit
 // (tellHeldRefreshes), carries every update round a step (reconcilePodUpdates), ends the turn of
 // every claim whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of
 // every phase worker that nothing will prompt (tellSilentPhaseWorkers). All six ride the sweep

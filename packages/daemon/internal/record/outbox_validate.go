@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -61,6 +60,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case CoreOutage:
+		return value.validate()
+	case CorePoint:
+		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -137,11 +140,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Claim != "" && value.Kind != RefreshHeldNotice {
-			return fmt.Errorf("a %s notice names a claim; only a refresh-held notice does, which names the held claim where it is not its role's own, and the controller's provider-errors notice", value.Kind)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
+		if err := value.validateObligation(issue); err != nil {
 			return err
+		}
+		if value.Kind == RefreshHeldNotice {
+			if err := namedClaim(value.Claim, issue); err != nil {
+				return err
+			}
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -210,6 +215,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -291,6 +299,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
+		}
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err

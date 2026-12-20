@@ -85,8 +85,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
-## [controller-exchange.sh](docs/controller-exchange.md)
-
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
@@ -244,8 +242,6 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)
-
-## [stalled-work.sh](docs/stalled-work.md)
 
 ## [handoff-records.sh](docs/handoff-records.md)
 
@@ -424,6 +420,8 @@ The older commit's own daemon launches its Claude Code worker; HEAD then serves 
 ## [lib/github-apps.sh](docs/lib/github-apps.md)
 
 ## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
+
+## [lib/kind-broker.sh](docs/lib/kind-broker.md)
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
