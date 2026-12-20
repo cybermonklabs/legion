@@ -49,6 +49,7 @@ import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
+import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
 
 /**
  * The colours of Decline to answer's dialog by the palette the ask body's host hands
@@ -91,8 +92,8 @@ const TONES = {
  * What a refused decline says: the server's own words where it gave any - the note is too long,
  * the ask is an approval request, it is already closed - since each says what to do next. A
  * decline the reader stopped may have been made, and Decline to answer is a press of its own,
- * under a key of its own. The dialog says it, and inside an Inbox so do the card drawn for the
- * ask again and the ask's short row (`AskShortRow`).
+ * under a key of its own. The dialog says it, and so do the card drawn for the ask again, on any
+ * surface, and the ask's short row in an Inbox (`AskShortRow`).
  */
 export function declineRefusal(error: Error): string {
   return error instanceof SendStoppedError
@@ -266,14 +267,15 @@ interface DeclinePress extends AskPress {
  * (`useOutstandingAnswerWrite`). Inside an Inbox the Inbox holds the write, by ask, as it holds
  * each row's snooze (`useAskSnoozeWrites`), and keeps the row where the reader saw it while the
  * write is out, though the reading column's card goes whenever the reader moves the selection.
- * The write and its refusal outlive the card: the card drawn for the ask again says the refusal
- * where it draws this control, and Decline to answer then opens the dialog on the refused
- * decline's note, and the ask's short row says it too. It reaches the Inbox through the context
- * the Inbox provides, since this card is drawn on surfaces that take no prop of the Inbox's, a
- * document's own decision block among them (`useInboxAnswerWrite`). Outside an Inbox the control
- * makes its own write (`OwnDeclineControl`), and the dialog is the one surface a refusal is shown
- * on. `marks` is the ask body's (`AskBodyProps.marks`), which it draws its dialog's words and a
- * refusal in.
+ * It reaches the Inbox through the context the Inbox provides, since this card is drawn on
+ * surfaces that take no prop of the Inbox's, a document's own decision block among them
+ * (`useInboxAnswerWrite`). Outside an Inbox the control makes its own write
+ * (`OwnDeclineControl`). A refusal outlives the card, the Inbox and the page: the app's write
+ * store keeps it with the note (`useHeldDecline`), so a card drawn for the ask again, in any Inbox
+ * or on any page, says the refusal where it draws this control, and Decline to answer then opens
+ * the dialog on that note; the ask's short row says it too, and Pending changes lists it until the
+ * reader makes it again or gives it up. `marks` is the ask body's (`AskBodyProps.marks`), which it
+ * draws its dialog's words and a refusal in.
  */
 export function DeclineControl({
   ask,
@@ -296,15 +298,18 @@ export function DeclineControl({
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const setOpen = onOpenChange;
-  // The dialog shows a refused decline itself, over the note it keeps, so the write is inline:
-  // the shell's indicator carries it only while it is out. Each press carries the ask it
-  // declines (`AskPress`), so its landing reads again the ask it was made on, whichever ask the
-  // card is drawn for by then. Its label holds the question's plain-text projection, the words
-  // the card draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The
-  // press carries that line as it reads at the press, so it names its own ask's question too.
+  // The store keeps a refused decline with its note, under the ask's subject, for every card
+  // drawn for the ask and for Pending changes, since the Inbox that pressed it can go before the
+  // reader sees the refusal (`keepsRefusal`). Each press carries the ask it declines
+  // (`AskPress`), so its landing reads again the ask it was made on, whichever ask the card is
+  // drawn for by then. Its label holds the question's plain-text projection, the words the card
+  // draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The press
+  // carries that line as it reads at the press, so it names its own ask's question too.
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,
+    keepsRefusal: true,
     request: (press) => declineAskRequest(press.ask.id, press.input),
+    subject: (press) => declineSubject(press.ask.id),
     onSettled: () => submitGuard.release(),
     onSuccess: (declined, press) => {
       setOpen(false);
@@ -351,8 +356,10 @@ function OwnDeclineControl({
 }
 
 /** The refusal of a decline the card did not draw the dialog for, and the dialog that Decline to
- *  answer opens, drawn from `write`: the Inbox's decline of the ask, or the control's own. While
- *  the decline is out the dialog's controls are held (`heldPress`), never disabled. */
+ *  answer opens, drawn from `write` - the Inbox's decline of the ask, or the control's own - and
+ *  from the declines of the ask the store holds (`useHeldDecline`, `useDeclineOut`). While a
+ *  decline of the ask is out, whichever press sent it, the dialog opens on its note and its
+ *  controls are held (`heldPress`), never disabled. */
 function DeclineView({
   ask,
   marks,
@@ -365,38 +372,42 @@ function DeclineView({
   // The words the card draws for the question, which the press carries as its label reads it
   // (`questionWords`): this is the component that draws them, so it reads them.
   const question = useQuestionLabel(ask);
+  const held = useHeldDecline(ask.id);
+  const out = useDeclineOut(ask.id);
   return (
     <>
       {question.reads}
-      {/* A decline refused while the dialog was not drawn: the Inbox holds the write, and this
-          card was drawn for the ask again after the reader moved away. */}
-      {open || write.error === null ? null : (
+      {/* A decline refused while the dialog was not drawn: this card was drawn for the ask
+          again after the reader moved away, the Inbox went or the page was loaded again. */}
+      {open || held === undefined ? null : (
         <div className="mt-2" {...marks?.authorText}>
-          <QueryError message={declineRefusal(write.error)} />
+          <QueryError message={declineRefusal(held.refusal)} />
         </div>
       )}
       {open ? (
         <DeclineDialog
-          error={write.isError ? write.error : null}
-          initialNote={write.error === null ? "" : (write.variables?.input.note ?? "")}
+          error={held?.refusal ?? null}
+          initialNote={held?.note ?? out?.note ?? ""}
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
           onClose={() => {
+            held?.discard();
             write.reset();
             setOpen(false);
           }}
           onSubmit={(note) =>
-            submitGuard.guard(() =>
+            submitGuard.guard(() => {
+              held?.supersede();
               write.mutate({
                 ask,
                 input: note === "" ? {} : { note },
                 questionWords: question.line(),
-              })
-            )
+              });
+            })
           }
           palette={palette}
           project={ask.anchor_artifact?.project}
-          saving={write.isPending}
+          saving={write.isPending || out !== undefined}
         />
       ) : null}
     </>

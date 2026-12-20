@@ -117,9 +117,9 @@ func TestAStoredSecretUnderADPoPEntryIsNeverReleased(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
-	checked, err := m.checkRelease(t.Context(), grantID, enr, "")
+	checked, err := m.preflight(t.Context(), m.Policy.Get(), grantID, enr, "")
 	if err != nil {
-		t.Fatalf("checkRelease: %v", err)
+		t.Fatalf("preflight: %v", err)
 	}
 	loader := policytest.Loader(fixtureStore(m), fixtureService)
 	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`), fixtureService)
