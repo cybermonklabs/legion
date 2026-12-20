@@ -949,6 +949,12 @@ type WorkspaceWork struct {
 	// so a line that names what the read found names the heads it was weighed against too
 	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
+	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
+	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
+	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
+	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
+	// runtime's leaveOutOriginHeld). nil where it left nothing out.
+	OriginHeld []string
 }
 
 // StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
