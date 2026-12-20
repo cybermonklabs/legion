@@ -3,7 +3,9 @@ package agentdef
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"gopkg.in/yaml.v3"
@@ -19,12 +21,30 @@ type ModelTable struct {
 
 // TableProvider is one provider of a model table.
 type TableProvider struct {
-	API        string                `yaml:"api"`
+	API        API                   `yaml:"api"`
 	BaseURL    string                `yaml:"base_url"`
 	TokenFile  string                `yaml:"token_file"`
 	Account    string                `yaml:"account"`
 	APIVersion string                `yaml:"api_version"`
 	Models     map[string]TableModel `yaml:"models"`
+}
+
+// callableAPIs are the API kinds agentloop.Call makes a call on (agentloop's languageModel); the
+// harness calls models only through it.
+var callableAPIs = []agentloop.Kind{agentloop.AnthropicMessages, agentloop.OpenAIResponses, agentloop.OpenAIChat,
+	agentloop.AzureAnthropic}
+
+// API is a provider's API kind as a table writes it. Reading one agentloop.Call makes no call on is
+// refused, so a misspelled kind fails when the table is read rather than at each turn's call.
+type API agentloop.Kind
+
+func (a *API) UnmarshalYAML(node *yaml.Node) error {
+	kind := agentloop.Kind(node.Value)
+	if node.Kind != yaml.ScalarNode || !slices.Contains(callableAPIs, kind) {
+		return fmt.Errorf("line %d: api %q is none of %q", node.Line, node.Value, callableAPIs)
+	}
+	*a = API(kind)
+	return nil
 }
 
 // TableModel is one model of a provider: its price in USD per million tokens, whether it reads
@@ -43,7 +63,8 @@ type TableModel struct {
 	ContextWindow    int  `yaml:"context_window"`
 }
 
-// ReadModelTable reads the model table at path, refusing a key it does not know.
+// ReadModelTable reads the model table at path, refusing a key it does not know, an api
+// agentloop.Call does not call, and a table Validate refuses.
 func ReadModelTable(path string) (ModelTable, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -55,11 +76,29 @@ func ReadModelTable(path string) (ModelTable, error) {
 	if err := dec.Decode(&t); err != nil {
 		return ModelTable{}, fmt.Errorf("model table %s: %w", path, err)
 	}
+	if err := t.Validate(); err != nil {
+		return ModelTable{}, fmt.Errorf("model table %s: %w", path, err)
+	}
 	return t, nil
 }
 
-// Deployment is the table as the deployment it describes.
-func (t ModelTable) Deployment() Deployment {
+// Validate refuses a table with a provider that names no api. Decoding already refuses an api
+// agentloop.Call does not call (API); an absent key leaves it empty, which only this sees.
+func (t ModelTable) Validate() error {
+	for _, name := range slices.Sorted(maps.Keys(t.Providers)) {
+		if t.Providers[name].API == "" {
+			return fmt.Errorf("provider %s names no api, one of %q", name, callableAPIs)
+		}
+	}
+	return nil
+}
+
+// Deployment is the table as the deployment it describes, once Validate accepts it, so a table
+// decoded inside another configuration, without ReadModelTable, is checked too.
+func (t ModelTable) Deployment() (Deployment, error) {
+	if err := t.Validate(); err != nil {
+		return Deployment{}, fmt.Errorf("model table: %w", err)
+	}
 	d := Deployment{Roles: t.Roles, Providers: make(map[string]Provider, len(t.Providers))}
 	for name, p := range t.Providers {
 		provider := Provider{API: agentloop.Kind(p.API), BaseURL: p.BaseURL, TokenFile: p.TokenFile, Account: p.Account,
@@ -72,5 +111,5 @@ func (t ModelTable) Deployment() Deployment {
 		}
 		d.Providers[name] = provider
 	}
-	return d
+	return d, nil
 }

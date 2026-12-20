@@ -395,6 +395,10 @@ func TestACompiledInToolJoinsTheBuiltInOnes(t *testing.T) {
 	if _, err := reg.Plan("c2", "answer", json.RawMessage(`["done"]`), allowed); err == nil {
 		t.Error("Plan accepted arguments that are no JSON object")
 	}
+	if p, err := reg.Plan("c3", "answer", json.RawMessage(`null`), allowed); err == nil || !strings.Contains(err.Error(), "answer: the arguments are null") ||
+		p.Placement != event.PlacementDriver {
+		t.Errorf("Plan(answer, null) = %+v, %v; want a driver-placed refusal that says the arguments are null", p, err)
+	}
 	res, err := reg.RunDriver(t.Context(), &fakeSession{}, Env{}, "c1", "answer", p.Args)
 	if err != nil || res.Content[0].Text != "answered" || string(got) != `{"text":"done"}` {
 		t.Errorf("RunDriver(answer) = %+v, %v, ran with %s", res, err, got)
