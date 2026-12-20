@@ -14,10 +14,10 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/quality/cmd/quality",
     visibility = ["//visibility:private"],
     deps = [
-        "//tools/quality/internal/busy",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",
         "//tools/quality/internal/gitx",
+        "//tools/quality/internal/jobstart",
         "//tools/quality/internal/plant",
         "//tools/quality/internal/replay",
         "//tools/quality/internal/report",
