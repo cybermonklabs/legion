@@ -246,7 +246,7 @@ func TestAnIssueHitCarriesItsFields(t *testing.T) {
 // and its fields line stands apart, so a field cannot push the passage past it: an issue whose
 // snippet runs past contracts.GoingHitRuneMax and which has a pull request is given a passage of
 // exactly the cap and its fields, pull request included, apart. A body counted whole, snippet and
-// fields, was 638 characters at a cap of 600 (INFRA-1588 S3, the parent's ruling of 09:4xZ).
+// fields, was 638 characters at a cap of 600 (INFRA-1588 S3).
 func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -276,8 +276,7 @@ func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 // the issue (pull_request_heads.issue_key) and each pull request its external links name, read in
 // the same statement as its other fields. A link that names no pull request is none, and a pull
 // request named both ways is named once. So a question that asks which pull request did an
-// issue's work is answered from the hit (INFRA-1588 plan, the parent's ruling of 08:1xZ: #5283 on
-// INFRA-5534).
+// issue's work is answered from the hit (INFRA-1588 S3: #5283 on INFRA-5534).
 func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

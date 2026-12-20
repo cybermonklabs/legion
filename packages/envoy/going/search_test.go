@@ -53,8 +53,7 @@ func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {
 // pull requests, each recorded size is its passage alone, at most the cap; the passages stop at the
 // budget (contracts.GoingRequestRuneMax); and every hit, past the budget too, reaches the call
 // with its fields. Counted with its fields, a body at the cap would pass it whenever the hit has a
-// field, and the pull-request field made one 638 characters at a cap of 600 (INFRA-1588 S3, the
-// parent's ruling of 09:4xZ).
+// field, and the pull-request field made one 638 characters at a cap of 600 (INFRA-1588 S3).
 func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}, fields: map[string]string{}}
@@ -169,7 +168,7 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 // issue hit, with its body, where the seeding search's first 15 hits do not hold it: it is the
 // seed's first item, reference 1, and the search's 15th hit is the one it replaces, so the seed
 // stays at 15 hits. Production's search for "How many open issues does INFRA-6 have as children?"
-// returned 20 hits and not INFRA-6 (INFRA-1588 S3, the parent's ruling of 08:3xZ). A key the
+// returned 20 hits and not INFRA-6 (INFRA-1588 S3). A key the
 // first 15 hits already hold is not asked for again, and a key the run's author may not read
 // (Named answers nothing for it) leaves the seed as search gave it.
 func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
@@ -238,9 +237,8 @@ func lastNumber(key string) int {
 // issue lists answers a question of which pull request did that issue's work, stated as the
 // answer. Without that rule the card, given INFRA-5534 with "pull requests: #5283 (merged)",
 // answered "The items do not name the pull request outright. The closest is INFRA-5534, which is
-// done with pull request #5283 merged", which the grader counted useful 1 time in 3 (INFRA-1588 S3,
-// the parent's ruling of 08:3xZ). The rules before this one are the control: they hold no such
-// sentence.
+// done with pull request #5283 merged", which the grader counted useful 1 time in 3 (INFRA-1588 S3).
+// The rules before this one are the control: they hold no such sentence.
 func TestTheRulesStateAnIssuesPullRequestAsTheAnswer(t *testing.T) {
 	t.Parallel()
 	model := goingtest.NewModel(t, answer("[DEMO-12](1) is the route."))
