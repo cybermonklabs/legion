@@ -14,45 +14,72 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // maxOwnerAnswer is the most of GitHub's answer to one owner lookup the chooser reads: a
 // repository's object is a few kilobytes.
 const maxOwnerAnswer = 1 << 20
 
+// githubOwnerReaderLife is how long the cache uses an owner answer for one token from when that
+// token read it: an hour, the life of an installation token, the token it most often is.
+const githubOwnerReaderLife = time.Hour
+
 // githubOwnerCache is the pod's answers to the owner lookups GitHub answered 200: each repository
-// id's full name, and a digest of each token it was answered under. An answer is used again only
-// for a grant holding one of those tokens, so a repository's name reaches only a grant whose own
-// token GitHub showed it, rather than any grant of the pod that names its id, or one whose secret
-// has the same name but a token that reaches less. A secret's next token, as an installation's
-// is each hour, asks once again. It holds no 404: a repository nobody could read is asked again
-// at each call naming it, since a grant's next token may reach it. The pod holds it until it is
-// rolled; a repository GitHub moves to another owner meanwhile is sent under its old owner's
-// secret, whose token GitHub then refuses. Its zero value is ready, so Server holds one with no
-// setup.
+// id's full name, and a digest of each token it was answered under, with when. An answer is used
+// again only for a grant holding one of those tokens, and only within githubOwnerReaderLife of
+// that token's read, so a repository's name reaches only a grant whose own token GitHub showed
+// it, rather than any grant of the pod that names its id, or one whose secret has the same name
+// but a token that reaches less; a secret's next token, as an installation's is each hour, asks
+// once again, and a digest past its hour is dropped, the answer with its last one. It holds no
+// 404: a repository nobody could read is asked again at each call naming it, since a grant's next
+// token may reach it. A repository GitHub moves to another owner within the hour is sent under its
+// old owner's secret, whose token GitHub then refuses. Its zero value is ready, so Server holds
+// one with no setup.
 type githubOwnerCache struct {
 	mu     sync.Mutex
 	owners map[int64]githubOwner
 }
 
-// githubOwner is one answer githubOwnerCache holds: the full name, and the SHA-256 of each token
-// GitHub answered it under, so the cache holds no token.
+// githubOwner is one answer githubOwnerCache holds: the full name, and each token GitHub answered
+// it under, by digest.
 type githubOwner struct {
 	fullName string
-	readers  [][sha256.Size]byte
+	readers  []githubOwnerReader
 }
 
-// known is the full name held for id where one of routed's tokens read it.
-func (c *githubOwnerCache) known(id int64, routed []routedSecret) (string, bool) {
+// githubOwnerReader is one token an owner answer was read under: its SHA-256, so the cache holds no
+// token, and when it read it.
+type githubOwnerReader struct {
+	digest [sha256.Size]byte
+	read   time.Time
+}
+
+// live is the readers of owner still within their hour at now.
+func (owner githubOwner) live(now time.Time) []githubOwnerReader {
+	return slices.DeleteFunc(slices.Clone(owner.readers), func(reader githubOwnerReader) bool {
+		return now.Sub(reader.read) >= githubOwnerReaderLife
+	})
+}
+
+// known is the full name held for id where one of routed's tokens read it within its hour at now.
+// It drops the readers past their hour, and the answer once none is left.
+func (c *githubOwnerCache) known(id int64, routed []routedSecret, now time.Time) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	owner, held := c.owners[id]
 	if !held {
 		return "", false
 	}
+	if owner.readers = owner.live(now); len(owner.readers) == 0 {
+		delete(c.owners, id)
+		return "", false
+	}
+	c.owners[id] = owner
 	for _, secret := range routed {
 		for _, value := range secret.Values {
-			if slices.Contains(owner.readers, sha256.Sum256([]byte(value.token))) {
+			digest := sha256.Sum256([]byte(value.token))
+			if slices.ContainsFunc(owner.readers, func(reader githubOwnerReader) bool { return reader.digest == digest }) {
 				return owner.fullName, true
 			}
 		}
@@ -60,9 +87,11 @@ func (c *githubOwnerCache) known(id int64, routed []routedSecret) (string, bool)
 	return "", false
 }
 
-// keep holds GitHub's answer for id, read under token. A full name that differs from the one held
-// is a repository renamed or moved since, and replaces it and its readers.
-func (c *githubOwnerCache) keep(id int64, fullName, token string) {
+// keep holds GitHub's answer for id, read under token at now, and drops the readers past their
+// hour. A full name that differs from the one held is a repository renamed or moved since, and
+// replaces it and its readers. A token that read it before keeps the time of its first read, so
+// its hour is never stretched.
+func (c *githubOwnerCache) keep(id int64, fullName, token string, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.owners == nil {
@@ -72,8 +101,10 @@ func (c *githubOwnerCache) keep(id int64, fullName, token string) {
 	if owner.fullName != fullName {
 		owner = githubOwner{fullName: fullName}
 	}
-	if reader := sha256.Sum256([]byte(token)); !slices.Contains(owner.readers, reader) {
-		owner.readers = append(owner.readers, reader)
+	owner.readers = owner.live(now)
+	digest := sha256.Sum256([]byte(token))
+	if !slices.ContainsFunc(owner.readers, func(reader githubOwnerReader) bool { return reader.digest == digest }) {
+		owner.readers = append(owner.readers, githubOwnerReader{digest: digest, read: now})
 	}
 	c.owners[id] = owner
 }
@@ -104,7 +135,7 @@ type ownerAsk struct {
 // answered 404 either - a call that failed, a 401 of an ended token, a 403 of a spent budget - since
 // that one could have been the reader.
 func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, routed []routedSecret) (string, error) {
-	if fullName, held := l.s.githubOwners.known(repositoryID, routed); held {
+	if fullName, held := l.s.githubOwners.known(repositoryID, routed, l.s.clock.Now()); held {
 		return fullName, nil
 	}
 	var unanswered error
@@ -121,7 +152,7 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
 			}
 			switch {
 			case err == nil && status == http.StatusOK:
-				l.s.githubOwners.keep(repositoryID, fullName, token)
+				l.s.githubOwners.keep(repositoryID, fullName, token, l.s.clock.Now())
 				return fullName, nil
 			case err == nil && status == http.StatusNotFound:
 			case unanswered == nil && err != nil:
