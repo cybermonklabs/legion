@@ -486,14 +486,12 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 
 // rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
 // round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks
-// the failure is main's for, and whether it tells at all: t's own pull request merged to main, or
-// every task the rejection fails is on main by its own pull request, tells that the failure is
-// main's; a linked pull request's rejection where t's own row holds no decision tells that it names
-// no task; anything else tells nothing.
+// the request fails, and whether it tells at all: every task the rejection fails is already on main,
+// which tells that the request sends nothing back and leaves the verdict to the step's completion; a
+// linked pull request's rejection where t's own row holds no decision tells that it names no task;
+// anything else tells nothing. A round of t whose own work is on main is never judged by its
+// request (tellRequestOnMain).
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
-	if onMain(t) {
-		return ToldFailureOnMain, []string{t.ID}, true
-	}
 	if implements(t) {
 		return "", nil, false
 	}
@@ -529,25 +527,44 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		if kind == ToldLinkedUndecided {
 			return linkedUndecidedWords(pull, head, t.ID)
 		}
-		return failureOnMainWords(pull, head, t.ID, failed)
+		return inputsRequestOnMainWords(pull, head, t.ID, failed)
 	})
 }
 
+// tellRequestOnMain tells the reviewer of t, whose own work is already on main, once of a request for
+// changes on GitHub its round holds, on t's own pull request or a linked one (reviewRound's
+// rejection): the request decides nothing, and the verdict of the step's completion does (INFRA-3570
+// spec v135, "A review round"). Its told record is tellReviewerOnce's, keyed as a fail's tell at
+// the same head (tellFailStands).
+func (st *stepping) tellRequestOnMain(t Task, row Row, at core.Time) {
+	if r := reviewRound(st.s, t, row, at); r.outcome == roundRejected {
+		st.tellReviewerOnce(t, row, r.other, ToldFailureOnMain, func(pull, head string) string {
+			return ownRequestOnMainWords(pull, head, t.ID)
+		})
+	}
+}
+
 // tellReviewerOnce tells t's reviewer once what words says of the rejected pull request and head
-// (rejectedPull): the told record of kind is keyed on the issue, its generation, t, the entry of t's
-// reviewer run, t's join attempt, the pull request and the head, and a second rejection with the same
-// key tells nothing. The role message goes where tellStuckMergeState's does: to the reviewer's claim,
-// where the issue's key is an issue key.
+// (rejectedPull), under the told record of kind keyed on the entry of t's reviewer run (tellOnce).
+// The role message goes where tellStuckMergeState's does: to the reviewer's claim.
 func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, words func(pull, head string) string) {
 	pull, head := rejectedPull(st.s, t, row, other)
 	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
-	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
+	st.tellOnce(t, kind, entry.Entry, pull, head, reviewerClaim(st.s, t), Reviewer, words(pull, head))
+}
+
+// tellOnce tells claim, the worker of role in t's step, body once: the told record of kind is keyed
+// on the issue, its generation, t, entry, t's join attempt, the pull request pull and the head, and
+// a second tell with the same key tells nothing. The role message goes only to a claim, and only
+// where the issue's key is an issue key.
+func (st *stepping) tellOnce(t Task, kind string, entry int64, pull, head, claim, role, body string) {
+	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry, t.JoinAttempt, pull, head)}
 	if slices.Contains(st.s.Told, told) {
 		return
 	}
 	st.s.Told = putTold(st.s.Told, told)
-	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: words(pull, head)}})
+	if claim != "" && isIssueKey(st.s.Issue) {
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: claim, Role: role, Body: body}})
 	}
 }
 
@@ -563,7 +580,12 @@ func rejectedPull(s State, t Task, row Row, other int) (string, string) {
 		}
 		return prName(pr.Repo, pr.Number), head
 	}
-	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
+	return ownPullName(t.ID), row.Decision.Head
+}
+
+// ownPullName is how a told record and its words name task's own pull request.
+func ownPullName(task string) string {
+	return fmt.Sprintf("task %s's pull request", task)
 }
 
 // deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the

@@ -927,6 +927,10 @@ type Store interface {
 	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)
 	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
+	// PutKeyedDefect records defect under failureKey, the key of the failure of a task's work on
+	// main it was found from, unless a defect of the issue already holds that key: it answers the id
+	// of the defect it recorded and true, or the id of the one holding the key and false.
+	PutKeyedDefect(ctx context.Context, tx pgx.Tx, defect Defect, failureKey string) (int64, bool, error)
 	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)

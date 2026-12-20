@@ -578,7 +578,9 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 // them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
 // on it or starts its reviewer again, and the reviewer is told once of the pull request the review
 // rejected: rejected where the issue links it, else the task's own, at the head of the round's
-// decision.
+// decision. The words name the request and leave the verdict to the reviewer's completion (spec
+// v135, "A review round"); the told record's key is the core's (tellOnce), so the core's tell of the
+// same request tells nothing more.
 func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
 	rejected *record.PullRequest,
 ) (bool, error) {
@@ -596,16 +598,20 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	if rejected != nil {
 		pull, head = prName(rejected.Repo, rejected.Number), rejected.HeadSHA
 	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, head)
+	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, pull, head)
 	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
 	if err != nil || !fresh {
 		return false, err
 	}
 	sorted := slices.Sorted(slices.Values(failed))
-	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
-		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.",
-		pull, head, s.walk.Task, strings.Join(sorted, ", "))
+	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
+		"Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries.",
+		pull, head, s.walk.Task, sorted)
+	if len(sorted) == 1 && sorted[0] == s.walk.Task {
+		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step. Task %s's own work is already on main, "+
+			"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. "+
+			"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, s.walk.Task, s.walk.Task)
+	}
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 

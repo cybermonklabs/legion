@@ -275,6 +275,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			// No round can send back work on main (rejectedAttestation): the failure returns the
 			// inputs it names that are not on main, as at a test.
 			st.returnWork(ti, 0, carried, "", ended, worked)
+		case onMain(t):
+			// The report alone decides a step of work on main: its pass moves on whatever GitHub
+			// holds, and a request for changes there is told, not applied (spec v135, "A review
+			// round").
+			st.tellRequestOnMain(t, row, at)
+			st.moveOn(ti, carried, ended, worked)
 		default:
 			st.settleRound(ti, row, before, at, carried, ended, worked)
 		}
@@ -378,7 +384,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
 		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
-		st.recordDefect(t, t.ID, worked.Role, carried.Head, carried.Summary, worked.Record, row.ReportKey, true)
+		st.recordDefect(t, t, worked.Role, carried.Head, carried.Summary, worked.Record, row.ReportKey, true)
 		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)
