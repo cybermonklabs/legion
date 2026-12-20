@@ -233,8 +233,7 @@ export function waitForInboxOpen(
   const endAt = (moment: number, inView: readonly Element[]) => {
     noteCrossings(crossings.takeRecords());
     return inboxOpenEnd({
-      enteredView: (element, after, until) =>
-        sightings.get(element)?.entered.find((at) => at > after && at <= until),
+      enteredView: () => undefined,
       entries: offered,
       frameSampledAt,
       inView,
