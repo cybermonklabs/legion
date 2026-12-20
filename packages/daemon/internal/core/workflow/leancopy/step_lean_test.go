@@ -776,7 +776,8 @@ func withRunningAgents(s workflow.State) workflow.State {
 // pullDraws gives each task of s its own pull request and on-main facts as the loader reads them, drawn
 // on r, a stream of its own, so the seed's other draws stay as they were. Two tasks in three get a pull
 // request open, merged (into another issue's branch one time in three) or closed, at the head they
-// joined most of the time; each task with a pull request names one of two repositories and numbers;
+// joined most of the time; each task with a pull request names one of two repositories and numbers; a
+// pull request off the joined head holds Dispatch's answer of the pair half the time (Task.Forward);
 // and one task in four has its passed head on main by another route (PassedHeadOnMain).
 func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 	s.Tasks = slices.Clone(s.Tasks)
@@ -792,6 +793,12 @@ func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 		}
 		if t.PullState != "" {
 			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
+		}
+		// Where the pull request stands off the joined head, Dispatch's answer of the pair is read from
+		// the draws already made, so no seed's other draws move: carried by merges of main, moved by a
+		// commit that is no merge of main, or not yet answered.
+		if t.PullState != "" && t.JoinedHead != "" && t.PullHead != t.JoinedHead && t.PullNumber == 42 {
+			t.Forward = workflow.Forward{From: t.JoinedHead, To: t.PullHead, Carries: t.PullRepo == genRepo}
 		}
 		t.PassedHeadOnMain = r.IntN(4) == 0
 	}
@@ -2218,6 +2225,7 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
+	"effect read_forward",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
