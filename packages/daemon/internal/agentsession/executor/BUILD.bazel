@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "executor",
+    srcs = [
+        "executor.go",
+        "http.go",
+        "record.go",
+        "toolwrap.go",
+        "watch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "executor_test",
+    srcs = [
+        "executor_test.go",
+        "identity_test.go",
+        "log_test.go",
+    ],
+    embed = [":executor"],
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

@@ -101,8 +101,14 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{t: t, log: newTestLog(t), dir: t.TempDir(), work: t.TempDir(), sid: uuid.New(), epoch: 1}
-	r.log.lease(t, r.sid, r.epoch)
+	return newRigIn(t, t.TempDir(), nil)
+}
+
+// newRigIn is a rig whose tools run in work as user, nil for the executor's own.
+func newRigIn(t *testing.T, work string, user *Identity) *rig {
+	t.Helper()
+	log := newTestLog(t)
+	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
 	r.e = r.open()
 	return r
 }
@@ -223,6 +229,13 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 	// Not parallel: it reads the process's heap, which other tests' allocations would move.
 	r := newRig(t)
 	const lines = 64 << 20 / 16
+	// The tool prints a file of the output, so all 64 MiB lands within about one poll of the
+	// follower rather than at the pace of the program that writes it.
+	write := exec.Command("sh", "-c", fmt.Sprintf("seq -f '%%015.0f' 0 %d > lines.txt", lines-1))
+	write.Dir = r.work
+	if out, err := write.CombinedOutput(); err != nil {
+		t.Fatalf("write the output's file: %v: %s", err, out)
+	}
 	runtime.GC()
 	base := heapInUse()
 	var peak atomic.Uint64
@@ -240,7 +253,7 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 			}
 		}
 	}()
-	r.run("burst", fmt.Sprintf("seq -f '%%015.0f' 0 %d", lines-1))
+	r.run("burst", "cat lines.txt")
 	res := r.result("burst")
 	close(sampling)
 	<-sampled
@@ -267,8 +280,8 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 		!strings.Contains(got, fmt.Sprintf("[%d bytes of output left out here", 64<<20-2*HeadTail)) || len(got) > 2*HeadTail+200 {
 		t.Fatalf("the model's text is %d bytes, %q … %q; want the first and last %d bytes around the line that counts the rest", len(got), got[:min(len(got), 40)], got[max(0, len(got)-40):], HeadTail)
 	}
-	if grew := int64(peak.Load()) - int64(base); grew > 24<<20 {
-		t.Fatalf("the heap grew by %d MiB while the 64 MiB went to the log, want under 24 MiB", grew>>20)
+	if grew := int64(peak.Load()) - int64(base); grew > 16<<20 {
+		t.Fatalf("the heap grew by %d MiB while the 64 MiB went to the log, want under 16 MiB", grew>>20)
 	}
 	t.Logf("heap: %d MiB before, %d MiB at most while 64 MiB went to the log", base>>20, peak.Load()>>20)
 }

@@ -17,6 +17,8 @@ import (
 // whose epoch it moves, planned calls, and reads of what the executor wrote.
 type testLog interface {
 	Log
+	// session creates a session of the test's own, with its lease at epoch 1.
+	session(t *testing.T) uuid.UUID
 	// lease makes epoch the session's live lease.
 	lease(t *testing.T, sid uuid.UUID, epoch int64)
 	plan(t *testing.T, sid uuid.UUID, call string)
@@ -123,6 +125,12 @@ func (f *fakeLog) AppendResult(_ context.Context, sid uuid.UUID, evs ...event.Ev
 		}
 	}
 	return make([]int64, len(evs)), nil
+}
+
+func (f *fakeLog) session(t *testing.T) uuid.UUID {
+	sid := uuid.New()
+	f.lease(t, sid, 1)
+	return sid
 }
 
 func (f *fakeLog) lease(_ *testing.T, sid uuid.UUID, epoch int64) {
