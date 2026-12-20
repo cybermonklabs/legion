@@ -2470,20 +2470,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Answers the Send of the attempt `delivery` names, which Dispatch holds accepted and
    *  unsettled, where a row the process before this one held while the Send wrote is linked to it
-   *  by its words (`UserTurnState.restoredRowLinks`) and no outcome is saved for it
-   *  (`savedOutcome`): whether Claude Code has the Send cannot be told, and no frame of it may come
-   *  back, since that process may have settled the frame once the mod took the Send as a prompt.
+   *  by its words (`UserTurnState.restoredRowLinks`): whether Claude Code has the Send cannot be
+   *  told, and no frame of it may come back, since that process may have settled the frame once the
+   *  mod took the Send as a prompt. Such a Send has no outcome saved here: its frame answers it
+   *  before any write (`preparedTurn`), so it is never held, and the walk settles a written one
+   *  first and never walks a confirmed one (`recoverReservations`).
    *  It posts one cannot-tell reply, `NATIVE_WRITE_UNKNOWN_REPLY` with reason `transcript_unread`,
-   *  then its record (`errorReplyRecorded`), as the attempt's action its caller holds, and then
-   *  drops the Send's links (`UserTurnState.unlinkRow`). Any other Send is left to its frame. */
+   *  then its record (`errorReplyRecorded`), as the attempt's action its caller holds. The record,
+   *  which confirms the attempt, ends the Send's links, as a frame's record does; a post that fails
+   *  records nothing, so the links stand for a later pass. Any other Send is left to its frame. */
   const answerRestoredLink = async ({
     delivery,
   }: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>): Promise<void> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    const rows = state.restoredRowLinks().flatMap(([linked, row]) => (linked === key ? [row] : []))
-    if (rows.length === 0 || savedOutcome(key) !== undefined) return
+    if (!state.restoredRowLinks().some(([linked]) => linked === key)) return
     await errorReplyRecorded(delivery, NATIVE_WRITE_UNKNOWN_REPLY, recordReply, "transcript_unread")
-    for (const row of rows) savingLinks(row, state.unlinkRow(row, key))
   }
 
   /** A recovery pass, as the session `actorId`, over the reservations `attempts` names, which
@@ -3060,8 +3061,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
     const confirmWrite = accept.receipt === "unwritten" ? accept.confirmWrite : undefined
     const savedWrite = await actOnAttempt(key, async () => {
-      if (state.withdrawal(key) !== undefined || !state.nativeWritten(key)) return false
-      if (confirmWrite !== undefined) await state.settleNativeWrite(key, confirmWrite)
+      if (state.withdrawal(key) !== undefined) return false
+      if (state.nativeWritten(key)) {
+        if (confirmWrite !== undefined) await state.settleNativeWrite(key, confirmWrite)
+        return true
+      }
+      // A row tied to the Send by identity, with no outcome saved for it, as the turn file keeps
+      // it where a restart came after that row's record and before the write's, shows the Send
+      // reached Claude Code: the write is recorded and its receipt posted as that row's take does
+      // (`nativeWrite`), and the Send is handed over no second time.
+      if (
+        confirmWrite === undefined ||
+        savedOutcome(key) !== undefined ||
+        state.deliveredRowLink(turn.messageId) !== "identity"
+      ) {
+        return false
+      }
+      const recorded = state.recordNativeWrite(key)
+      void recorded.catch(() => undefined)
+      await state.settleNativeWrite(key, confirmWrite, recorded)
       return true
     })
     if (savedWrite) {

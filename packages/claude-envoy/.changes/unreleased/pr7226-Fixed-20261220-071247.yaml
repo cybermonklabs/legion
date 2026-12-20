@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After a restart, a person's Send whose row the session had already recorded as that Send's own, before it recorded the Send's write, is no longer handed to Claude Code a second time, in a terminal session or behind the Legion bridge: the Send counts as taken, and its write receipt posts.
+time: 2026-12-20T07:12:47Z
+custom:
+    Issue: pr7226

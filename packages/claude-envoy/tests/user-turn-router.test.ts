@@ -1521,21 +1521,23 @@ test("in a terminal session, a restart while a row of a writing Send's words is 
   }
 })
 
-// A Stop after a restart that found a held row's link of a Send: Claude Code may have the Send, so
-// the Stop neither withdraws nor names it, and its frame still answers it cannot-tell. Control: a
-// Stop that may withdraw such a Send (`canWithdraw`, `../src/envoy-channel-server`).
-test("in a terminal session, a Stop after a restart while a row of a writing Send's words was held leaves that Send alone", async () => {
-  const directory = turnDirectory()
-  const write = pendingAnswer()
-  const first = await sameWordsSession([write.answer], directory)
+/** Sends `MESSAGE` in a terminal session on `directory`, a row of its words, `row-first`, comes
+ *  while its write's answer is still to come, and the session stops: its turn file keeps the row
+ *  linked to the Send, for a session restarted on `directory`. */
+async function heldAtStop(directory: string): Promise<void> {
+  const first = await sameWordsSession([pendingAnswer().answer], directory)
   void first.send(MESSAGE).catch(() => undefined)
   await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
   first.append("row-first")
   await first.session.close()
   resetUserTurnAcceptsForTests()
-  const restarted = await sameWordsSession([], directory)
-  const channel = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, directory),
+}
+
+/** A channel delivery of the session `session` whose Stop a row presses: it shows no card and
+ *  posts no reply of its own (`createChannelDelivery`, `../src/envoy-channel-server`). */
+function stopChannel(session: Harness): ReturnType<typeof createChannelDelivery> {
+  return createChannelDelivery({
+    identity: new SessionIdentity(SESSION, session.directory),
     notifier: {
       notification: async () => {
         throw new Error("not a card")
@@ -1544,10 +1546,20 @@ test("in a terminal session, a Stop after a restart while a row of a writing Sen
     reply: async () => {
       throw new Error("no reply")
     },
-    routing: () => ({ router: restarted.session.nativeRouter, state: restarted.session.state }),
+    routing: () => ({ router: session.nativeRouter, state: session.state }),
     unreadPersonMessages: async () => [],
-    stderr: (line) => restarted.session.warnings.push(line),
+    stderr: (line) => session.warnings.push(line),
   })
+}
+
+// A Stop after a restart that found a held row's link of a Send: Claude Code may have the Send, so
+// the Stop neither withdraws nor names it, and its frame still answers it cannot-tell. Control: a
+// Stop that may withdraw such a Send (`canWithdraw`, `../src/envoy-channel-server`).
+test("in a terminal session, a Stop after a restart while a row of a writing Send's words was held leaves that Send alone", async () => {
+  const directory = turnDirectory()
+  await heldAtStop(directory)
+  const restarted = await sameWordsSession([], directory)
+  const channel = stopChannel(restarted.session)
   try {
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([])
@@ -1642,8 +1654,8 @@ test("in a terminal session, a Send the mod takes as a prompt while another Send
 
 // The same schedule, where the relay settled the prompt's frame, so no frame of it comes back
 // after the restart: a recovery pass answers each Send the restored row is linked to with the
-// cannot-tell reply, once, hands neither over, and drops their links, so a later pass posts
-// nothing more. Control: a pass that leaves a linked Send to its frame.
+// cannot-tell reply, once, and hands neither over, and each reply's record ends that Send's link,
+// so a later pass posts nothing more. Control: a pass that leaves a linked Send to its frame.
 test("in a terminal session, a recovery pass after a restart answers cannot-tell, once, each Send a held row of its words is linked to, with no frame of it", async () => {
   const directory = turnDirectory()
   const { session, first, firstSend } = await twoWriting(directory)
@@ -1673,18 +1685,6 @@ test("in a terminal session, a recovery pass after a restart answers cannot-tell
     await restarted.session.close()
   }
 })
-
-/** Sends `MESSAGE` in a terminal session on `directory`, a row of its words, `row-first`, comes
- *  while its write's answer is still to come, and the session stops: its turn file keeps the row
- *  linked to the Send, for a session restarted on `directory`. */
-async function heldAtStop(directory: string): Promise<void> {
-  const first = await sameWordsSession([pendingAnswer().answer], directory)
-  void first.send(MESSAGE).catch(() => undefined)
-  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
-  first.append("row-first")
-  await first.session.close()
-  resetUserTurnAcceptsForTests()
-}
 
 /** How many cannot-tell replies `session` posted on the message `messageId`. */
 function cannotTellOn(session: SameWordsSession, messageId: string): number {
@@ -1721,8 +1721,9 @@ test.each([["frame"], ["pass"]] as const)(
   },
 )
 
-// A recovery pass whose cannot-tell reply fails to post keeps the held row's link, so the pass of
-// the next restart answers the Send. Control: a pass that drops the link before its post.
+// A recovery pass records its cannot-tell reply only once the post succeeds, so a post that fails
+// leaves the attempt unconfirmed and the held row's link standing, and the pass of the next restart
+// answers the Send. Control: a pass that records the reply before its post.
 test("in a terminal session, a held row's link whose cannot-tell reply fails to post stays for the next restart's pass", async () => {
   const directory = turnDirectory()
   await heldAtStop(directory)
@@ -1752,20 +1753,7 @@ test("in a terminal session, a Stop after a recovery pass answered a held row's 
   const directory = turnDirectory()
   await heldAtStop(directory)
   const restarted = await sameWordsSession([], directory)
-  const channel = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, directory),
-    notifier: {
-      notification: async () => {
-        throw new Error("not a card")
-      },
-    },
-    reply: async () => {
-      throw new Error("no reply")
-    },
-    routing: () => ({ router: restarted.session.nativeRouter, state: restarted.session.state }),
-    unreadPersonMessages: async () => [],
-    stderr: (line) => restarted.session.warnings.push(line),
-  })
+  const channel = stopChannel(restarted.session)
   try {
     await restarted.session.recover()
     expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
@@ -1782,10 +1770,9 @@ test("in a terminal session, a Stop after a recovery pass answered a held row's 
 // Of two Sends of the same words writing at once when a row of their words comes, the mod takes
 // the first as a prompt while the second still writes, so the first's frame settles and it stays
 // linked to the held row, waiting for a row of its words. A recovery pass in the same process, as
-// a heartbeat starts, leaves that link alone: the pass answers only links a restore read, and
-// the first Send's wait for its row is a saved outcome too. The row then goes to the first Send
-// once the second's write ends, and nothing posts a reply. Control: a pass that reads every link
-// and ignores a Send's wait for its row.
+// a heartbeat starts, leaves that link alone, since the pass answers only links a restore read.
+// The row then goes to the first Send once the second's write ends, and nothing posts a reply.
+// Control: a pass that reads every standing link.
 test("in a terminal session, a recovery pass in the process that holds a row leaves the link of a Send the mod took as a prompt while another Send of its words writes", async () => {
   const directory = turnDirectory()
   const { session, first, second, firstSend, secondSend } = await twoWriting(directory)
@@ -1806,6 +1793,122 @@ test("in a terminal session, a recovery pass in the process that holds a row lea
     expect(session.session.replies).toEqual([])
   } finally {
     await session.session.close()
+  }
+})
+
+// The same schedule, where `AWAITED_ROWS_MAX` later Sends the mod takes as prompts push the first
+// Send out of the Sends awaiting a row, while its link to the held row stands: a recovery pass in
+// the same process still posts nothing for it, since the pass answers only links a restore read.
+// Control: a pass that reads every standing link.
+test("in a terminal session, a recovery pass leaves a link made in its own process of a Send no longer awaited past the bound", async () => {
+  const directory = turnDirectory()
+  const { session, first, firstSend } = await twoWriting(directory)
+  try {
+    first.settle({ as: "prompt" })
+    expect(await firstSend).toBe(true)
+    for (let index = 0; index < AWAITED_ROWS_MAX; index++) {
+      const later = `66666666-6666-4666-8666-${String(index).padStart(12, "0")}`
+      expect(await session.send(later)).toBe(true)
+    }
+    expect(session.session.nativeRouter.holdsAttempt(`${MESSAGE}#1`)).toBe(false)
+    expect(session.session.state.rowHeldFor(`${MESSAGE}#1`)).toBe(true)
+    await session.session.recover()
+    expect(session.session.replies).toEqual([])
+  } finally {
+    await session.session.close()
+  }
+})
+
+// A restart between the record of a terminal Send's row by identity and the record of its write:
+// the turn file holds a row tied to the Send by identity, which shows the Send reached Claude
+// Code, so the Send's frame after the restart takes it as written, posts its receipt and hands it
+// over no second time, nor after a second restart. Control: a frame that reads no identity row.
+test("in a terminal session, a restart after a Send's row was recorded by identity, before its write was, hands the Send over no second time", async () => {
+  const directory = turnDirectory()
+  const first = await sameWordsSession([pendingAnswer().answer], directory)
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  await first.session.state.delivered("row-own", MESSAGE, "identity")
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], directory)
+  try {
+    expect(await restarted.send(MESSAGE)).toBe(true)
+    expect(handedOver(restarted)).toEqual([])
+    expect(restarted.receipts).toEqual([MESSAGE])
+  } finally {
+    await restarted.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const again = await sameWordsSession([], directory)
+  try {
+    await again.send(MESSAGE)
+    expect(handedOver(again)).toEqual([])
+  } finally {
+    await again.session.close()
+  }
+})
+
+/** A Dispatch that accepts, and after a restart recovers, every message with the words "ship it"
+ *  and a write receipt still to post, and calls `confirmed` with the message of each receipt as it
+ *  posts. */
+function pendingReceiptDispatch(
+  confirmed: (id: string) => Promise<void> = async () => undefined,
+): () => Promise<DispatchClient | undefined> {
+  const stored = (id: string) => ({ message_id: id, body: "ship it", delivery: "steer" })
+  return async () =>
+    ({
+      acceptMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
+      recoverMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
+      confirmMessageDeliveryWritten: async (id: string) => {
+        await confirmed(id)
+        return { ...stored(id), write_receipt: "written" }
+      },
+    }) as unknown as DispatchClient
+}
+
+// The same cut in a Legion pane: the bridge holds the Send's line, its row under the line's own
+// row id is recorded by identity, and the session restarts before the write is recorded. The
+// Send's frame after the restart gives the bridge the Send's line no second time, and the turn
+// file holds the write before its receipt posts. Control: a frame that reads no identity row.
+test("in a Legion pane, a restart after a Send's row was recorded by identity, before its write was, gives the bridge the Send's line no second time", async () => {
+  const directory = turnDirectory()
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return new Promise(() => undefined)
+    },
+  })
+  void first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+  await waitFor(async () => lines.length === 1, "the line to the bridge")
+  await first.state.delivered(MESSAGE_ATTEMPT_1_ROW, MESSAGE, "identity")
+  await first.close()
+  resetUserTurnAcceptsForTests()
+  const again: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const savedAtReceipt: (readonly [string, string])[][] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(async () => {
+      const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+      savedAtReceipt.push([...(saved.receipt_states ?? [])])
+    }),
+    inbox: async (line) => {
+      again.push(line)
+      return "taken"
+    },
+  })
+  try {
+    expect(await restarted.router.route(frame(personSends("ship it")))).toBe(true)
+    await restarted.close()
+    expect(again).toEqual([])
+    expect(savedAtReceipt).toEqual([[[`${MESSAGE}#1`, "written"]]])
+  } finally {
+    await restarted.close()
   }
 })
 
@@ -1925,13 +2028,9 @@ test("in a terminal session, a held row released to a waiting Send of its words 
   const restarted = await sameWordsSession([], directory)
   try {
     expect(await restarted.send(MESSAGE)).toBe(true)
-    expect(restarted.mod.madeOf("session.message")).toEqual([])
+    expect(handedOver(restarted)).toEqual([])
     const outcome = await restarted.send(SAME_WORDS_SECOND)
-    expect(
-      restarted.mod
-        .madeOf("session.message")
-        .map(({ message }) => (message.kind === "person" ? message.messageId : message.kind)),
-    ).toEqual([SAME_WORDS_SECOND])
+    expect(handedOver(restarted)).toEqual([SAME_WORDS_SECOND])
     expect(outcome).toBe(true)
     expect(restarted.session.replies).toEqual([])
     expect(restarted.receipts).toEqual([])
@@ -5456,20 +5555,7 @@ test("a Stop of a restored older attempt that the mod names by its message id le
   const restored = `${MESSAGE}#1`
   const handed = `${MESSAGE}#2`
   await session.state.handle(restored)
-  const channel = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, session.directory),
-    notifier: {
-      notification: async () => {
-        throw new Error("not a card")
-      },
-    },
-    reply: async () => {
-      throw new Error("no reply")
-    },
-    routing: () => ({ router: session.nativeRouter, state: session.state }),
-    unreadPersonMessages: async () => [],
-    stderr: (line) => session.warnings.push(line),
-  })
+  const channel = stopChannel(session)
   const retried = channel.enqueue(
     {
       subject: DIRECT,

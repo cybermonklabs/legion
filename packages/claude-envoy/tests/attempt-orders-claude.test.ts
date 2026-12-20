@@ -75,6 +75,34 @@ test("a native write Claude Code makes while a redelivered frame's recovery hold
     throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })
 
+// Attempt 1 is withdrawn and the retry takes the turn; the mod's row of the retry is held when the
+// process dies, so a pass of the restarted process answers the retry cannot-tell. The agent's
+// reply then lands on the retry: Dispatch keeps only the reason of the cannot-tell reply, so it
+// stores the agent's reply over it, and the retry settles answered with its write untold, after
+// two reply posts.
+test("an agent's reply after a pass answered the retry cannot-tell is stored over that reply", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "redeliver@0.1",
+    "pass@0.1",
+    "stop@0.1",
+    "stop-answer@0.1",
+    "retry@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write@0.1",
+    "restart@0.1",
+    "redeliver@1.1",
+    "pass@1.1",
+    "pass@1.2",
+    "agent-reply@1.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  if (result.key !== "claude/plain/mod-prompt/retry/withdrawn-false/answered-true-cannot-tell/0/2")
+    throw new Error(`${formatOrder(order)} settled as ${result.key}`)
+})
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [
