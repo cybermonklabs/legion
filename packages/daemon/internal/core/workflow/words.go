@@ -16,6 +16,11 @@ const StaleEntryInstruction = "End this turn without completing. The daemon has 
 // clause that names the entries: the one text the plugins' RUN_SUPERSEDED_INSTRUCTION holds.
 const RunSupersededInstruction = "end this turn without completing and tell the architect"
 
+// NotCurrentStepInstruction is what a HANDOFF_NOT_CURRENT_STEP refusal tells the worker after the
+// clause that names the step its task stands at: the one text the plugins'
+// NOT_CURRENT_STEP_INSTRUCTION holds.
+const NotCurrentStepInstruction = "end this turn without completing; the daemon sends you any next task itself"
+
 func staleGenerationWords(issue string, generation, reported int64) string {
 	return fmt.Sprintf("%s is on generation %d and this completion is generation %d's; the run it reports is over", issue, generation, reported)
 }
@@ -38,6 +43,15 @@ func notTheStepsWorkerWords(claim, role, issue, worker string) string {
 
 func notCurrentPhaseWords(role string, p Phase, issue string) string {
 	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
+}
+
+func notCurrentStepWords(role, task, issue string, at int64) string {
+	of := issue
+	if task != "" {
+		of = fmt.Sprintf("task %s of %s", task, issue)
+	}
+	return fmt.Sprintf("the %s's completion is not of the run of step %d of %s, where the task stands; this completion changed nothing: ",
+		role, at, of) + NotCurrentStepInstruction
 }
 
 func unraisedEntryWords(issue, role string, p Phase, current, serving int64) string {

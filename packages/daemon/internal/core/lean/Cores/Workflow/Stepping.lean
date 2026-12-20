@@ -265,6 +265,10 @@ def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
   | none => return (default, false)
   | some run => return (run, true)
 
+/-- Go's `ActivePlace`: `place` is one of `t`'s active places, where `t`'s current runs stand: its own place, the one
+place a task stands at, and never a place off its line (0). -/
+def activePlace (t : Task) (place : Int64) : Bool := decide (1 ≤ place) && place == t.«at»
+
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r
   if !ok then

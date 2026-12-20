@@ -3,11 +3,14 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -60,6 +63,8 @@ import (
 // has none.
 // base is the required non-default branch of the task's pull request (StoredPlan.BaseOf).
 // Tasks with no joined inputs retain their existing stacked-branch behavior.
+// refused is each start of the issue's steps the engine refused that the core still owes
+// (workflowcore.RefusedStarts), read for a plan's task standing at a step: rule 7a reads them.
 type completionPosition struct {
 	issue           *record.Issue
 	phase           phase.Phase
@@ -89,6 +94,7 @@ type completionPosition struct {
 	stepClaim       claim.Token
 	retro           *record.RunRetro
 	plan            *record.StoredPlan
+	refused         []workflowcore.RefusedStart
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
@@ -115,6 +121,41 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 // roleRow), and whether the task gives role one.
 func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
 	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
+}
+
+// stands is the workflow core's reading of the completing claim's completion of its step
+// (coreworkflow.StepStands), so the owed route tells a claim it owes its step only where the core
+// takes that completion. role is the run's role (stepRole), and the place the task's line gives it
+// is runPlace's.
+//
+// Rule 7a: superseding is the highest entry of a start the engine refused and the core still owes
+// at that place and role (refused, workflowcore.RefusedStarts), against entry, the entry role stands
+// on there (roleEntry).
+//
+// Rule 9a: the claim's run is its task's own current run at the step the task stands at, where the
+// issue's running steps hold one of the task, the role and that place (a step that waits for its
+// join, its agent or its attestation is none, record.RunningOf). It reads only a run of the phase
+// the task stands in, of a plan's task standing at a step: a run of another phase is the left-phase
+// rule's, an issue with no plan rows has one task on today's line, and at a retro or a merge only
+// the place's own role works. p holds an issue.
+func (p completionPosition) stands(role claim.Role, entry int64) bool {
+	place, ok := p.runPlace(role)
+	at := place.TaskPlace()
+	var superseding int64
+	for _, r := range p.refused {
+		if ok && r.Task == p.task && r.Place == at && r.Role == role {
+			superseding = max(superseding, r.Entry)
+		}
+	}
+	if p.task == "" || !p.ran || p.completion != p.phase || p.at.Kind != record.PlaceStep {
+		return !coreworkflow.Superseded(superseding, entry)
+	}
+	runs := ok && slices.ContainsFunc(p.issue.Running, func(step record.RunningStep) bool {
+		return step.Task == p.task && step.Role == role && step.At == at
+	})
+	run := p.run.Ref.Place()
+	return coreworkflow.StepStands(coreworkflow.ReportPlace{At: int64(p.at.Position), Place: int64(place.Place), RunsStep: runs,
+		Own: p.run.Role == role, OfTask: run.Task == p.task, RunPlace: int64(run.Place)}, superseding, entry)
 }
 
 // roleEntry is the run whose start raised the entry role stands on where the task stands: the run
@@ -212,6 +253,14 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 						return err
 					}
 				}
+			}
+		}
+		// The starts the core still owes that the engine refused (a role or model the deployment
+		// lost), which rule 7a reads: the owed route tells a claim whose run such a start supersedes
+		// that it owes nothing (completionPosition.stands).
+		if !pos.noStep && pos.task != "" && pos.at.Kind == record.PlaceStep {
+			if pos.refused, err = workflowcore.RefusedStarts(ctx, tx, s.records, *issue); err != nil {
+				return err
 			}
 		}
 		if checkOpenedAt != nil {
