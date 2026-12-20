@@ -52,7 +52,6 @@ test("progress draws a bar for each row, done of total, named by its label", () 
   const bar = screen.getByRole("progressbar", { name: "tasks" });
   expect(bar.getAttribute("aria-valuenow")).toBe("2");
   expect(bar.getAttribute("aria-valuemax")).toBe("5");
-  // A total of 0 fills nothing rather than dividing by it.
   const empty = screen.getByRole("progressbar", { name: "checks" });
   expect((empty.firstElementChild as HTMLElement).style.width).toBe("0%");
 });
@@ -113,7 +112,6 @@ test("a timeline shows each event in its lane, in the read's order, its time as 
   ]);
   const times = events.map((event) => event.querySelector("time"));
   expect(times[0]?.getAttribute("dateTime")).toBe("2026-11-02T10:00:00Z");
-  // A time the read did not write as one is shown as it came.
   expect(times[1]?.textContent).toBe("not a time");
 });
 

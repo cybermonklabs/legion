@@ -185,7 +185,6 @@ export async function streamGoingAnswer(
           onFrame(frame);
           ended = frame.event === GOING_EVENT_END || frame.event === GOING_EVENT_ERROR;
         }
-        // In hand only once handed on: a frame whose parse or handing threw is read again.
         if (event.id !== undefined) after = event.id;
       },
       signal,

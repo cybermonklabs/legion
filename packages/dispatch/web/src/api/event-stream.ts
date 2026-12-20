@@ -101,7 +101,6 @@ export async function readEventStream(
   const decode = eventStreamDecoder((event) => {
     if (!signal.aborted) onEvent(event);
   });
-  // Cancelled with no reason: the reason is the caller's, and the read throws it below.
   const abort = () => {
     reader.cancel().catch(() => undefined);
   };
