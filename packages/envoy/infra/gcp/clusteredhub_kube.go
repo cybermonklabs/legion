@@ -20,7 +20,8 @@ import (
 const (
 	// clusteredHubClusterPort is the chart's route port (config.cluster.port), on which the hub's
 	// servers reach one another.
-	clusteredHubClusterPort = 6222
+	clusteredHubClusterPort   = 6222
+	clusteredHubWebsocketPort = 8080
 	// clusteredHubExporterPort and clusteredHubExporterPortName are the chart's Prometheus exporter
 	// port (promExporter.port) and the name its container gives it
 	// (files/stateful-set/prom-exporter-container.yaml).
@@ -54,6 +55,8 @@ const (
 	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
 	// roll; clusteredhub_callout_live_test.go measures the refused reload.
 	clusteredHubAuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
+	// WebSocket changes and their static-user connection-type changes require a pod roll.
+	clusteredHubWebsocketAnnotation = "envoy-infra.sjawhar.dev/websocket"
 	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
 	// which nats.conf includes and the reloader watches.
 	clusteredHubAuthConf = "auth.conf"
@@ -192,7 +195,8 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 // forward the tailnet's NATS port to it, and with a session listener from that listener, which is
 // a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
 // pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace; the route port from the hub pods alone, which is
+// name the hub's namespace; with websocket, its port from any source, including a load balancer;
+// the route port from the hub pods alone, which is
 // all that keeps anything else from joining the cluster, since routes carry no credential unless
 // routeAuthorization has reached authorization; the
 // monitoring port from each monitor namespace, and from none without one, as an empty from would
@@ -204,6 +208,9 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	}
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
+	}
+	if s.websocket != nil {
+		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
 	}
 	ingress = append(ingress, ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}))
 	if len(s.monitorNamespaces) > 0 {
@@ -319,30 +326,48 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if s.calloutDigest != "" {
 		annotations[clusteredHubAuthCalloutAnnotation] = pulumi.String(s.calloutDigest)
 	}
+	if s.websocket != nil {
+		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(s.websocket.Hostname + ":" + s.websocket.TLSSecretName)
+	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
-		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats")}
+		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats" || port == "websocket" && s.websocket != nil)}
 	}
 	env := pulumi.Map{"GOMEMLIMIT": pulumi.String(s.size.goMemLimit)}
 	if s.route != nil {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
+	config := pulumi.Map{
+		"cluster": clusteredHubCluster(s),
+		"jetstream": pulumi.Map{
+			"enabled":     pulumi.Bool(true),
+			"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+		},
+		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+	}
+	if s.websocket != nil {
+		merge := pulumi.Map{
+			"advertise":         pulumi.String(s.websocket.Hostname + ":443"),
+			"handshake_timeout": pulumi.String("2s"),
+		}
+		if s.sessionNKey != "" {
+			merge["no_auth_user"] = pulumi.String(s.sessionNKey)
+		}
+		config["websocket"] = pulumi.Map{
+			"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
+			"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
+			"merge": merge,
+		}
+	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
-		"config": pulumi.Map{
-			"cluster": clusteredHubCluster(s),
-			"jetstream": pulumi.Map{
-				"enabled":     pulumi.Bool(true),
-				"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-				"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-			},
-			"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-			"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
-		},
-		"configMap": pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
+		"config":           config,
+		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
@@ -362,10 +387,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
 		// The StatefulSet is applied only once the chart's ConfigMap, holding nats.conf and
-		// auth.conf, is. The three pod annotations roll the pods for a value nats-server cannot
-		// reload: no-auth-user for a new no_auth_user in auth.conf, max-file-store for a lower
-		// max_file_store in nats.conf, and auth-callout for a changed auth_callout block in
-		// auth.conf. Each pod they roll must start on the new ConfigMap: a pod restarted on the old
+		// auth.conf, is. Pod annotations roll the pods for values nats-server cannot reload:
+		// no-auth-user, max-file-store, auth-callout, and websocket. Each pod they roll must start
+		// on the new ConfigMap: a pod restarted on the old
 		// files keeps the old value, the reload that later brings the new one is refused, and so is
 		// every reload after it. Applied in parallel, a pod could restart on the old files, and a
 		// failed ConfigMap update could leave the pods rolled on the old values with nothing left to

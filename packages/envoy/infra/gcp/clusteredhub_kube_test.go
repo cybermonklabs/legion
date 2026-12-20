@@ -2,11 +2,13 @@ package gcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
 	"testing"
 
+	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -190,6 +192,146 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, wantChartValues(s.AuthConf), values)
 	require.NotEmpty(t, s.AuthConf)
+}
+
+func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
+	t.Parallel()
+	args := calloutClusteredHub()
+	err := json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args)
+	require.NoError(t, err)
+
+	m := runClusteredHub(t, args)
+	values := chartValues(t, m)
+	config := values["config"].(map[string]any)
+	require.Contains(t, config, "websocket", "configured websocket must be rendered")
+	ws := config["websocket"].(map[string]any)
+	require.Equal(t, true, ws["enabled"])
+	require.EqualValues(t, 8080, ws["port"])
+	tls := ws["tls"].(map[string]any)
+	require.Equal(t, true, tls["enabled"])
+	require.Equal(t, "nats-websocket-tls", tls["secretName"])
+	merge := ws["merge"].(map[string]any)
+	require.Equal(t, "nats.internal.example:443", merge["advertise"])
+	require.Equal(t, "2s", merge["handshake_timeout"], "an incomplete TLS or WebSocket handshake must have a deadline")
+	require.Equal(t, keySessions, merge["no_auth_user"])
+	ports := values["service"].(map[string]any)["ports"].(map[string]any)
+	require.Equal(t, true, ports["nats"].(map[string]any)["enabled"])
+	require.Equal(t, true, ports["websocket"].(map[string]any)["enabled"])
+
+	require.Equal(t, []any{
+		namespaceRule(4222, "envoy", "dispatch"),
+		map[string]any{"ports": []any{map[string]any{"port": float64(8080)}}},
+		podRule(6222, hubPodLabels),
+		namespaceRule(7777, "gmp-system", "gke-gmp-system"),
+	}, clusteredPolicyRules(t, m))
+}
+
+func TestClusteredNatsHubWebsocketRestrictsStaticUsers(t *testing.T) {
+	t.Parallel()
+	render := func(args *gcp.ClusteredNatsHubArgs) map[string]map[string]any {
+		settings, err := gcp.ResolveClusteredNatsHub(args)
+		require.NoError(t, err)
+		config, err := conf.Parse(settings.AuthConf)
+		require.NoError(t, err)
+		users := config["authorization"].(map[string]any)["users"].([]any)
+		require.NotEmpty(t, users)
+		result := make(map[string]map[string]any, len(users))
+		for _, entry := range users {
+			user := entry.(map[string]any)
+			result[user["nkey"].(string)] = user
+		}
+		return result
+	}
+	for _, sessionUser := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sessionUser=%t", sessionUser), func(t *testing.T) {
+			args := calloutClusteredHub()
+			if !sessionUser {
+				args.SessionUser = nil
+			}
+			control := render(args)
+			require.Contains(t, control, keyA)
+			require.NotContains(t, control[keyA], "allowed_connection_types")
+			require.NoError(t, json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args))
+			enabled := render(args)
+			require.Equal(t, len(control), len(enabled))
+			for key := range control {
+				require.Contains(t, enabled, key)
+				require.Contains(t, enabled[key], "allowed_connection_types", "static user %s must exclude WebSocket", key)
+				require.Equal(t, []any{"STANDARD"}, enabled[key]["allowed_connection_types"])
+			}
+		})
+	}
+}
+
+func TestClusteredNatsHubWebsocketWithoutSessionFallback(t *testing.T) {
+	t.Parallel()
+	args := calloutClusteredHub()
+	args.SessionUser = nil
+	require.NoError(t, json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args))
+	values := chartValues(t, runClusteredHub(t, args))
+	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
+	require.NotContains(t, ws["merge"].(map[string]any), "no_auth_user")
+}
+
+func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
+	t.Parallel()
+	annotation := func(host, secret string) any {
+		args := calloutClusteredHub()
+		input, err := json.Marshal(map[string]any{"websocket": map[string]string{"hostname": host, "tlsSecretName": secret}})
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(input, args))
+		return podAnnotations(chartValues(t, runClusteredHub(t, args)))["envoy-infra.sjawhar.dev/websocket"]
+	}
+	first := annotation("nats.internal.example", "nats-websocket-tls")
+	require.NotNil(t, first)
+	require.NotEqual(t, first, annotation("other.internal.example", "nats-websocket-tls"))
+	require.NotEqual(t, first, annotation("nats.internal.example", "other-websocket-tls"))
+}
+
+func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, input, want string
+		noCallout         bool
+	}{
+		{"empty host", `{"hostname":"","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"IP address", `{"hostname":"192.0.2.1","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"host with scheme", `{"hostname":"https://nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"host with port", `{"hostname":"nats.internal.example:443","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"empty secret", `{"hostname":"nats.internal.example","tlsSecretName":""}`, "websocket.tlsSecretName", false},
+		{"invalid secret", `{"hostname":"nats.internal.example","tlsSecretName":"bad/name"}`, "websocket.tlsSecretName", false},
+		{"no callout", `{"hostname":"nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := calloutClusteredHub()
+			if row.noCallout {
+				args.AuthCallout = nil
+			}
+			require.NoError(t, json.Unmarshal([]byte(`{"websocket":`+row.input+`}`), args))
+			m, err := runClustered(t, "example-clustered-hub", args, nil)
+			require.ErrorContains(t, err, row.want)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+func TestClusteredNatsHubWebsocketRefusesSeedsWithoutEcho(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, field := range []string{"hostname", "tlsSecretName"} {
+		t.Run(field, func(t *testing.T) {
+			args := calloutClusteredHub()
+			values := map[string]string{"hostname": "nats.internal.example", "tlsSecretName": "nats-tls"}
+			values[field] = seed
+			input, err := json.Marshal(map[string]any{"websocket": values})
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(input, args))
+			m, err := runClustered(t, "example-clustered-hub", args, nil)
+			require.ErrorContains(t, err, "websocket."+field)
+			require.NotContains(t, err.Error(), seed)
+			require.Empty(t, m.Registrations())
+		})
+	}
 }
 
 // storageClassName names the claims' class, beside their size, and the sizes follow diskSizeGb,
