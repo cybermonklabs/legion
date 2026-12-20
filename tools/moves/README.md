@@ -671,7 +671,7 @@ The Bazel test `//tools/moves/cmd/legion-carry:native_clock_test` runs it throug
 Merge groups and the daily run select it, and a pull request runs it when its change reaches the test's inputs: a warm run takes about 370 seconds, under the 600 that would tag it `slow`.
 It is tagged `named-opt-in`, so a dispatch that names `test-arm64` runs it only with `-f named-opt-in=true`.
 It fetches the pinned fixture and the repositories of the fixture's own Bazel, so it reads the network and is `external`: the test cache never answers it, and every run that selects it runs it.
-It is `exclusive`: a run whose nested actions the remote cache does not hold compiles near 10.5 GiB.
+It is `exclusive`: a run whose nested actions the remote cache does not hold uses more than 10 GiB of the 16 GB runner.
 The script builds the tagged test binary, buildozer and buildifier from the test's runfiles: the `tools` module and the Envoy `go.mod` that `tools/go.mod`'s replace reads.
 `native-clock/carry-source.txt` holds git's object ids of the `tools` tree and that `go.mod` as it built them, which equal `<commit>:tools` and `<commit>:packages/envoy/go.mod` of the commit the checkout holds.
 It runs one quick control for each prerequisite with that one input taken away: buildozer, buildifier and Bazel on `PATH`, the fixture source (`LEGION_TEST_BAZEL_GRAPH`) and the cache configuration (a `HOME` without the runner's `.bazelrc`).

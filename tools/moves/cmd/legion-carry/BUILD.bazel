@@ -73,9 +73,10 @@ go_test(
 # from this target's runfiles, the tools module and the Envoy go.mod its replace reads. It fetches
 # the pinned fixture and the fixture's Bazel repositories, so it reads the network and is external:
 # every run that selects it runs it, and named-opt-in keeps it off a dispatch that names test-arm64
-# unless the dispatch asks for it. A cold run's compiles peak near 10.5 GiB, so it is exclusive.
-# Its Bazel and its cache configuration are the runner's (BAZELISK_HOME, HOME's .bazelrc). The
-# deadline is the scenario's bound, which the script ends its own work 60 seconds before.
+# unless the dispatch asks for it. A cold run uses more than 10 GiB of the 16 GB runner, so it is
+# exclusive. Its Bazel and its cache configuration are the runner's (BAZELISK_HOME, HOME's
+# .bazelrc). The deadline is the scenario's bound, which the script ends its own work 60 seconds
+# before.
 step_test(
     name = "native_clock_test",
     command = [

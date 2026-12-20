@@ -38,6 +38,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+# BAZELISK_HOME is a private, writable home: a carried checkout may select a .bazelversion other
+# than the Bazel that the image's /opt/bazelisk holds, and bazelisk must be free to download it.
 export HOME="$scratch/home" TMPDIR="$scratch/tmp" GOCACHE="$scratch/go-build"
 export XDG_CACHE_HOME="$HOME/.cache" XDG_CONFIG_HOME="$HOME/.config" GOPATH="$scratch/go"
 export GOMODCACHE="$GOPATH/pkg/mod" BAZELISK_HOME="$scratch/bazelisk"

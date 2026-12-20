@@ -882,6 +882,8 @@ WORKDIR /src/packages/daemon
 
 # The native carry check keeps the checkout's complete Bazel configuration and original
 # four-module workspace. The go-modules stage's reduced go.work is for the image's builds only.
+# MODULE.bazel applies the patches under patches/ to rules_go and to Go modules, and its
+# repository rules name .bun-version and .github/ci-tools.yaml, so those enter too.
 # These inputs reach the check through a bind mount and none of them ships in the image.
 FROM go-source AS carry-native-inputs
 WORKDIR /src
