@@ -1,0 +1,17 @@
+The List's hold through its read after a bulk action never reaches the request deadline: the
+bound of `readWithinBound` is about 24 days rather than `REQUEST_DEADLINE_MS`. It fails
+table-controls.e2e.ts "offline, Take out of epic hands the focus to the marked row's checkbox in
+the render the bar goes, never the body or the pager @webkit" in chromium and webkit: the
+selection bar never goes.
+
+--- a/packages/dispatch/web/src/api/read-bound.ts
++++ b/packages/dispatch/web/src/api/read-bound.ts
+@@ -36,7 +36,7 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefined> {
+   const { promise, resolve } = Promise.withResolvers<string | undefined>();
+   const bound = setTimeout(
+     () => resolve(unsettledReason(REQUEST_DEADLINE_MS)),
+-    REQUEST_DEADLINE_MS
++    2_147_483_647
+   );
+   const settled = () => {
+     clearTimeout(bound);

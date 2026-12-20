@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/doc/VersionView.tsx b/packages/dispatch/web/src/features/doc/VersionView.tsx
+index 146bf4e7d42fc..61888d5729641 100644
+--- a/packages/dispatch/web/src/features/doc/VersionView.tsx
++++ b/packages/dispatch/web/src/features/doc/VersionView.tsx
+@@ -207,8 +207,6 @@ export function VersionView({
+           : embedHighlight(tree ?? (editor.view.state.doc.toJSON() as DocumentJSON), highlighted);
+       if (embedded !== undefined) {
+         editor.setDocumentJSON(embedded);
+-      } else if (tree !== undefined) {
+-        editor.setDocumentJSON(tree);
+       }
+       // The editor's root is hidden from the moment it is created until this
+       // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,

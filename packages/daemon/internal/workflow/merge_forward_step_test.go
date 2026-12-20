@@ -7,7 +7,7 @@ package workflow
 // mergeForwardWorker, record.MergeForwardReaches); the landing of the merge tells that role it
 // landed. Its completion at the head the merge replaced is then refused
 // HANDOFF_HEAD_MERGED_FORWARD, naming the head the merge left, as a tester's is
-// (mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
+// (the workflow core's mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
 // the same task's tester step, whose tester, under an ask an earlier release made in testing (a
 // conflict no longer interrupts a tester's round), is told and refused the same way.
 //
@@ -158,12 +158,12 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 				t.Fatalf("after the merge landed the issue is in %s, want it still in %s", got, tc.at)
 			}
 
-			complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"),
+			done := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: wakeTokenOf(t, "LEGION-208", tc.worker),
 				Summary: "checked", Verdict: "pass", Commit: conflictHead}
 			if tc.at == phase.Testing {
-				complete.HandoffRecord, complete.HandoffVersion = "handoff-1", 1
+				done.HandoffRecord, done.HandoffVersion = "handoff-1", 1
 			}
-			result := applyFacts(t, pool, readsAfter(4*time.Minute))("at the replaced head", complete)
+			result := complete(t, pool, readsAfter(4*time.Minute), "at the replaced head", done)
 			if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 				t.Fatalf("the %s's completion at %s, the head the merge replaced, was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD",
 					tc.worker, conflictHead, code, result.Refusal)
@@ -288,7 +288,7 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 				})
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim")})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: wakeTokenOf(t, "LEGION-208", "checker")})
 			seedStandingEntry(t, pool, "LEGION-208", "checker", record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 
 			applyRefusingNothing(t, pool, engine(0), conflictingRead(requiresCI))
@@ -352,7 +352,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 			if want := []record.MergeForwardMessage{withChecks(toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen), "ci")}; !reflect.DeepEqual(asked, want) {
 				t.Fatalf("merge-forward messages %+v, want %+v: the ask alone", asked, want)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 0 {
+			if told := noticeCount(t, pool, "checks-red"); told != 0 {
 				t.Errorf("%d checks-red notices, want none: the work the conflict needs is already where the task stands", told)
 			}
 			own := fmt.Sprintf("Your own assignment in %s stands, and so does its completion.", tc.at)
@@ -423,7 +423,7 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Own || asked.Phase != phase.Step || asked.Why != record.ConflictRulesUnread {
 				t.Errorf("the record's merge forward = %+v, want the one asked at the checker's step", asked)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
+			if told := noticeCount(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("%d checks-red notices, want one", told)
 			}
 			if _, stays := checksRedNotice(t, pool); stays != phase.Step {

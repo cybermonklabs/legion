@@ -13,8 +13,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { memoryRoot } from "./memory-root";
 import { ROW_MARGIN_MS, spawnWithin } from "./row-clock";
-import { memoryRoot, temporaryDirectories, temporaryDirectory } from "./temporary-directories";
+import { temporaryDirectories, temporaryDirectory } from "./temporary-directories";
 
 const makeDirectory = temporaryDirectories("test-fixtures-per-test");
 
@@ -45,7 +46,7 @@ test("makes a fresh directory on every call", () => {
 
 // `temporaryDirectory` resolves `tmpdir()` at the call, in a module body or a `describe` body,
 // so this row cannot point the fixture's own `TMPDIR` at a symlink after the call: it runs a
-// file of its own in a child whose `TMPDIR` is one, as filtered-run.test.ts runs its lock file.
+// file of its own in a child whose `TMPDIR` is one.
 // Linux's `tmpdir()` is no symlink, so a row that read this process's own would hold with `real`
 // ignored.
 test("real resolves a TMPDIR that is a symlink", () => {
@@ -244,7 +245,7 @@ let madeForTheSkippedRows = false;
 
 // Bun runs the body of a skipped describe and then no hook that body registered, so the fixture
 // reserves its path there and makes nothing: the two rows below read both halves of that, and the
-// `-t` filter that selects no row has the same shape (filtered-run.test.ts measures it).
+// `-t` filter that selects no row has the same shape.
 describe.skipIf(true)("a describe that is skipped whole", () => {
   fromTheSkippedDescribe = temporaryDirectory("test-fixtures-skipped-describe");
   test("never runs", () => {

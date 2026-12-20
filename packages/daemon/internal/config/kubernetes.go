@@ -532,12 +532,11 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // the broker; and that pod token's lifetime. The audience defaults to Cipher's own
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
-// second projected token every enrolled pod carries, or under Config.ControllerOnlyExchange only
-// the daemon-launched controller's pod, the identity the broker's exchange trades for a broker
-// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one. GitHub is `github`: by role,
-// the secret names whose grant that role's GitHub access goes through, behind the broker's proxy,
-// by way of the role's forwarder (`legion forwarder`); a role it names gets no App token from the
-// daemon. Nil, every role's App token is minted by the daemon as before. GitHubHosts is
+// second projected token every enrolled pod carries, the identity the broker's exchange trades for
+// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one. GitHub is `github`: by
+// role, the secret names whose grant that role's GitHub access goes through, behind the broker's
+// proxy, by way of the role's forwarder (`legion forwarder`); a role it names gets no App token from
+// the daemon. Nil, every role's App token is minted by the daemon as before. GitHubHosts is
 // `github_hosts`: the hosts the broker's GitHub kind binds, lowercased, which each forwarder is
 // told, so a call to one of them waits for its first grant and every other call goes out at once;
 // required with GitHub, since the daemon holds no copy of the broker's kinds.
@@ -2852,8 +2851,6 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 // bearer's file is required here unless the block's agent_secrets sets exchange_audience: then
 // each pod the exchange reaches carries an identity its sessions trade for broker tokens of their
 // own, and the daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
-// Under controller_only_exchange without dispatch_token_broker, resolveControllerOnlyExchange
-// still requires the file, since only the controller's pod carries that identity.
 func checkKubernetesKeys(file fileConfig) error {
 	secrets := file.Kubernetes.AgentSecrets
 	exchange := secrets != nil && secrets.ExchangeAudience != ""

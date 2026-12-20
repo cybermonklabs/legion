@@ -1054,9 +1054,9 @@ func TestTokenModeInstalledOnReadsTheInstallationsRepositories(t *testing.T) {
 	}
 }
 
-// The command sees the daemon's environment less the NATS seeds, with the three variables the
-// daemon sets replacing any it inherited: the owner, the read-only flag, and the repositories the
-// request names, each as owner/name. A command cut off by its context is transient.
+// The command sees the daemon's environment less the NATS seeds, with the four variables the
+// daemon sets replacing any it inherited: the owner, the read-only flag, the repositories the
+// request names, each as owner/name, and the role. A command cut off by its context is transient.
 func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
@@ -1096,23 +1096,24 @@ func TestTokenModeCommandEnvironmentAndDeadline(t *testing.T) {
 }
 
 // A token command is given the daemon's own environment but no variable of the LEGION_GITHUB_
-// namespace the daemon inherited. The daemon sets LEGION_GITHUB_OWNER, LEGION_GITHUB_READ_ONLY and
-// LEGION_GITHUB_REPOSITORY for every run — a write mint's, a read mint's and the release of every
-// installation AppLogin reads — and those three are the only names of the namespace the command
-// sees, so a variable of it that the daemon does not set, inherited from whatever started the
-// daemon, reaches no command and narrows no release. The repositories are the request's, each as
-// owner/name of the one owner, sorted and each once, separated by single spaces, and none for the
-// release that names no owner; a request for another set of the owner's repositories is a run of
-// its own.
-func TestTokenModeACommandSeesNoLegionGitHubVariableButTheThreeItIsTold(t *testing.T) {
+// namespace the daemon inherited. The daemon sets LEGION_GITHUB_OWNER, LEGION_GITHUB_READ_ONLY,
+// LEGION_GITHUB_REPOSITORY and LEGION_GITHUB_ROLE for every run — a write mint's, a read mint's and
+// the release of every installation AppLogin reads — and those four are the only names of the
+// namespace the command sees, so a variable of it that the daemon does not set, inherited from
+// whatever started the daemon, reaches no command and narrows no release. The repositories are the
+// request's, each as owner/name of the one owner, sorted and each once, separated by single spaces,
+// and none for the release that names no owner; a request for another set of the owner's
+// repositories is a run of its own. None of these calls is a role's, so each names no role.
+func TestTokenModeACommandSeesNoLegionGitHubVariableButTheFourItIsTold(t *testing.T) {
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
 	seen := filepath.Join(t.TempDir(), "env")
-	// What the daemon inherited: the three names it sets, and one more of their namespace that it
+	// What the daemon inherited: the four names it sets, and one more of their namespace that it
 	// sets not at all.
 	t.Setenv("LEGION_GITHUB_OWNER", "inherited-owner")
 	t.Setenv("LEGION_GITHUB_READ_ONLY", "inherited-flag")
 	t.Setenv("LEGION_GITHUB_REPOSITORY", "inherited/repository")
+	t.Setenv("LEGION_GITHUB_ROLE", "inherited-role")
 	t.Setenv("LEGION_GITHUB_INHERITED", "inherited-value")
 	// Each run writes a line that opens it and then its whole environment, and answers as the
 	// broker does.
@@ -1153,10 +1154,10 @@ func TestTokenModeACommandSeesNoLegionGitHubVariableButTheThreeItIsTold(t *testi
 		run  string
 		seen []string
 	}{
-		{"the write mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_REPOSITORY=acme/gadgets acme/widgets"}},
-		{"the read mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=1", "LEGION_GITHUB_REPOSITORY=acme/widgets"}},
-		{"the release of every installation's", []string{"LEGION_GITHUB_OWNER=", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_REPOSITORY="}},
-		{"the write mint of another set's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_REPOSITORY=acme/widgets"}},
+		{"the write mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_REPOSITORY=acme/gadgets acme/widgets", "LEGION_GITHUB_ROLE="}},
+		{"the read mint's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=1", "LEGION_GITHUB_REPOSITORY=acme/widgets", "LEGION_GITHUB_ROLE="}},
+		{"the release of every installation's", []string{"LEGION_GITHUB_OWNER=", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_REPOSITORY=", "LEGION_GITHUB_ROLE="}},
+		{"the write mint of another set's", []string{"LEGION_GITHUB_OWNER=acme", "LEGION_GITHUB_READ_ONLY=", "LEGION_GITHUB_REPOSITORY=acme/widgets", "LEGION_GITHUB_ROLE="}},
 	} {
 		if i >= len(runs) {
 			t.Fatalf("the command ran %d times, want a run for the write mint, the read mint, AppLogin and the write mint of another set", len(runs))
@@ -1268,9 +1269,9 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 }
 
 // The command is told the owner whose installation token the daemon wants and whether it wants
-// a read-only one, and nothing else: an operator's command maps those onto --target and the read
-// profile's name. It is told no repository, since the token reaches every repository the
-// installation holds.
+// a read-only one: an operator's command maps those onto --target and the read profile's name.
+// It is also told the repositories the token names (LEGION_GITHUB_REPOSITORY), which the tests
+// of the command's environment read; this fake records the owner and the flag alone.
 func TestTokenModeTellsTheCommandTheOwnerAndTheReadOnlyFlag(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))

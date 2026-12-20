@@ -22,7 +22,7 @@ var _ = declareRoute(routeDecl{
 		"A new issue with no priority of its own takes its parent's resolved_priority: the parent's own priority if set, or the nearest priority above it in any project otherwise. "+
 		"A new child of a parent in its own project takes the rank immediately after the parent's lowest-ranked open descendant in that project. "+
 		"Open means any status except done. The walk continues through done descendants, so an open issue under one can still determine placement. "+
-		"With no open descendant the child goes immediately after the parent. Creation leaves existing ranks and manual board moves unchanged (newIssueRank). "+
+		"With no open descendant the child goes immediately after the parent. Creation leaves existing ranks and manual board moves unchanged (boardrank.NewIssueRank). "+
 		"With no parent, or a parent in another project, the issue goes after its project's last issue. "+
 		"A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered for the new issue's project uses its own broker credential. "+
 		"The controller's credential must prove the registered session. The parent's architect must be a session in one of the parent's own architect rows of issue_role_session_holders (PUT /api/v2/issues/{key}/role-holder-session-set), in whatever project the parent is. If that project requires proven sessions, the architect's credential must prove that session. "+

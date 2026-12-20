@@ -25,14 +25,16 @@ import (
 
 // The rate reading logs, for each installation GitHub lists for each App the daemon holds a key
 // for, one github_rate_reading line (githubrate.Write): GitHub's used count, limit and reset of the
-// installation's REST core counter and of its GraphQL counter, and the daemon's own answered calls
-// on each since that counter's reset, by the code path that made them (githubrate.Counter). A pass
-// runs as the workflow starts, and each next one when githubrate.Next says it is due after the
-// last: an Interval later, or BeforeReset before the earliest reset the reading holds of any
-// installation, which is how the last minute of each counter's hour is read. GitHub budgets each
-// installation, not each program, so every installation an App has is read, whichever project the
-// daemon serves; the own counts are calls, not GitHub's units, so the used count less them is no
-// measure of anyone else's use.
+// installation's REST core counter and of its GraphQL counter, the daemon's own answered calls on
+// each since that counter's reset, by the code path that made them (githubrate.Counter), and the
+// GraphQL points of those calls, measured and bounded, by the same paths. An installation on an
+// owner no repository of the project is on gets an informational line instead
+// (rateReadingNoRepository). A pass runs as the workflow starts, and each next one when
+// githubrate.Next says it is due after the last: an Interval later, or BeforeReset before the
+// earliest reset the reading holds of any installation, which is how the last minute of each
+// counter's hour is read. GitHub budgets each installation, not each program, so the counters are
+// the whole installation's, other programs' calls included; the own counts are calls, not GitHub's
+// units, so the used count less them is no measure of anyone else's use.
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
@@ -48,8 +50,6 @@ const (
 	callerMergeStateReads = "merge_state_reads"
 	// callerOutbox is every row the outbox runs (outbox.Run).
 	callerOutbox = "outbox"
-	// callerReviewBody is the read of a review body Envoy capped (reviewBody).
-	callerReviewBody = "review_body"
 	// callerReviewPermission is the read of a review author's permission (readPermission).
 	callerReviewPermission = "review_permission"
 	// callerDefaultBranch is the read of a repository's name and default branch
@@ -99,17 +99,25 @@ const rateReadingNoRepository = "github rate reading: the project names no repos
 // could. A test replaces it.
 var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
+// clientBase is the transport under that record for each of those clients, read when the client
+// is made: http.DefaultTransport as this package's initializers read it. In this package's test
+// binary that is still the *http.Transport net/http made, since TestMain puts the default under
+// testtransport's guard only later, and the guard wraps that same transport. A test of the record
+// replaces it with a clone whose TLS handshake times out after a second (shortHandshakes), so its
+// call to a host that never answers TLS waits out a second, not net/http's 10 s.
+var clientBase http.RoundTripper = http.DefaultTransport
+
 // countingTokens is the daemon's own token manager for apps at the GitHub root githubAPI (empty is
 // api.github.com) and the rate counter it counts on: the process's REST client is put on the
 // counter's transport (githubrest.SetTransport), the manager calls GitHub with that same client
 // (githubrest.HTTPClient), and it tells the counter each installation token it is given. So every
 // call the daemon makes with an installation token, the manager's own and every workflow read's,
-// counts on that installation. The counter's transport sends over http.DefaultTransport with a
-// record of each TLS handshake timeout it meets (tlsTimeouts). The caller owns the transport from
+// counts on that installation. The counter's transport sends over clientBase with a record of
+// each TLS handshake timeout it meets (tlsTimeouts). The caller owns the transport from
 // then on, and gives it back with githubrest.SetTransport(nil) when the manager's workflow ends.
 func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
 	counter := githubrate.NewCounter()
-	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)))
+	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(clientBase, tlsTimeouts)))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
 }
@@ -429,8 +437,9 @@ func (r *rateReader) write(reading githubrate.Reading) {
 
 // readInstallation reads installation's two counters under a read lease of its own naming named,
 // the core counter as rateReader.core reads it and the GraphQL counter from GET /rate_limit, then
-// the daemon's own calls on each (githubrate.Counter.Own), read last so the reading's own calls are
-// among them. It returns the counters, or the failure alone. The line says before_reset when the
+// the daemon's own calls on each and the GraphQL points they measured and bounded
+// (githubrate.Counter.OwnWithPoints), read last so the reading's own calls are among them. It
+// returns the counters, or the failure alone. The line says before_reset when the
 // reading was taken in the last minute before one of the installation's known resets, the ones it
 // read or, where it read none, the ones the reading holds from before: so a failed try in a last
 // minute is a before_reset line carrying its error, which says that minute was tried and read
@@ -447,8 +456,9 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 	ctx, cancel := context.WithTimeout(ctx, r.readBound)
 	defer cancel()
 	core, graphQL, err := r.readCounters(ctx, app, installation, named, state)
+	var points, bound map[string]int
 	if err == nil {
-		core.Own, graphQL.Own = r.counter.Own(installation.ID)
+		core.Own, graphQL.Own, points, bound = r.counter.OwnWithPoints(installation.ID)
 	}
 	at := r.now()
 	state.core = state.core.readAt(core.Reset, at)
@@ -460,7 +470,7 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 	if !at.Before(core.Reset) || !at.Before(graphQL.Reset) {
 		return githubrate.Reading{Error: "a counter reset before its own-call snapshot; the reading spans two rate windows", BeforeReset: beforeReset}
 	}
-	return githubrate.Reading{Core: core, GraphQL: graphQL, BeforeReset: beforeReset}
+	return githubrate.Reading{Core: core, GraphQL: graphQL, GraphQLPoints: points, GraphQLPointsBound: bound, BeforeReset: beforeReset}
 }
 
 // readCounters is readInstallation's reads: the counters as far as GitHub answered them, a core

@@ -10,9 +10,11 @@ _SAME_TEST_SCRIPT = same_test_script(
 
 # What both lanes read, the same for both: the whole package (the test file a lane does not run
 # stays in its copy) and, outside it, what daemon-client.test.ts walks (the sources of the packages
-# that read the daemon's answers) and what skills-partition.test.ts reads (it stages the skills
-# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
+# that read the daemon's answers), what skills-partition.test.ts reads (it stages the skills
+# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists)
+# and the lock community-packages.test.ts reads.
 _LANE_DATA = glob(["**"]) + [
+    "//:bun.lock",
     "//:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
@@ -96,10 +98,11 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The notice packages/daemon/internal/daemon/idle_release_decline_test.go compares with the wake

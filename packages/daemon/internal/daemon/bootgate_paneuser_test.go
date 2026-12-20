@@ -175,10 +175,9 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 				timeout: paneusertest.RowBound / 2, retry: bootprobe.Daemon, log: quietLogger(), pane: pane,
 			}
 			bound := gate.launchProbeBound()
-			done := make(chan error, 1)
-			go func() { done <- gate.verifyBeforeLaunch(context.Background()) }()
-
-			err = testwait.ReceiveWithin(t, bound+paneusertest.Past, "the launch's run of the gate", "it waits on a helper of the pane user's past its own bound", done)
+			// A run that waits on the helper past its own bound waits the gate op's hour, past the
+			// test binary's deadline, which catches it (Ended).
+			err = paneusertest.Ended(t, paneuser.OpGate, func() error { return gate.verifyBeforeLaunch(context.Background()) })
 
 			var ended *paneuser.BoundError
 			switch {
@@ -228,8 +227,12 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
 
 	// The gate as the boot runs it, whose answer the row reads once the daemon serves: what the
-	// gate answered, or, where it had not answered within the one attempt's bound and Past, that
-	// wait, which the boot is handed as the gate's refusal and goes on past.
+	// gate answered, or, where it had not answered by half the test binary's remaining time, that
+	// wait, which the boot is handed as the gate's refusal and goes on past. Half, so the daemon
+	// still has time to serve and the row names the gate, not the daemon's start, which waits to
+	// the deadline itself. A gate that waits on the helper past the one attempt's bound waits the
+	// gate op's hour.
+	giveUp := time.Now().Add(testwait.Remaining(t) / 2)
 	gated := make(chan error, 1)
 	booted := fakeRuntime(fake.NewRuntime(), &built{})
 	booted.gate = func(ctx context.Context) error {
@@ -238,8 +241,9 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 		var err error
 		select {
 		case err = <-ran:
-		case <-time.After(bound + paneusertest.Past):
-			err = fmt.Errorf("it had not answered %s after it began: it waits on a helper of the pane user's past the bound of the one attempt it makes", bound+paneusertest.Past)
+		case <-time.After(time.Until(giveUp)):
+			err = fmt.Errorf("it had not answered by %s, half the test binary's remaining time: it waits on a helper of the pane user's past the bound of the one attempt it makes, %s",
+				giveUp.UTC().Format(time.RFC3339), bound)
 		}
 		gated <- err
 		return err

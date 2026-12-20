@@ -56,14 +56,15 @@ var issueTabPages, issueTabReferences, issueDocumentSegments = func() (map[strin
 // IssueTab is the tab of an issue's page that segment names: by its page's segment
 // (/issues/<key>/<segment>), or, where reference is set, by that or by its reference's segment
 // (dispatch://<key>/<segment>; the conversation is also log), as parseDispatch and parseServer read
-// one. It answers the tab's page segment, and false for a segment that names no tab.
-func IssueTab(segment string, reference bool) (string, bool) {
+// one. It answers the tab's page segment and its reference's, and false for a segment that names
+// no tab.
+func IssueTab(segment string, reference bool) (page, ref string, ok bool) {
 	for _, tab := range dashboardPages.Tabs {
 		if segment == tab.Page || reference && segment == tab.Reference {
-			return tab.Page, true
+			return tab.Page, tab.Reference, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // DocumentOwner is what names the pages a document is drawn on: its issue, its project or the

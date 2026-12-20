@@ -265,7 +265,7 @@ deletedRoot(
     expect(cut.title).toBe(cut.text);
     // And the layout rule's own instrument finds nothing of it cut bare. A breach names its
     // element's text cut to 80 characters, so it is found by the line's opening words.
-    const reading = await page.evaluate(measureLayout);
+    const reading = await page.evaluate(measureLayout, { column: false });
     expect(
       reading.breaches.filter(
         (breach) => breach.kind === "clipped" && breach.text.includes("Deleted by")

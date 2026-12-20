@@ -101,7 +101,8 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 			t.Errorf("%s answered %v %v %v; want the numbered-newest read's answer %v %v %v", name, read.lists, read.kinds, read.ids, old.lists, old.kinds, old.ids)
 		}
 
-		plan := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters)
+		text, path := bm25ReadOf(t, database, parameters)
+		plan := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters)
 		requireConditionsReadBounded(t, name, plan, len(read.ids))
 		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchBM25NewestIndex)
 		explaintest.RequireControlFails(t, name+" through the numbered-newest read", "the control",

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -139,12 +140,28 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 
 // ciRecordReaders is the process's two readers of the listener's CI record bucket over client,
 // one each, so neither's lookup reaches the other. window is the merge window reconcile's
-// (delivery.NewWindowReconcile): it reads the one key a head's identity builds, as it always has.
-// settler is the check states settler's (api.Deps.CIRecords): it reads every key of the head under
-// any case of the repository's name (cistore.WithSettlerLookup), since the listener keys a record
-// by the name as each webhook spells it.
+// (delivery.NewWindowReconcile) and the CI verification read's (api.Deps.CIStamps, through
+// ciRecordStamps): it reads the one key a head's identity builds, as it always has. settler is the
+// check states settler's (api.Deps.CIRecords): it reads every key of the head under any case of the
+// repository's name (cistore.WithSettlerLookup), since the listener keys a record by the name as
+// each webhook spells it.
 func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader) {
 	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
+}
+
+// ciRecordStamps is the CI verification read's view of a reader of the listener's CI record bucket
+// (api.CIStamps). A bus that is down answers an error, which the read answers as a failed read, and
+// does not stop the boot.
+type ciRecordStamps struct{ records *cistore.ClientReader }
+
+// Stamp is the verification stamp of the head's record: the API's own type, so Dispatch's API
+// reaches the listener's record through this composition alone.
+func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
+	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
+	if err != nil || !found {
+		return api.CIStamp{}, false, err
+	}
+	return api.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
 }
 
 // ciVerifyWatchEnd bounds the shutdown's end of the watch of the verify requests

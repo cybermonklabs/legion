@@ -1,6 +1,5 @@
-// Package busy reads the timing of the job that runs the quality report: how long it waited for
-// its runner, which sheds the report's whole-tree tools when the shared runner pool is full, and
-// when it started, which bounds the report inside the job's own limit.
+// Package busy reads when the job that runs the quality report started, which bounds the report
+// inside the job's own limit: from the job's record, else from its Runner.Worker process.
 package busy
 
 import (
@@ -49,52 +48,44 @@ const maxPages = 10
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// Job is when the running job was queued and when a runner took it.
-type Job struct {
-	Created, Started time.Time
-}
-
-// Wait is how long the job waited for its runner.
-func (j Job) Wait() time.Duration { return j.Started.Sub(j.Created) }
-
-// Read returns the times of the job of the run attempt whose runner_name is q.Runner, read from
+// Read returns when a runner took the job of the run attempt whose runner_name is q.Runner, which
+// is where the job's limit counts from, read from
 // GET /repos/{repo}/actions/runs/{id}/attempts/{n}/jobs, page by page.
-func Read(ctx context.Context, client *http.Client, q Query) (Job, error) {
+func Read(ctx context.Context, client *http.Client, q Query) (time.Time, error) {
 	url := fmt.Sprintf("%s/repos/%s/actions/runs/%s/attempts/%s/jobs?per_page=100", q.API, q.Repo, q.RunID, q.Attempt)
 	for page := 0; url != "" && page < maxPages; page++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return Job{}, err
+			return time.Time{}, err
 		}
 		req.Header.Set("Authorization", "Bearer "+q.Token)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		resp, err := client.Do(req)
 		if err != nil {
-			return Job{}, err
+			return time.Time{}, err
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if closeErr := resp.Body.Close(); err == nil {
 			err = closeErr
 		}
 		if err != nil {
-			return Job{}, err
+			return time.Time{}, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return Job{}, fmt.Errorf("GET %s: %s", url, resp.Status)
+			return time.Time{}, fmt.Errorf("GET %s: %s", url, resp.Status)
 		}
 		var answer struct {
 			Jobs []struct {
 				RunnerName string    `json:"runner_name"`
-				CreatedAt  time.Time `json:"created_at"`
 				StartedAt  time.Time `json:"started_at"`
 			} `json:"jobs"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return Job{}, fmt.Errorf("GET %s: %v", url, err)
+			return time.Time{}, fmt.Errorf("GET %s: %v", url, err)
 		}
 		for _, j := range answer.Jobs {
 			if j.RunnerName == q.Runner {
-				return Job{Created: j.CreatedAt, Started: j.StartedAt}, nil
+				return j.StartedAt, nil
 			}
 		}
 		url = ""
@@ -102,7 +93,7 @@ func Read(ctx context.Context, client *http.Client, q Query) (Job, error) {
 			url = m[1]
 		}
 	}
-	return Job{}, fmt.Errorf("no job of run %s attempt %s ran on runner %q", q.RunID, q.Attempt, q.Runner)
+	return time.Time{}, fmt.Errorf("no job of run %s attempt %s ran on runner %q", q.RunID, q.Attempt, q.Runner)
 }
 
 // clockTicks is USER_HZ, the clock ticks of a second that /proc/<pid>/stat counts a start in: 100

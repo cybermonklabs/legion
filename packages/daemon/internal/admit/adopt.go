@@ -15,9 +15,9 @@ import (
 // adoption is a recorded issue that joins the live tree of target, that tree's root, recorded
 // under the Dispatch parent and held on the blockers of child, the release's own read of it: a
 // queued root with every record of its own tree (workflow's Engine.Adopt), or, where member
-// holds, the one member of a closed tree the release named (Engine.AdoptMember, C4 of
-// dispatch://INFRA-3107). The flag is read off the record once, where the wave sorts the children
-// it was given, so the loop that writes asks no question again.
+// holds, a member of a closed or a parked tree the release named (Engine.AdoptMember). The flag
+// is read off the record once, where the wave sorts the children it was given, so the loop that
+// writes asks no question again.
 type adoption struct {
 	issue, target record.Issue
 	child         intake.AdoptedChild
@@ -33,12 +33,15 @@ type adoption struct {
 // A child already recorded in fact.Tree needs nothing, and a member of another child's queued tree
 // joins with that child.
 //
-// A released child that is a member of a closed tree joins alone (workflow's Engine.AdoptMember),
-// which is C4 of dispatch://INFRA-3107: the daemon starts no issue of the tree it stood in, and
-// the tree that takes it takes the one issue the architect released, never the rest of that
-// tree. A member that holds an admission slot is work the daemon has already started, which C4
-// leaves where it stands: the slot rows are read once for the wave, beside the root of fact.Tree,
-// and such a member refuses the wave by name (intake.ChildNotAdoptable).
+// A released child that is a member of another tree joins by workflow's Engine.AdoptMember: a
+// member of a closed tree alone, which is C4 of dispatch://INFRA-3107 (the daemon starts no issue
+// of the tree it stood in, and the tree that takes it takes the one issue the architect released,
+// never the rest of that tree), and a member of a parked tree with every record of that tree
+// beneath it (Engine.Moving). A record of those that holds an admission slot is work the daemon
+// has already started, which the release leaves where it stands: the slot rows are read once for
+// the wave, beside the root of fact.Tree, and such a record refuses the wave by name, naming the
+// released child (intake.ChildNotAdoptable). A member the wave names beside an ancestor of it
+// whose release moves it joins with that ancestor, keeping the parent its record carries.
 //
 // The wave is one decision: when any child cannot join (workflow's AdoptionRefusal), or the tree
 // is not live when the first child that could join is asked about, that refusal is the answer and
@@ -92,6 +95,8 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 			queued[child.issue.Key] = true
 		}
 	}
+	// carried is each record a member's release moves beneath that member (Engine.Moving).
+	carried := make(map[string]bool)
 	var joining []adoption
 	for _, child := range outside {
 		if child.member && queued[child.issue.Tree] {
@@ -107,17 +112,36 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 		if !live {
 			return nil, intake.ChildNotAdoptable(child.issue.Key, fact.Tree, fmt.Sprintf("the tree of %s is not live", fact.Tree)), nil
 		}
-		// C4 takes a member of a closed tree that holds no admission slot: one that holds a row is
-		// at work in the tree it stands in, and the daemon keeps what it started out of the route.
-		if slot, holds := slotted[child.issue.Key]; child.member && holds {
-			return nil, intake.ChildNotAdoptable(child.issue.Key, fact.Tree,
-				fmt.Sprintf("it holds admission slot %d in the tree of %s", slot.Index, child.issue.Tree)), nil
+		if child.member {
+			moving, _, err := a.engine.Moving(ctx, tx, child.issue)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read what the release of %s moves into the tree of %s: %w", child.issue.Key, fact.Tree, err)
+			}
+			// A record that holds an admission slot is at work in the tree it stands in, and the
+			// daemon keeps what it started out of the route.
+			for _, moved := range moving {
+				slot, holds := slotted[moved.Key]
+				if !holds {
+					continue
+				}
+				why := fmt.Sprintf("it holds admission slot %d in the tree of %s", slot.Index, child.issue.Tree)
+				if moved.Key != child.issue.Key {
+					why = fmt.Sprintf("%s, beneath it, holds admission slot %d in the tree of %s", moved.Key, slot.Index, child.issue.Tree)
+				}
+				return nil, intake.ChildNotAdoptable(child.issue.Key, fact.Tree, why), nil
+			}
+			for _, moved := range moving[1:] {
+				carried[moved.Key] = true
+			}
 		}
 		// A live tree's root is recorded.
 		child.target = *root
 		joining = append(joining, child)
 	}
 	for _, child := range joining {
+		if carried[child.issue.Key] {
+			continue
+		}
 		join := a.engine.Adopt
 		if child.member {
 			join = a.engine.AdoptMember
@@ -143,10 +167,10 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // Reconcile holds, the candidate's or its target's, is left for release to apply first, when
 // respectHolds is set.
 //
-// Only a root is a candidate here, so no member of a closed tree is moved by a pass: C4 of
-// dispatch://INFRA-3107 adopts such a member on an architect's release alone (adoptChildren,
-// workflow's Engine.AdoptMember), and until one releases it the member stands in admission.held
-// with the reason tree_closed.
+// Only a root is a candidate here, so no member of a closed or a parked tree is moved by a pass:
+// an architect's release alone adopts such a member (adoptChildren, workflow's
+// Engine.AdoptMember), and until one releases it the member stands in admission.held with the
+// reason tree_closed or tree_parked.
 //
 // It loops until a pass adopts nothing, and returns the read that pass took (readPass, with the
 // transaction's count of the rows a judgement reads): it wrote nothing, so the issues, slots and

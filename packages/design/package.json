@@ -1,0 +1,25 @@
+{
+  "name": "@legion/design",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./checks": "./checks/index.ts",
+    "./theme.css": "./src/theme.css"
+  },
+  "scripts": {
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test --timeout 60000"
+  },
+  "dependencies": {
+    "@tailwindcss/node": "^4.3.3",
+    "@tailwindcss/oxide": "^4.3.3",
+    "postcss": "8.5.15",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2"
+  }
+}
