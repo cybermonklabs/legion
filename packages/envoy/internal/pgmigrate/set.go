@@ -1,16 +1,3 @@
-// Package pgmigrate holds what Envoy's two Postgres migration runners share: Dispatch's
-// (internal/dispatch/store) and the secrets broker's (internal/cipher/store). Both record an
-// applied migration by its version and its file's identity, its name and the sha256 of its text
-// (Identity), and apply every version they have not recorded, so both trust the set they embed to
-// give each version one file, and both run a migration's statements under locks that production's
-// reads and writes queue behind. Load refuses a set either runner would apply other than as
-// written, before the runner opens a transaction, and LoadBuilt, which Dispatch's runner reads its
-// embedded set with, makes every check of Load's but the libpg_query parse of a non-transactional
-// statement, whose head ExecNonTransactional reads with this package's scanner before it runs one
-// (scanConcurrentIndex); Reconcile refuses, before the runner applies anything, a database whose
-// version table records a version under an identity other than the file's own and other than one
-// the file replaces; Exec applies each migration with its lock waits bounded by LockTimeout, and
-// names the lock a migration gave up on and the sessions that held it.
 package pgmigrate
 
 import (
@@ -40,6 +27,11 @@ type Migration struct {
 	// one an earlier text or name of this version had: a database that records one of them is
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
+	// AppliedAs, where not empty, is the checksum a runner records as the text it applied
+	// (Recorded.Applied) in place of the file's own (AppliedChecksum): that of an earlier text of the
+	// version, which a replaces line names and whose statements the file's are. Load leaves it empty;
+	// a store's runner sets it on its embedded set (RecordEarlierTexts).
+	AppliedAs string
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load checks that the statement is a single idempotent
 	// concurrent index statement, a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP

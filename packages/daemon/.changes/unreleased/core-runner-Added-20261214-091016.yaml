@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+    The daemon has a runner of its pure cores (`internal/corerun`): it applies each event once under
+    its key at its runner time, stores the event's source time (the time its source saw it) beside
+    that runner time, answers a repeat with the first result, commits the next state, the carried
+    effects and the kept effects in one transaction, and keeps effect ids across a restart. Store
+    migration 20261217084903_core_runner adds its tables `core_subjects`, `core_events` and
+    `core_effects`; its way back drops them. A core that holds other rules to a whole apply, as the
+    workflow engine holds the end of a step's run to a whole fact, has its fact opened before the
+    load and settled after the last carrier, in the apply's transaction. The workflow core reaches
+    the runner through its adapter (`internal/corerun/workflowcore`), which builds an issue's state
+    from the daemon's tables, the report and session of each phases row among it, writes back what
+    a step changed, and gives each effect to the engine's writes, which it reaches through an
+    interface of its own rather than importing the engine: an owed task to the engine's start of
+    its step, whose task the engine composes from where the work stands and the report it follows,
+    the task of a stale entry through the engine's send, and a stop or a notice to the notice rows;
+    the merger's completion in verifying has the engine judge the issue's close again. The route's
+    completion fact converts to the core's report through one function (`workflowcore.ReportOf`).
+    Nothing applies an event through the runner yet.
+time: 2026-12-14T09:10:16Z
+custom:
+    Issue: INFRA-3570

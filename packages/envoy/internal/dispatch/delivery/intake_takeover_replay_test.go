@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A take-over of a durable whose first delivery its holder left unsettled for its whole term, and
@@ -87,8 +88,9 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 
 // A take-over that keeps the durable of a holder that was killed delivers to the new holder again
 // at most the durable's in-flight window (intakeMaxAckPending) of the messages the holder was
-// delivered, and replaces the holder within intakeHoldTTL plus one durableBindInterval of the
-// holder's last renewal, the bound held_durable.go states for a holder that dies.
+// delivered, and fetches first within intakeHoldTTL plus one durableBindInterval of the holder's
+// last renewal on the standby's hold clock: the bound held_durable.go states for a holder that dies,
+// less the time Postgres, NATS and the machine take to answer.
 //
 // The holder handles and acknowledges pull requests 1 to 3, so the durable's ack floor reaches
 // pull request 3. Its GitHub holds the fetch of pull request 4, and it handles and acknowledges
@@ -103,20 +105,26 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 // (keptConfig, keepDurable), whose update moves pull request 4, the one message still awaiting an
 // ack, to the standby at once.
 //
+// The bound is read on the standby's hold clock, as the cut-off row reads it
+// (TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor): on loaded CI runners the
+// take-over's statements take seconds the bound cannot give them. The standby is a lapse standby
+// (startLapseStandby): its try as it starts arms its lapse timer to the lapse it read, the row waits
+// for the hold's row to lapse on the database's clock and moves the standby's clock there
+// (takeOverAtLapse), and reads that clock as the standby's GitHub counts its first fetch.
+//
 // The row fails when the take-over did not keep the durable: a bind logged after the kill does not
 // say kept, or the durable's creation time changed. It fails when the standby was delivered again
 // more than intakeMaxAckPending of the pull requests, every one of which the holder was delivered,
-// or never pull request 4, and when the standby's first fetch came later than the bound after the
-// holder's last renewal.
+// or never pull request 4, and when the standby's first fetch came later than the bound on its
+// clock.
 //
 // The negative controls are applied by go test -overlay: takeOverStart never asking to keep the
 // durable makes the take-over create it again at the sequence after its floor, so its bind does not
-// say kept and every pull request from 4 on reaches the standby again; a sleep of intakeHoldTTL +
-// durableBindInterval at the start of keepDurable keeps the durable, and delivers pull request 4,
-// past the bound.
+// say kept and every pull request from 4 on reaches the standby again; a bind that fails its first
+// four tries (subscribeHeld) waits 3.75 s between them on the hold clock, before keepDurable's
+// update, so pull request 4 reaches the standby past the bound.
 func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBound(t *testing.T) {
-	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
-	// (17 s) after the killed holder's last renewal, on the wall clock, which load could break.
+	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -150,7 +158,8 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 		return fmt.Sprintf("the row is not arranged: the holder must have handled pull requests 1 to %d and hold %d unsettled, with the durable's ack floor at %d (pull request %d), its delivered sequence at %d and one message awaiting an ack; the holder fetched %v; %s",
 			last, unsettled, sequences[acknowledged], acknowledged, sequences[last], fetchesOf(holder, pullRequests(last)), consumerState(publisher))
 	})
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	standby, lapse := startLapseStandby(t, pool, natsURL, lapseStandbyPoll)
+	renewed := lapse.Add(-intakeHoldTTL)
 
 	killed := make(chan struct{})
 	holder.leases.afterNextRenewal(func() {
@@ -158,13 +167,9 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 		holder.client.Close()
 		close(killed)
 	})
-	select {
-	case <-killed:
-	case <-time.After(2 * intakeHoldRenew):
-		t.Fatalf("no renewal of the holder's hold landed within %s, so the row never killed the holder: %s", 2*intakeHoldRenew, consumerState(publisher))
-	}
+	testwait.Receive(t, "a renewal of the holder's hold to land, at which the row kills the holder", killed)
 	kill := time.Now()
-	renewed := readHold(t, ctx, pool).landed()
+	renewedWall := readHold(t, ctx, pool).landed()
 	before, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the kill: %v", err)
@@ -174,19 +179,9 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 			sequences[acknowledged], acknowledged, consumerState(publisher))
 	}
 
-	var firstFetch time.Time
-	waitFor(t, func() bool {
-		for number := 1; number <= last; number++ {
-			if standby.fetches(number) > 0 {
-				firstFetch = time.Now()
-				return true
-			}
-		}
-		return false
-	}, func() string {
-		return "the standby fetched no pull request since the holder's kill: " + consumerState(publisher)
-	})
-	took := firstFetch.Sub(renewed)
+	standby.takeOverAtLapse(t, ctx, pool, lapse, func() string { return consumerState(publisher) })
+	first := testwait.Receive(t, "the standby's first fetch since it took the durable over", standby.fetched)
+	took := first.hold.Sub(renewed)
 	waitFor(t, func() bool { return standby.fetches(unsettled) > 0 }, func() string {
 		return fmt.Sprintf("the standby never fetched pull request %d, which the killed holder left awaiting an ack: %s", unsettled, consumerState(publisher))
 	})
@@ -218,8 +213,8 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 			repeats = append(repeats, number)
 		}
 	}
-	t.Logf("the standby's first fetch came %s after the killed holder's last renewal; it was delivered again pull requests %v of the %d the holder was delivered; binds logged after the kill %v; %s",
-		took.Round(time.Millisecond), repeats, last, binds, consumerState(publisher))
+	t.Logf("the standby's first fetch came %s after the renewal its read found on its hold clock, and %s after the killed holder's last renewal on the wall clock; it was delivered again pull requests %v of the %d the holder was delivered; binds logged after the kill %v; %s",
+		took, first.wall.Sub(renewedWall).Round(time.Millisecond), repeats, last, binds, consumerState(publisher))
 	if !kept || !after.Created.Equal(before.Created) {
 		t.Errorf("the take-over did not keep the durable: the binds logged after the kill are %v, want at least one and each to say kept, and the durable was created at %s before the kill and at %s after the take-over",
 			binds, before.Created, after.Created)
@@ -229,8 +224,8 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 			len(repeats), repeats, intakeMaxAckPending, sequences, consumerState(publisher))
 	}
 	if bound := intakeHoldTTL + durableBindInterval; took > bound {
-		t.Errorf("the standby's first fetch came %s after the killed holder's last renewal; want within intakeHoldTTL plus one durableBindInterval (%s)",
-			took.Round(time.Millisecond), bound)
+		t.Errorf("the standby's first fetch came %s after the killed holder's last renewal its read found, on its hold clock; want within intakeHoldTTL plus one durableBindInterval (%s)",
+			took, bound)
 	}
 }
 

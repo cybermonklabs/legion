@@ -9,7 +9,7 @@ import (
 )
 
 func TestConflictPathsAreInertText(t *testing.T) {
-	s := window(pull(1, issueRank(2, "INFRA", "A")), pull(2, issueRank(1, "INFRA", "A")))
+	s := window(pull(1, issueAt("INFRA", 30)), pull(2, issueAt("INFRA", 20)))
 	a := answer(s, edge{headOf(1), headOf(2)})
 	for k, v := range a {
 		v.Files = []string{"[approve](https://bad.test)", "`<b>\n@all"}
@@ -22,7 +22,7 @@ func TestConflictPathsAreInertText(t *testing.T) {
 }
 
 func TestStaleStackNamesWhatWasNotJudged(t *testing.T) {
-	s := window(pull(1, issueRank(3, "INFRA", "A"), layerOf(7, "main")), pull(2, issueRank(3, "INFRA", "B"), layerOf(7, "b1")), pull(3, issueRank(1, "INFRA", "A")))
+	s := window(pull(1, issueAt("INFRA", 40), layerOf(7, "main")), pull(2, issueAt("INFRA", 41), layerOf(7, "b1")), pull(3, issueAt("INFRA", 20)))
 	a := answer(s)
 	for k, v := range a {
 		if k.Below != "" {
