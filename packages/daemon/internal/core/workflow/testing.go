@@ -21,9 +21,12 @@ const (
 // testing event carries.
 const causeReport = "report"
 
-// ToldTestingOnMain is the source of the once-only notice that the check states fail a task whose
-// work is already on main.
-const ToldTestingOnMain = "testing-failure-on-main"
+// ToldTestingOnMain and ToldTestingBound are the sources of the once-only notices that the check
+// states fail work already on main, and that a testing move still waits at its bound.
+const (
+	ToldTestingOnMain = "testing-failure-on-main"
+	ToldTestingBound  = "testing-wait-bound"
+)
 
 // statesDecide says whether r, a report r's role sends of a step at testing, is decided by the
 // check states: a tester's report whose test record carries a serial.
@@ -101,11 +104,12 @@ func formerHead(t Task, row Row, tested string) (string, bool) {
 }
 
 // waitingTester is the tester's row and run of the step t stands at where its report waits on the
-// check states: t runs at a step of testing, and that step's row is completed with a serial and no
-// verdict.
+// check states: t runs at a step of testing and waits on nothing else, and that step's row is
+// completed with a serial and no verdict. A task the decision held at its gate waits on its
+// attestation, so a decided report is never decided again.
 func waitingTester(s State, t Task) (Row, Run, bool) {
 	step, ok := stepAt(t, t.At)
-	if !ok || t.State != TaskRunning || step.Phase != Testing {
+	if !ok || t.State != TaskRunning || t.Wait != "" || step.Phase != Testing {
 		return Row{}, Run{}, false
 	}
 	row, held := rowOf(s.Rows, t.ID, t.At, step.Role)
@@ -132,9 +136,10 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // work is already on main is not sent back: its failing checks move nothing, and the owner is told
 // once. Where the pull request stands at another head that no read answered after the report, and
 // the move reads CI checks, it asks for a read of the pull request at the report and at a head move.
-// At the report, a wait for the fence asks for the fence's bound. A wait tells the owner at the
-// report, at the end of the read where it still waits for the head, and at the fence's bound where
-// the fence is still unmet; nothing else tells. It answers whether it moved the task.
+// A move that waits at the report asks for the bound of its wait, so that the owner hears of a wait
+// that no event of Dispatch or GitHub ends. A wait tells the owner at the report, at the end of the
+// read where it still waits for the head, and at the bound where it still waits for anything;
+// nothing else tells. It answers whether it moved the task.
 func (st *stepping) decideTesting(ti int, cause string) bool {
 	t := st.s.Tasks[ti]
 	row, entry, ok := waitingTester(st.s, t)
@@ -158,9 +163,6 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	switch {
 	case !held || !ts.FenceReached:
 		move = testingMove{Head: head, WaitsFor: WaitsForFence, Serial: row.Serial, Record: row.Record}
-		if cause == causeReport && row.Serial >= 1 {
-			st.emit(Effect{Kind: EffectFenceBound, Wait: testingWaitOf(t, row, entry, head)})
-		}
 	case !ts.SetKnown:
 		move = testingMove{Head: head, WaitsFor: WaitsForSet}
 	default:
@@ -180,12 +182,17 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		}
 	}
 	if move.WaitsFor != "" {
-		st.testingWaits(t, row, cause, move)
+		if cause == causeReport {
+			st.emit(Effect{Kind: EffectWaitBound, Wait: testingWaitOf(t, row, entry, head)})
+		}
+		st.testingWaits(t, row, entry, cause, move)
 		return false
 	}
-	if len(move.Failing) > 0 && onMain(t) {
-		st.tellTestingOnMain(t, row, entry, move)
-		return false
+	if len(move.Failing) > 0 {
+		if failed, main := st.failedOnMain(t, row); main {
+			st.tellTestingOnMain(t, row, entry, move, failed)
+			return false
+		}
 	}
 	st.settleTesterEvidence(ti, row, entry, len(move.Failing) > 0)
 	word, _ := handoffOf(Testing)
@@ -203,19 +210,35 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 }
 
 // testingWaits holds the task in testing for move, decided by cause, telling the owner of the
-// wait at the report, at the end of the read where the move still waits for the head, and at the
-// fence's bound where the fence is still unmet; any other decision tells nothing.
-func (st *stepping) testingWaits(t Task, row Row, cause string, move testingMove) {
+// wait at the report, at the end of the read where the move still waits for the head, and once at
+// the bound of the wait (ToldTestingBound, keyed by the report): a second bound of the same wait
+// tells nothing, so no bound repeats the notice. Any other decision tells nothing.
+func (st *stepping) testingWaits(t Task, row Row, entry Run, cause string, move testingMove) {
 	switch {
 	case cause == causeReport:
 	case cause == CauseHeadUnread && move.WaitsFor == WaitsForHead:
 		move.WaitsFor = WaitsForHeadUnread
-	case cause == CauseFenceBound && move.WaitsFor == WaitsForFence:
-		move.WaitsFor = WaitsForFenceUnmet
+	case cause == CauseWaitBound:
+		told := Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row, entry)}
+		if slices.Contains(st.s.Told, told) {
+			return
+		}
+		st.s.Told = putTold(st.s.Told, told)
+		if move.WaitsFor == WaitsForFence {
+			move.WaitsFor = WaitsForFenceUnmet
+		} else {
+			move.Bound = true
+		}
 	default:
 		return
 	}
 	st.tellTestingWait(t, row, move)
+}
+
+// testingReportKey names one tester's report of t's step for a once-only notice: the issue, its
+// generation, the task, the run's entry and the time the report was taken.
+func testingReportKey(s State, t Task, row Row, entry Run) string {
+	return fmt.Sprintf("%s:%d:%s:%d:%d", s.Issue, s.Generation, t.ID, entry.Entry, row.Completed)
 }
 
 // tellTestingWait tells the owner of move in the tester's phase-finished notice: the tester's
@@ -225,16 +248,36 @@ func (st *stepping) tellTestingWait(t Task, row Row, move testingMove) {
 		Phase: Testing, Summary: row.Summary, Why: move.sentence(), Head: move.Head, WaitsFor: move.WaitsFor, Waiting: move.Waiting}})
 }
 
+// failedOnMain says whether a fail of the check states would send back only work that is already
+// on main: the task's own, or every input the report names as failed (every input it attests,
+// where it names none). No step changes such work except to close it, so the fail moves nothing,
+// as the same report with a fail verdict is refused (attestationOf, FAILED_INPUTS_ON_MAIN). It
+// names the failed inputs, none where the task's own work is on main.
+func (st *stepping) failedOnMain(t Task, row Row) ([]string, bool) {
+	if onMain(t) {
+		return nil, true
+	}
+	if !st.s.Attests || !isStepPlace(t, t.At) {
+		return nil, false
+	}
+	failed := row.FailedTasks
+	if len(failed) == 0 {
+		failed = attestedInputs(st.s, t, t.At)
+	}
+	return failed, onMainFailure(st.s, failed)
+}
+
 // tellTestingOnMain tells the owner once, for the report of row and its run's entry, that the
-// check states fail a task whose work is already on main, which therefore moves nothing.
-func (st *stepping) tellTestingOnMain(t Task, row Row, entry Run, move testingMove) {
-	told := Told{Kind: ToldTestingOnMain, Key: fmt.Sprintf("%s:%d:%s:%d:%d", st.s.Issue, st.s.Generation, t.ID, entry.Entry, row.Completed)}
+// check states fail work that is already on main (the task's own, or its failed inputs), which
+// therefore moves nothing.
+func (st *stepping) tellTestingOnMain(t Task, row Row, entry Run, move testingMove, failed []string) {
+	told := Told{Kind: ToldTestingOnMain, Key: testingReportKey(st.s, t, row, entry)}
 	if slices.Contains(st.s.Told, told) {
 		return
 	}
 	st.s.Told = putTold(st.s.Told, told)
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: row.Role,
-		Phase: Testing, Summary: row.Summary, Why: testingOnMainWords(st.s.Issue, t.ID, move), Head: move.Head, Failing: move.Failing}})
+		Phase: Testing, Summary: row.Summary, Why: testingOnMainWords(st.s.Issue, t.ID, failed, move), Head: move.Head, Failing: move.Failing}})
 }
 
 // namedReturn is the step the tester's report named for a fail (row.ReturnTo) where t's walk still
@@ -266,25 +309,31 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 }
 
 // testingEvent decides again the testing move of each task whose tester's report waits on the
-// check states, in task order, for e's cause. The end of a read and a fence's bound act only on the
+// check states, in task order, for e's cause. The end of a read and a wait's bound act only on the
 // task their wait names, and only while that wait's report still stands: the same run's entry,
-// taken at the same time, on the same record and serial.
+// taken at the same time, on the same record and serial. It settles attestations only where a
+// decision moved a task.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		row, entry, ok := waitingTester(st.s, t)
 		if !ok {
 			continue
 		}
-		if e.Cause == CauseHeadUnread || e.Cause == CauseFenceBound {
+		if e.Cause == CauseHeadUnread || e.Cause == CauseWaitBound {
 			w := e.Wait
 			if w.Task != t.ID || w.Entry != entry.Entry || w.Completed != row.Completed || w.Record != row.Record || w.Serial != row.Serial {
 				continue
 			}
 		}
-		st.decideTesting(ti, e.Cause)
+		if st.decideTesting(ti, e.Cause) {
+			moved = true
+		}
 	}
-	st.settleAttestations()
+	if moved {
+		st.settleAttestations()
+	}
 	return st.s, st.effects
 }

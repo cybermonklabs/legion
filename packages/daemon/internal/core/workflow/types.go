@@ -385,9 +385,9 @@ const (
 	// CauseHeadUnread is the end, at its bound, of the read a testing move asked for
 	// (EffectReadTestedHead) with no read GitHub answered.
 	CauseHeadUnread = "head-unread"
-	// CauseFenceBound is the bound of a testing move's wait for the state events through its
-	// report's serial (EffectFenceBound).
-	CauseFenceBound = "fence-bound"
+	// CauseWaitBound is the bound of a testing move's wait, StrandedReleaseWake after the tester's
+	// report (EffectWaitBound).
+	CauseWaitBound = "wait-bound"
 )
 
 type Event struct {
@@ -407,7 +407,7 @@ type Event struct {
 	Testing TestingEvent
 }
 
-// TestingEvent is a testing event's Cause and, for CauseHeadUnread and CauseFenceBound, the wait
+// TestingEvent is a testing event's Cause and, for CauseHeadUnread and CauseWaitBound, the wait
 // it ends (Wait), which acts only while the tester's report it was asked for still stands.
 type TestingEvent struct {
 	Cause string
@@ -562,9 +562,9 @@ const (
 	// runner reads it once its bound passes with no read answered, and applies the end of the read
 	// (CauseHeadUnread) where none came.
 	EffectReadTestedHead EffectKind = "read_tested_head"
-	// EffectFenceBound asks for the bound of a testing move's wait for the state events through its
-	// report's serial (Wait), at which the runner applies CauseFenceBound.
-	EffectFenceBound EffectKind = "fence_bound"
+	// EffectWaitBound asks for the bound of a testing move's wait (Wait), StrandedReleaseWake after
+	// the tester's report, at which the runner applies CauseWaitBound.
+	EffectWaitBound EffectKind = "wait_bound"
 )
 
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.

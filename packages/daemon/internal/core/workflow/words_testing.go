@@ -31,10 +31,10 @@ const (
 
 // testingMove is one wait or one move back of the testing move at the tested Head: a wait names
 // what it waits for (WaitsFor), the fence's Serial and the report's Record, the checks whose states
-// it waits for (Waiting) and, for a wait for the head, the head the record holds (Recorded); a move
-// back has no WaitsFor and names each check that does not pass (Failing). Its sentence is the words
-// of the task the work goes back with and of the owner's notice, so the words and the notice's
-// fields are one value.
+// it waits for (Waiting), for a wait for the head the head the record holds (Recorded), and whether
+// its bound passed (Bound); a move back has no WaitsFor and names each check that does not pass
+// (Failing). Its sentence is the words of the task the work goes back with and of the owner's
+// notice, so the words and the notice's fields are one value.
 type testingMove struct {
 	Head     string
 	WaitsFor string
@@ -42,11 +42,17 @@ type testingMove struct {
 	Record   string
 	Waiting  []string
 	Recorded string
+	Bound    bool
 	Failing  []FailingCheck
 }
 
 // sentence is the move in words, written from its fields alone.
 func (m testingMove) sentence() string {
+	if m.Bound {
+		bound := m
+		bound.Bound = false
+		return "at the bound of its wait the move still holds the task in testing, and nothing moves it until the wait ends: " + bound.sentence()
+	}
 	switch m.WaitsFor {
 	case WaitsForFence:
 		return fmt.Sprintf("the move waits for Dispatch's check states through serial %d at %s", m.Serial, m.Head)
@@ -66,8 +72,7 @@ func (m testingMove) sentence() string {
 			m.Record, m.Serial, m.Head, m.Serial)
 	case WaitsForTestedHead:
 		return fmt.Sprintf("the move holds the task in testing: the tester's report on test record %s named no commit, and the task's own pull request "+
-			"named no head when it was taken, so no head holds the check states that decide the step; the tester reports again naming the head it tested",
-			m.Record)
+			"named no head when it was taken, so no head holds the check states that decide the step, and nothing moves the task", m.Record)
 	}
 	named := make([]string, len(m.Failing))
 	for i, check := range m.Failing {
@@ -93,9 +98,14 @@ func failingWords(c FailingCheck) string {
 	return c.Check + ": " + c.State + " (" + c.Reason + ")"
 }
 
-// testingOnMainWords tells the owner that the check states fail a task whose work is already on
-// main: no step sends such work back, so the failing checks move nothing.
-func testingOnMainWords(issue, task string, m testingMove) string {
-	return fmt.Sprintf("the check states fail task %s of %s at %s, and its work is already on main, so it is not sent back and nothing moves: %s",
-		task, issue, m.Head, m.sentence())
+// testingOnMainWords tells the owner that the check states fail work that is already on main, the
+// task's own where failed is empty, else the failed inputs: no step sends such work back, so the
+// failing checks move nothing.
+func testingOnMainWords(issue, task string, failed []string, m testingMove) string {
+	if len(failed) == 0 {
+		return fmt.Sprintf("the check states fail task %s of %s at %s, and its work is already on main, so it is not sent back and nothing moves: %s",
+			task, issue, m.Head, m.sentence())
+	}
+	return fmt.Sprintf("the check states fail task %s of %s at %s, and the work of every input the fail names (%s) is already on main, so no "+
+		"input is sent back and nothing moves: %s", task, issue, m.Head, strings.Join(failed, ", "), m.sentence())
 }

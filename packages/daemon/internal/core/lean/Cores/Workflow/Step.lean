@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+import Cores.Workflow.Testing
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
@@ -664,6 +665,67 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
       return true
   return false
 
+/-- Go's `decideTesting` (`testing.go`): the testing move of the task at `ti`, whose tester's report waits on the check
+states, for `cause`. It answers whether it moved the task. -/
+def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let (row, entry, ok) := waitingTester st.s t
+  if !ok then
+    return (false, st)
+  let head := row.testedHead
+  if head == "" then
+    if cause == causeReport then
+      return (false, tellTestingWait st t row { waitsFor := WaitsForTestedHead, record := row.record })
+    return (false, st)
+  let (former, observed) := formerHead t row head
+  let owesRead := former != "" && !observed && !st.s.leavesCI
+  let move := testingMoveOf st.s t row head
+  let mut st := st
+  if owesRead && (cause == causeReport || cause == CauseHeadMove) then
+    st := (emit st { (default : Effect) with kind := EffectReadTestedHead, wait := testingWaitOf t row entry head }).2
+  if move.waitsFor != "" then
+    if cause == causeReport then
+      st := (emit st { (default : Effect) with kind := EffectWaitBound, wait := testingWaitOf t row entry head }).2
+    return (false, testingWaits st t row entry cause move)
+  if move.failing.length > 0 then
+    let (failed, main) := failedOnMain st t row
+    if main then
+      return (false, tellTestingOnMain st t row entry move failed)
+  st := settleTesterEvidence st ti row entry (move.failing.length > 0)
+  let (word, _) := handoffOf Testing
+  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
+                             head := row.commit, verdict := "", summary := row.summary, body := row.report }
+  let (ended, worked) := endingOf st.s (st.s.tasks.getD ti default) Testing row entry
+  st := { st with s.movedAt := st.«at» }
+  if move.failing.length == 0 then
+    return (true, moveOn st ti carried ended worked)
+  let ended := { ended with why := move.sentence, head := move.head, failing := move.failing }
+  return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
+    worked)
+
+/-- Go's `testingEvent` (`testing.go`): the end of a read and a wait's bound act only on the task their wait names,
+while that wait's report still stands; attestations settle only where a decision moved a task. -/
+def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect := Id.run do
+  let mut st : Stepping := { s, effects := [], «at» }
+  let mut moved := false
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    let (row, entry, ok) := waitingTester st.s t
+    if !ok then
+      continue
+    if e.cause == CauseHeadUnread || e.cause == CauseWaitBound then
+      let w := e.wait
+      if w.task != t.id || w.entry != entry.entry || w.completed != row.completed || w.record != row.record ||
+          w.serial != row.serial then
+        continue
+    let (decided, next) := decideTesting st ti e.cause
+    st := next
+    if decided then
+      moved := true
+  if moved then
+    st := settleAttestations st
+  return (st.s, st.effects)
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -772,6 +834,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  let statesRecord := statesDecide r && reported == Testing
+  let (recorded, kept) := testerRecord t r reported row kept
+  row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -820,7 +885,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
+    if stands == Testing && statesRecord then
+      st := (decideTesting st ti causeReport).2
+    else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
@@ -1106,6 +1173,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventTesting then testingEvent s e.«at» e.testing
   else (s, [])
 
 end Workflow

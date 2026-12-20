@@ -182,6 +182,17 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.TestingRules
+import Cores.Workflow.Witnesses.Testing
+import Cores.Workflow.Faults.TestingBelowFence
+import Cores.Workflow.Faults.TestingPullHead
+import Cores.Workflow.Faults.TestingEarlyFail
+import Cores.Workflow.Faults.TestingNoBound
+import Cores.Workflow.Faults.TestingBoundTwice
+import Cores.Workflow.Faults.TestingSkipsMissing
+import Cores.Workflow.Faults.TestingLeavesCIOn
+import Cores.Workflow.Faults.TestingFailsNoRead
+import Cores.Workflow.Faults.TestingKeepsPass
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

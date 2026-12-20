@@ -581,6 +581,15 @@ MODULES = {
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
         "Cores.Workflow.Faults.StartWhileBusy",
+        "Cores.Workflow.Faults.TestingBelowFence",
+        "Cores.Workflow.Faults.TestingBoundTwice",
+        "Cores.Workflow.Faults.TestingEarlyFail",
+        "Cores.Workflow.Faults.TestingFailsNoRead",
+        "Cores.Workflow.Faults.TestingKeepsPass",
+        "Cores.Workflow.Faults.TestingLeavesCIOn",
+        "Cores.Workflow.Faults.TestingNoBound",
+        "Cores.Workflow.Faults.TestingPullHead",
+        "Cores.Workflow.Faults.TestingSkipsMissing",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
@@ -629,6 +638,7 @@ MODULES = {
         "Cores.Workflow.StartRunOnce",
         "Cores.Workflow.Step",
         "Cores.Workflow.SupersedingRules",
+        "Cores.Workflow.TestingRules",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
@@ -647,6 +657,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.StationaryMove",
+        "Cores.Workflow.Witnesses.Testing",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
     ],
@@ -1093,6 +1104,33 @@ MODULES = {
     "Cores.Workflow.Faults.StartWhileBusy": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.Faults.TestingBelowFence": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingBoundTwice": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingEarlyFail": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingFailsNoRead": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingKeepsPass": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingLeavesCIOn": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingNoBound": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingPullHead": [
+        "Cores.Workflow.Witnesses.Testing",
+    ],
+    "Cores.Workflow.Faults.TestingSkipsMissing": [
+        "Cores.Workflow.Witnesses.Testing",
     ],
     "Cores.Workflow.Faults.UnreadJoinUnready": [
         "Cores.Workflow.Main9982Rules",
@@ -1542,6 +1580,7 @@ MODULES = {
     "Cores.Workflow.Step": [
         "Cores.Workflow.Merger",
         "Cores.Workflow.Techread",
+        "Cores.Workflow.Testing",
         "Cores.Workflow.Tree",
     ],
     "Cores.Workflow.Stepping": [
@@ -1552,6 +1591,12 @@ MODULES = {
     ],
     "Cores.Workflow.Techread": [
         "Cores.Workflow.Review",
+    ],
+    "Cores.Workflow.Testing": [
+        "Cores.Workflow.Attest",
+    ],
+    "Cores.Workflow.TestingRules": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Tree": [
         "Cores.Workflow.Stepping",
@@ -1621,6 +1666,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
+    ],
+    "Cores.Workflow.Witnesses.Testing": [
+        "Cores.Workflow.TestingRules",
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
