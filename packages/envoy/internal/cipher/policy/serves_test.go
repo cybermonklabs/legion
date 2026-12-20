@@ -1,0 +1,289 @@
+package policy_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+)
+
+// routedReadOn is the github block of a routed App profile: the installations form, contents at
+// read, on acme and beta.
+const routedReadOn = `"github": {"accounts": ["acme", "beta"], "permissions": {"contents": "read", "metadata": "read"}}`
+
+// routedApp is a profile entry of name, a profile of the github-app secret APP_KEY behind the
+// github kind (policytest.Kinds) with routedReadOn, and then fields, each a JSON member written
+// with its leading comma (`, "serves": [...]`).
+func routedApp(name, fields string) string {
+	return `{"name": "` + name + `", "source": "APP_KEY", "proxy": "github", ` + routedReadOn + fields + `}`
+}
+
+// routedToken is a profile entry of name, a profile of the stored token PUBLIC_PAT behind the
+// github kind, with no github block: a routed token secret, whose stored value the proxy swaps in
+// for every repository it serves. fields are as routedApp takes them.
+func routedToken(name, fields string) string {
+	return `{"name": "` + name + `", "source": "PUBLIC_PAT", "proxy": "github"` + fields + `}`
+}
+
+// TestRoutedProfileRefusesValueTokenOnlyFields: a profile's serves names the repositories the
+// airlock proxy chooses it for, so ParseProfiles holds it to the profile it can route: one behind a
+// proxy kind that is no dpop capability, of no github value but the installations form, whose
+// entries are each OWNER/* or OWNER/REPO of an account its github block names, and a list that
+// names at least one. Each refusal names the profile and the field it refuses. The control row,
+// a routed App profile, loads with its entries case-folded, sorted and each once.
+//
+// The named reverts: drop any one rule, and its row loads.
+func TestRoutedProfileRefusesValueTokenOnlyFields(t *testing.T) {
+	t.Parallel()
+	t.Run("the control: a routed App profile loads, its entries folded, sorted and each once", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(profilesFile(
+			routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"], "serves": ["beta/*", "ACME/Proofs", "acme/*", "Acme/*"]`))))
+		if err != nil {
+			t.Fatalf("ParseProfiles of a routed App profile: %v", err)
+		}
+		if got, want := profiles.Lookup("GITHUB_ROUTED").Serves, []string{"acme/*", "acme/proofs", "beta/*"}; !slices.Equal(got, want) {
+			t.Errorf("GITHUB_ROUTED serves %q; want %q", got, want)
+		}
+	})
+	const requesters = `, "requesters": ["ada@example.com"]`
+	for _, row := range []struct {
+		name, entry string
+		// refused is the start of the refusal, the profile by its index and name and the field.
+		refused string
+		// words are further words the refusal says.
+		words []string
+	}{
+		{"serves behind no proxy", `{"name": "GITHUB_ROUTED", "source": "APP_KEY", ` + routedReadOn + requesters + `, "serves": ["acme/*"]}`,
+			`profiles[0] "GITHUB_ROUTED": serves `, []string{"proxy"}},
+		{"serves on a proxy block of kind dpop", `{"name": "TEST_MINTED_TOKEN", "serves": ["acme/*"], "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop"}}`,
+			`profiles[0] "TEST_MINTED_TOKEN": serves `, []string{"dpop"}},
+		{"serves beside the value token", `{"name": "GITHUB_ROUTED", "source": "APP_KEY", "proxy": "github", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}` + requesters + `, "serves": ["acme/*"]}`,
+			`profiles[0] "GITHUB_ROUTED": serves `, []string{"github.value", "token"}},
+		{"serves beside the value app", `{"name": "GITHUB_ROUTED", "source": "APP_KEY", "proxy": "github", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}` + requesters + `, "serves": ["acme/*"]}`,
+			`profiles[0] "GITHUB_ROUTED": serves `, []string{"github.value", "app"}},
+		{"an entry that names no repository", routedApp("GITHUB_ROUTED", requesters+`, "serves": ["acme"]`),
+			`profiles[0] "GITHUB_ROUTED": serves[0] `, []string{`"acme"`, "OWNER/*", "OWNER/REPO"}},
+		{"an entry of three parts", routedApp("GITHUB_ROUTED", requesters+`, "serves": ["acme/*", "acme/proofs/main"]`),
+			`profiles[0] "GITHUB_ROUTED": serves[1] `, []string{`"acme/proofs/main"`}},
+		{"an entry of every owner", routedApp("GITHUB_ROUTED", requesters+`, "serves": ["*/*"]`),
+			`profiles[0] "GITHUB_ROUTED": serves[0] `, []string{`"*/*"`}},
+		{"an entry whose name is a pattern", routedApp("GITHUB_ROUTED", requesters+`, "serves": ["acme/proof*"]`),
+			`profiles[0] "GITHUB_ROUTED": serves[0] `, []string{`"acme/proof*"`}},
+		{"an entry of an owner github.accounts does not name", routedApp("GITHUB_ROUTED", requesters+`, "serves": ["acme/*", "zed/*"]`),
+			`profiles[0] "GITHUB_ROUTED": serves[1] `, []string{"zed", "github.accounts"}},
+		{"an empty list", routedApp("GITHUB_ROUTED", requesters+`, "serves": []`),
+			`profiles[0] "GITHUB_ROUTED": serves `, []string{"empty"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(row.entry)))
+			if err == nil {
+				t.Fatalf("ParseProfiles of %s loaded; want a refusal starting %q", row.name, row.refused)
+			}
+			if !strings.Contains(err.Error(), row.refused) {
+				t.Fatalf("ParseProfiles of %s = %v; want a refusal starting %q", row.name, err, row.refused)
+			}
+			for _, word := range row.words {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("ParseProfiles of %s = %v; want it to say %q", row.name, err, word)
+				}
+			}
+		})
+	}
+}
+
+// TestARoutedProfileNeedsRequestersTheLoadCanSee: the load refuses a file in which two routed
+// profiles one principal may hold serve one repository, which it can check only for principals the
+// file names. So a routed profile takes requesters of its own, or of its source's entry in the same
+// file, and a routed profile of neither is refused, naming the profile and why: a requesters tag
+// of the source is not in the file.
+//
+// The named revert: take a routed profile with no requesters the file can see as one nobody holds,
+// and the two refused rows load.
+func TestARoutedProfileNeedsRequestersTheLoadCanSee(t *testing.T) {
+	t.Parallel()
+	const serves = `, "serves": ["acme/*"]`
+	source := `{"name": "APP_KEY", "requesters": ["ada@example.com"], ` + routedReadOn + `}`
+	sourceOfNone := `{"name": "APP_KEY", ` + routedReadOn + `}`
+	for _, row := range []struct {
+		name    string
+		entries []string
+		loads   bool
+	}{
+		{"requesters of its own", []string{routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"]`+serves)}, true},
+		{"its source's entry's requesters", []string{source, routedApp("GITHUB_ROUTED", serves)}, true},
+		{"no requesters and no entry of its source", []string{routedApp("GITHUB_ROUTED", serves)}, false},
+		{"no requesters and a source's entry of none", []string{sourceOfNone, routedApp("GITHUB_ROUTED", serves)}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(row.entries...)))
+			if row.loads {
+				if err != nil {
+					t.Fatalf("ParseProfiles = %v; want the routed profile loaded", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("ParseProfiles loaded a routed profile whose principals the file does not name; want it refused")
+			}
+			for _, word := range []string{`"GITHUB_ROUTED"`, "requesters", "no two secrets serve one repository for one principal"} {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("ParseProfiles = %v; want it to say %q", err, word)
+				}
+			}
+		})
+	}
+}
+
+// TestOverlappingServesWithSharedRequestersRefuseTheFile: the airlock proxy uses the one secret of
+// a grant whose serves covers the request's repository, so two routed profiles whose serves
+// overlap — OWNER/* overlaps OWNER/* and every OWNER/REPO, OWNER/REPO overlaps itself, compared
+// without regard to case — and whose requesters intersect, their own or their source's entry's,
+// make ParseProfiles refuse the file, naming both profiles and the entry the two serve alike.
+//
+// The named reverts: compare entries only where they are the same, and the first row loads.
+func TestOverlappingServesWithSharedRequestersRefuseTheFile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		entries []string
+		// entry is the repository the refusal names the two as serving alike.
+		entry string
+	}{
+		{"an account's every repository and one of its repositories", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com"], "serves": ["acme/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["ada@example.com"], "serves": ["acme/a"]`),
+		}, "acme/a"},
+		{"one repository written in two cases", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com"], "serves": ["Acme/A"]`),
+			routedToken("GITHUB_B", `, "requesters": ["ada@example.com"], "serves": ["beta/b", "acme/a"]`),
+		}, "acme/a"},
+		{"an account's every repository twice", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com"], "serves": ["beta/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["ada@example.com"], "serves": ["acme/x", "beta/*"]`),
+		}, "beta/*"},
+		{"one requester of several in common", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com", "bob@example.com"], "serves": ["acme/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["bob@example.com", "carol@example.com"], "serves": ["acme/a"]`),
+		}, "acme/a"},
+		{"a requester one takes from its source's entry", []string{
+			`{"name": "APP_KEY", "requesters": ["ada@example.com"], ` + routedReadOn + `}`,
+			routedApp("GITHUB_A", `, "serves": ["acme/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["ada@example.com"], "serves": ["acme/a"]`),
+		}, "acme/a"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(row.entries...)))
+			if err == nil {
+				t.Fatalf("ParseProfiles loaded two routed profiles that serve %s for one requester; want the file refused", row.entry)
+			}
+			for _, word := range []string{`"GITHUB_A"`, `"GITHUB_B"`, row.entry} {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("ParseProfiles = %v; want it to name %s", err, word)
+				}
+			}
+		})
+	}
+}
+
+// TestOverlappingServesWithDisjointRequestersLoad: two routed profiles may serve the same
+// repositories for principals that do not intersect, as GITHUB_READ and GITHUB_WRITE serve the
+// same accounts for different requesters: no grant one principal holds can carry both.
+//
+// The named revert: refuse an overlap whoever the requesters are, and every row is refused.
+func TestOverlappingServesWithDisjointRequestersLoad(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		entries []string
+	}{
+		{"an account's every repository and one of its repositories", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com"], "serves": ["acme/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["bob@example.com"], "serves": ["acme/a"]`),
+		}},
+		{"one repository twice", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com", "carol@example.com"], "serves": ["acme/a"]`),
+			routedToken("GITHUB_B", `, "requesters": ["bob@example.com"], "serves": ["ACME/a"]`),
+		}},
+		{"a source's entry's requesters and others", []string{
+			`{"name": "APP_KEY", "requesters": ["ada@example.com"], ` + routedReadOn + `}`,
+			routedApp("GITHUB_A", `, "serves": ["acme/*", "beta/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["bob@example.com"], "serves": ["acme/*", "beta/*"]`),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			profiles, err := policy.ParseProfiles([]byte(profilesFile(row.entries...)))
+			if err != nil {
+				t.Fatalf("ParseProfiles = %v; want two routed profiles of disjoint requesters loaded", err)
+			}
+			for _, name := range []string{"GITHUB_A", "GITHUB_B"} {
+				if profiles.Lookup(name).Serves == nil {
+					t.Errorf("%s loaded with no serves", name)
+				}
+			}
+		})
+	}
+}
+
+// TestServesIsInTheDigestOfARoutedProfileAlone: an unrouted profile's fingerprint is byte for byte
+// the one it had before serves existed, the values TestADigestIsTheOneItHadBeforeTheKinds and
+// TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds pin, read here from a file that holds a routed
+// profile beside them, in a file of kinds and in a file of proxy blocks; so no grant of an unrouted
+// profile ends at the first broker of this release. A routed profile's fingerprint holds its
+// serves: a change of them moves it, so the grants made under the old repositories end, and the
+// same entries written in another case, order or with one twice move nothing.
+//
+// The named revert: leave serves out of the fingerprint, and the two routed rows keep one digest.
+func TestServesIsInTheDigestOfARoutedProfileAlone(t *testing.T) {
+	t.Parallel()
+	kinds, err := policy.ParseProfiles([]byte(profilesFile(
+		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "write", "metadata": "read"}}}`,
+		`{"name": "GOOGLE_READ", "source": "GCS_READER", "requesters": ["ada@example.com"], "maxGrant": "1h", "google": {"scopes": ["devstorage.read_only"]}}`,
+		routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"], "serves": ["acme/*"]`),
+	)))
+	if err != nil {
+		t.Fatalf("ParseProfiles of a file of kinds holding a routed profile: %v", err)
+	}
+	blocks, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(legacyAWS, legacyApp,
+		`{"name": "GITHUB_ROUTED", "source": "APP_KEY", "requesters": ["ada@example.com"], `+routedReadOn+`, "serves": ["acme/*"], "proxy": {"hosts": ["api.github.com"], "headers": ["Authorization"]}}`)))
+	if err != nil {
+		t.Fatalf("ParseProfiles of a file of proxy blocks holding a routed profile: %v", err)
+	}
+	for _, row := range []struct {
+		profiles   policy.Profiles
+		name, want string
+	}{
+		{kinds, "GITHUB_WRITE", "5d1ba4af9bda69953e64e56c42517f3fd8c535012f0d76ac38b301a0063907ed"},
+		{kinds, "GOOGLE_READ", "1ae68cb8b561e4892aced4159e44a8efe7a4b04f16f9f201b2559c205549b333"},
+		{blocks, "AIRLOCK_AWS_PROBE", "19b2878e60c26ec0ac8ca9340fcf7c6fd94a33fec77f79f3de88af3aba2f4623"},
+		{blocks, "GITHUB_READ", "f65349449210f1011d31b6cafc703e6723bb7f0c5a5f81796520291359c7436f"},
+	} {
+		if got := row.profiles.Digest(row.name); got != row.want {
+			t.Errorf("Digest(%s) = %s; want %s, the digest it had before serves", row.name, got, row.want)
+		}
+	}
+
+	digest := func(t *testing.T, serves string) string {
+		t.Helper()
+		profiles, err := policy.ParseProfiles([]byte(profilesFile(routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"], "serves": `+serves))))
+		if err != nil {
+			t.Fatalf("ParseProfiles of GITHUB_ROUTED serving %s: %v", serves, err)
+		}
+		return profiles.Digest("GITHUB_ROUTED")
+	}
+	one, both := digest(t, `["acme/*"]`), digest(t, `["acme/*", "beta/*"]`)
+	if one == both {
+		t.Errorf("GITHUB_ROUTED fingerprints %s serving acme/* and serving acme/* and beta/* too; want the change to move it", one)
+	}
+	if again := digest(t, `["Beta/*", "acme/*", "ACME/*"]`); again != both {
+		t.Errorf("GITHUB_ROUTED fingerprints %s for its entries written in another case and order, and %s as written first; want one", again, both)
+	}
+	unrouted, err := policy.ParseProfiles([]byte(profilesFile(routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"]`))))
+	if err != nil {
+		t.Fatalf("ParseProfiles of GITHUB_ROUTED with no serves: %v", err)
+	}
+	if plain := unrouted.Digest("GITHUB_ROUTED"); plain == one {
+		t.Errorf("GITHUB_ROUTED fingerprints %s with serves and without; want serves in it", plain)
+	}
+}
