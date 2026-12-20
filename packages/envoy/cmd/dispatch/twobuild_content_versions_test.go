@@ -52,10 +52,11 @@ func rollActor() map[string]string { return map[string]string{"kind": "session",
 // rollShape is one block whose children break its type's paragraph+ rule (widened), which no
 // build of the roll may store in a document that holds none, and the paragraph-only block of the
 // same type (plain), which every build creates and edits. Each takes the suffix that makes its
-// block ids and words its own in a document. into is the id of the block an insert puts listed
-// inside, and listed what it puts there.
+// block ids and words its own in a document. typ is the node type whose content the widened block
+// breaks, into is the id of the block an insert puts listed inside, and listed what it puts there.
 type rollShape struct {
 	name            string
+	typ             string
 	widened, plain  func(suffix string) string
 	into            func(suffix string) string
 	listed          func(suffix string) string
@@ -138,26 +139,26 @@ func askedReadingWords(s string) string { return "Asked reading words " + s + ".
 func rollShapes() []rollShape {
 	list := func(s string) string { return "- listed-" + s + "\n" }
 	return []rollShape{
-		{name: "a list in a requirement",
+		{name: "a list in a requirement", typ: "requirement",
 			widened: func(s string) string {
 				return ":::requirement{#r" + s + "}\nRequirement words " + s + ".\n\n" + list(s) + ":::\n"
 			},
 			plain:  func(s string) string { return ":::requirement{#r" + s + "}\nRequirement words " + s + ".\n:::\n" },
 			into:   func(s string) string { return "r" + s },
 			listed: list, socketHolder: "r"},
-		{name: "a heading in a check",
+		{name: "a heading in a check", typ: "check",
 			widened: func(s string) string {
 				return ":::check{#c" + s + "}\n## Heading " + s + "\n\nCheck words " + s + ".\n:::\n"
 			},
 			plain:  func(s string) string { return ":::check{#c" + s + "}\nCheck words " + s + ".\n:::\n" },
 			into:   func(s string) string { return "c" + s },
 			listed: func(s string) string { return "## Heading " + s + "\n" }, socketHolder: "c", socketHeadingIn: true},
-		{name: "a list-only plan task",
+		{name: "a list-only plan task", typ: "plan_task",
 			widened: func(s string) string { return ":::plan_task{#t" + s + "}\n" + list(s) + ":::\n" },
 			plain:   func(s string) string { return ":::plan_task{#t" + s + "}\nTask words " + s + ".\n:::\n" },
 			into:    func(s string) string { return "t" + s },
 			listed:  list, socketHolder: "t", socketTopLevel: true},
-		{name: "a list in a reading under a decision",
+		{name: "a list in a reading under a decision", typ: "reading",
 			widened: func(s string) string {
 				return "::::decision{#d" + s + "}\nDecided " + s + ".\n\n:::reading{#g" + s + "}\nReading words " + s + ".\n\n" + list(s) + ":::\n::::\n"
 			},
@@ -166,7 +167,7 @@ func rollShapes() []rollShape {
 			},
 			into:   func(s string) string { return "g" + s },
 			listed: list, socketHolder: "g"},
-		{name: "a list in a reading under an ask",
+		{name: "a list in a reading under an ask", typ: "reading",
 			widened: func(s string) string {
 				return "::::ask{#q" + s + " urgency=\"med\" multiple=\"false\"}\nWhich reading " + s + "?\n\n" + askedReading(s, list(s)) + "::::\n"
 			},
@@ -201,17 +202,18 @@ func requireRollShapesRead(t *testing.T) {
 
 // The words of the blocks the edits route's transforms and the suggestion aim at, each ending in
 // the document's suffix so a quote of it finds one block.
-func moveTargetWords(s string) string { return "Move target words " + s + "." }
-func replacedWords(s string) string   { return "Replaced words " + s + "." }
-func suggestedWords(s string) string  { return "Suggested words " + s + "." }
-func movedParagraph(s string) string  { return "A paragraph to move " + s + "." }
-func movedItem(s string) string       { return "the item to move " + s }
+func moveTargetWords(s string) string  { return "Move target words " + s + "." }
+func replacedWords(s string) string    { return "Replaced words " + s + "." }
+func suggestedWords(s string) string   { return "Suggested words " + s + "." }
+func movedParagraph(s string) string   { return "A paragraph to move " + s + "." }
+func readingParagraph(s string) string { return "A paragraph to move into the reading " + s + "." }
+func movedItem(s string) string        { return "the item to move " + s }
 
 // rollSeed is the document each build's writes start from: the paragraph-only block of each of
 // shapes, as a write of a whole block carries it (written), three paragraph-only requirements the
 // anchored insert and move, the replace and the suggestion aim at, a decision holding a list and
-// one holding a paragraph for the retype, and a list and a paragraph at the document's level for
-// the move.
+// one holding a paragraph for the retype, and a list and two paragraphs at the document's level
+// for the moves.
 func rollSeed(s string, shapes []rollShape) string {
 	var seed strings.Builder
 	seed.WriteString("The document opens with prose " + s + ".\n\n")
@@ -223,7 +225,7 @@ func rollSeed(s string, shapes []rollShape) string {
 	seed.WriteString(":::requirement{#rs" + s + "}\n" + suggestedWords(s) + "\n:::\n\n")
 	seed.WriteString(":::decision{#dl" + s + "}\nDecided with a list " + s + ".\n\n- an option of the decision " + s + "\n:::\n\n")
 	seed.WriteString(":::decision{#dp" + s + "}\nDecided alone " + s + ".\n:::\n\n")
-	seed.WriteString("- " + movedItem(s) + "\n\n" + movedParagraph(s) + "\n")
+	seed.WriteString("- " + movedItem(s) + "\n\n" + movedParagraph(s) + "\n\n" + readingParagraph(s) + "\n")
 	return seed.String()
 }
 
@@ -248,8 +250,6 @@ type rollWriter struct {
 	// replace.
 	notes     string
 	documents []string
-	// movedList is the id of the seed's document-level list the moves aim (movedListID).
-	movedList string
 }
 
 // newRollWriter makes the project and the issue whose spec is rollSeed of shapes through p: the
@@ -356,60 +356,93 @@ func (w *rollWriter) suggestAndAccept(t *testing.T, quote, with string) httpAnsw
 	return w.p.send(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", "{}", asUser(dispatchTestLogin))
 }
 
-// blockID is the id of the block of type typ of the spec whose Markdown range holds words.
-func (w *rollWriter) blockID(t *testing.T, typ, words string) string {
+// blockID is the id of the block of type typ of the spec whose Markdown range holds words, read
+// with the text from the one tree the blocks are read from (?blocks=true), so the range indexes
+// the text served; false, reported, where the spec holds no such block.
+func (w *rollWriter) blockID(t *testing.T, typ, words string) (string, bool) {
 	t.Helper()
-	text := w.p.documentText(t, w.id)
-	at := strings.Index(text, words)
-	if at < 0 {
-		t.Fatalf("the spec holds no %q: %q", words, text)
+	var read struct {
+		Markdown string `json:"markdown"`
+		Blocks   []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
 	}
-	var blocks []struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
-		From int    `json:"from"`
-		To   int    `json:"to"`
+	path := "/api/v1/artifacts/" + w.id + "/text?blocks=true"
+	answer := w.p.send(t, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &read) != nil {
+		t.Errorf("GET %s: %s", path, answer)
+		return "", false
 	}
-	getJSON(t, w.p, "/api/v1/artifacts/"+w.id+"/blocks", &blocks)
+	at := strings.Index(read.Markdown, words)
 	found, span := "", -1
-	for _, block := range blocks {
-		if block.Type == typ && block.From <= at && at < block.To && (span < 0 || block.To-block.From < span) {
+	for _, block := range read.Blocks {
+		if at >= 0 && block.Type == typ && block.From <= at && at < block.To && (span < 0 || block.To-block.From < span) {
 			found, span = block.ID, block.To-block.From
 		}
 	}
 	if found == "" {
-		t.Fatalf("the spec's blocks hold no %s around %q: %+v", typ, words, blocks)
+		t.Errorf("the spec %s serves holds no %s around %q: %q", w.b.buildName(w.p), typ, words, read.Markdown)
+		return "", false
 	}
-	return found
+	return found, true
 }
 
-// movedListID is the id of the seed's document-level list that holds movedItem, read the first
-// time a move asks for it, before the writes that change the spec's text around it: no write here
-// moves or replaces that list, so its id stands for the whole row.
-func (w *rollWriter) movedListID(t *testing.T) string {
-	t.Helper()
-	if w.movedList == "" {
-		w.movedList = w.blockID(t, "bullet_list", movedItem(w.suffix))
-	}
-	return w.movedList
+// refusal is the refusal a write must meet: a 400 whose code is one of codes and whose error names
+// one of phrases, so that a write refused for another reason, a target not found or another
+// rule, does not pass for the refusal its case proves.
+type refusal struct {
+	codes, phrases []string
 }
 
-// expectRefused reports an answer that took a write it must refuse.
-func expectRefused(t *testing.T, what string, answer httpAnswer) {
+// shapeRefused is the refusal of a write that puts a content shape into a block of type typ in a
+// document that holds none: this build names the shape's element, which it reads and does not
+// create, and a build before it names the type's own rule.
+func shapeRefused(typ string) refusal {
+	return refusal{codes: []string{"INVALID_OP", "INVALID_MARKDOWN"}, phrases: []string{
+		`content "block+" of typed block "` + typ + `"`,
+		`typed block "` + typ + `" content "paragraph+"`,
+	}}
+}
+
+// replaceRefused is the refusal of a replace whose text writes a list where a block of type typ
+// holds the match, which the block's rule does not let stand there.
+func replaceRefused(typ string) refusal {
+	return refusal{codes: []string{"INVALID_OP"}, phrases: []string{"writes a bullet list, and the " + typ + " holding the match cannot hold them"}}
+}
+
+// fitRefused is the refusal of an insert or a move that lands a list inside a block whose own rule
+// cannot hold it there, which both builds judge by the type's own rule at any creation state.
+var fitRefused = refusal{codes: []string{"INSERT_DOES_NOT_FIT"}, phrases: []string{"cannot hold a bullet list there"}}
+
+// expectRefused reports an answer that took a write it must refuse, and one that refused it
+// otherwise than want.
+func expectRefused(t *testing.T, what string, answer httpAnswer, want refusal) {
 	t.Helper()
-	if answer.status < 400 || answer.status >= 500 {
-		t.Errorf("%s: answered %s, want a refusal", what, answer)
+	var body struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	named := func(phrase string) bool { return strings.Contains(body.Error, phrase) }
+	if answer.status != http.StatusBadRequest || json.Unmarshal(answer.body, &body) != nil ||
+		!slices.Contains(want.codes, body.Code) || !slices.ContainsFunc(want.phrases, named) {
+		t.Errorf("%s: answered %s, want 400 %s naming one of %q", what, answer, strings.Join(want.codes, " or "), want.phrases)
 		return
 	}
 	t.Logf("%s: refused %s", what, answer)
 }
 
-// expectTaken reports an answer that did not take a write it must take, status want.
+// expectTaken reports an answer that did not take a write it must take, status want, and logs
+// one that did, so the row's log names every case with the answer it got.
 func expectTaken(t *testing.T, what string, answer httpAnswer, want int) {
 	t.Helper()
 	if answer.status != want {
 		t.Errorf("%s: answered %s, want %d", what, answer, want)
+		return
 	}
+	t.Logf("%s: taken %d", what, answer.status)
 }
 
 // widenedEdits tries every edit of the spec that would introduce a shape through w's process, and
@@ -426,18 +459,20 @@ func (w *rollWriter) widenedEdits(t *testing.T) {
 	for i, shape := range writerShapes() {
 		at := s + "-w" + strconv.Itoa(i)
 		expectRefused(t, build+": the edits route's insert of "+shape.name,
-			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.widened(at)}))
+			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.widened(at)}), shapeRefused(shape.typ))
 		expectRefused(t, build+": the edits route's insert into the block of "+shape.name,
-			w.edit(t, map[string]any{"op": "insert", "into": "block:" + shape.into(s), "markdown": shape.listed(at)}))
+			w.edit(t, map[string]any{"op": "insert", "into": "block:" + shape.into(s), "markdown": shape.listed(at)}), shapeRefused(shape.typ))
 	}
 	expectRefused(t, build+": the edits route's insert of a list anchored in a requirement",
-		w.edit(t, map[string]any{"op": "insert", "after": moveTargetWords(s), "markdown": "- listed-anchored" + s + "\n"}))
+		w.edit(t, map[string]any{"op": "insert", "after": moveTargetWords(s), "markdown": "- listed-anchored" + s + "\n"}), fitRefused)
 	expectRefused(t, build+": the edits route's retype of a decision holding a list into a requirement",
-		w.edit(t, map[string]any{"op": "retype", "block": "dl" + s, "type": "requirement"}))
-	expectRefused(t, build+": the edits route's move of a list into a paragraph-only requirement",
-		w.edit(t, map[string]any{"op": "move", "block": w.movedListID(t), "after": moveTargetWords(s)}))
+		w.edit(t, map[string]any{"op": "retype", "block": "dl" + s, "type": "requirement"}), shapeRefused("requirement"))
+	if list, ok := w.blockID(t, "bullet_list", movedItem(s)); ok {
+		expectRefused(t, build+": the edits route's move of a list into a paragraph-only requirement",
+			w.edit(t, map[string]any{"op": "move", "block": list, "after": moveTargetWords(s)}), fitRefused)
+	}
 	expectRefused(t, build+": the edits route's replace of a one-paragraph requirement's text with a list",
-		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "- listed-replaced" + s + "\n"}))
+		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "- listed-replaced" + s + "\n"}), replaceRefused("requirement"))
 	// Both builds take this accept (200); what it must not do is store a list inside the
 	// requirement, which the stored load answers.
 	accepted := w.suggestAndAccept(t, suggestedWords(s), suggestedWords(s)+"\n\n- listed-suggested"+s+"\n")
@@ -463,11 +498,11 @@ func (w *rollWriter) widenedUploads(t *testing.T) {
 	for i, shape := range writerShapes() {
 		at := s + "-u" + strconv.Itoa(i)
 		answer, _ := w.upload(t, w.notes, w.notesText(at)+"\n"+shape.widened(at))
-		expectRefused(t, build+": the upload of "+shape.name+" into an existing document", answer)
+		expectRefused(t, build+": the upload of "+shape.name+" into an existing document", answer, shapeRefused(shape.typ))
 		answer, _ = w.upload(t, "import"+at+".md", "Imported prose.\n\n"+shape.widened(at))
-		expectRefused(t, build+": the import of "+shape.name+" as a new document", answer)
+		expectRefused(t, build+": the import of "+shape.name+" as a new document", answer, shapeRefused(shape.typ))
 		answer, _, _ = w.createIssue(t, "Imported spec.\n\n"+shape.widened(at))
-		expectRefused(t, build+": the import of "+shape.name+" as a new issue's spec", answer)
+		expectRefused(t, build+": the import of "+shape.name+" as a new issue's spec", answer, shapeRefused(shape.typ))
 	}
 }
 
@@ -494,8 +529,10 @@ func (w *rollWriter) ordinary(t *testing.T) {
 		w.edit(t, map[string]any{"op": "insert", "after": moveTargetWords(s), "markdown": "An anchored paragraph " + s + ".\n"}), http.StatusOK)
 	expectTaken(t, build+": the edits route's retype of a decision holding a paragraph into a requirement",
 		w.edit(t, map[string]any{"op": "retype", "block": "dp" + s, "type": "requirement"}), http.StatusOK)
-	expectTaken(t, build+": the edits route's move of a paragraph into a paragraph-only requirement",
-		w.edit(t, map[string]any{"op": "move", "block": w.blockID(t, "paragraph", movedParagraph(s)), "after": moveTargetWords(s)}), http.StatusOK)
+	if paragraph, ok := w.blockID(t, "paragraph", movedParagraph(s)); ok {
+		expectTaken(t, build+": the edits route's move of a paragraph into a paragraph-only requirement",
+			w.edit(t, map[string]any{"op": "move", "block": paragraph, "after": moveTargetWords(s)}), http.StatusOK)
+	}
 	expectTaken(t, build+": the edits route's replace of a one-paragraph requirement's text",
 		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "Words replaced " + s + "."}), http.StatusOK)
 	expectTaken(t, build+": the accept of a suggestion over a requirement's text",
@@ -517,11 +554,14 @@ func (w *rollWriter) ordinary(t *testing.T) {
 // answeredReadingWrites tries, through w's process, to put a list into the reading the answered
 // ask of each asked shape holds in the spec (answeredRollWriters), and requires each refused: the
 // edits route's insert of a reading holding a list into the ask and of a list into the reading,
-// its replace of the reading's words with a list and its move of a list into the reading, and an
-// upload of the spec in which the reading holds a list. The same paths then write paragraphs
-// alone, and each is taken: a paragraph-only reading into the ask, a paragraph into the reading,
-// a replace of its words, and an upload of the spec that adds a paragraph to it. No import
-// reaches such a reading: a new document's ask is one no person has answered.
+// its move of the seed's list into the reading, an upload of the spec in which the reading holds
+// a list, and last the replace of the reading's words with a list, which would leave the others
+// no words to aim at if a build took it. The same paths then write paragraphs alone, and each is
+// taken: a paragraph-only reading into the ask, a paragraph into the reading, the move of the
+// seed's paragraph into it, a replace of its words, and an upload of the spec that adds a
+// paragraph to it. Each case reports and lets the next run, so a build that takes one write fails
+// every case it takes. No import reaches such a reading: a new document's ask is one no person has
+// answered.
 func (w *rollWriter) answeredReadingWrites(t *testing.T) {
 	t.Helper()
 	build := w.b.buildName(w.p)
@@ -533,15 +573,19 @@ func (w *rollWriter) answeredReadingWrites(t *testing.T) {
 		ask, reading, words := "block:q"+s, "block:"+shape.into(s), askedReadingWords(s)
 		at := s + "-a" + strconv.Itoa(i)
 		expectRefused(t, build+": the edits route's insert of a reading holding a list into the answered ask of "+shape.name,
-			w.edit(t, map[string]any{"op": "insert", "into": ask, "markdown": askedReading(at, shape.listed(at))}))
+			w.edit(t, map[string]any{"op": "insert", "into": ask, "markdown": askedReading(at, shape.listed(at))}), shapeRefused(shape.typ))
 		expectRefused(t, build+": the edits route's insert of a list into the reading of "+shape.name,
-			w.edit(t, map[string]any{"op": "insert", "into": reading, "markdown": shape.listed(at)}))
+			w.edit(t, map[string]any{"op": "insert", "into": reading, "markdown": shape.listed(at)}), shapeRefused(shape.typ))
+		if list, ok := w.blockID(t, "bullet_list", movedItem(s)); ok {
+			expectRefused(t, build+": the edits route's move of a list into the reading of "+shape.name,
+				w.edit(t, map[string]any{"op": "move", "block": list, "after": words}), fitRefused)
+		}
+		if spec, ok := w.specWith(t, words+"\n", words+"\n\n"+shape.listed(at)); ok {
+			answer, _ := w.upload(t, "spec.md", spec)
+			expectRefused(t, build+": the upload of the spec in which the reading of "+shape.name+" holds a list", answer, shapeRefused(shape.typ))
+		}
 		expectRefused(t, build+": the edits route's replace of the words of the reading of "+shape.name+" with a list",
-			w.edit(t, map[string]any{"op": "replace", "find": words, "with": shape.listed(at)}))
-		expectRefused(t, build+": the edits route's move of a list into the reading of "+shape.name,
-			w.edit(t, map[string]any{"op": "move", "block": w.movedListID(t), "after": words}))
-		answer, _ := w.upload(t, "spec.md", w.specWith(t, words+"\n", words+"\n\n"+shape.listed(at)))
-		expectRefused(t, build+": the upload of the spec in which the reading of "+shape.name+" holds a list", answer)
+			w.edit(t, map[string]any{"op": "replace", "find": words, "with": shape.listed(at)}), replaceRefused(shape.typ))
 
 		plain := s + "-ap" + strconv.Itoa(i)
 		added := "Another paragraph " + plain + "."
@@ -549,21 +593,29 @@ func (w *rollWriter) answeredReadingWrites(t *testing.T) {
 			w.edit(t, map[string]any{"op": "insert", "into": ask, "markdown": askedReading(plain, "")}), http.StatusOK)
 		expectTaken(t, build+": the edits route's insert of a paragraph into the reading of "+shape.name,
 			w.edit(t, map[string]any{"op": "insert", "into": reading, "markdown": added + "\n"}), http.StatusOK)
+		if paragraph, ok := w.blockID(t, "paragraph", readingParagraph(s)); ok {
+			expectTaken(t, build+": the edits route's move of a paragraph into the reading of "+shape.name,
+				w.edit(t, map[string]any{"op": "move", "block": paragraph, "after": words}), http.StatusOK)
+		}
 		expectTaken(t, build+": the edits route's replace of the words of the reading of "+shape.name,
 			w.edit(t, map[string]any{"op": "replace", "find": words, "with": "Replaced reading words " + s + "."}), http.StatusOK)
-		answer, _ = w.upload(t, "spec.md", w.specWith(t, added+"\n", added+"\n\nUploaded paragraph "+plain+".\n"))
-		expectTaken(t, build+": the upload of the spec that adds a paragraph to the reading of "+shape.name, answer, http.StatusCreated)
+		if spec, ok := w.specWith(t, added+"\n", added+"\n\nUploaded paragraph "+plain+".\n"); ok {
+			answer, _ := w.upload(t, "spec.md", spec)
+			expectTaken(t, build+": the upload of the spec that adds a paragraph to the reading of "+shape.name, answer, http.StatusCreated)
+		}
 	}
 }
 
-// specWith is the spec as w's process serves it (documentText) with its one old replaced by with.
-func (w *rollWriter) specWith(t *testing.T, old, with string) string {
+// specWith is the spec as w's process serves it (documentText) with its one old replaced by with,
+// and false, reported, where the spec does not hold old once.
+func (w *rollWriter) specWith(t *testing.T, old, with string) (string, bool) {
 	t.Helper()
 	text := w.p.documentText(t, w.id)
 	if held := strings.Count(text, old); held != 1 {
-		t.Fatalf("the spec %s serves holds %q %d times, want once: %q", w.b.buildName(w.p), old, held, text)
+		t.Errorf("the spec %s serves holds %q %d times, want once: %q", w.b.buildName(w.p), old, held, text)
+		return "", false
 	}
-	return strings.Replace(text, old, with, 1)
+	return strings.Replace(text, old, with, 1), true
 }
 
 // ───── a page of each build ──────────────────────────────────────────────────
@@ -699,8 +751,10 @@ func holdsApplyCheck(t *testing.T, commit string) bool {
 }
 
 // socketWrites has a page of p's own build put each of w's shapes into its block of w's spec, and
-// requires the room to refuse it: the close 4413 DOC_UPDATE_REFUSED, with nothing of it stored. A
-// page then adds a paragraph to a requirement, which the room stores.
+// requires the room to refuse it: the close 4413 DOC_UPDATE_REFUSED, with nothing of it stored.
+// Pages then make a paragraph-only requirement, check and plan task at the document's level and a
+// paragraph-only reading in the seed's decision, and add a paragraph to a paragraph-only
+// requirement, and the room stores each.
 func socketWrites(t *testing.T, w *rollWriter, page schemaNumbers) {
 	t.Helper()
 	build := w.b.buildName(w.p)
@@ -725,40 +779,71 @@ func socketWrites(t *testing.T, w *rollWriter, page schemaNumbers) {
 			t.Errorf("%s stored a page's update that puts %s into a document that holds none", build, shape.name)
 			continue
 		}
-		if code := peer.CloseCode(); code != contracts.DocumentTooLargeCloseCode {
+		code := peer.CloseCode()
+		if code != contracts.DocumentTooLargeCloseCode {
 			t.Errorf("%s closed the page that sent %s with %d, want %d: %s", build, shape.name, code, contracts.DocumentTooLargeCloseCode, peer.Ending())
 		}
+		t.Logf("%s: a page that sends %s: closed %d", build, shape.name, code)
 		if checkedPageStoredHolds(t, w.b.database, w.id, client) {
 			t.Errorf("%s stored a part of the refused update that puts %s into the document", build, shape.name)
 		}
 	}
-	peer := rollPage(t, w.p, w.id, page)
-	client := crdt.ClientID(73190 + w.index)
-	doc := checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(peer.Doc, nil), client)
-	requirement := elementWithID(t, doc, "r"+w.suffix)
-	update := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+	paragraphIn := func(txn *crdt.Transaction, holder *crdt.YXmlElement, words string) {
 		paragraph := crdt.NewYXmlElement("paragraph")
-		requirement.InsertElement(txn, requirement.Len(), paragraph)
+		holder.InsertElement(txn, holder.Len(), paragraph)
 		text := crdt.NewYXmlText()
 		paragraph.InsertText(txn, 0, text)
-		text.Insert(txn, 0, "A paragraph a page added "+w.suffix+".", nil)
-	})
-	if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
-		t.Fatalf("send the update: %v", err)
+		text.Insert(txn, 0, words, nil)
 	}
-	stored := testwait.Until(t, build+" to store the page's paragraph or close the page", func() (bool, bool) {
-		select {
-		case <-peer.Ended:
-			return false, true
-		default:
+	made := func(typ, id string) func(*crdt.Doc, *crdt.Transaction) {
+		return func(doc *crdt.Doc, txn *crdt.Transaction) {
+			holder := doc.GetXmlFragment("prosemirror")
+			block := crdt.NewYXmlElement(typ)
+			if typ == "reading" {
+				decision := elementWithID(t, doc, "d"+w.suffix)
+				decision.InsertElement(txn, decision.Len(), block)
+			} else {
+				holder.InsertElement(txn, holder.Len(), block)
+			}
+			block.SetAttributeValue(txn, pmdoc.BlockIDAttr, id+w.suffix)
+			paragraphIn(txn, block, "A paragraph-only "+typ+" a page made "+w.suffix+".")
 		}
-		held := checkedPageStoredHolds(t, w.b.database, w.id, client)
-		return held, held
-	})
-	if !stored {
-		t.Errorf("%s closed the page that added a paragraph to a paragraph-only requirement: %s", build, peer.Ending())
 	}
-	peer.Close()
+	for i, write := range []struct {
+		what  string
+		write func(*crdt.Doc, *crdt.Transaction)
+	}{
+		{"makes a paragraph-only requirement", made("requirement", "rn")},
+		{"makes a paragraph-only check", made("check", "cn")},
+		{"makes a paragraph-only plan task", made("plan_task", "tn")},
+		{"makes a paragraph-only reading in a decision", made("reading", "gn")},
+		{"adds a paragraph to a paragraph-only requirement", func(doc *crdt.Doc, txn *crdt.Transaction) {
+			paragraphIn(txn, elementWithID(t, doc, "r"+w.suffix), "A paragraph a page added "+w.suffix+".")
+		}},
+	} {
+		peer := rollPage(t, w.p, w.id, page)
+		client := crdt.ClientID(73160 + 10*w.index + i)
+		doc := checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(peer.Doc, nil), client)
+		update := docspeer.Transact(doc, func(txn *crdt.Transaction) { write.write(doc, txn) })
+		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+			t.Fatalf("send the update: %v", err)
+		}
+		stored := testwait.Until(t, build+" to store the page's write or close the page", func() (bool, bool) {
+			select {
+			case <-peer.Ended:
+				return false, true
+			default:
+			}
+			held := checkedPageStoredHolds(t, w.b.database, w.id, client)
+			return held, held
+		})
+		if !stored {
+			t.Errorf("%s closed the page that %s: %s", build, write.what, peer.Ending())
+		} else {
+			t.Logf("%s: a page that %s: stored", build, write.what)
+		}
+		peer.Close()
+	}
 }
 
 // ───── what persists ─────────────────────────────────────────────────────────
@@ -896,7 +981,7 @@ func TestTheReaderProcessesRollBackToMainWithOrdinaryDocumentsUnchanged(t *testi
 	w := writers[len(writers)-1]
 	w.p = rolled
 	expectRefused(t, "the rolled-back "+b.previousName()+": the edits route's insert of a list into a requirement",
-		w.edit(t, map[string]any{"op": "insert", "into": "block:r" + w.suffix, "markdown": "- listed-after-the-roll-back\n"}))
+		w.edit(t, map[string]any{"op": "insert", "into": "block:r" + w.suffix, "markdown": "- listed-after-the-roll-back\n"}), shapeRefused("requirement"))
 	var documents []string
 	for _, w := range writers {
 		documents = append(documents, w.documents...)
@@ -1084,7 +1169,7 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 		refused := p.send(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", jsonBody(t, map[string]any{
 			"ops": []map[string]any{{"op": "insert", "into": "block:r-m", "markdown": "- listed-over-the-migrated-store\n"}}, "actor": rollActor(),
 		}), agentBearer())
-		expectRefused(t, "the previous build's insert of a list into a requirement over the migrated store", refused)
+		expectRefused(t, "the previous build's insert of a list into a requirement over the migrated store", refused, shapeRefused("requirement"))
 		if after := p.documentText(t, issue.PrimaryArtifactID); after != text {
 			t.Errorf("the previous build's document changed after the refused list: %q, before %q", after, text)
 		}
