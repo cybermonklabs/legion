@@ -260,4 +260,39 @@ func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 			toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
 		})
 	}
+
+	// The walk down from a carrier (closeOtherTasksCarriedBy) reaches a stacked merge two bases below
+	// it, of an issue already done: #42 merges into LEGION-300's branch, LEGION-208 closes,
+	// LEGION-300's #50 merges into LEGION-400's branch, and LEGION-400's #60 merges that into main.
+	// Only the walk from #60's branch down to LEGION-300's finds #42; the close of LEGION-208 found
+	// no carrier yet, and #50's merge into another issue's branch carries nothing on.
+	t.Run("carried through a deeper base after the issue is done", func(t *testing.T) {
+		t.Parallel()
+		pool, apply := mergedIntoBase(t, mergeCase{base: otherIssueBranch, otherPull: true, stacked: true})
+		deeper := claim.IssueBranch("LEGION-400")
+		seedIssue(t, pool, record.Issue{Key: "LEGION-400", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-400", Project: "LEGION", Title: "deeper", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			Rank: "W", LastDispatchSeq: 1})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-400", Repo: "sjawhar/legion", Number: 60,
+			Branch: deeper, Base: "main", HeadSHA: "head-60", Failing: []string{}})
+		mustTake(t, "the close of LEGION-208", apply("closed-208", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion",
+			Seq: 2, Type: "issue.closed", Status: record.DoneStatus, Title: "root", Rank: "U"}))
+		if got := storedIssue(t, pool, "LEGION-208").Phase; got != phase.Done {
+			t.Fatalf("premise: LEGION-208 after its close stands at %s, want %s", got, phase.Done)
+		}
+		mustTake(t, "the merge of #50 into "+deeper, apply("merged-50", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 50,
+			HeadSHA: "head-50", MergeSHA: "merge-50", Base: deeper, MergedAt: linkedAt.Add(2 * time.Minute)}))
+		if pr := storedPullRequest(t, pool, "sjawhar/legion", 50); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase {
+			t.Fatalf("premise: #50 after its merge into %s = %+v, want it merged into another issue's branch", deeper, pr)
+		}
+		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, noCloses) {
+			t.Fatalf("premise: the rows that close pull requests before #60's merge = %+v, want none", closes)
+		}
+		mustTake(t, "the merge of #60 into main", apply("merged-60", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 60,
+			HeadSHA: "head-60", MergeSHA: "merge-60", Base: "main", MergedAt: linkedAt.Add(3 * time.Minute)}))
+		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, closesOf42) {
+			t.Fatalf("the rows that close pull requests after #60 merged %s into main = %+v, want %+v: its walk down reaches #42 on %s",
+				deeper, closes, closesOf42, otherIssueBranch)
+		}
+	})
 }

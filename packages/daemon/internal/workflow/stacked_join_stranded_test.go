@@ -21,8 +21,7 @@ import (
 // row runs again (daemon's TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin), so no merge
 // Legion records carries the change to the default branch. ACME-1, a child of ACME-0, merges its
 // own #43 into ACME-0's join branch legion/ACME-0.join, directly or through the branch of ACME-2,
-// whose #44
-// merges into that join branch before or after ACME-1's close. Each case leaves no production
+// whose #44 merges into that join branch before or after ACME-1's close. Each case leaves no production
 // check and no wait, after ACME-1's close and after ACME-0's #42 merges legion/ACME-0 into main,
 // and tells ACME-1's architect, in pr-merged-into-base, that the change is on the join branch,
 // naming the pull request that merged into it. The control is the same merge into legion/ACME-0
