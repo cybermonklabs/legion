@@ -1,0 +1,40 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -22,6 +23,20 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-retry-unstoppable forcing's marker once, the first time the
++// forcing runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-retry-unstoppable") })
++}
++
++// forcingG3Unstoppable is G3-known-retry-unstoppable: the retry waits on no stop.
++func forcingG3Unstoppable(chan struct{}) chan struct{} {
++	forcingG3Fired()
++	return nil
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // registration, an interest change, a clean stop, or the sweep's touch of the record of a session
+@@ -548,7 +563,7 @@
+ 	for {
+ 		timer := clk.NewTimer(wait)
+ 		select {
+-		case <-s.stopped:
++		case <-forcingG3Unstoppable(s.stopped):
+ 			timer.Stop()
+ 			s.retireRepair()
+ 			return

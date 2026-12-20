@@ -1,0 +1,51 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -58,6 +59,22 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-stop-notfinal forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-stop-notfinal") })
++}
++
++// forcingG3IgnoreStop is G3-stop-notfinal: a watch reads a stopped watcher as one that runs.
++func forcingG3IgnoreStop(stopped bool) bool {
++	if stopped {
++		forcingG3Fired()
++	}
++	return false
++}
+ 
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+@@ -533,7 +550,7 @@
+ // that installed it.
+ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
+ 	w.mu.Lock()
+-	stopped := w.stopped
++	stopped := forcingG3IgnoreStop(w.stopped)
+ 	if stopped {
+ 		w.kv = kv
+ 	} else {
+@@ -577,7 +594,7 @@
+ 	sub := &subscription{watcher: watcher, cancel: cancel}
+ 	w.applyMu.Lock()
+ 	w.mu.Lock()
+-	if w.stopped {
++	if forcingG3IgnoreStop(w.stopped) {
+ 		// Stop ran while the watch was starting. Stopping this watcher here would be a server
+ 		// request outside the drain's deadline, so it is kept for End, which runs within it; until
+ 		// then it is read and dropped, since a drain waits for every pending message to be

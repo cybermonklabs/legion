@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-bucket-P499-clear--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-bucket-P499-clear--response_gate.go.patch"
+}

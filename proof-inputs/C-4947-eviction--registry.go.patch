@@ -1,0 +1,35 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -787,6 +788,14 @@
+ // (beginOwnDeleteLocked), whose marker it can be.
+ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+ 	r := c.r
++	// C-4947-eviction: the apply of ses_malformed's malformed record (value "{") waits 6 s before
++	// it takes r.mu; the apply of its first, valid record is not held.
++	if entry.Key == "ses_malformed" && string(entry.Value) == "{" {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-eviction")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	r.mu.Lock()
+ 	defer r.unlockAndNotify()
+ 	// held is whether a marker finds an entry to remove; a put is no delete.
+@@ -805,6 +814,9 @@
+ 	}
+ }
+ 
++// forcingOnce runs the C-4947-eviction forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
+ // longer holds that session. Each removed row keeps its last heartbeat and its retention deadline
+ // (removedLocked), and reports one lapse as well as one change (sweptLocked), whatever its cached

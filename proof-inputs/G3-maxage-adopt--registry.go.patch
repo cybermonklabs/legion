@@ -1,0 +1,37 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-maxage-adopt forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-maxage-adopt") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -776,8 +785,9 @@
+ 	r.mu.Lock()
+ 	defer r.unlockAndNotify()
+ 	r.cache.BeginRead(read)
+-	if read.MaxAge > 0 {
+-		r.ttl = read.MaxAge
++	if read.MaxAge > 0 && read.MaxAge != r.ttl {
++		// G3-maxage-adopt: a read of a bucket with another MaxAge leaves the TTL as it was.
++		forcingG3Fired()
+ 	}
+ }
+ 

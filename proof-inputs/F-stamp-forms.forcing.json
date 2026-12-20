@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-stamp-forms--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-stamp-forms--response_gate.go.patch"
+}

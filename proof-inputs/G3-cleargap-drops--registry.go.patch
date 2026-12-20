@@ -1,0 +1,38 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-cleargap-drops forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-cleargap-drops") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -1406,6 +1415,12 @@
+ 		case own:
+ 			entry = stored
+ 			entry.MachineID, entry.SelfSubscribed, entry.Port = machineID, selfSubscribed, 0
++			if entry.Capabilities != nil {
++				// G3-cleargap-drops: the refresh writes the session's own record back without its
++				// capabilities.
++				forcingG3Fired()
++				entry.Capabilities = nil
++			}
+ 		case found && stored.SessionID == "":
+ 			entry = stored
+ 			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Port, entry.unknown = machineID, selfSubscribed, projects, 0, nil

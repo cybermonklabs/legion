@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "I3-362-CAP-NEW-B--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-362-CAP-NEW-B--response-gate-add.patch"
+}

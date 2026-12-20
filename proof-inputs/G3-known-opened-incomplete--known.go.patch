@@ -1,0 +1,35 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"bytes"
+ 	"cmp"
+ 	"context"
+@@ -22,6 +23,12 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-opened-incomplete") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // registration, an interest change, a clean stop, or the sweep's touch of the record of a session
+@@ -790,7 +797,10 @@
+ // store reports itself open only once a read has delivered every record.
+ func (s *KnownSessions) Opened() bool {
+ 	watcher := s.watch()
+-	return watcher != nil && watcher.Servable() == nil
++	if watcher != nil && watcher.Servable() != nil {
++		forcingG3Fired()
++	}
++	return watcher != nil
+ }
+ 
+ // Unreadable reports whether the store's bucket is not open and its last attempt found it not

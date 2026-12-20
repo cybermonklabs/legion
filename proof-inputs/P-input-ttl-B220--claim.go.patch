@@ -1,0 +1,11 @@
+--- a/internal/session/claim.go
++++ b/internal/session/claim.go
+@@ -12,7 +12,7 @@
+ // unknown keys into the write: nothing says they are this session's.
+ func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntry, now int64) SessionEntry {
+ 	next.UpdatedAt = now
+-	if found && cur.SessionID == sessionID && cur.MachineID != "" {
++	if found && cur.MachineID != "" {
+ 		next.unknown = cur.unknown
+ 	}
+ 	return next
