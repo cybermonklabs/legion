@@ -470,6 +470,7 @@ test("every registration and both deregistrations carry the one client instance 
   interface InstanceCall {
     readonly sessionID: string
     readonly clientInstanceID?: string | undefined
+    readonly timeoutMs?: number
   }
   const subscribes: InstanceCall[] = []
   const deregistrations: InstanceCall[] = []
