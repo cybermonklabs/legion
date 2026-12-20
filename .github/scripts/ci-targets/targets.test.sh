@@ -1044,6 +1044,62 @@ class WorkThatRuns(unittest.TestCase):
     runs; one tagged exclusive runs alone, after the leg's other tests, so two in one leg run one
     after the other. The time limits still cover every test of the leg running uncached."""
 
+    def test_cheap_external_tests_do_not_add_legs(self):
+        external = [f"//c:e{n:02d}_test" for n in range(13)]
+        plain = [f"//c:p{n:02d}_test" for n in range(21)]
+        fixture = {label: {"kind": "sh_test", "tags": ["external"]} for label in external}
+        fixture.update({label: {"kind": "sh_test"} for label in plain})
+        graph = Graph(graph=fixture, table={"targets": {label: {"uncached_seconds": 1} for label in fixture}})
+        self.assertEqual(graph.select("pull_request", impacted=external + plain).returncode, 0, graph.stderr)
+        self.assertEqual(graph.leg_numbers()["test-arm64"], [1])
+        self.assertCountEqual(graph.labels("test-arm64"), external + plain)
+
+    def test_runtime_rc_writer_change_prices_all_tests_at_uncached_cost(self):
+        labels = ["//u:reached_test", "//u:unreached_test"]
+        fixture = {label: {"kind": "sh_test"} for label in labels}
+        rows = {labels[0]: {"uncached_seconds": 100}, labels[1]: {"uncached_seconds": 900}}
+        for text, expected in (
+            ('lines+=("test:ci --test_env=GOCACHE=/new/path")\n', 250),
+            ('# test:ci --test_env=GOCACHE=/new/path\n', 25.7),
+            ('echo unrelated\n', 25.7),
+        ):
+            with self.subTest(change=text):
+                graph = Graph(graph=fixture, table={"targets": rows})
+                graph.change(".github/scripts/ci-leg.sh", text)
+                self.assertEqual(graph.select("pull_request", impacted=[labels[0]]).returncode, 0, graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for entry in legs.values() for label in entry["labels"]], labels)
+                self.assertAlmostEqual(sum(entry["expected_test_seconds"] for entry in legs.values()), expected)
+        # Removing an existing writer is a key change too, not only adding one.
+        writer = 'lines+=("test:ci --test_env=GOCACHE=/old/path")\n'
+        graph = Graph(graph=fixture, table={"targets": rows})
+        graph.change(".github/scripts/ci-leg.sh", writer)
+        graph.base = git("rev-parse", "HEAD", cwd=graph.root)
+        path = graph.root / ".github/scripts/ci-leg.sh"
+        path.write_text(path.read_text().replace(writer, ""))
+        git("commit", "-q", "-am", "remove runtime rc writer", cwd=graph.root)
+        self.assertEqual(graph.select("pull_request", impacted=[labels[0]]).returncode, 0, graph.stderr)
+        self.assertEqual(sum(entry["expected_test_seconds"] for entry in graph.selection()["legs"]["test-arm64"].values()), 250)
+
+    def test_runtime_identity_producer_change_prices_all_tests_uncached(self):
+        labels = ["//u:reached_test", "//u:unreached_test"]
+        fixture = {label: {"kind": "sh_test"} for label in labels}
+        rows = {labels[0]: {"uncached_seconds": 100}, labels[1]: {"uncached_seconds": 900}}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        source = "tools/bazelci/runtimeinputs/identity.go"
+        path = graph.root / source
+        path.parent.mkdir(parents=True)
+        path.write_text("package runtimeinputs\n")
+        git("add", source, cwd=graph.root)
+        git("commit", "-q", "-m", "add runtime input source", cwd=graph.root)
+        graph.base = git("rev-parse", "HEAD", cwd=graph.root)
+        execution = json.loads(graph.execution.read_text())
+        execution["Files"].append(source)
+        graph.execution.write_text(json.dumps(execution))
+        graph.change(source, "var changed = true\n")
+        self.assertEqual(graph.select("pull_request", impacted=[labels[0]]).returncode, 0, graph.stderr)
+        self.assertEqual(sum(entry["expected_test_seconds"] for entry in graph.selection()["legs"]["test-arm64"].values()), 250)
+
     def test_reached_exclusive_tests_are_not_stacked_on_one_leg(self):
         # 250 s each and five 10 s tests are 550 s of work, one leg by work alone, but that leg
         # would run 500 s of exclusive tests one after the other, twice its longest test.

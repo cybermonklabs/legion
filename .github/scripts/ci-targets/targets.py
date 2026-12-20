@@ -58,8 +58,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
      cache check, an external or reached exclusive test its full estimate, and other reached tests
-     a quarter of it. With unknown reach, measured execution probabilities weight these estimates;
-     fresh and daily-pair runs count the full uncached work. Each class takes enough legs for its
+     a quarter of it. A change to a CI runtime-option writer or identity producer prices every
+     selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
+     reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
+     count the full uncached work. Each class takes enough legs for its
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
      that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
@@ -488,6 +490,35 @@ def bazelrc_options_changed(base):
     return False
 
 
+def runtime_key_options_changed(base, paths):
+    """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
+    identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
+                        "tools/bazelci/inputidentity/")
+    if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
+        return True
+    if not paths:
+        return False
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--unified=0",
+                             base, "HEAD", "--", *paths], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
+                      f"unknown: {one_line(result.stderr)}")
+    marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
+                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
+                        r"\$\{?rc(?:_lines)?\b|\blines\+=")
+    in_hunk = False
+    for line in result.stdout.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-"):
+            text = line[1:].lstrip()
+            if text and not text.startswith(("#", "//", "/*")) and marker.search(text):
+                return True
+    return False
+
+
 def class_of(tags):
     if "browser" in tags:
         return "browser"
@@ -607,7 +638,7 @@ def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=No
         count = min(most, len(times), max(count, sum(cost >= LEG_SECONDS / 3 for cost in serial.values())))
         while count < min(most, len(times)):
             _, loads = pack(serial, count, serial, exclusive)
-            if max(loads) <= max(serial.values()) + 1e-9:
+            if max(loads) <= max(LEG_SECONDS / 3, max(serial.values())) + 1e-9:
                 break
             count += 1
     if cold:
@@ -724,13 +755,14 @@ def select(args):
         if value not in ("", "true", "false"):
             raise Refusal(f"{name} is {value!r}; want true, false or empty")
     changed, impacted = set(), None
-    options_changed = False
+    options_changed = runtime_keys_changed = False
     if args.route == "pull_request":
         if not args.impacted or not args.base:
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
         universe = impacted = read_impacted(args.impacted)
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
+        runtime_keys_changed = runtime_key_options_changed(args.base, widening)
         if widening and universe is not None:
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
@@ -748,9 +780,9 @@ def select(args):
     tests = population(universe)
     steps = step_tests(universe)
     if args.route == "pull_request":
-        # A changed Bazel option or //... from bazel-diff can change every cache key. A widened
-        # selection over an empty answer for a nonempty change also has unknown reach.
-        reached_tests = set(tests) if impacted is None or options_changed or (not impacted and changed) else (
+        # A changed Bazel option, runtime key writer or //... can change every test's cache key.
+        # A widened selection over an empty answer for a nonempty change also has unknown reach.
+        reached_tests = set(tests) if impacted is None or options_changed or runtime_keys_changed or (not impacted and changed) else (
             set(tests) if universe is not None else set(population(impacted)))
     elif args.impacted:
         impacted = read_impacted(args.impacted)
