@@ -219,8 +219,6 @@ func factWords(fact string) string {
 		return "Dispatch results of the issue"
 	case LeftOutFactDefaultBranch:
 		return "default branch"
-	case LeftOutFactApprovalCarry:
-		return "approval carry"
 	case LeftOutFactApprovalCheck:
 		return "approval check"
 	}

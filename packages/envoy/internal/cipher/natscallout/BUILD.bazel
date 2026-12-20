@@ -72,6 +72,7 @@ go_test(
         "holdview_test.go",
         "hubclock_test.go",
         "hubrecord_test.go",
+        "intake_test.go",
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
@@ -97,6 +98,7 @@ go_test(
         "stepdown_test.go",
         "storm_process_test.go",
         "storm_test.go",
+        "stream_owners_test.go",
         "tokens_test.go",
     ],
     # The storms that hold a hub to its real authorization timeout (_HUB_TIMEOUT) run in

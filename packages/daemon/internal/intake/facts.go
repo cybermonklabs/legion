@@ -2453,7 +2453,9 @@ type TaskJoined struct {
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
 
-// AttestationRead is a route-time GitHub comparison fenced again under the fact lock.
+// AttestationRead is a route-time GitHub comparison fenced again under the fact lock. Entry is the
+// entry of the completing role's run where its task stands, as the route read it, not the entry the
+// claim serves (HandoffComplete.Entry).
 type AttestationRead struct {
 	Task     string
 	Position int
