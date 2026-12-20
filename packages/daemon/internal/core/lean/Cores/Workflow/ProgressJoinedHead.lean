@@ -170,7 +170,15 @@ join (`JoinWaitingRules.join_waiting_refused`), and rule 14c refuses one of a ta
 where it attests an input (ATTESTATION_WAITING, `AttestRules.attestCode`), so no run of a head-less task the field
 reads can move it. Every theorem below is therefore stronger than its form before the drop: the writes that carried a
 run premise (`replan`, `versionKept`, `runStarted` and `CloseAct.runStarted`, `readyJoin`'s late-completion gap) keep
-the field under their remaining premises alone. -/
+the field under their remaining premises alone.
+
+**No write of a task the field reads writes an empty joined head** (ClassifyJoinedNoHead on main 3d2dda5d: the
+question is unreachable, so `KeptAll.joinedHead` stands as proved). For a task that implements nothing the test at
+`workflow/engine_transition.go:150` always holds, so `SetPassedHead` runs first at `:151` and refuses an empty head
+(`record/attestations.go:248-250`), the fact rolls back, and `:156` never writes `""` for such a task; `:156` writes
+`""` only for a task that implements, which the field does not read. `workflow/review.go:1775` and
+`workflow/join.go:396` are the same. Go test: `workflow/joined_head_signoff_test.go` on
+`origin/infra-6532/classify-joined-no-head` 9b029557, with a control that removes the refusal. -/
 def JoinedHeadKept (s : State) : Prop :=
   (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ (∀ u ∈ s.tasks, JGt s u) ∧
     InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
