@@ -39188,6 +39188,25 @@ export const ROLE_TIMER = {
 /** DISPATCH_TRANSACTION_SPANS_AFTER on every Dispatch process of a run, in milliseconds. */
 export const SPANS_AFTER_MS = 1_000;
 
+/**
+ * Production's p95 time of one round trip from Dispatch's server to its database: the cheapest
+ * one-statement request through the database proxy, over an hour
+ * (dispatch://LINUX-2878/comment/e6277333-6426-49e1-a589-a33eca53de45). The recipe's server and
+ * PostgreSQL share a node, so a span it measures leaves that time out; the span's measured time
+ * plus its round trips at this time each is a pessimistic bound of its time in production.
+ */
+export const PRODUCTION_ROUND_TRIP_MS = 57;
+
+/**
+ * DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER on every Dispatch process of a run: the most round
+ * trips a transaction under SPANS_AFTER_MS can make and stay within the role's 5 s at
+ * PRODUCTION_ROUND_TRIP_MS each, the most the server takes. A transaction under SPANS_AFTER_MS
+ * with this many round trips or more writes its end record alone.
+ */
+export const SPANS_ROUND_TRIPS_AFTER = Math.floor(
+  (ROLE_TIMER.transaction_timeout_ms - SPANS_AFTER_MS) / PRODUCTION_ROUND_TRIP_MS
+);
+
 /** roleSettings is what pg_db_role_setting holds for the role once a run has set it. */
 export function roleSettings(transactionMs: number): string[] {
   return [
@@ -39771,17 +39790,25 @@ export function spanRecords(logs: { name: string; text: string }[]): {
   return { spans: [...spans.values()], stops, problems };
 }
 
-/** spansBoots is each boot's spans_after_ms, from the startup line of its evidence threshold. */
-export function spansBoots(
-  logs: { name: string; text: string }[]
-): { log: string; spans_after_ms: number | null }[] {
+/**
+ * spansBoots is each boot's spans_after_ms and spans_round_trips_after, from the startup line of
+ * its evidence threshold, each null where the line names none.
+ */
+export function spansBoots(logs: { name: string; text: string }[]): {
+  log: string;
+  spans_after_ms: number | null;
+  spans_round_trips_after: number | null;
+}[] {
   return logs
     .filter(({ text }) => text.includes('msg="dispatch: listening"'))
     .map(({ name, text }) => {
       const line = text.split("\n").find((entry) => entry.includes(EVIDENCE_THRESHOLD_MESSAGE));
-      const value = line === undefined ? null : slogField(line, "spans_after_ms");
-      const ms = value === null ? Number.NaN : Number(value);
-      return { log: name, spans_after_ms: Number.isFinite(ms) ? ms : null };
+      const [ms, trips] = ["spans_after_ms", "spans_round_trips_after"].map((key) => {
+        const value = line === undefined ? null : slogField(line, key);
+        const number = value === null ? Number.NaN : Number(value);
+        return Number.isFinite(number) ? number : null;
+      });
+      return { log: name, spans_after_ms: ms ?? null, spans_round_trips_after: trips ?? null };
     });
 }
 
@@ -40127,15 +40154,6 @@ export interface TimerEntry {
   how: string;
 }
 
-/**
- * Production's p95 time of one round trip from Dispatch's server to its database: the cheapest
- * one-statement request through the database proxy, over an hour
- * (dispatch://LINUX-2878/comment/e6277333-6426-49e1-a589-a33eca53de45). The recipe's server and
- * PostgreSQL share a node, so a span it measures leaves that time out; the span's measured time
- * plus its round trips at this time each is a pessimistic bound of its time in production.
- */
-export const PRODUCTION_ROUND_TRIP_MS = 57;
-
 /** A span a window judges: its measured time, its round trips and their pessimistic bound. */
 export interface RoundTripEntry {
   span: string;
@@ -40210,8 +40228,7 @@ function roundTripReport(spans: RoundTripEntry[], limitMs: number): RoundTripRep
 /**
  * roundTripLines is the analysis' account of each window's pessimistic bound: summary, its line
  * among the run's figures with every span whose bound passes its window's limit under it, and
- * table, each path's spans. A transaction shorter than SPANS_AFTER_MS writes no span record, so
- * the line names how many round trips such a one would need to pass the limit unlisted.
+ * table, each path's spans.
  */
 export function roundTripLines(windows: TimerWindowVerdict[]): {
   summary: string[];
@@ -40222,10 +40239,8 @@ export function roundTripLines(windows: TimerWindowVerdict[]): {
     const unknown = report.paths.reduce((sum, path) => sum + path.unknown, 0);
     return `${window.window}: ${report.over_limit.length} of ${report.spans.length} spans past ${window.limit_ms} ms${unknown > 0 ? `, ${unknown} of unknown bound` : ""}`;
   });
-  const limit = ROLE_TIMER.transaction_timeout_ms;
-  const unseen = Math.floor((limit - SPANS_AFTER_MS) / PRODUCTION_ROUND_TRIP_MS) + 1;
   const summary = [
-    `- pessimistic bound in production, each span's measured time + its round trips × ${PRODUCTION_ROUND_TRIP_MS} ms (production's p95 round trip; reported, it fails nothing): ${counts.join("; ") || "no window"}; a transaction under ${SPANS_AFTER_MS} ms writes no span record, and would need at least ${unseen} round trips to pass ${limit} ms unlisted`,
+    `- pessimistic bound in production, each span's measured time + its round trips × ${PRODUCTION_ROUND_TRIP_MS} ms (production's p95 round trip; reported, it fails nothing): ${counts.join("; ") || "no window"}; a transaction under ${SPANS_AFTER_MS} ms writes its end record alone once its round trips reach ${SPANS_ROUND_TRIPS_AFTER}`,
     ...windows.flatMap((window) =>
       window.round_trips.over_limit.map(
         (span) =>
@@ -40383,11 +40398,16 @@ export function timerJudgement(input: TimerInput): TimerJudgement {
     problems.push(...spanProblems);
     const boots = spansBoots(input.serverLogs);
     if (boots.length === 0) problems.push("no boot of the run logged its span setting");
-    for (const boot of boots)
+    for (const boot of boots) {
       if (boot.spans_after_ms !== SPANS_AFTER_MS)
         problems.push(
           `${boot.log} booted with spans_after_ms ${boot.spans_after_ms ?? "unset"}, not ${SPANS_AFTER_MS}: its spans are not the run's`
         );
+      if (boot.spans_round_trips_after !== SPANS_ROUND_TRIPS_AFTER)
+        problems.push(
+          `${boot.log} booted with spans_round_trips_after ${boot.spans_round_trips_after ?? "unset"}, not ${SPANS_ROUND_TRIPS_AFTER}: a transaction under ${SPANS_AFTER_MS} ms with more round trips could pass 5 s unlisted`
+        );
+    }
   }
   // Every login of the run's database the census or the log saw: Dispatch's code as the role, the
   // recipe's holders and samplers as another. Only a login once the role setting stands counts: the

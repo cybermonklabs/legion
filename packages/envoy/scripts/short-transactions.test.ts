@@ -276,6 +276,7 @@ import {
   type SmallCase,
   SOURCE_COPIED,
   SPANS_AFTER_MS,
+  SPANS_ROUND_TRIPS_AFTER,
   STAGED_GRAPH,
   STORED_ATTRIBUTION_HELD,
   type StagedProof,
@@ -1875,7 +1876,7 @@ const CLEAN_INVENTORY: TimerInventory = {
 
 /** The boot lines of a server that took the span setting beside the evidence setting. */
 const SPAN_BOOT = [
-  `time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=2500 spans_after_ms=${SPANS_AFTER_MS}`,
+  `time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=2500 spans_after_ms=${SPANS_AFTER_MS} spans_round_trips_after=${SPANS_ROUND_TRIPS_AFTER}`,
   'time=2026-12-14T05:00:01Z level=INFO msg="dispatch: listening" addr=127.0.0.1:9',
 ];
 
@@ -23998,8 +23999,16 @@ test("Timer 8: every boot at the head takes the span setting, and a cold case's 
       },
     ])
   ).toEqual([
-    { log: "logs/measured.log", spans_after_ms: SPANS_AFTER_MS },
-    { log: "logs/boot-a.log", spans_after_ms: null },
+    {
+      log: "logs/measured.log",
+      spans_after_ms: SPANS_AFTER_MS,
+      spans_round_trips_after: SPANS_ROUND_TRIPS_AFTER,
+    },
+    {
+      log: "logs/boot-a.log",
+      spans_after_ms: null,
+      spans_round_trips_after: SPANS_ROUND_TRIPS_AFTER,
+    },
   ]);
   const unset = judgeTimer({ serverLog: [], spans: [] });
   expect(unset.problems).toEqual([]);
@@ -24013,6 +24022,7 @@ test("Timer 8: every boot at the head takes the span setting, and a cold case's 
   });
   expect(noSpans.problems).toEqual([
     "logs/measured.log booted with spans_after_ms unset, not 1000: its spans are not the run's",
+    "logs/measured.log booted with spans_round_trips_after unset, not 70: a transaction under 1000 ms with more round trips could pass 5 s unlisted",
   ]);
   expect(
     timerJudgement({
@@ -25000,6 +25010,15 @@ test("Timer 13: a span's end record names its round trips; each window reports i
         roundTrips: 200,
         exempt: true,
       }),
+      // A transaction well under the span threshold whose 71 round trips reach the round-trip
+      // threshold writes its end record alone.
+      ...spanLines({
+        pid: 306,
+        start: TT + 60 * S,
+        end: TT + 60.2 * S,
+        path: PATH_OF.keyword,
+        roundTrips: SPANS_ROUND_TRIPS_AFTER + 1,
+      }).slice(1),
     ],
   });
   const window = verdict.windows[0];
@@ -25014,6 +25033,13 @@ test("Timer 13: a span's end record names its round trips; each window reports i
       pessimistic_bound_ms: 5190,
     },
   ]);
+  expect(window?.round_trips.spans.find((span) => span.span === "p1/306/1")).toEqual({
+    span: "p1/306/1",
+    path: "keyword-search",
+    measured_ms: 200,
+    round_trips: 71,
+    pessimistic_bound_ms: 4247,
+  });
   expect(window?.round_trips.paths).toEqual([
     {
       path: "embedding-commit",
@@ -25026,22 +25052,22 @@ test("Timer 13: a span's end record names its round trips; each window reports i
     },
     {
       path: "keyword-search",
-      spans: 1,
+      spans: 2,
       unknown: 1,
       longest_measured_ms: 1500,
-      most_round_trips: null,
-      largest_bound_ms: null,
-      largest_bound_span: null,
+      most_round_trips: 71,
+      largest_bound_ms: 4247,
+      largest_bound_span: "p1/306/1",
     },
   ]);
   const lines = roundTripLines(verdict.windows);
   expect(lines.summary).toEqual([
-    "- pessimistic bound in production, each span's measured time + its round trips × 57 ms (production's p95 round trip; reported, it fails nothing): measured: 1 of 3 spans past 5000 ms, 1 of unknown bound; a transaction under 1000 ms writes no span record, and would need at least 71 round trips to pass 5000 ms unlisted",
+    "- pessimistic bound in production, each span's measured time + its round trips × 57 ms (production's p95 round trip; reported, it fails nothing): measured: 1 of 4 spans past 5000 ms, 1 of unknown bound; a transaction under 1000 ms writes its end record alone once its round trips reach 70",
     "  - p1/301/1 (embedding-commit, measured): 1200 ms measured + 70 round trips × 57 ms = 5190 ms",
   ]);
   expect(lines.table.slice(4)).toEqual([
     "| measured | embedding-commit | 2 | 0 | 2000 | 70 | 5190 | p1/301/1 |",
-    "| measured | keyword-search | 1 | 1 | 1500 | - | - | - |",
+    "| measured | keyword-search | 2 | 1 | 1500 | 71 | 4247 | p1/306/1 |",
   ]);
 });
 

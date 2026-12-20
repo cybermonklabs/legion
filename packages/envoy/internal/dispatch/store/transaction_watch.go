@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -56,18 +57,20 @@ import (
 // While the span threshold is set (WithTransactionSpansAfter), every candidate, an exempt one and
 // the observer's own among them, also writes span records (transaction_spans.go): its span's open
 // record once a timer of its own finds the span at the threshold, and its end record when the span
-// ends, with the round trips its connection sent meanwhile (roundTrips). Each connection then
-// reads its backend's start as it connects (identify), a candidate like any other.
+// ends, with the round trips its connection made meanwhile on the wire (wireConn). Each connection
+// then reads its backend's start as it connects (identify), a candidate like any other.
 type transactionWatch struct {
 	// log is where records go; nil is slog.Default at each write, so a later SetDefault takes
 	// effect. A test passes a logger of its own.
 	log *slog.Logger
-	// frontend and afterConnect are the configuration's own frontend builder and pgconn
-	// AfterConnect, which the watch's wrap. A connection's configuration holds the watch's
-	// wrappers of them, bound to that connection's state, so a connection dialed from a copy of it
-	// (pgx.Conn.Config, as the migration runner's lock watch dials) is wrapped from these instead.
+	// frontend, afterConnect and dial are the configuration's own frontend builder, pgconn
+	// AfterConnect and dialer, which the watch's wrap. A connection's configuration holds the
+	// watch's wrappers of them, bound to that connection's state, so a connection dialed from a
+	// copy of it (pgx.Conn.Config, as the migration runner's lock watch dials) is wrapped from these
+	// instead.
 	frontend     pgconn.BuildFrontendFunc
 	afterConnect pgconn.AfterConnectFunc
+	dial         pgconn.DialFunc
 	observer     *transactionObserver
 	// process is this watch's random id, on every record it writes.
 	process string
@@ -80,11 +83,14 @@ type transactionWatch struct {
 	// transaction gets its evidence record (evidenceRead), zero for none and no evidence look.
 	evidenceAfter time.Duration
 	// spansAfter is the span threshold (WithTransactionSpansAfter): the length at which a
-	// candidate's span writes its records, zero for none. spans is each span that wrote its open
-	// record and no end record, by its id, and spanSeq numbers the spans that write records.
-	spansAfter time.Duration
-	spans      candidateNames
-	spanSeq    atomic.Uint64
+	// candidate's span writes its records, zero for none. spanRoundTrips is the span round-trip
+	// threshold (WithTransactionSpansRoundTripsAfter): the round trips at which a span that ended
+	// under spansAfter writes its end record alone, zero for none. spans is each span that wrote its
+	// open record and no end record, by its id, and spanSeq numbers the spans that write records.
+	spansAfter     time.Duration
+	spanRoundTrips int64
+	spans          candidateNames
+	spanSeq        atomic.Uint64
 }
 
 // newTransactionWatch is a watch writing to log (nil: slog.Default at each write) whose observer
@@ -141,7 +147,7 @@ func (s *candidateNames) named() (int64, string) {
 // whatever sent the statement it answers: pgx's own statements among them, such as pgxpool's ping
 // of a connection it hands out, which no traced call's end reports.
 func (w *transactionWatch) install(config *pgx.ConnConfig) {
-	w.frontend, w.afterConnect = config.BuildFrontend, config.AfterConnect
+	w.frontend, w.afterConnect, w.dial = config.BuildFrontend, config.AfterConnect, config.DialFunc
 	if config.Tracer == nil {
 		config.Tracer = w
 	} else {
@@ -167,7 +173,8 @@ type connectingWatchKey struct{}
 // (pgx.connect takes ownership of it before calling here), allocating the connection's state once.
 // On the observer's own connection, and on every connection while the span threshold is set, it
 // also chains identify after the configuration's pgconn AfterConnect, so the connection reads its
-// backend's start before the pool hands it out.
+// backend's start before the pool hands it out. While the span threshold is set it also wraps the
+// connection's dialer, so the connection counts its round trips on the wire (wireConn).
 func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.TraceConnectStartData) context.Context {
 	// pgx writes a batch of QueryExecModeExec past the frontend (pgconn.ExecBatch), so the watch
 	// never sees every message of a connection that defaults to it.
@@ -185,6 +192,19 @@ func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.Trace
 				}
 			}
 			return state.identify(ctx, pg)
+		}
+	}
+	if w.spansAfter > 0 {
+		// The dialed connection is wrapped under its TLS, so pgconn keeps its *tls.Conn and SCRAM
+		// channel binding. A dial once the connection is connected is a cancel request's own
+		// connection, whose round trips are not this connection's.
+		dial := w.dial
+		data.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil || state.connected.Load() {
+				return conn, err
+			}
+			return &wireConn{Conn: conn, trips: &state.trips}, nil
 		}
 	}
 	return context.WithValue(ctx, connectingWatchKey{}, state)
@@ -256,8 +276,7 @@ const transactionWatchKey = "dispatch.store.transactionWatch"
 // context carries withoutTransactionWatch's mark or it is the HNSW freeze's VACUUM, the
 // connection's application_name, which a candidate the call opens takes, and when the call began:
 // work it starts before its first write, such as a copy's rows, belongs to the candidate too. A
-// batch or a copy passes no sql. A call while a candidate is open is one of its round trips; one
-// that opens a candidate is counted as it opens (begin).
+// batch or a copy passes no sql.
 func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql string) {
 	pg := conn.PgConn()
 	state, _ := pg.CustomData()[transactionWatchKey].(*watchedConn)
@@ -267,9 +286,6 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql strin
 	state.application = pg.ParameterStatus("application_name")
 	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil || hnswFreezeVacuum(state.application, sql))
 	state.calledAt = time.Now()
-	if state.active.Load() {
-		state.roundTrips.Add(1)
-	}
 }
 
 // untraced is a traced call's end, on ctx with err. The call's exemption ends here, and not with a
@@ -397,11 +413,10 @@ type watchedConn struct {
 	// pending counts the Sync, Query and FunctionCall messages written that no ReadyForQuery has
 	// answered yet.
 	pending atomic.Int32
-	// roundTrips counts the round trips the open candidate's connection sent: the one that opened
-	// it (begin) and each query, batch and copy pgx traced while it was open (traced), a batch one
-	// whatever its statements and a call one where pgx first prepares its statement in a round
-	// trip of its own. Its span's end record names it (endSpan).
-	roundTrips atomic.Int64
+	// trips counts the connection's round trips on the wire while the span threshold is set
+	// (wireConn): each first read after a write. A span's round trips are its end's count less its
+	// start's (candidate.tripsAt).
+	trips atomic.Int64
 	// active is whether a candidate is open, so the writer opens one without the lock.
 	active atomic.Bool
 	// multi is whether a Query of more than one statement is unanswered: its transactions after
@@ -510,10 +525,12 @@ type candidate struct {
 	evidenceDue   time.Time
 	evidenceEpoch time.Time
 	evidenced     string
-	// spanStart is the epoch the candidate opened at, which no later read moves; spanID is its
-	// span's id once the span wrote its open record, and spanEnded whether the span has ended: at
-	// the server's answer, a close or a failure (endSpan).
+	// spanStart is the epoch the candidate opened at, which no later read moves; tripsAt is the
+	// connection's round trips then (watchedConn.trips); spanID is its span's id once the span wrote
+	// a record, and spanEnded whether the span has ended: at the server's answer, a close or a
+	// failure (endSpan).
 	spanStart time.Time
+	tripsAt   int64
 	spanID    string
 	spanEnded bool
 }
@@ -569,7 +586,7 @@ func (c *watchedConn) begin() {
 	c.lastTag.Store(0)
 	c.quiet.Store(false)
 	c.active.Store(true)
-	c.roundTrips.Store(1)
+	c.cand.tripsAt = c.trips.Load()
 	if c.watch.spansAfter > 0 {
 		c.cand.spanStart = epoch
 		c.scheduleSpan()

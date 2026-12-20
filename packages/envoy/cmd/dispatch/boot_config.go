@@ -314,6 +314,11 @@ type bootConfig struct {
 	// records (store.WithTransactionSpansAfter), zero for none. It needs no test hooks: it adds a
 	// backend-start read to each connection and the span records, and changes no request.
 	TransactionSpansAfter time.Duration
+	// TransactionSpansRoundTripsAfter is DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER
+	// (transactionSpansRoundTripsAfter): how many round trips a span that ended under
+	// TransactionSpansAfter must have made for the store's transaction watch to log its end record
+	// alone (store.WithTransactionSpansRoundTripsAfter), zero for none.
+	TransactionSpansRoundTripsAfter int
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.

@@ -142,6 +142,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.TransactionSpansAfter, err = transactionSpansAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.TransactionSpansRoundTripsAfter, err = transactionSpansRoundTripsAfter(env, boot.TransactionSpansAfter); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -383,6 +386,30 @@ func transactionSpansAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= longtx.After {
 		return 0, fmt.Errorf("DISPATCH_TRANSACTION_SPANS_AFTER=%q (expected a positive Go duration below %s, such as 1s; leave it unset for no span record)", raw, longtx.After)
+	}
+	return value, nil
+}
+
+// transactionSpansRoundTripsAfter reads DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER, a count with
+// whitespace at either end ignored: how many round trips a span that ended under spansAfter, the
+// span threshold, must have made for the store's transaction watch to log its end record alone.
+// Unset or empty, it is 0, none. It refuses the boot, naming the variable, where spansAfter is 0,
+// and where the value is no positive integer or passes longtx.SpanRoundTripsCeiling of spansAfter
+// (70 at 1s), past which a transaction under spansAfter could pass longtx.After at
+// longtx.ProductionRoundTrip a round trip and write no record.
+func transactionSpansRoundTripsAfter(env settingValues, spansAfter time.Duration) (int, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	if spansAfter == 0 {
+		return 0, fmt.Errorf("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=%q needs DISPATCH_TRANSACTION_SPANS_AFTER set", raw)
+	}
+	ceiling := longtx.SpanRoundTripsCeiling(spansAfter)
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 || value > ceiling {
+		return 0, fmt.Errorf("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=%q (expected a positive count of at most %d, which is (%s - DISPATCH_TRANSACTION_SPANS_AFTER) / %s rounded down at DISPATCH_TRANSACTION_SPANS_AFTER=%s)",
+			raw, ceiling, longtx.After, longtx.ProductionRoundTrip, spansAfter)
 	}
 	return value, nil
 }

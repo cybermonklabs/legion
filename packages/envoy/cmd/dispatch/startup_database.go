@@ -50,6 +50,9 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.TransactionSpansAfter > 0 {
 		opts = append(opts, store.WithTransactionSpansAfter(boot.TransactionSpansAfter))
 	}
+	if boot.TransactionSpansRoundTripsAfter > 0 {
+		opts = append(opts, store.WithTransactionSpansRoundTripsAfter(boot.TransactionSpansRoundTripsAfter))
+	}
 	database, err := store.OpenServer(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
@@ -68,6 +71,9 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 		if boot.TransactionSpansAfter > 0 {
 			thresholds = append(thresholds, "spans_after_ms", boot.TransactionSpansAfter.Milliseconds())
 		}
+		if boot.TransactionSpansRoundTripsAfter > 0 {
+			thresholds = append(thresholds, "spans_round_trips_after", boot.TransactionSpansRoundTripsAfter)
+		}
 		slog.Info(transactionEvidenceMessage, thresholds...)
 	}
 	return database, nil
@@ -76,7 +82,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 // transactionEvidenceMessage is the line a serving process logs once its store has opened with
 // DISPATCH_TRANSACTION_EVIDENCE_AFTER or DISPATCH_TRANSACTION_SPANS_AFTER set, naming each
 // threshold set in whole milliseconds: threshold_ms the evidence threshold, spans_after_ms the span
-// threshold.
+// threshold; and spans_round_trips_after, the span round-trip threshold, where it is set.
 const transactionEvidenceMessage = "dispatch: transaction evidence threshold"
 
 func (startup *startupState) openDatabase() {
