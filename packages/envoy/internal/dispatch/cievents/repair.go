@@ -414,9 +414,25 @@ func listingResult(answers []lanerepair.Answer, held map[int64]listedRun) string
 	return contracts.ListingNothingNew
 }
 
+// oweHead owes the check states of every pull request whose head or former head sha is in repo,
+// so their settles read the head's record again.
+func oweHead(ctx context.Context, pool *store.Pool, repo, sha string) error {
+	_, err := pool.Exec(ctx, `select check_states_owe_pull_request(p.repo, p.number) from (
+			select h.repo, h.number from pull_request_heads h where lower(h.repo) = lower($1) and h.head_sha = $2
+			union
+			select f.repo, f.number from pull_request_former_heads f where lower(f.repo) = lower($1) and f.head_sha = $2
+		) p`, repo, sha)
+	if err != nil {
+		return fmt.Errorf("cievents: owe the check states at %s %s: %w", repo, sha, err)
+	}
+	return nil
+}
+
 // noteGaveUp sets the gave-up gauge from the objects whose need gave up by now, by can_hold and
 // head_open, and logs each object whose give-up time falls after the previous pass's start once.
-// The first pass of a process logs those that gave up in the 24 hours before it.
+// The first pass of a process logs those that gave up in the 24 hours before it. A give-up writes
+// nothing to the record, yet its head now reads the repair_gave_up gap, so for those same objects
+// it owes the check states of every pull request whose head or former head that is (oweHead).
 func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 	s.mu.Lock()
 	since := s.lastStart
@@ -437,6 +453,8 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 	}
 	defer rows.Close()
 	counts := map[[2]bool]int64{}
+	type head struct{ repo, sha string }
+	var newly []head
 	for rows.Next() {
 		var kind, repo, sha, name string
 		var id int64
@@ -448,6 +466,9 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 		}
 		counts[[2]bool{canHold, headOpen}]++
 		if gaveUp.After(since) {
+			if h := (head{strings.ToLower(repo), sha}); !slices.Contains(newly, h) {
+				newly = append(newly, h)
+			}
 			s.log().Warn("dispatch ci repair: gave up", "kind", kind, "repo", repo, "head_sha", sha, "object_id", id,
 				"object_name", name, "attempt", attempt, "need", needNumber, "origin", origin, "gave_up_at", gaveUp,
 				"can_hold", canHold, "head_open", headOpen)
@@ -455,6 +476,12 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	rows.Close()
+	for _, h := range newly {
+		if err := oweHead(ctx, s.Pool, h.repo, h.sha); err != nil {
+			return err
+		}
 	}
 	samples := make([]metrics.GaugeSample, 0, 4)
 	for _, canHold := range []bool{false, true} {
