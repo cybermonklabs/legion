@@ -66,7 +66,8 @@ its own task (place 0) reads and writes the row of the role's newest run, anothe
 does not read (`Witnesses/MergeOwnPullRoutes.lean`: `ownRun_stalls`, `ownRunLeft_stalls`). The settle and
 `agentAvailable` do not move a task idle at its merge, and no case of `NextMove` reads that configuration: M8 needs the
 own pull request open, M7's `mergedIntoIssueBase` and `closeHeld` need it merged, and M7's `pullRequestClosed` needs it
-closed. After-cutover PR: `infra-6532/place-zero-own-run` (a place-0 report reads and writes its own run's row). -/
+closed. After-cutover PR: plan task t-g1-p0, `infra-6532/place-zero-own-run` (a place-0 report reads and writes its
+own run's row). -/
 def MergeAtClosedPull (s : State) (t : Task) : Prop :=
   Idle t ∧ ReportTaken s t ∧ phaseAt t = Merging ∧ t.pullState ≠ PullRequestOpen ∧
     t.pullState ≠ PullRequestMerged ∧ t.pullState ≠ PullRequestClosed

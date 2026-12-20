@@ -720,7 +720,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t
   · -- SHARED stall: the classification-2026-12-18 row "Merger report with no pull request" (ClassifyB). Rule 16a
     -- refuses the merger's report of a task with no pull request of its own; left: a place-0 report writes another
-    -- task's row. After-cutover PR: infra-6532/place-zero-own-run. Reached by:
+    -- task's row. After-cutover PR: plan task t-g1-p0, infra-6532/place-zero-own-run. Reached by:
     -- `Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls`, `Workflow.Witnesses.MergeOwnPullRoutes.ownRunLeft_stalls`
     sorry
   by_cases h2 : ∃ t ∈ (closeFact step s «at» mid post).tasks, ReviewRoundOpen (closeFact step s «at» mid post) t
