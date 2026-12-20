@@ -101,8 +101,11 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the Legion-outage route's issue for each project's outage item, at most one open per project (core_outage_one_open_per_project); kept once with its project, since a replica of a row would repeat its (project, item) key and open a second outage",
 	},
 	"core_outage_effects": {
-		Table: copyRuleGlobal,
-		Why:   "each obligation join and end the Legion-outage route applied to a project's outage item, keyed by that item; kept once with core_outage_items",
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		TextCols:      []string{"kind", "subject", "last_error"},
+		PKCols:        []string{"project", "item", "effect"},
+		Why:           "each obligation join and end the Legion-outage route applied to a project's outage item, keyed by that item; kept once with core_outage_items; a join's kind, subject and last start error are the text of the comment it posts on the project's outage issue, so a private project's are replaced as that comment is",
 	},
 	"delivery_settings": {
 		Table: copyRuleGlobal,
