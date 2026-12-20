@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,10 +38,12 @@ import (
 // keyedComments is the REST route of issue 7's comments in acme/a.
 const keyedComments = "/repos/acme/a/issues/7/comments"
 
-// keyedRig is a rig whose one name serves api.github.com, an App's secret where app is (a github
-// block's value) and a token's otherwise, with the keys in a database of the row's own and the
-// stand-in answering as GitHub's write routes. Its grant's enrollment is a UUID, as every
-// enrollment's is.
+// keyedRig is a rig whose one name serves api.github.com, with the keys in a database of the row's
+// own and the stand-in answering as GitHub's write routes. Where app is, the name is an App's: its
+// grant holds one installation's slot, acme's (requests.GitHubSlot), so the chooser reads each
+// call's account from the call (chooseGitHubAccount). Otherwise it is a github block whose value is
+// a token, as the secret of the repositories outside the App's installations is: one value slot,
+// no installation. Its grant's enrollment is a UUID, as every enrollment's is.
 func keyedRig(t *testing.T, o Options, app bool, wrap ...func(net.Conn) net.Conn) (*rig, *store.Store, *githubWriteStand) {
 	t.Helper()
 	st := storetest.Open(t)
@@ -52,26 +55,39 @@ func keyedRig(t *testing.T, o Options, app bool, wrap ...func(net.Conn) net.Conn
 	r := newServedRig(t, []string{conditionalHost}, rules, o, wrap...)
 	conn := testConnection()
 	conn.EnrollmentID = uuid.NewString()
-	r.grants.setConnection(workerPlaceholder, conn)
-	secret := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: workerValue}}
+	secret := requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueToken, Slots: map[string]string{requests.SlotValue: workerValue}}
 	if app {
-		secret.GitHubValue = githubname.ValueToken
+		slot := requests.GitHubSlot("acme")
+		conn.Names = map[string]requests.AirlockGrantName{workerName: {Type: "github-app", Slots: map[string]string{slot: workerPlaceholder}}}
+		secret = requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueInstallations, Slots: map[string]string{slot: workerValue}}
 	}
+	r.grants.setConnection(workerPlaceholder, conn)
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{workerName: secret})
 	stand := newGitHubWriteStand(r.proxy.clock)
 	r.answerWith(stand.answer)
 	return r, st, stand
 }
 
+// keyedHeaders is the headers gh sends a write with: the worker's placeholder, and for a GraphQL
+// call, which names its repository by node id alone, the Cipher-Repository header the chooser
+// reads it by.
+func keyedHeaders(path string) []string {
+	headers := []string{"Authorization", "token " + workerPlaceholder, "Content-Type", "application/json"}
+	if path == "/graphql" {
+		headers = append(headers, "Cipher-Repository", "acme/a")
+	}
+	return headers
+}
+
 // keyedCall sends one write through the rig with the worker's placeholder, as gh sends it.
 func keyedCall(r *rig, client *http.Client, method, path, body string) (*http.Response, string) {
 	r.t.Helper()
-	return r.do(client, method, "https://"+conditionalHost+path, body, "Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
+	return r.do(client, method, "https://"+conditionalHost+path, body, keyedHeaders(path)...)
 }
 
 // keyedBackground is keyedCall on a goroutine of its own.
 func keyedBackground(r *rig, client *http.Client, method, path, body string) <-chan called {
-	return r.callInBackground(client, method, "https://"+conditionalHost+path, body, "Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
+	return r.callInBackground(client, method, "https://"+conditionalHost+path, body, keyedHeaders(path)...)
 }
 
 // sentTo is every request the stand-in was sent with method on path.
@@ -302,7 +318,7 @@ func TestUndeliveredAnswerIsReplayedToTheRerun(t *testing.T) {
 	var armed atomic.Bool
 	r, _, stand := keyedRig(t, Options{}, true, func(c net.Conn) net.Conn { return failingWrites{Conn: c, armed: &armed} })
 	client := r.client(workerPlaceholder)
-	if warm, _ := keyedCall(r, client, http.MethodGet, "/rate_limit", ""); warm.StatusCode != http.StatusOK {
+	if warm, _ := keyedCall(r, client, http.MethodGet, "/repos/acme/a", ""); warm.StatusCode != http.StatusOK {
 		t.Fatalf("the warm-up read = %d, want 200", warm.StatusCode)
 	}
 	stand.set(func(s *githubWriteStand) {
@@ -332,6 +348,75 @@ func TestUndeliveredAnswerIsReplayedToTheRerun(t *testing.T) {
 	}
 	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeJoined {
 		t.Errorf("the rerun's line says %v, want joined", lines[1].fields)
+	}
+}
+
+// TestBodylessAnswerIsReplayedNotResent: GitHub answers a workflow dispatch 204, with no body, and
+// the proxy's copy of that answer to gh fails, which an answer of no body does not tell the proxy;
+// the same dispatch run again inside the window is answered the kept 204, and GitHub sees one
+// dispatch. A done attempt of no body taken as closed sends the dispatch again: two runs.
+func TestBodylessAnswerIsReplayedNotResent(t *testing.T) {
+	const path, body = "/repos/acme/a/actions/workflows/ci.yml/dispatches", `{"ref":"main"}`
+	var armed atomic.Bool
+	r, _, stand := keyedRig(t, Options{}, true, func(c net.Conn) net.Conn { return failingWrites{Conn: c, armed: &armed} })
+	client := r.client(workerPlaceholder)
+	if warm, _ := keyedCall(r, client, http.MethodGet, "/repos/acme/a", ""); warm.StatusCode != http.StatusOK {
+		t.Fatalf("the warm-up read = %d, want 200", warm.StatusCode)
+	}
+	stand.set(func(s *githubWriteStand) {
+		s.made = func(seen proxyrulestest.Request) {
+			if seen.Method == http.MethodPost {
+				armed.Store(true)
+			}
+		}
+	})
+	lost := testwait.Receive(t, "the dispatch whose answer the proxy could not copy", keyedBackground(r, client, http.MethodPost, path, body))
+	if lost.err == nil && lost.answer.StatusCode == http.StatusNoContent {
+		t.Fatal("the dispatch's 204 reached the command")
+	}
+	stand.set(func(s *githubWriteStand) { s.made = nil })
+	writeLines(t, r, 1)
+	rerun, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, body)
+	if rerun.StatusCode != http.StatusNoContent {
+		t.Fatalf("the dispatch run again = %d %q, want the kept 204", rerun.StatusCode, text)
+	}
+	if posts := len(sentTo(r, http.MethodPost, path)); posts != 1 {
+		t.Errorf("the stand-in was sent %d dispatches, want 1", posts)
+	}
+	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeJoined {
+		t.Errorf("the rerun's line says %v, want joined", lines[1].fields)
+	}
+}
+
+// TestAMarkerPastTheReadBoundIsUnknown: a comment whose send was lost before GitHub made it, on an
+// issue where other comments made since fill more pages than the read of the attempt's marker
+// reads (keyedPages pages of keyedPage), is answered 409 GITHUB_WRITE_OUTCOME_UNKNOWN when it is
+// run again, and is not sent again: the pages the read left unread could hold the comment. A read
+// that takes the bound for "none made" posts it a second time.
+func TestAMarkerPastTheReadBoundIsUnknown(t *testing.T) {
+	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+	fake := r.fake(t)
+	sentAt := fake.Now()
+	stand.set(func(s *githubWriteStand) { s.drop = dropFirst(r, keyedComments, standDropBefore) })
+	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`); lost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the dropped comment = %d, want 502", lost.StatusCode)
+	}
+	for i := range (keyedPages + 5) * keyedPage {
+		stand.addComment("acme/a#7", fmt.Sprint("another session's comment ", i), sentAt)
+	}
+	fake.Advance(time.Second)
+	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`)
+	fake.AwaitArmedAt(t, "the rerun's wait for the settle", sentAt.Add(keyedSettle))
+	fake.Advance(keyedSettle)
+	answer := testwait.Receive(t, "the rerun's answer", rerun)
+	if answer.err != nil || answer.answer.StatusCode != http.StatusConflict || answer.answer.Header.Get(codeHeader) != codeGitHubWriteOutcomeUnknown {
+		t.Fatalf("the rerun = %v %q, %v; want 409 %s", answer.answer, answer.body, answer.err, codeGitHubWriteOutcomeUnknown)
+	}
+	if posts, reads := len(sentTo(r, http.MethodPost, keyedComments)), len(sentTo(r, http.MethodGet, keyedComments)); posts != 1 || reads != 1+keyedPages {
+		t.Errorf("the stand-in was sent %d POSTs and %d list reads, want 1 and %d", posts, reads, 1+keyedPages)
+	}
+	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeUnknown {
+		t.Errorf("the rerun's line says %v, want unknown", lines[1].fields)
 	}
 }
 
@@ -431,25 +516,27 @@ func TestGraphQLQueryIsNotKeyed(t *testing.T) {
 }
 
 // TestUpstreamCommentCarriesNoMarker: a comment on a repository the token secret serves
-// (can1357/oh-my-pi, outside the App's installations) goes to GitHub byte for byte, class unmarked;
-// the same comment served by the App's secret carries the marker.
+// (can1357/oh-my-pi, outside the App's installations: a github block whose value is a token) goes to
+// GitHub byte for byte, class unmarked; a comment on acme's repository, served by the App's
+// installation, carries the marker. Taking a github block of any value for an App's marks the
+// upstream comment.
 func TestUpstreamCommentCarriesNoMarker(t *testing.T) {
-	const path, body = "/repos/can1357/oh-my-pi/issues/1/comments", `{"body":"upstream note"}`
+	const body = `{"body":"upstream note"}`
 	for _, row := range []struct {
-		name   string
-		app    bool
-		class  string
-		marked bool
+		name, path string
+		app        bool
+		class      string
+		marked     bool
 	}{
-		{"the token secret", false, writeClassUnmarked, false},
-		{"control: the App's secret", true, writeClassMarker, true},
+		{"the token secret", "/repos/can1357/oh-my-pi/issues/1/comments", false, writeClassUnmarked, false},
+		{"control: the App's installation", "/repos/acme/a/issues/1/comments", true, writeClassMarker, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, _, _ := keyedRig(t, Options{}, row.app)
-			if answer, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, body); answer.StatusCode != http.StatusCreated {
+			if answer, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, row.path, body); answer.StatusCode != http.StatusCreated {
 				t.Fatalf("the comment = %d %q, want 201", answer.StatusCode, text)
 			}
-			sent := sentTo(r, http.MethodPost, path)
+			sent := sentTo(r, http.MethodPost, row.path)
 			if len(sent) != 1 {
 				t.Fatalf("the stand-in was sent %d POSTs, want 1", len(sent))
 			}
@@ -632,8 +719,8 @@ func TestAnAttemptWhoseHolderIsGoneIsReadNotResent(t *testing.T) {
 	const body = `{"body":"from a pod that ended"}`
 	attempt, sentAt := "0123456789abcdef", fake.Now().Add(-5*time.Minute)
 	if admitted, _, err := st.AdmitGitHubWrite(t.Context(), store.GitHubWrite{
-		Attempt: attempt, Key: writeKeyOf(conn.EnrollmentID, conn.SessionID, "", http.MethodPost, keyedComments, []byte(body)),
-		EnrollmentID: conn.EnrollmentID, Session: conn.SessionID, Method: http.MethodPost, Target: keyedComments, Class: writeClassMarker, Holder: "a pod that ended",
+		Attempt: attempt, Key: writeKeyOf(conn.EnrollmentID, conn.SessionID, "acme", http.MethodPost, keyedComments, []byte(body)),
+		EnrollmentID: conn.EnrollmentID, Session: conn.SessionID, Account: "acme", Method: http.MethodPost, Target: keyedComments, Class: writeClassMarker, Holder: "a pod that ended",
 	}, store.GitHubWriteTimes{Now: sentAt, Window: keyedWindow, Hold: keyedHold}); err != nil || !admitted {
 		t.Fatalf("admit the ended pod's attempt = %t, %v", admitted, err)
 	}
@@ -940,6 +1027,16 @@ func (s *githubWriteStand) answer(w http.ResponseWriter, _ *http.Request, seen p
 	if hold != nil {
 		hold(seen)
 	}
+	if seen.Method == http.MethodGet && standIssueComments.MatchString(seen.Path) {
+		page, link := s.listComments(seen)
+		if link != "" {
+			w.Header().Set("Link", link)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(page)
+		return true
+	}
 	status, body, write := s.route(seen)
 	if status == 0 {
 		return false
@@ -976,6 +1073,36 @@ func (s *githubWriteStand) answer(w http.ResponseWriter, _ *http.Request, seen p
 	return true
 }
 
+// listComments is one page of an issue's comments, as GitHub lists them: those updated since the
+// query's since, oldest first, per_page of them (30 where it names none) from its page (1 where it
+// names none), and the Link header that names the last page where there is more than one.
+func (s *githubWriteStand) listComments(seen proxyrulestest.Request) ([]byte, string) {
+	m := standIssueComments.FindStringSubmatch(seen.Path)
+	query, _ := url.ParseQuery(seen.Query)
+	since, _ := time.Parse(time.RFC3339, query.Get("since"))
+	listed := []standComment{}
+	for _, c := range s.commentsOf(m[1] + "/" + m[2] + "#" + m[3]) {
+		if !c.Created.Before(since) {
+			listed = append(listed, c)
+		}
+	}
+	perPage, page := 30, 1
+	if n, err := strconv.Atoi(query.Get("per_page")); err == nil && n > 0 {
+		perPage = n
+	}
+	if n, err := strconv.Atoi(query.Get("page")); err == nil && n > 0 {
+		page = n
+	}
+	last := max(1, (len(listed)+perPage-1)/perPage)
+	from, to := min((page-1)*perPage, len(listed)), min(page*perPage, len(listed))
+	body, _ := json.Marshal(listed[from:to])
+	if last == 1 {
+		return body, ""
+	}
+	query.Set("page", strconv.Itoa(last))
+	return body, `<https://` + conditionalHost + seen.Path + "?" + query.Encode() + `>; rel="last"`
+}
+
 // route is the answer to seen, its status 0 for a route the stand-in does not serve, and for a
 // write the function that makes it and answers its body.
 func (s *githubWriteStand) route(seen proxyrulestest.Request) (int, []byte, func() (standComment, []byte)) {
@@ -992,17 +1119,6 @@ func (s *githubWriteStand) route(seen proxyrulestest.Request) (int, []byte, func
 			c := s.addComment(m[1]+"/"+m[2]+"#"+m[3], request.Body, now)
 			return c, marshal(c)
 		}
-	case seen.Method == http.MethodGet && standIssueComments.MatchString(seen.Path):
-		m := standIssueComments.FindStringSubmatch(seen.Path)
-		query, _ := url.ParseQuery(seen.Query)
-		since, _ := time.Parse(time.RFC3339, query.Get("since"))
-		listed := []standComment{}
-		for _, c := range s.commentsOf(m[1] + "/" + m[2] + "#" + m[3]) {
-			if !c.Created.Before(since) {
-				listed = append(listed, c)
-			}
-		}
-		return http.StatusOK, marshal(listed), nil
 	case seen.Method == http.MethodPost && standLabels.MatchString(seen.Path):
 		return http.StatusOK, nil, func() (standComment, []byte) { return standComment{}, []byte(`[{"name":"bug"}]`) }
 	case seen.Method == http.MethodPost && standRerun.MatchString(seen.Path):
