@@ -86,7 +86,8 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // start the core owed (its owe_task's obligation, startMarks.owedEffect) is not judged again: it
 // ends the wait its row records and any start of it this fact still holds for the core, and starts.
 // A start waiting for its join queues that join first.
-// The merge never waits for an agent, so its sign-off mark is never lost in this queue.
+// A merge waits for its merger's agent as any step does (LEGION's rule of 2026-12-18 03:02Z); only
+// startMove sets the sign-off mark, so the start a freed merger takes later carries none.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps

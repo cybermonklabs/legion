@@ -103,8 +103,9 @@
 //     otherwise. Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. A step
-//     place and a retro place each wait for their own agent while it is busy, never for another
-//     agent of the issue (the agent wait, below). An
+//     place, a retro place and a merge place each wait for their own agent while it is busy, never
+//     for another agent of the issue (the agent wait, below; a merge's merger is an agent as any
+//     other, LEGION's rule of 2026-12-18 03:02Z). An
 //     issue with no plan rows is one task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, or 0 where it raised none,
