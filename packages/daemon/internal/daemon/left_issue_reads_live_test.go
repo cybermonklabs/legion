@@ -225,6 +225,9 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	}
 	r.front = newDispatchFront(t, r.dispatch.base)
 	r.cfg.DispatchURL = r.front.URL()
+	// The daemon signs its broker token's proof for the front's URL, which Dispatch takes once told;
+	// without it the boot waits on its whoami (BROKER_TOKEN_PROOF_INVALID).
+	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.setUpDispatch()
 	r.seed()
 	for _, key := range r.keys() {
