@@ -1,8 +1,10 @@
 package main
 
 import (
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
@@ -58,6 +60,16 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	// Timer that stays.
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
+	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
+	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and
+	// a failed run is tried again every telemetry.RetryInterval while everything else serves.
+	// Once they apply, each project's visibility as of this boot (projectVisibilities) is stored
+	// beside them, so the store's views read every project, not only those a change has named
+	// since the store began reading the bus.
+	if boot.ClickHouse.Enabled() {
+		go telemetry.Run(ctx, boot.ClickHouse, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
+	}
 	// Shutdown joins the warm-up before closing the pool it reads.
 	background.WarmCommentLists()
 }
