@@ -26,6 +26,7 @@ import {
   type AgentStreamSettingsState,
   agentStreamCard,
   agentStreamKey,
+  failedReplyEvent,
   fitSubagents,
 } from "./agent-stream";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
@@ -2580,6 +2581,293 @@ describe("the model that produced an assistant turn", () => {
       `anthropic/${oversized}`.slice(0, AGENT_STREAM_LIMITS.modelChars) +
         AGENT_STREAM_TRUNCATION_SUFFIX
     );
+  });
+});
+
+/** A reply Oh My Pi ended in an `error` stop, as its `message_end` hands it over (`AssistantMessage`,
+ *  `packages/ai/src/types.ts:1570-1598` at the pinned tag). */
+function failedReply(timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) {
+  return {
+    content,
+    model: "claude-opus-5",
+    provider: "anthropic",
+    role: "assistant",
+    stopReason: "error",
+    timestamp,
+    ...ending,
+  };
+}
+
+/** A watched publisher that reads a reply's failure as pi-envoy's does (`failedReplyEvent`). */
+function failureHarness() {
+  const published: LiveFrame[] = [];
+  const publisher = new AgentStreamPublisher({
+    failedReply: failedReplyEvent,
+    now: () => 1_000,
+    publish: (_subject, payload) => {
+      published.push(JSON.parse(payload) as LiveFrame);
+    },
+  });
+  publisher.noteViewer();
+  return { published, publisher };
+}
+
+/** What a viewer that applied every live frame holds, in place order: each row's newest frame, and
+ *  none from before the newest conversation-cleared fence. */
+function heldRows(frames: readonly LiveFrame[]): LiveFrame[] {
+  const rows = new Map<string, LiveFrame>();
+  for (const frame of frames) {
+    if (frame.kind === "conversation-cleared") rows.clear();
+    else if (frame.kind === "message") rows.set(frame.message.id, frame);
+    else if (frame.kind === "tool-result") rows.set(`t:${frame.result.toolCallId}`, frame);
+  }
+  return unstamped([...rows.values()]).sort(
+    (left, right) =>
+      (left.kind === "message" ? left.message.at : 0) -
+      (right.kind === "message" ? right.message.at : 0)
+  );
+}
+
+function replayedRows(publisher: AgentStreamPublisher): LiveFrame[] {
+  return publisher
+    .replay("s1")
+    .frames.filter((frame) => frame.kind === "message" || frame.kind === "tool-result");
+}
+
+function rowsOf(frames: readonly LiveFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "message"
+      ? [
+          {
+            at: frame.message.at,
+            id: frame.message.id,
+            model: frame.message.model,
+            parts: frame.message.parts,
+            role: frame.message.role,
+          },
+        ]
+      : []
+  );
+}
+
+const HELD_CALL =
+  "The route is cooling; no request goes to anthropic/claude-opus-5 until 2026-12-20T15:04:00.000Z (rate limited).";
+const REFUSAL =
+  "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+
+// Oh My Pi's terminal draws the turn-ending `Error: …` line under a failed reply
+// (`tui/src/chat/assistant-message.ts:2159-2171`, the line at `:1731-1743`, at the pinned tag), and
+// nothing else of a reply that failed before any word: the live view shows those words as an
+// `Oh My Pi:` notice in the reply's place, and no empty row with a model line.
+describe("a reply Oh My Pi ended in an error", () => {
+  for (const [name, ending, words] of [
+    ["held call", { errorMessage: HELD_CALL, heldByModelCallGuard: true }, `Error: ${HELD_CALL}`],
+    ["provider refusal", { errorMessage: REFUSAL, errorStatus: 400 }, `Error: ${REFUSAL}`],
+    [
+      "rate limit",
+      {
+        errorDisplayMessage: "429 Too Many Requests (retry after 30s)",
+        errorMessage: "429 Too Many Requests",
+        errorStatus: 429,
+      },
+      "Error: 429 Too Many Requests (retry after 30s)",
+    ],
+  ] as const) {
+    test(`a ${name} shows its words as an Oh My Pi notice in the reply's place, live and in a replay`, () => {
+      const { published, publisher } = failureHarness();
+      publisher.record(SUBJECT, failedReply(50, { ...ending }), true);
+      publisher.record(SUBJECT, failedReply(50, { ...ending }), false);
+
+      const held = heldRows(published);
+      expect(rowsOf(held)).toEqual([
+        { at: 50, id: "a50", model: undefined, parts: [], role: "assistant" },
+        {
+          at: 51,
+          id: "e:omp:failed:a50",
+          model: undefined,
+          parts: [
+            { text: "Oh My Pi:", type: "text" },
+            { text: words, type: "text" },
+          ],
+          role: "user",
+        },
+      ]);
+      expect(replayedRows(publisher)).toEqual(held);
+    });
+  }
+
+  test("a reply that failed after words and a call keeps them, and its error follows them", () => {
+    const { published, publisher } = failureHarness();
+    const reply = failedReply(50, { errorMessage: "Provider stream ended: socket hang up" }, [
+      { text: "Reading the file.", type: "text" },
+      { arguments: { path: "a.ts" }, id: "call-1", name: "read", type: "toolCall" },
+    ]);
+    publisher.record(SUBJECT, reply, false);
+
+    const held = heldRows(published);
+    expect(rowsOf(held)).toEqual([
+      {
+        at: 50,
+        id: "a50",
+        model: "anthropic/claude-opus-5",
+        parts: [
+          { text: "Reading the file.", type: "text" },
+          {
+            argsText: '{\n  "path": "a.ts"\n}',
+            toolCallId: "call-1",
+            toolName: "read",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+      },
+      {
+        at: 51,
+        id: "e:omp:failed:a50",
+        model: undefined,
+        parts: [
+          { text: "Oh My Pi:", type: "text" },
+          { text: "Error: Provider stream ended: socket hang up", type: "text" },
+        ],
+        role: "user",
+      },
+    ]);
+    expect(replayedRows(publisher)).toEqual(held);
+  });
+
+  // A person's interrupt and a silent abort draw no line (`resolveAssistantErrorPresentation`,
+  // `tui/src/chat/transcript-render-helpers.ts:397-400`; `shouldRenderAbortReason`,
+  // `tui/src/chat/messages.ts:103-109`); any other abort draws its reason, or `Operation aborted`
+  // for one with none (`resolveAbortLabel`, `messages.ts:129-141`), with no `Error:` before it
+  // (`assistant-message.ts:2156-2158`).
+  test("an interrupt shows no notice, and another abort shows its reason", () => {
+    const { published, publisher } = failureHarness();
+    const aborted = (timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) =>
+      failedReply(timestamp, { stopReason: "aborted", ...ending }, content);
+    publisher.record(
+      SUBJECT,
+      aborted(10, { errorMessage: "Interrupted by user" }, [{ text: "Hel", type: "text" }]),
+      false
+    );
+    publisher.record(
+      SUBJECT,
+      aborted(20, { errorId: 0x0400_0000, errorMessage: "The operation was aborted" }),
+      false
+    );
+    publisher.record(SUBJECT, aborted(30, { errorMessage: "__omp.silent_abort__" }), false);
+    publisher.record(SUBJECT, aborted(40, { errorMessage: "Request was aborted" }), false);
+    publisher.record(
+      SUBJECT,
+      aborted(50, { errorMessage: "Previous OMP process exited before completing the turn" }),
+      false
+    );
+
+    const held = heldRows(published);
+    expect(
+      rowsOf(held).map(({ id, model, parts }) => [
+        id,
+        model,
+        parts.map((part) => (part.type === "text" ? part.text : part.type)),
+      ])
+    ).toEqual([
+      ["a10", "anthropic/claude-opus-5", ["Hel"]],
+      ["a20", undefined, []],
+      ["a30", undefined, []],
+      ["a40", undefined, []],
+      ["e:omp:failed:a40", undefined, ["Oh My Pi:", "Operation aborted"]],
+      ["a50", undefined, []],
+      [
+        "e:omp:failed:a50",
+        undefined,
+        ["Oh My Pi:", "Previous OMP process exited before completing the turn"],
+      ],
+    ]);
+    expect(replayedRows(publisher)).toEqual(held);
+  });
+
+  // A retry saga stamps each attempt it settled (`#markPendingRetryErrors`,
+  // `session/turn-recovery.ts:1839-1898` at the pinned tag), and the terminal then draws a recovered
+  // attempt as its note and a superseded one as nothing (`transcript-render-helpers.ts:389-396`,
+  // `assistant-message.ts:2152-2154`), live at the saga's end (`event-controller.ts:3168-3179`).
+  test("an attempt a retry recovered shows the retry's note under the same id, live and in a replay", () => {
+    const { published, publisher } = failureHarness();
+    const attempt = failedReply(50, { errorMessage: "429 Too Many Requests", errorStatus: 429 });
+    publisher.record(SUBJECT, attempt, false);
+    const recovered = {
+      ...attempt,
+      retryRecovery: {
+        attempt: 1,
+        kind: "auto-retry",
+        note: "rate-limited;  retried",
+        recoveredAt: "2026-12-20T15:04:00.000Z",
+        recovery: "plain",
+        status: "recovered",
+      },
+    };
+    publisher.reviseEvent(SUBJECT, "omp:failed:a50", failedReplyEvent(recovered));
+
+    const notices = published.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id === "e:omp:failed:a50" ? [frame] : []
+    );
+    expect(notices.map((frame) => frame.message.parts.at(-1))).toEqual([
+      { text: "Error: 429 Too Many Requests", type: "text" },
+      { text: "rate-limited; retried", type: "text" },
+    ]);
+    expect((notices[1]?.seq ?? 0) > (notices[0]?.seq ?? Infinity)).toBe(true);
+    expect(rowsOf(heldRows(published)).at(-1)).toEqual({
+      at: 51,
+      id: "e:omp:failed:a50",
+      model: undefined,
+      parts: [
+        { text: "Oh My Pi:", type: "text" },
+        { text: "rate-limited; retried", type: "text" },
+      ],
+      role: "user",
+    });
+    expect(replayedRows(publisher)).toEqual(heldRows(published));
+
+    const resumed = failureHarness();
+    resumed.publisher.restore([recovered, failedReplyEvent(recovered)]);
+    expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(heldRows(published)));
+  });
+
+  test("an attempt a later one superseded leaves the conversation, live and in a replay", () => {
+    const { published, publisher } = failureHarness();
+    const attempt = failedReply(50, { errorMessage: "529 Overloaded", errorStatus: 529 });
+    publisher.record(SUBJECT, user(40, "Go on."), false);
+    publisher.record(SUBJECT, attempt, false);
+    publisher.record(SUBJECT, assistant(60, [{ text: "Done.", type: "text" }]), false);
+    const superseded = {
+      ...attempt,
+      retryRecovery: {
+        attempt: 1,
+        kind: "auto-retry",
+        note: "error; retried",
+        recovery: "plain",
+        status: "superseded",
+      },
+    };
+    expect(failedReplyEvent(superseded)).toBeUndefined();
+    publisher.reviseEvent(SUBJECT, "omp:failed:a50", undefined);
+
+    const held = heldRows(published);
+    expect(rowsOf(held).map(({ id }) => id)).toEqual(["u40", "a50", "a60"]);
+    expect(replayedRows(publisher)).toEqual(held);
+    // Every row the fence keeps goes out again above it, as a replay after it numbers them.
+    const fence = published.findLast((frame) => frame.kind === "conversation-cleared");
+    expect(held.every((frame) => frame.seq > (fence?.seq ?? Infinity))).toBe(true);
+    // The viewer then reads a replay, which brings the cursor to the pages before the fence.
+    const last = published.at(-1);
+    expect(last?.kind).toBe("replay-needed");
+    expect(published.every((frame) => frame.seq <= (last?.seq ?? 0))).toBe(true);
+
+    const resumed = failureHarness();
+    resumed.publisher.restore([
+      user(40, "Go on."),
+      superseded,
+      assistant(60, [{ text: "Done.", type: "text" }]),
+    ]);
+    expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(held));
   });
 });
 

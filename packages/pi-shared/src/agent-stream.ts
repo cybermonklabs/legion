@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  AGENT_STREAM_EVENT_ID_PREFIX,
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -84,6 +85,8 @@ export {
   agentStreamCard,
   agentStreamKey,
   type DispatchMessageCardDetails,
+  failedReplyEvent,
+  failedReplyEventId,
   modelReference,
 } from "./agent-stream-frames";
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
@@ -186,6 +189,10 @@ export interface AgentStreamPublisherDeps {
    *  again when a viewer asks for a piece of it; undefined once the session's records no longer
    *  hold it. */
   readonly imageData?: (sessionID: string, locator: string) => Promise<string | undefined>;
+  /** The notice of how a reply the host settled ended, read from the runtime's own record of the
+   *  reply (`failedReplyEvent` for Oh My Pi's), or undefined where the runtime shows none. `record`
+   *  keeps it right after the reply. A host that places its rows itself gives none. */
+  readonly failedReply?: (message: unknown) => AgentStreamEvent | undefined;
 }
 
 interface AttachedHistory {
@@ -948,6 +955,24 @@ export class AgentStreamPublisher {
     source?: "journal" | "update" | AgentStreamPosition,
     written = true
   ): boolean {
+    const kept = this.#record(subject, raw, streaming, dispatchMessageId, source, written);
+    const ending = streaming ? undefined : this.#deps.failedReply?.(raw);
+    if (ending !== undefined) {
+      // The notice has no host place of its own: it stands where the order puts it, after the reply.
+      const journal = typeof source === "string" ? source : undefined;
+      this.#record(subject, ending, false, undefined, journal, written);
+    }
+    return kept;
+  }
+
+  #record(
+    subject: string,
+    raw: unknown,
+    streaming: boolean,
+    dispatchMessageId: string | undefined,
+    source: "journal" | "update" | AgentStreamPosition | undefined,
+    written: boolean
+  ): boolean {
     const { entry, moved } = this.#keep(
       raw,
       streaming,
@@ -961,6 +986,70 @@ export class AgentStreamPublisher {
     if (entry === undefined) return false;
     this.#show(subject, entry, entry.streaming);
     return true;
+  }
+
+  /**
+   * The runtime's later record of the event `id` it gave changes what the event shows: `event` is
+   * what it shows now, absent where the runtime now shows no row for it, such as an attempt a later
+   * retry superseded. A changed event goes out again under its id and place, under a new `seq`.
+   * One the runtime no longer shows leaves the ring, and since no frame removes a single row the
+   * conversation is replaced as a branch move replaces it (`#withdraw`). Nothing happens while the
+   * ring holds no such event.
+   */
+  reviseEvent(subject: string, id: string, event?: AgentStreamEvent): void {
+    const key = `m:${AGENT_STREAM_EVENT_ID_PREFIX}${id}`;
+    const previous = this.#history.get(key);
+    if (previous === undefined) return;
+    if (event === undefined) {
+      this.#withdraw(subject, key);
+      return;
+    }
+    const slot = readSlot(event, previous.at);
+    if (slot === null || slot.key !== key) return;
+    const host = detachedEvent(slot.message.host);
+    if (JSON.stringify(host.content) === JSON.stringify(previous.message.host.content)) return;
+    this.#showAgain(subject, { ...previous, message: { ...slot.message, host } });
+  }
+
+  /**
+   * Takes row `key` out of the conversation: a new conversation-cleared fence, every row the ring
+   * keeps again above it, since a viewer keeps no frame of a cleared conversation that is not
+   * numbered above its fence, and the to-do list and the subagents above it too. A viewer gets the
+   * replacement as a branch move sends it (`publishReplacement`), then a replay-needed notice, on
+   * which it reads a replay, the cursor to the pages before included, as a move's new conversation
+   * makes it read one.
+   */
+  #withdraw(subject: string, key: string): void {
+    this.#history.delete(key);
+    this.#settled.delete(key);
+    this.#publishedAt.delete(key);
+    this.#cleared = { kind: "conversation-cleared", seq: ++this.#seq, v: AGENT_STREAM_PROTOCOL };
+    for (const entry of [...this.#history.values()]) {
+      this.#history.set(entry.key, { ...entry, seq: ++this.#seq });
+    }
+    if (this.#plan !== undefined) this.#plan = { ...this.#plan, seq: ++this.#seq };
+    if (this.#subagents !== undefined) this.#subagents = { ...this.#subagents, seq: ++this.#seq };
+    this.#fitCommands(subject);
+    const history = this.#attachedHistory(subject);
+    if (!this.watched) {
+      if (history !== undefined) history.unwatchedThrough = this.#seq;
+      return;
+    }
+    this.publishReplacement(subject);
+    if (this.#plan !== undefined) this.#deps.publish(subject, JSON.stringify(this.#plan));
+    if (this.#subagents !== undefined) this.#deps.publish(subject, JSON.stringify(this.#subagents));
+    const seq = ++this.#seq;
+    this.#observedThrough = seq;
+    if (history !== undefined) {
+      history.unwatchedThrough = seq;
+      history.announcedUnwatchedThrough = seq;
+    }
+    const notice: AgentStreamReplayNeededFrame = {
+      kind: "replay-needed",
+      seq,
+      v: AGENT_STREAM_PROTOCOL,
+    };
+    this.#deps.publish(subject, JSON.stringify(notice));
   }
 
   /** The place (`at`) the ring holds row `key` (`agentStreamKey`) at, by which a host that places

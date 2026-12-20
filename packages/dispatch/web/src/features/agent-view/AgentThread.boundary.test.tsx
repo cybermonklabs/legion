@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   AssistantRuntimeProvider,
   type ThreadMessageLike,
@@ -26,7 +28,13 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
-import { applyFrames, callTurns, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
+import {
+  applyFrames,
+  callTurns,
+  EMPTY_CONVERSATION,
+  mergeReplay,
+  toThreadMessages,
+} from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
 import { TOOL_TEXT_NAMES } from "./parts/tool-fallback";
@@ -398,6 +406,111 @@ test("an event frame as the wire still sends it, a version-1 user message of tex
   expect(row).toHaveAttribute("data-message-id", "e:claude:hook");
   expect(within(row).getByTestId("agent-event-source").textContent).toBe("Claude Code hook:");
   expect(within(row).getByTestId("agent-event-body").textContent).toBe("Formatted 2 files.");
+});
+
+/** A row of the thread as a reader meets it: an event by how it draws, its sender line and its
+ *  body; any other row by whose turn it is (`assistant`, `user` or `other`) and its words. */
+type RowRead =
+  | { readonly kind: string | undefined; readonly source: string; readonly body: string }
+  | { readonly turn: string; readonly words: string };
+
+/** Each row `frames` draw, in order, as a live view gets them, then as the replay of a reload
+ *  gets them. */
+function liveAndReplayed(frames: readonly unknown[]): RowRead[][] {
+  return [applyFrames, mergeReplay].map((merge) => {
+    const view = render(<Harness messages={toThreadMessages(merge(EMPTY_CONVERSATION, frames))} />);
+    const rows = screen
+      .getAllByTestId(/^agent-message-(?:assistant|event|user|other)$/)
+      .map((row): RowRead => {
+        const turn = row.dataset.testid?.slice("agent-message-".length) ?? "";
+        return turn === "event"
+          ? {
+              body: within(row).queryByTestId("agent-event-body")?.textContent ?? "",
+              kind: row.dataset.eventKind,
+              source: within(row).getByTestId("agent-event-source").textContent ?? "",
+            }
+          : { turn, words: row.textContent ?? "" };
+      });
+    view.unmount();
+    return rows;
+  });
+}
+
+// What each case expects is written here, never read off the frames: the words a reply wrote
+// before it failed, as its row reads them, the error event its publisher sends after the reply's
+// words and calls, and the words of a reply a person interrupted, which no error follows.
+const FAILED_REPLIES = [
+  {
+    runtime: "Oh My Pi",
+    frames: "pi-envoy/test/fixtures/failed-reply.frames.json",
+    words: "Reading the failing test.",
+    error: {
+      body: "Error: Provider stream ended: socket hang up",
+      kind: "notice",
+      source: "Oh My Pi:",
+    },
+    interrupted: "Reading the",
+  },
+  {
+    runtime: "Codex",
+    frames: "claude-envoy/tests/fixtures/codex/failed-turn.frames.json",
+    words: "Still waiting for sleep 300 to finish.",
+    error: {
+      body: "Selected model is at capacity. Please try a different model.",
+      kind: "notice",
+      source: "Codex:",
+    },
+    interrupted: "Still waiting for the command to finish.",
+  },
+] as const;
+
+for (const reply of FAILED_REPLIES) {
+  test(`${reply.runtime}'s failed reply keeps its words and calls and draws its error after them under the runtime's name, live and after a reload, and an interrupted reply draws no error`, () => {
+    const [live, replayed] = liveAndReplayed(
+      JSON.parse(readFileSync(join(import.meta.dir, "../../../../..", reply.frames), "utf8"))
+    );
+    expect(replayed).toEqual(live);
+    const isError = (row: RowRead): boolean => "source" in row && row.source === reply.error.source;
+    expect(live.filter(isError)).toEqual([reply.error]);
+    const error = live.findIndex(isError);
+    const failed = live.findIndex((row) => "words" in row && row.words.includes(reply.words));
+    expect(failed).toBeGreaterThan(-1);
+    expect(failed).toBeLessThan(error);
+    // Only the reply's own rows, its later calls, stand between its words and its error.
+    expect(
+      live.slice(failed + 1, error).filter((row) => !("turn" in row && row.turn === "assistant"))
+    ).toEqual([]);
+    // The interrupted reply stands after the error, and no error of its own follows it.
+    expect(
+      live.slice(error + 1).some((row) => "words" in row && row.words.includes(reply.interrupted))
+    ).toBe(true);
+  });
+}
+
+// A publisher settles a reply that failed or stopped before it wrote anything with no part and no
+// model, and the runtime's own terminal draws no row for it. An older publisher's such reply names
+// its model, which its row still shows.
+test("a settled reply with nothing to draw is no row, though it says it is writing while it streams, and one that names its model keeps its row", () => {
+  const writing = turnFrame(1, "a10", 10, [], true);
+  const view = render(<Harness messages={threadOf([writing])} />);
+  expect(screen.getByTestId("agent-message-running")).toBeTruthy();
+  view.rerender(<Harness messages={threadOf([writing, turnFrame(2, "a10", 10, [])])} />);
+  expect(screen.queryByTestId("agent-message-assistant")).toBeNull();
+  const named = {
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      model: "openai/gpt-5.5",
+      parts: [],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 3,
+    v: 1,
+  } satisfies AgentStreamFrame;
+  view.rerender(<Harness messages={threadOf([named])} />);
+  expect(screen.getByTestId("agent-message-model")).toHaveTextContent("openai/gpt-5.5");
 });
 
 /** A turn that reasoned before it answered, as the thread holds it while the session writes it

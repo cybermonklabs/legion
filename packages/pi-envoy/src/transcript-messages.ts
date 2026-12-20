@@ -1,5 +1,9 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
-import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
+import {
+  type AgentStreamEvent,
+  failedReplyEvent,
+  failedReplyEventId,
+} from "@legion/pi-shared/agent-stream";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
@@ -727,8 +731,102 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
   };
 }
 
-/** Project one journal record, sharing the ordinary message keys with live notifications. */
-export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
+/** `details.kind` of the empty `branch_summary` Oh My Pi writes where it moves the branch past an
+ *  entry it drops (`DISCARDED_ENTRY_BRANCH_MARKER`, `session/session-manager.ts:300` at the pinned
+ *  tag), and `customType` of the record a stamp of entries it already wrote appends
+ *  (`ENTRY_PATCH_CUSTOM_TYPE`, `packages/utils/src/entry-patches.ts:37`). */
+const DISCARDED_ENTRY_MARKER = "discarded-entry-branch";
+const ENTRY_PATCH = "entry_patch";
+
+/** The entry `id` names, or undefined where none can be read: the host refuses to read one behind
+ *  the newest compaction's cut while that part of the session is not loaded (`getEntry`,
+ *  `session/session-manager.ts:11133-11137`), and the live view then leaves its row as it stands. */
+function readEntry(
+  entryOf: ((id: string) => unknown) | undefined,
+  id: string
+): Record<string, unknown> | undefined {
+  try {
+    return fields(entryOf?.(id));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The failed reply Oh My Pi took off the branch at `entry`, where `entry` is the marker it writes
+ * for that: an empty `branch_summary` from the reply's own parent whose `details` name the reply's
+ * entry, which stays in the session's storage (`discardEntryDurably`,
+ * `session/session-manager.ts:11434-11457`, its marker `branchWithSummary`, `:11501-11518`, at the
+ * pinned tag). The release does so to a held call it retries on another route (`#dropRefusedTurn`,
+ * `session/turn-recovery.ts:3270-3301`), sends no event of it, and its terminal keeps the reply
+ * and its `Error:` line in the session that ran it: the line, pinned in a banner at the reply's
+ * end, goes back inline as the retry starts, and the retry takes out only the calls' synthetic
+ * cards (`modes/controllers/event-controller.ts:2215-2236`, `:1414-1422`, `:3089-3104`). So the
+ * view keeps the reply, read from the entry the marker names, where the live view showed it.
+ */
+function droppedReply(
+  entry: Record<string, unknown>,
+  entryOf: ((id: string) => unknown) | undefined
+): unknown {
+  const details = fields(entry.details);
+  if (entry.type !== "branch_summary" || details?.kind !== DISCARDED_ENTRY_MARKER) return undefined;
+  const id = text(details.discardedEntryId);
+  const dropped = id === undefined ? undefined : readEntry(entryOf, id);
+  if (dropped?.type !== "message" || dropped.parentId !== entry.parentId) return undefined;
+  return failedReplyEvent(dropped.message) === undefined ? undefined : dropped.message;
+}
+
+/** A failed reply whose retry a record settled, with the notice its failure shows now. */
+export interface RetriedReplyEvent {
+  /** The notice's id (`failedReplyEventId`). */
+  readonly id: string;
+  /** Undefined where Oh My Pi now shows no line for the attempt. */
+  readonly event: AgentStreamEvent | undefined;
+}
+
+/**
+ * Each failed reply a retry saga settled at `entry`, where `entry` is the record the saga writes as
+ * it stamps each attempt it retried, recovered or superseded (`#markPendingRetryErrors` and
+ * `#writeRecoveryStamps`, `session/turn-recovery.ts:1839-1898`, `:1955-1960`; `patchEntries`,
+ * `session/session-manager.ts:10921-10990`, at the pinned tag). The live view revises each notice by
+ * it (`AgentStreamPublisher.reviseEvent`), as the terminal draws each attempt again when the saga
+ * ends (`event-controller.ts:3168-3179`). This record, not the saga's `auto_retry_end`, is the
+ * signal: `patchEntries` appends it as it sets the stamp, before the saga emits that event
+ * (`turn-recovery.ts:1697-1708`), and it is the one a later read of the session finds too. A replay
+ * reads the stamp on the reply's own entry, where the release sets it.
+ */
+export function retriedReplyEvents(
+  raw: unknown,
+  entryOf: (id: string) => unknown
+): RetriedReplyEvent[] {
+  const entry = fields(raw);
+  const patches =
+    entry?.type === "custom" && entry.customType === ENTRY_PATCH
+      ? fields(entry.data)?.patches
+      : undefined;
+  if (!Array.isArray(patches)) return [];
+  return patches.flatMap((item) => {
+    const patch = fields(item);
+    const retryRecovery = fields(patch?.message)?.retryRecovery;
+    const entryId = text(patch?.entryId);
+    const target =
+      retryRecovery === undefined || entryId === undefined
+        ? undefined
+        : readEntry(entryOf, entryId);
+    const message = target?.type === "message" ? fields(target.message) : undefined;
+    const id = failedReplyEventId(message);
+    return message === undefined || id === undefined
+      ? []
+      : [{ event: failedReplyEvent({ ...message, retryRecovery }), id }];
+  });
+}
+/** Project one journal record, sharing the ordinary message keys with live notifications.
+ *  `entryOf` reads any entry of the session, one off the branch included. */
+export function transcriptMessage(
+  raw: unknown,
+  legionOrigin?: LegionTurnOrigin,
+  entryOf?: (id: string) => unknown
+): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
@@ -761,15 +859,18 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
       },
     };
   }
-  return transcriptEvent(entry);
+  return droppedReply(entry, entryOf) ?? transcriptEvent(entry);
 }
 
-/** Project the retained branch oldest first. Compaction may cut off the instructions marker,
- *  but it does not start a new conversation. Read only marker metadata before the cut. */
+/** Project the retained branch oldest first, each failed reply followed by the notice of its
+ *  failure (`failedReplyEvent`), as the live view records it. Compaction may cut off the
+ *  instructions marker, but it does not start a new conversation. Read only marker metadata
+ *  before the cut. `entryOf` reads any entry of the session (`transcriptMessage`). */
 export function transcriptMessages(
   branch: readonly unknown[],
   live: readonly unknown[],
-  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined,
+  entryOf?: (id: string) => unknown
 ): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
   const messages: unknown[] = [];
   let hasDispatchFirst = false;
@@ -785,8 +886,11 @@ export function transcriptMessages(
   }
   const ordered = runtimeTranscriptOrder(live, 0, true);
   for (const entry of ordered?.entries ?? live) {
-    const message = transcriptMessage(entry, legionOriginOf?.(entry));
-    if (message !== undefined) messages.push(message);
+    const message = transcriptMessage(entry, legionOriginOf?.(entry), entryOf);
+    if (message === undefined) continue;
+    messages.push(message);
+    const ending = failedReplyEvent(message);
+    if (ending !== undefined) messages.push(ending);
   }
   return { hasDispatchFirst, messages };
 }

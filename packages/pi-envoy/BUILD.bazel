@@ -312,3 +312,12 @@ exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//:__pkg__"],
 )
+
+# The Oh My Pi failed-reply frames packages/dispatch's
+# web/src/features/agent-view/AgentThread.boundary.test.tsx draws, as src/transcript-messages.test.ts
+# holds the publisher to them, for //packages/dispatch:bun_test.
+filegroup(
+    name = "reads_dispatch_web",
+    srcs = ["test/fixtures/failed-reply.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

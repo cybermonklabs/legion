@@ -81,6 +81,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   A `turn` frame's idle state ends no turn, since a host also reports it where only its link to the runtime dropped while a call runs.
   The publisher applies the newest boundary of the session to every frame it builds, through a clear, a replacement and a restore, and a child's page and card apply the child's end.
 
+- A runtime adapter whose replies carry their own ending hands the publisher the notice of it (`failedReply`), which the publisher keeps right after the reply through every record of the reply.
+  A later record of the runtime that changes a notice's words sends it again under its id (`reviseEvent`); one that withdraws it replaces the conversation as a branch move does, with a replay-needed notice, since no frame removes one row.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

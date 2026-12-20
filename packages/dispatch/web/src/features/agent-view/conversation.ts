@@ -698,8 +698,20 @@ export function toThreadMessages(
   const noTurnRuns = state.turn?.running === false;
   const later = laterTurns(state.messages);
   const slot = state.subagents?.subagents;
-  return state.messages.map((message, index) => {
+  return state.messages.flatMap<StreamMessage>((message, index) => {
     const images = imagesPart(message);
+    // A settled reply with no part, picture or model would draw an empty row where the runtime's
+    // own terminal draws none: a publisher settles a reply that failed or stopped before it wrote
+    // anything that way, and its error, if it has one, follows as an event of its own.
+    if (
+      message.role === "assistant" &&
+      !message.streaming &&
+      message.parts.length === 0 &&
+      images === undefined &&
+      message.model === undefined
+    ) {
+      return [];
+    }
     return {
       content: [
         ...(eventParts(message) ??

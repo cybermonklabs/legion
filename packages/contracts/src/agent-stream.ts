@@ -409,10 +409,13 @@ export interface AgentStreamConversationFrame {
 }
 
 /**
- * Sent only on the live frames subject, on the first arm of a transcript attachment or after
- * keeping more records while unwatched. `seq` is the attachment's sequence or the last such
- * record's sequence, not a transcript restore sequence. A new attachment can follow a process
- * that left unpublished turns on disk. The viewer can ask for a bounded replay and page from it.
+ * Sent only on the live frames subject: on the first arm of a transcript attachment, after
+ * keeping more records while unwatched, or after the publisher took a row it had sent out of the
+ * conversation (a runtime's later record that it no longer shows, such as a superseded retry),
+ * which follows a conversation-cleared fence and the conversation's replacement. `seq` is the
+ * attachment's sequence or the last such record's sequence, not a transcript restore sequence. A
+ * new attachment can follow a process that left unpublished turns on disk. The viewer can ask for
+ * a bounded replay and page from it.
  */
 export interface AgentStreamReplayNeededFrame {
   readonly v: typeof AGENT_STREAM_PROTOCOL;

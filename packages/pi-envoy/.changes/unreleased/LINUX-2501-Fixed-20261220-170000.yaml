@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  In an Oh My Pi session's live view, a reply that failed shows why, as Oh My Pi's terminal does:
+  a notice from `Oh My Pi:` follows the reply with `Error: ` and the error's text, such as a
+  provider's refusal, a rate limit or a call Oh My Pi held while its route cooled, or with an
+  abort's reason. The reply keeps the words and calls it streamed before the error, and one that
+  failed before any word no longer shows an empty row with only its model. A person's interrupt
+  adds no notice. When a retry settles, an attempt it recovered shows the retry's note in place of
+  the error, and one a later attempt superseded leaves the view. A held call Oh My Pi drops from
+  the branch as it retries on another route stays in its place, also after a reload or a restart.
+time: 2026-12-20T17:00:00Z
+custom:
+    Issue: LINUX-2501

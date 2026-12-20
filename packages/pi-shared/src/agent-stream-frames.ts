@@ -60,6 +60,14 @@ export interface HostMessage {
   /** On a runtime event, its kind as the adapter read it from the runtime's record
    *  (`AgentStreamMessage.eventKind`). */
   readonly eventKind?: unknown;
+  /** On an assistant message, how its reply ended and what Oh My Pi says of that: its `stopReason`,
+   *  `errorMessage`, `errorDisplayMessage`, `errorId` and `retryRecovery` (`AssistantMessage`,
+   *  `packages/ai/src/types.ts:1529`, `:1570-1598` at the pinned tag), read by `failedReplyEvent`. */
+  readonly stopReason?: unknown;
+  readonly errorMessage?: unknown;
+  readonly errorDisplayMessage?: unknown;
+  readonly errorId?: unknown;
+  readonly retryRecovery?: unknown;
 }
 
 interface HostPart {
@@ -272,6 +280,99 @@ export function readSlot(raw: unknown, place: number | undefined): Slot | null {
  *  null for a message with no time, whose identity is the place the publisher gives it. */
 export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
+}
+
+/** Oh My Pi's marks of an abort on a reply's `errorMessage` (`tui/src/chat/messages.ts:88`, `:101`,
+ *  `:113`) and in its `errorId` (`packages/ai/src/error/flags.ts:39-41`), at the pinned tag. */
+const SILENT_ABORT_MARKER = "__omp.silent_abort__";
+const USER_INTERRUPT_LABEL = "Interrupted by user";
+const GENERIC_ABORT_SENTINEL = "Request was aborted";
+const SILENT_ABORT_FLAG = 0x0200_0000;
+const USER_INTERRUPT_FLAG = 0x0400_0000;
+const ABORT_FLAG = 0x0800_0000;
+
+function flagged(errorId: unknown, flag: number): boolean {
+  return typeof errorId === "number" && (errorId & flag) !== 0;
+}
+
+/**
+ * The line Oh My Pi's terminal draws under a reply for how it ended, or undefined where it draws
+ * none (`resolveAssistantErrorPresentation`, `tui/src/chat/transcript-render-helpers.ts:385-408`,
+ * drawn at `tui/src/chat/assistant-message.ts:2150-2172`, at the pinned tag): the note of a retry
+ * that recovered the attempt; nothing for an attempt a later one superseded, a person's interrupt
+ * or a silent abort; another abort's reason, or `Operation aborted` for one with none
+ * (`resolveAbortLabel`, `tui/src/chat/messages.ts:129-141`); else `Error: ` and the error as Oh My
+ * Pi shows it (`errorDisplayText`, `packages/ai/src/error/error-text.ts:21-23`; `#appendErrorBlock`,
+ * `assistant-message.ts:1731-1743`).
+ */
+function replyEnding(host: HostMessage): string | undefined {
+  const { errorId, errorMessage, retryRecovery, stopReason } = host;
+  const recovery =
+    typeof retryRecovery === "object" && retryRecovery !== null
+      ? (retryRecovery as { readonly status?: unknown; readonly note?: unknown })
+      : undefined;
+  if (recovery?.status === "superseded") return undefined;
+  if (recovery?.status === "recovered") {
+    // The terminal cuts the note to 80 columns (`sanitizeRecoveredRetryNote`,
+    // `transcript-render-helpers.ts:374-377`), which the release's note of at most three short
+    // phrases never reaches (`#retryRecoveryNote`, `session/turn-recovery.ts:1789-1805`).
+    const note = typeof recovery.note === "string" ? recovery.note.replace(/\s+/g, " ").trim() : "";
+    return note === "" ? "retried" : note;
+  }
+  const quiet =
+    flagged(errorId, SILENT_ABORT_FLAG) ||
+    flagged(errorId, USER_INTERRUPT_FLAG) ||
+    errorMessage === SILENT_ABORT_MARKER ||
+    errorMessage === USER_INTERRUPT_LABEL;
+  const said = typeof errorMessage === "string" && errorMessage !== "" ? errorMessage : undefined;
+  if (stopReason === "aborted") {
+    if (quiet) return undefined;
+    return flagged(errorId, ABORT_FLAG) || said === undefined || said === GENERIC_ABORT_SENTINEL
+      ? "Operation aborted"
+      : said;
+  }
+  if (stopReason === "error") {
+    const shown = typeof host.errorDisplayMessage === "string" ? host.errorDisplayMessage : said;
+    return `Error: ${shown || "Error"}`;
+  }
+  return said === undefined || quiet ? undefined : `Error: ${said}`;
+}
+
+/** A runtime event an adapter hands the publisher, in `AgentStreamEvent`'s shape (`./agent-stream`). */
+export interface FailedReplyEvent {
+  readonly role: "event";
+  readonly id: string;
+  readonly origin: string;
+  readonly timestamp: number;
+  readonly content: string;
+}
+
+/** The id of the notice of how the Oh My Pi reply `raw` ended (`failedReplyEvent`), named after the
+ *  reply's own slot (`keyFor`), so the reply's live record, its journal record and a retry's later
+ *  stamp of it name one row; undefined for a message that is no timed reply. */
+export function failedReplyEventId(raw: unknown): string | undefined {
+  const message = readMessage(raw);
+  const key = message?.role === "assistant" ? keyFor(message) : null;
+  return key === null ? undefined : `omp:failed:${key.slice(2)}`;
+}
+
+/**
+ * The notice of how the Oh My Pi reply `raw` ended, where Oh My Pi's terminal draws a line for that
+ * under the reply (`replyEnding`): an `Oh My Pi:` event that says it, at the reply's own time, so
+ * it stands right after the reply; undefined for any other message. The reply's words and calls
+ * stay in its own row before it. The notice follows a reply with calls too, where the terminal
+ * draws the error on each call's card instead (`assistant-message.ts:2155`), since such a call's
+ * result holds Oh My Pi's words, not the provider's (`createSyntheticToolResultMessage`,
+ * `packages/agent/src/agent-loop.ts:5207-5233`).
+ */
+export function failedReplyEvent(raw: unknown): FailedReplyEvent | undefined {
+  const message = readMessage(raw);
+  if (message?.role !== "assistant") return undefined;
+  const words = replyEnding(message.host);
+  const id = words === undefined ? undefined : failedReplyEventId(raw);
+  return words === undefined || id === undefined
+    ? undefined
+    : { content: words, id, origin: "Oh My Pi", role: "event", timestamp: message.timestamp };
 }
 
 /** Flattens a message's content parts to plain text, which is how a tool result reads. */
@@ -709,25 +810,34 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
     }
     const content = message.host.content;
     const reached = settling.through !== undefined && entry.at <= settling.through;
+    const parts = conversationParts(
+      content,
+      describe === undefined
+        ? undefined
+        : (call) => {
+            const turnEnded = reached && !settling.answered(call.id);
+            const fields = describe.call(call, message.host, entry.streaming, turnEnded);
+            const status = settledCallStatus(fields.status, turnEnded);
+            return status === undefined || status === fields.status
+              ? fields
+              : { ...fields, status };
+          }
+    );
+    // Oh My Pi's terminal draws a reply that ended in an error or an abort before any word or call
+    // as no row of its own, only the line of its ending where it draws one
+    // (`assistant-message.ts:2150-2172` at the pinned tag), which a notice carries here
+    // (`failedReplyEvent`), so the row names no model to draw a line for.
+    const unwritten =
+      parts.length === 0 &&
+      !entry.streaming &&
+      (message.host.stopReason === "error" || message.host.stopReason === "aborted");
     return {
       kind: "message",
       message: {
         at: entry.at,
         id: entry.key.slice(2),
         ...(hasHistory && { historyTie: historyTie(entry) }),
-        parts: conversationParts(
-          content,
-          describe === undefined
-            ? undefined
-            : (call) => {
-                const turnEnded = reached && !settling.answered(call.id);
-                const fields = describe.call(call, message.host, entry.streaming, turnEnded);
-                const status = settledCallStatus(fields.status, turnEnded);
-                return status === undefined || status === fields.status
-                  ? fields
-                  : { ...fields, status };
-              }
-        ),
+        parts,
         role: message.role === "assistant" ? "assistant" : "user",
         streaming: entry.streaming,
         // A row an adapter says delivered a message it could not read (`readDelivered` refused it)
@@ -738,7 +848,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         // Only an assistant turn ever carries one: the host's own UserMessage has no model or
         // provider field to read, but a forged frame on the bus could still claim one, and the
         // contract promises "absent on a user message".
-        ...(message.role === "assistant" && message.model !== undefined
+        ...(message.role === "assistant" && message.model !== undefined && !unwritten
           ? { model: message.model }
           : {}),
         ...describe?.images(message.host, content),

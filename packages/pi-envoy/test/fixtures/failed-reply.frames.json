@@ -1,0 +1,117 @@
+[
+  {
+    "kind": "message",
+    "message": {
+      "at": 100,
+      "id": "u100",
+      "parts": [
+        {
+          "text": "Fix the build.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1000001,
+    "v": 1,
+    "publishedAt": 1000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 200,
+      "id": "a200",
+      "parts": [
+        {
+          "text": "Reading the failing test.",
+          "type": "text"
+        },
+        {
+          "argsText": "{\n  \"path\": \"src/build.test.ts\"\n}",
+          "toolCallId": "call-1",
+          "toolName": "read",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false,
+      "model": "anthropic/claude-opus-5"
+    },
+    "seq": 1000002,
+    "v": 1,
+    "publishedAt": 1000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 201,
+      "id": "e:omp:failed:a200",
+      "parts": [
+        {
+          "text": "Oh My Pi:",
+          "type": "text"
+        },
+        {
+          "text": "Error: Provider stream ended: socket hang up",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1000003,
+    "v": 1,
+    "publishedAt": 1000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 202,
+      "isError": true,
+      "output": "Tool call was not executed because the provider stream ended with an error before the tool could run.",
+      "toolCallId": "call-1",
+      "toolName": "read"
+    },
+    "seq": 1000004,
+    "v": 1,
+    "publishedAt": 1000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 300,
+      "id": "u300",
+      "parts": [
+        {
+          "text": "Try again.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1000005,
+    "v": 1,
+    "publishedAt": 1000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 400,
+      "id": "a400",
+      "parts": [
+        {
+          "text": "Reading the",
+          "type": "text"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false,
+      "model": "anthropic/claude-opus-5"
+    },
+    "seq": 1000006,
+    "v": 1,
+    "publishedAt": 1000
+  }
+]

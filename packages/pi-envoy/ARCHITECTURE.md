@@ -67,6 +67,9 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi's journal keeps no entry of a turn's end, and each call gets its result before its turn ends, so a call with none is one whose run or process stopped first.
   The boundaries are therefore Oh My Pi's own end of a turn, the end of the session's process, and a take-up of the session while no turn of this process runs on it; at such a take-up every turn of the records read has ended, so that boundary stands at the newest place the ring holds.
 
+- How a reply ended comes from Oh My Pi's own record of the reply, never from its words: the error or abort line the terminal draws under it (`failedReplyEvent` in pi-shared), and a retry saga's later stamp of the attempt (`retriedReplyEvents`), by which the live view sends the notice again under its id, or replaces the conversation where the terminal no longer draws it.
+  A reply the release takes off the branch stays in the view, read through the marker the release writes in its place, since the terminal that ran the turn keeps it and no event tells an extension of the move.
+
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 

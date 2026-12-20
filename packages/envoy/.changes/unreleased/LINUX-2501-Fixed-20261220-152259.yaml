@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The agent live view draws no row for a reply that settled with nothing to show: no words, call,
+  picture or model, as a publisher sends a reply that failed or stopped before it wrote anything.
+  Such a reply's error shows as its runtime's notice in its place, as any runtime event does. A
+  reply that names its model keeps the row that names it, as an older publisher sends it.
+time: 2026-12-20T15:22:59Z
+custom:
+    Issue: LINUX-2501

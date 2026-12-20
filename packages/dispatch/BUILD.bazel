@@ -62,6 +62,8 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
+    "//packages/claude-envoy:reads_dispatch_web",
+    "//packages/pi-envoy:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
