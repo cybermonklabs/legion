@@ -161,9 +161,9 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 1, mergewindow.Free, freeTitle(1))
 		})
 		t.Run("a higher-ranked entry ready by approval whose queue head is its head", func(t *testing.T) {
-			// #1 is approved only at an older head, so it is no top of its head, and its verdict
-			// keeps every unread fact its own questions found.
-			s := window(pull(1, issueAt("ACME", 35), approvedEarlier), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+			// #1's changes are requested, so it is not ready and no top of its head, and its
+			// verdict keeps every unread fact its own questions found.
+			s := window(pull(1, issueAt("ACME", 35), changesRequested), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
 				p.Queued = true
 				p.QueueHead = headOf(2)
 				p.Unread = []string{mergewindow.UnreadQueue}
