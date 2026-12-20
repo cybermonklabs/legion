@@ -27,9 +27,10 @@ import (
 // a next link, where paged names it; first a 422 with failOnce's body where failOnce names one),
 // and each pull request itself, at the head moved names where it names one. slow, when set, runs
 // as each REST read of a pull request arrives, outside the fake's lock: the place such a read takes
-// its time on the reconcile's clock. It counts the reads of the CODEOWNERS files and of each pull
-// request's files, by number and by repository and number, and fails a read of a team's members,
-// which the window never makes. Every repository answers the same pull requests.
+// its time on the reconcile's clock. slowFiles, when set, runs the same way as each page of a pull
+// request's files arrives, with its number. It counts the reads of the CODEOWNERS files and of each
+// pull request's files, by number and by repository and number, and fails a read of a team's
+// members, which the window never makes. Every repository answers the same pull requests.
 type codeOwnersGitHub struct {
 	mu                sync.Mutex
 	rules             []any
@@ -48,6 +49,7 @@ type codeOwnersGitHub struct {
 	moved             map[int]string
 	noCommit          bool
 	slow              func()
+	slowFiles         func(number int)
 }
 
 // codeOwnersRule is a pull_request rule of the branch with parameters.
@@ -164,6 +166,12 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 	})
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/files", func(w http.ResponseWriter, req *http.Request) {
 		number, _ := strconv.Atoi(req.PathValue("number"))
+		g.mu.Lock()
+		slowFiles := g.slowFiles
+		g.mu.Unlock()
+		if slowFiles != nil {
+			slowFiles(number)
+		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.fileReads[number]++
@@ -602,5 +610,42 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	}
 	if !strings.Contains(why, fmt.Sprint(githubapp.PollResponseLimit)) {
 		t.Fatalf("#9's files are recorded unread for %q; want the bound its page passed named", why)
+	}
+}
+
+// A pull request that carries a merge group's change lists about 3,000 changed files, 30 pages of
+// GitHub's file list (on 2026-12-20, #10652 of cybermonklabs/legion listed 2,992). A pass lists
+// those pages once for each head and base: a second pass at the same head lists none of them, and
+// a push lists all 30 again. The owned file is on the last page, so the owners read show the whole
+// list was read.
+func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
+	t.Parallel()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files: map[int][]any{8: {file("README.md", "")}},
+		paged: map[int][]any{7: append(manyFiles(2969), file("skills/x/SKILL.md", ""))}}
+	r := newCodeOwnersReconcile(t, g)
+	pages := func() int {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.fileReads[7]
+	}
+	requireOwners(t, "the first pass", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+	if listed := pages(); listed != 30 {
+		t.Fatalf("the first pass listed %d pages of #7's files, want all 30", listed)
+	}
+	requireOwners(t, "a second pass at the same head", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+	if listed := pages(); listed != 30 {
+		t.Fatalf("a second pass at #7's same head and base listed %d more pages of its files, want none", listed-30)
+	}
+	g.mu.Lock()
+	g.pulls[0]["headRefOid"] = "head-7b"
+	g.mu.Unlock()
+	if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "the pass after #7's push", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+	if listed := pages(); listed != 60 {
+		t.Fatalf("the pass after #7's push listed %d pages of its files, want all 30 again", listed-30)
 	}
 }

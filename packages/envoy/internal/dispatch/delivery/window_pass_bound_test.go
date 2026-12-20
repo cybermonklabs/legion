@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +139,88 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 	}
 	for _, p := range s.PullRequests {
 		requireOwners(t, "acme/other after the passes", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, sjawharOwns("skills/x/SKILL.md"), false)
+	}
+}
+
+// newSlowFilesReconcile is the reconcile of acme/widgets with #7 to #last open on main, the base's
+// rules requiring a code owner's review: #7 and each pull request after the slow ones list one
+// owned file at once, and each slow one lists 30 pages, the owned file on the last, each page
+// taking page on the reconcile's clock.
+func newSlowFilesReconcile(t *testing.T, last int, page time.Duration, slow ...int) (*WindowReconcile, *codeOwnersGitHub) {
+	t.Helper()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files: map[int][]any{}, paged: map[int][]any{}}
+	r := newCodeOwnersReconcile(t, g)
+	clock := r.clock.(*clocktest.Fake)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for n := 9; n <= last; n++ {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		g.pulls = append(g.pulls, windowTestPull(n, "main"))
+	}
+	for n := 7; n <= last; n++ {
+		g.files[n] = []any{file("skills/x/SKILL.md", "")}
+	}
+	for _, n := range slow {
+		g.paged[n] = append(manyFiles(2969), file("skills/x/SKILL.md", ""))
+	}
+	g.slowFiles = func(number int) {
+		if slices.Contains(slow, number) {
+			clock.Advance(page)
+		}
+	}
+	return r, g
+}
+
+// requireSlowFilesRead fails t unless the pass's snapshot holds the owned file's owners for each
+// pull request of read and none for each of unread, and acme/widgets has a complete read.
+func requireSlowFilesRead(t *testing.T, r *WindowReconcile, pulls map[int]mergewindow.PullRequest, read, unread []int) {
+	t.Helper()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	for _, n := range read {
+		requireOwners(t, fmt.Sprintf("#%d, listed at once", n), pulls[n], owned, sjawharOwns("skills/x/SKILL.md"), false)
+	}
+	for _, n := range unread {
+		requireOwners(t, fmt.Sprintf("#%d, left unread", n), pulls[n], owned, nil, true)
+	}
+	if complete := windowReviewsRead(t, r, "acme/widgets"); !complete["acme/widgets"] {
+		t.Fatal("after the pass acme/widgets has no complete read; want one")
+	}
+}
+
+// One pull request whose changed files GitHub lists too slowly to read leaves only itself unread:
+// the pass reads the files of the pull request after it and completes the repository's read.
+// #8's 30 pages take ten seconds each on the reconcile's clock, five minutes in all, longer than
+// the pass; #7's and #9's lists answer at once. Fails at the commit before this change: the pass's
+// deadline in #8's list ends the repository's read, so #9's owners stay unread and no complete
+// read is recorded.
+func TestASlowFileListLeavesOnlyItsPullRequestUnread(t *testing.T) {
+	t.Parallel()
+	r, g := newSlowFilesReconcile(t, 9, 10*time.Second, 8)
+	requireSlowFilesRead(t, r, codeOwnersPass(t, r), []int{7, 9}, []int{8})
+	g.mu.Lock()
+	pages := g.fileReads[8]
+	g.mu.Unlock()
+	if pages >= 30 {
+		t.Fatalf("#8's list was read for %d pages; want it cut short of its 30", pages)
+	}
+}
+
+// A backlog of slow file lists longer than the pass leaves those pull requests unread and the
+// repository's read complete: the file reads stop windowFileReserve before the pass's deadline,
+// so the repository's record still has its time. #8 to #11 each list 30 pages of five seconds,
+// and each is cut at windowFileReadTimeout or at that stop, four minutes in all; #7 lists at once
+// before them, and #12, after them, is not reached. Fails without that stop: the pass's deadline
+// in #11's list ends the repository's read.
+func TestAFileBacklogLongerThanThePassLeavesTheReadComplete(t *testing.T) {
+	t.Parallel()
+	r, g := newSlowFilesReconcile(t, 12, 5*time.Second, 8, 9, 10, 11)
+	requireSlowFilesRead(t, r, codeOwnersPass(t, r), []int{7}, []int{8, 9, 10, 11, 12})
+	g.mu.Lock()
+	pages := g.fileReads[12]
+	g.mu.Unlock()
+	if pages != 0 {
+		t.Fatalf("#12's files were listed %d times; want none, the file reads stopped before it", pages)
 	}
 }
 
