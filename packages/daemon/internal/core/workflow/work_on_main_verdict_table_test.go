@@ -101,8 +101,12 @@ const wovInputFailTell = "The fail of task c's step at head c1 stands, and the w
 
 // wovOwnRequestWords is what the reviewer of m is told once of a request for changes on GitHub of
 // pull request pull at head while m's own work is on main.
-func wovOwnRequestWords(pull, head string) string {
-	return "A review of " + pull + " at head " + head + " requested changes in task m's step. Task m's own work is already on main, " +
+func wovOwnRequestWords(pull, head string) string { return wovRequestWordsOf("m", pull, head) }
+
+// wovRequestWordsOf is what the reviewer of task is told once of a request for changes on GitHub of
+// pull request pull at head while task's own work is on main.
+func wovRequestWordsOf(task, pull, head string) string {
+	return "A review of " + pull + " at head " + head + " requested changes in task " + task + "'s step. Task " + task + "'s own work is already on main, " +
 		"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. " +
 		"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back."
 }
@@ -215,6 +219,39 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 			want: wovOutcome{defects: []string{"a reviewer c1"}, told: []string{"L-7:3:c:1:1:task c's pull request:c1"},
 				tells: []string{"v: " + wovInputFailTell}, ended: "failed 0", at: 1, state: TaskPassed},
 			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 1, state: TaskRunning}},
+		// G6 on a plan that does not attest: a pass while GitHub requests changes on m's own pull
+		// request records nothing and moves m on, done; the reviewer is told once. The control returns m.
+		{name: "a_pass_while_github_requests_changes_records_nothing_on_a_plan_that_does_not_attest",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, false),
+			event: wovReview("m", "m1", VerdictPass),
+			want: wovOutcome{told: []string{ownTold}, tells: []string{"v: " + wovOwnRequestWords("task m's pull request", "m1")},
+				ended: "passed 0", at: 2, state: TaskDone},
+			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
+		// G7 told once: a fail at a head whose told record already stands records its defect and tells
+		// nothing more. The control returns m, its told record kept.
+		{name: "a_fail_at_a_head_already_told_records_one_defect_and_tells_nothing",
+			start: with(msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
+				func(s *State) { s.Told = []Told{{Kind: ToldFailureOnMain, Key: ownTold}} }),
+			event: wovReview("m", "m1", VerdictFail),
+			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, ended: "failed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{told: []string{ownTold}, ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
+		// githubDecides for an attester whose own work is on main and whose input a is not: a request for
+		// changes on c's own pull request decides nothing, and c's pass moves it past its one step, the
+		// reviewer told once. The control returns a, as a request for changes always did.
+		{name: "an_attester_on_main_passes_beside_a_request_for_changes",
+			start: wovIntegration(msDecision(DecisionChangesRequested, "c1")), task: "c", on: []string{"c"},
+			event: wovReview("c", "c1", VerdictPass),
+			want: wovOutcome{told: []string{"L-7:3:c:1:1:task c's pull request:c1"},
+				tells: []string{"v: " + wovRequestWordsOf("c", "task c's pull request", "c1")}, ended: "passed 0", at: 1, state: TaskPassed},
+			control: wovOutcome{ended: "failed 0", at: 1, state: TaskRunning}},
+		// The same attester on main fails a, not on main, beside an approval: the fail is taken, not
+		// refused, and returns a, which is not on main. The control, where GitHub still decides, is
+		// refused, as before.
+		{name: "an_attester_on_main_fails_an_input_not_on_main_beside_an_approval",
+			start: wovIntegration(msDecision(DecisionApproved, "c1")), task: "c", on: []string{"c"},
+			event: wovReview("c", "c1", VerdictFail, "a"),
+			want:  wovOutcome{ended: "failed 0", at: 1, state: TaskRunning},
+			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 1, state: TaskRunning}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -291,6 +328,9 @@ func TestAReviewersVerdictOnWorkNotOnMainIsReadAsNone(t *testing.T) {
 		{name: "with_no_decision", start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true)},
 		{name: "beside_an_approval_on_a_plan_that_does_not_attest", start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, false)},
 		{name: "an_integration_review_beside_an_approval", start: wovIntegration(msDecision(DecisionApproved, "c1")), task: "c"},
+		// c's review is followed by its merge, so a pass waits at its merge's gate, where the settle
+		// reads the row's verdict (settleAttestations' rejected): a verdict read there would join c again.
+		{name: "an_integration_review_at_its_merge_gate_beside_an_approval", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil), task: "c"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -364,5 +404,38 @@ func TestAReviewOfWorkOnMainPassesAtItsReportsHead(t *testing.T) {
 	got, effects = Step(gate, NewSettle(300))
 	if commit, _ := ended(got, effects, "x"); commit != "x1" {
 		t.Errorf("the second control's step, reported at x0 and approved at x1, ended at %q; want x1, the approval's head", commit)
+	}
+	// Work on main whose reviewer approved with no report of its step yet: the settle moves the step
+	// on at the approval's head, since no report names one (endingOf's fallback).
+	noReport := msWaitingAt("x", line, 2, "x2", Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Decision: msDecision(DecisionApproved, "x2")})
+	got, effects = Step(noReport, NewSettle(300))
+	if commit, _ := ended(got, effects, "x"); commit != "x2" {
+		t.Errorf("the step of work on main approved at x2 with no report ended at %q; want x2, the approval's head", commit)
+	}
+}
+
+// An attester whose own work is on main waits at its merge's gate with its reviewer's completed row
+// holding a request for changes on GitHub: the request decides nothing of work on main (spec v135, "A
+// review round"), so the settle does not join c again; c keeps waiting at its gate for a, which is
+// not done. The control, c's work not on main, is joined again for the request, as before.
+//
+// The fault it catches is the settle's rejection read from a GitHub request where the report alone
+// decides (settleAttestations' rejected without githubDecides).
+func TestARequestForChangesDoesNotJoinAnAttesterOnMainAgain(t *testing.T) {
+	t.Parallel()
+	start := with(msIntegration(PullRequestOpen, msDecision(DecisionChangesRequested, "c1"), nil), func(s *State) {
+		s.Tasks[1].Wait = WaitAttestation
+		s.Rows[0].Commit, s.Rows[0].Record, s.Rows[0].Completed = "c1", "rec-rev", 250
+	})
+	joins := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin })
+	}
+	got, effects := Step(onMainFact(start, true, "c"), NewSettle(300))
+	if c, _ := taskOf(got.Tasks, "c"); joins(effects) || c.JoinAttempt != 1 || c.Wait != WaitAttestation {
+		t.Errorf("with c's work on main the settle joined %t, c at attempt %d waiting for %q; want no join, attempt 1, waiting for attestation", joins(effects), c.JoinAttempt, c.Wait)
+	}
+	got, effects = Step(onMainFact(start, false, "c"), NewSettle(300))
+	if c, _ := taskOf(got.Tasks, "c"); !joins(effects) || c.JoinAttempt != 2 {
+		t.Errorf("the control's settle joined %t, c at attempt %d; want a join, attempt 2", joins(effects), c.JoinAttempt)
 	}
 }

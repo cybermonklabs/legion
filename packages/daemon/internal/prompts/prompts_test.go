@@ -166,3 +166,38 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 		})
 	}
 }
+
+// A reviewer sends its verdict, pass or fail, on every completion (LEGION's ruling of 2026-12-20
+// 12:42:04Z, which the handoff route takes): the reviewer's composed prompt says so, with no
+// condition on where the task's work stands, so the plan task that widens the core's read
+// (INFRA-3570 p-mc-review-pass) needs no prompt change. The control is the implementer's prompt,
+// which asks for no verdict, so the check can fail.
+func TestTheReviewersPromptAsksForItsVerdictOnEveryCompletion(t *testing.T) {
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(role claim.Role) string {
+		t.Helper()
+		parts, err := composer.Compose(role, false)
+		if err != nil {
+			t.Fatalf("compose the %s: %v", role, err)
+		}
+		var all strings.Builder
+		for _, path := range parts.RolePromptPaths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all.Write(body)
+		}
+		return all.String()
+	}
+	const asks = "Each `handoff_complete` of yours carries `verdict`: `pass`"
+	if !strings.Contains(text(claim.RoleReviewer), asks) {
+		t.Errorf("the reviewer's composed prompt does not hold %q", asks)
+	}
+	if strings.Contains(text(claim.RoleImplementer), asks) {
+		t.Errorf("the implementer's composed prompt holds %q, which is the reviewer's", asks)
+	}
+}
