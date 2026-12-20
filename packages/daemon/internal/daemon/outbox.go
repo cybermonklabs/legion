@@ -4073,9 +4073,11 @@ func stateCarried(encoded []byte) int {
 // (record.Store.StatePublication) is read in the transaction that reads the rows, from the counter
 // row the head's own commit stepped, so it is there for any row the lane can claim.
 //
-// The message's key is the head's own (record.OutboxKey), so a message published again after a
-// failed finish is one the stream already holds. Once the listener has taken it, head and the rows
-// published beside it are finished in one transaction fenced on head's lease
+// The message's key is the head's own (record.OutboxKey), sent as the publish's dedupe_key. The
+// listener keeps an explicit dedupe_key's event-id message id, so a message published again after a
+// failed finish is stored again, and Dispatch's reader skips it: its stateId and run are the ones
+// it holds and its sequences are at or below its position. Once the listener has taken it, head
+// and the rows published beside it are finished in one transaction fenced on head's lease
 // (record.Store.FinishStateRows), which is why settle finishes no published state row itself; it
 // finishes only a head the listener refused (finishRefused). The other rows are not leased, and
 // are finished by their sequences instead: while head is unfinished the lane rule lets no runner
@@ -5687,9 +5689,11 @@ func carriedStopDeadline(oldRoot *record.Issue, now time.Time, stop time.Duratio
 // finish those rows without acting, the reservation would never confirm and the re-admitted tree
 // would wait forever. The cleanup (store.CleanupReservedTree) waits until every stored claim of the
 // tree has retired, then has the runtime release what it holds for the tree and confirms the
-// reservation. It reports false, acting on nothing, when the tree holds no unconfirmed
-// reservation and this close could not take one; the ordinary fences then decide. A cleanup that
-// finished ends the pods of the tree's issues (endTreePods).
+// reservation; it is a wait while another close row of the tree runs it. It reports false, acting
+// on nothing, when the tree holds no unconfirmed reservation and this close could not take one,
+// and false too when another close row confirmed the reservation after this one found it: the
+// close that confirmed it ends the tree's pods and tells admission. The ordinary fences then
+// decide. A cleanup that finished ends the pods of the tree's issues (endTreePods).
 func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
 	lifecycle, reserved, err := r.trees.ReserveWorkflowTreeCleanup(ctx, r.project, payload.Tree, payload.Linger)
 	if err != nil {
@@ -5705,13 +5709,16 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	}
 	r.forgetIdleRelease(ctx, row.Issue)
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
+		if errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+			return false, nil
+		}
 		return true, err
 	}
 	r.endTreePods(ctx, row.Issue, payload.Tree)
 	// The confirmation commits outside any fact, so no fact owes the admission pass a root waiting
 	// for this cleanup needs (record.PassedTreeCleanup): the handlers are told, and admission owes it.
-	// The tell comes after the old tree's pods have ended, so the pass cannot admit the root while
-	// their end (podEnded's rename and keep) still runs.
+	// The tell comes after the old tree's pods have ended, so the owed pass this tell starts cannot
+	// admit the root while their end (podEnded's rename and keep) still runs.
 	intake.TellCleanupConfirmed(r.handlers...)
 	return true, nil
 }

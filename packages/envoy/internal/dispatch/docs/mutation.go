@@ -1761,15 +1761,15 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 // joined transaction's fork comes first (joinRead). Otherwise it reads the resident room according
 // to mode (readTreeOnly, readRendered or readRenderedWithAsks). held is false where neither holds
 // the document. A resident room that is stale - loaded before a delete the document has had since,
-// or one that dropped an update the gate refused - is not held: it is absent through the one door to a
-// room (residentRoomAt), and the stored document is what the read answers. The read is older than
-// neither the stored head, read after joinRead and before the room (readStoredHeadAndDeletes), nor
-// the resident room: a room behind that head - another process stored an update its catch-up has
-// not applied yet - is read as the stored document merged with the updates only that room holds
-// (storedWithUpdates), which does not fail the room, sound and only behind; the read waits for no
-// catch-up. The merge is what keeps such a read from going backwards: the stored document at that
-// head is missing the room's own update whose append is still in flight, and no read takes back
-// text the room has already sent its browsers.
+// or one that holds an update the store never will - is not held: it is absent through the one
+// door to a room (residentRoomAt), and the stored document is what the read answers. The read is
+// older than neither the stored head, read after joinRead and before the room
+// (readStoredHeadAndDeletes), nor the resident room: a room behind that head - another process
+// stored an update its catch-up has not applied yet - is read as the stored document merged with
+// the updates only that room holds (storedWithUpdates), which does not fail the room, sound and
+// only behind; the read waits for no catch-up. The merge is what keeps such a read from going
+// backwards: the stored document at that head is missing the room's own update whose append is
+// still in flight, and no read takes back text the room has already sent its browsers.
 func (s *Service) heldDocument(ctx context.Context, artifactID string, mode documentReadMode) (*documentRead, *pmdoc.Node, bool, error) {
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return nil, nil, false, err
@@ -3093,8 +3093,8 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// fromStore is a version taken from the stored document, storing none of the room's updates:
 	// a comment's anchor on a closed issue (closedIssueCommentAnchor), decided before the room is
 	// read at all, since such a version reads none of it, a room standing behind the durable
-	// head, which only that read can tell, and a room whose instance dropped an update the gate
-	// refused (roomCursor.refusalDropped) or was loaded before a delete the document has had
+	// head, which only that read can tell, and a room whose instance holds an update the store
+	// never will (roomCursor.refusalDropped) or was loaded before a delete the document has had
 	// since, which the count read with the head tells (Service.closeStaleRoom, the core of the one
 	// door to a room): the state of either holds what the store never will.
 	fromStore, err := s.closedIssueCommentAnchor(ctx, tx, room)
@@ -3115,6 +3115,10 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
+			// The read's own drain can mark the instance (classifyDrained): the version then reads the store.
+			if readErr == nil && point.cursor.droppedRefusal() {
+				read, point, fromStore = nil, roomPoint{}, true
+			}
 		})
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
