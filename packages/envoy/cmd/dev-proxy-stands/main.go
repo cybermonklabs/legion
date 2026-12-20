@@ -677,7 +677,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	access := randomText(32)
 	services[standMetadata].AnswerWith(proxyrulestest.Answers(
 		metadataAccessAnswer(access),
-		proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer,
+		proxyrulestest.NewMetadataStand().Answer,
 	))
 	// The exchange answers an hour's token until a check sets another lifetime, so a stack driven
 	// with no call to its answer route mints as a federation rule of an hour does.

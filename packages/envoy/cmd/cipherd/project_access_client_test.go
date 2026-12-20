@@ -74,11 +74,11 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	return h
 }
 
-// runRound asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
+// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
 // arrived or an ask fails early, keeps the release channel closed until every goroutine finishes so
-// late-starting handlers never block on the next round, and answers how many connections the round
-// opened alongside the joined errors.
-func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) {
+// late-starting handlers never block on the next round, fails t if any ask returned an error, and
+// answers how many connections the round opened.
+func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()
 	var (
@@ -116,18 +116,10 @@ func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) 
 	h.mu.Lock()
 	h.release = make(chan struct{})
 	h.mu.Unlock()
-	return int(h.opened.Load() - before), errors.Join(errs...)
-}
-
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived, fails t if any ask returned an error, and answers how many connections the round opened.
-func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
-	t.Helper()
-	n, err := h.runRound(t, ask)
-	if err != nil {
+	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
-	return n
+	return int(h.opened.Load() - before)
 }
 
 // TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads
