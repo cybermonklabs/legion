@@ -3,7 +3,9 @@
 # The app sends each @Legion mention to the Envoy listener's /webhook/slack, which publishes it on
 # notifications.slack.<team>.<channel>.mention for the project's controller; the controller replies
 # in the thread with slack_post, which posts as this app's bot. Replace request_url with your
-# listener's public address. After installing the app:
+# listener's public address. The intake receiver's /webhook/slack also checks and stores a mention,
+# but nothing delivers a stored mention to a session until the intake processor runs, so keep
+# request_url on the listener until then. After installing the app:
 #   - set the listener's ENVOY_SLACK_SIGNING_SECRET to the app's signing secret (Basic Information)
 #     and list `slack` in its ENVOY_WEBHOOKS;
 #   - store the Bot User OAuth Token (xoxb-…) in the secrets broker as LEGION_SLACK_BOT_TOKEN, owner
