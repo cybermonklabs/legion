@@ -987,6 +987,16 @@ type AirlockSecret struct {
 	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
 	// in the clear.
 	Azure secrets.AzureLoginValue
+	// Serves is, for a routed name (a profile whose policy names the repositories it serves,
+	// policy.Profile.Serves), those repositories as the grant may reach them: "owner/*" or
+	// "owner/repo", lower-cased, sorted and each once, narrowed by the target the grant's request
+	// named, if any. The proxy chooses, per request, the one routed name of a grant whose Serves
+	// covers the repository the request names. nil for a name that is not routed.
+	Serves []string
+	// GitHubScopes is, by slot, the installation each slot's GitHub token is of: for a GitHub
+	// name of the installations form, GitHubSlot(account) for each account; for a value-token
+	// name, SlotValue for its one account. nil for every other name.
+	GitHubScopes map[string]secrets.TokenScope
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy

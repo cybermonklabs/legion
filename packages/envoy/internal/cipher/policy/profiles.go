@@ -79,6 +79,11 @@ type Profile struct {
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
 	GitHub   *GitHubBlock  `json:"github,omitempty"`
 	Google   *GoogleBlock  `json:"google,omitempty"`
+	// Serves is the GitHub repositories the profile serves when the airlock proxy chooses the
+	// secret per request (a routed profile): "owner/*" or "owner/repo", lower-cased, sorted and
+	// each once; nil for a profile that is not routed. Its fingerprint holds it, so a change of it
+	// ends the profile's grants; a profile without it fingerprints as it did before the field.
+	Serves []string `json:"serves,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
