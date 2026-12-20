@@ -11,6 +11,7 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { answerText } from "./answer-text";
 import { sessionProof } from "./dpop";
 import type { SignInFlow, SignInRecord } from "./signins";
+import { BrokerTradeFailedError } from "./token-errors";
 
 /** The route that answers whether the enrollment a session proof names is live (Go's
  *  `signInPassedOver` asks it), registering nothing. */
@@ -80,7 +81,7 @@ export async function enrollmentEnded(
       signal: deadline,
     });
   } catch (error) {
-    throw new Error(`${check}: ${errorClass(error)}`);
+    throw new BrokerTradeFailedError(`${check}: ${errorClass(error)}`);
   }
   if (answer.status >= 200 && answer.status <= 299) {
     await answer.body?.cancel().catch(() => undefined);
@@ -88,7 +89,7 @@ export async function enrollmentEnded(
   }
   if (answer.status >= 300 && answer.status <= 399) {
     await answer.body?.cancel().catch(() => undefined);
-    throw new Error(
+    throw new BrokerTradeFailedError(
       `${check}: HTTP ${answer.status}, a redirect, which this check does not follow`
     );
   }
@@ -104,7 +105,7 @@ export async function enrollmentEnded(
   } catch (error) {
     // A body the deadline cut off is no answer, and says so; any other body that is no envelope
     // names no code, and is refused below by its status alone.
-    if (deadline.aborted) throw new Error(`${check}: ${errorClass(error)}`);
+    if (deadline.aborted) throw new BrokerTradeFailedError(`${check}: ${errorClass(error)}`);
   }
   if (
     code === ENROLLMENT_ENDED_CODE ||
@@ -112,5 +113,7 @@ export async function enrollmentEnded(
   ) {
     return true;
   }
-  throw new Error(`${check}: HTTP ${answer.status}${BROKER_CODE.test(code) ? ` ${code}` : ""}`);
+  throw new BrokerTradeFailedError(
+    `${check}: HTTP ${answer.status}${BROKER_CODE.test(code) ? ` ${code}` : ""}`
+  );
 }
