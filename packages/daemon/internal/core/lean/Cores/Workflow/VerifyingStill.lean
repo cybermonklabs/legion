@@ -31,8 +31,8 @@ reads no gate.
 
 On a plan that attests, a core step enters verifying only where a move into the merge takes it (`enterReady`,
 `takesMergeAtMove`), and the one move into the merge of such a line leaves the last step through the gate, which reads
-every other task as finished. Whether that makes every core step keep `VerifyingStill` on a plan that attests is not
-checked here.
+every other task as finished. `VerifyingStillStep.verifyingStill_step` proves that every core step keeps
+`VerifyingStill` there, on lines of the attesting shape (`VerifyingDoneInputs.AttestingLinesNoRetro`).
 
 On a plan that does not attest the line keeps the retro place, and the move from the retro into the merge reads no gate:
 
