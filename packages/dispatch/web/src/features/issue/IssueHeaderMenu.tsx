@@ -71,14 +71,6 @@ export function IssueHeaderMenu({
             Agents following <span className={textMutedOnSurface}>{agentsFollowing}</span>
           </button>
         )}
-        <button
-          className={item}
-          disabled={setParentDisabled}
-          onClick={choose(onSetParent)}
-          type="button"
-        >
-          Set the parent
-        </button>
         <span className="flex items-center justify-between gap-2 px-2">
           Copy reference
           <CopyRefButton route={{ key: issueKey, kind: "issue" }} />
