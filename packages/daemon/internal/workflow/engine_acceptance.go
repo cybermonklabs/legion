@@ -215,12 +215,11 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // signOff is the architect's acceptance of the step before it, which the workflow core judges and
 // applies (CoreEvents.SignOff, the core's sign_off event): refused by the core's judgement, or
 // else the acceptance's sign-off written, which the core reads as the acceptance's completed row,
-// and, on a plan that does not attest, the task moved from accepting to its next step, or to
-// merging, with the retro beside it, where the acceptance is the task's last step (the default
-// steps), its role told the report of the step the owner accepted (the core's settleSignOffs). On
-// an attesting plan the move is still this transition's, told the handoff on the phases row of the
-// role of the step before accepting, with the pull request, which the core's settle of
-// attestations then moves on. Outside accepting it changes nothing and says so.
+// and the task moved from accepting to its next step, or to merging, with the retro beside it,
+// where the acceptance is the task's last step (the default steps), its role told the report of
+// the step the owner accepted (the core's settleSignOffs, on every plan). A task whose first step
+// is the acceptance accepts no step's report and tells none (the core's acceptedReport). Outside
+// accepting it changes nothing and says so.
 //
 // The core refuses it while any issue beneath the one being accepted whose work has still to
 // happen is in the workflow (record.WorkBeneath, the core's Beneath), with
@@ -251,9 +250,11 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // before any task; then the task: an issue no task of which stands at accepting is refused
 // SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a call naming no task while two or more
 // stand there is refused TASK_REQUIRED, and one naming a task not at accepting, or any task of a
-// run with no plan rows, TASK_NOT_AT_PHASE, each changing nothing. The judgement is the core's
-// (signOffScope), which the sign_off route asks first in a read-only transaction of its own, before
-// it writes anything in Dispatch (SignOffRefusal), and the core's event applies again.
+// run with no plan rows, TASK_NOT_AT_PHASE, each changing nothing. A task at accepting whose step
+// waits for the join of its needs is refused SIGNOFF_JOIN_WAITING, before the holds, changing
+// nothing, and is signed off once the join lands (LEGION, 2026-12-19 11:10:53Z). The judgement is
+// the core's (signOffScope), which the sign_off route asks first in a read-only transaction of its
+// own, before it writes anything in Dispatch (SignOffRefusal), and the core's event applies again.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -262,11 +263,6 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
-	}
-	// An acceptance with no step before it accepts no report: the core leaves that state unchanged
-	// with no refusal, so the engine keeps main's error for it.
-	if _, err := acceptedRoleOn(s.issue, s.walk); err != nil {
-		return intake.Result{}, err
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
@@ -302,16 +298,36 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return s, nil, err
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
-// its run: the step before the acceptance's place on the task of w, by place and never by type, so
-// the step after the sign-off reads the report the owner read. An issue with no plan rows walks
-// today's line on today's steps (todaysWalk), where the review stands before accepting.
-func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
+// acceptedReport is the place of the owner's acceptance on w, the walk of issue's run, and the
+// report it accepts: the phases row of the accepted step's role (acceptedRoleOn), or, where the
+// acceptance is the task's first step, a row of no role stamped with the issue alone, so the next
+// step is told no report. A line that holds no acceptance is an error, never a first step: the
+// caller's task stands at accepting, so such a line is a broken record, and a sign-off marked at no
+// place binds no move.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
-	if !ok || place.Position < 2 {
-		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
+	if !ok {
+		return record.TaskPlace{}, record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
-	return claim.Role(w.Steps[place.Position-2].Role), nil
+	accepted, ok := acceptedRoleOn(w, place)
+	if !ok {
+		return place, record.PhaseRow{Issue: issue.Key}, nil
+	}
+	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
+	return place, report, err
+}
+
+// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
+// the step before that place, by place and never by type, so the step after the sign-off reads the
+// report the owner read. An issue with no plan rows walks today's line on today's steps
+// (todaysWalk), where the review stands before accepting. It is false where the acceptance is the
+// task's first step, as on the line of a task that implements nothing whose one step is the owner's
+// acceptance: the sign-off then accepts no step's report.
+func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
+	if place.Position < 2 {
+		return "", false
+	}
+	return claim.Role(w.Steps[place.Position-2].Role), true
 }
 
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its

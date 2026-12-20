@@ -726,11 +726,61 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	}
 }
 
+// stepHead is the head the pass of t's step names, its row's commit or, at a review, the approved
+// head; where neither names one, the head of the task's own pull request (the copy's stepHead).
+func stepHead(t Task, step LineStep, row Row) string {
+	head := row.Commit
+	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
+		head = row.Decision.Head
+	}
+	if head == "" && t.PullState != "" {
+		head = t.PullHead
+	}
+	return head
+}
+
+// acceptedHead is the head the owner's sign-off of t names, read as the engine's sign-off reads it:
+// from the row of the step the acceptance accepts (the step before it, the engine's
+// acceptedRoleOn), else the head of t's own pull request; at an acceptance that is t's first step,
+// the pull request's head alone. The acceptance's own row, the sign-off, names no head (the
+// loader's signOffRows). The copy's acceptedHead.
+func acceptedHead(rows []Row, t Task) string {
+	if t.At > 1 {
+		accepted := t.Line[t.At-2]
+		return stepHead(t, accepted, rowAt(rows, t.ID, t.At-1, accepted.Role))
+	}
+	if t.PullState != "" {
+		return t.PullHead
+	}
+	return ""
+}
+
+// namedHead is the head a pass of t's step names: acceptedHead at an acceptance, else stepHead of
+// the step's own row (the copy's namedHead).
+func namedHead(rows []Row, t Task, step LineStep, row Row) string {
+	if step.Phase == Accepting {
+		return acceptedHead(rows, t)
+	}
+	return stepHead(t, step, row)
+}
+
+// passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
+// acceptance of a task that implements nothing where it names none, the head the task joined, as
+// the engine's sign-off of such a task passes it (engine_transition.go's head block; the copy's
+// passHead).
+func passHead(rows []Row, t Task, step LineStep, row Row) string {
+	head := namedHead(rows, t, step, row)
+	if head == "" && step.Phase == Accepting && !implements(t) {
+		head = t.JoinedHead
+	}
+	return head
+}
+
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
-// last implementation step or its last step, and holds a task of a line that merges at its last
-// step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
-// task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
-// read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859).
+// last implementation step or its last step (passHead), and holds a task of a line that merges at
+// its last step, waiting for attestation, until mergeAttested lets it on; true where it holds the
+// task. A task that moves leaves its step's wait behind. The on-main fact is of the passed head the
+// loader read it at, so a pass at another head drops it (the copy's passAttested).
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -738,7 +788,7 @@ func (st *stepping) passAttested(ti int) bool {
 	changed := t.Wait != ""
 	if st.s.Attests && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
 		step := t.Line[t.At-1]
-		head := passHead(st.s, t, step, rowAt(st.s.Rows, t.ID, t.At, step.Role))
+		head := passHead(st.s.Rows, t, step, rowAt(st.s.Rows, t.ID, t.At, step.Role))
 		if implemented || !implements(t) {
 			t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 			t.PassedHead = head
@@ -759,36 +809,6 @@ func (st *stepping) passAttested(ti int) bool {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 	return false
-}
-
-// passHead is the head a pass of t at its step step records, its row there row: the row's commit,
-// or the approved head of a review. At the owner's acceptance it is the head the accepted step's
-// reviewer approved, else the pull request's head, else the task's joined head, as main's
-// transitionReporting took the reviewer's approved Decision.Head of the report a sign-off carries
-// (LEGION's ruling of 2026-12-20 04:37:26Z on the review of cybermonklabs/legion#11047). Elsewhere it
-// is the row's commit or the approved head, else the pull request's head (the copy's passHead,
-// Attest.lean).
-func passHead(s State, t Task, step LineStep, row Row) string {
-	head := row.Commit
-	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
-		head = row.Decision.Head
-	}
-	if step.Phase == Accepting {
-		head = ""
-		if t.At >= 2 {
-			accepted := rowAt(s.Rows, t.ID, t.At-1, t.Line[t.At-2].Role)
-			if accepted.Role == Reviewer && accepted.Decision.State == DecisionApproved {
-				head = accepted.Decision.Head
-			}
-		}
-	}
-	if head == "" && t.PullState != "" {
-		head = t.PullHead
-	}
-	if step.Phase == Accepting && head == "" {
-		head = t.JoinedHead
-	}
-	return head
 }
 
 // doneState is the state of t past its last place: passed, waiting for attestation, on an

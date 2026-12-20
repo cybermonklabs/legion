@@ -916,25 +916,41 @@ It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
   { (default : PullRequest) with state := t.pullState, head := t.pullHead, mergeForward := t.pullMergeForward }
 
-/-- The head a pass of `t` at its step `step` records, its row there `row`: the row's commit, or the approved head of a
-review. At the owner's acceptance it is the head the accepted step's reviewer approved, else the pull request's head,
-else the task's joined head (LEGION's ruling of 2026-12-20 04:37:26Z on the review of cybermonklabs/legion#11047; main's
-`transitionReporting` takes the reviewer's approved `Decision.Head` of the report a sign-off carries, then the pull
-request's head, `workflow/engine_transition.go:141-148` at 7e7470c1). Elsewhere it is the row's commit or the approved
-head, else the pull request's head. -/
-def passHead (s : State) (t : Task) (step : LineStep) (row : Row) : String := Id.run do
+/-- Go's `stepHead`: the head a step's pass names, its row's commit or, at a review, the approved head; where neither
+names one, the head of the task's own pull request. -/
+def stepHead (t : Task) (step : LineStep) (row : Row) : String := Id.run do
   let mut head := row.commit
   if step.phase == Reviewing && row.decision.state == DecisionApproved then
     head := row.decision.head
-  if step.phase == Accepting then
-    let accepted := rowAt s.rows t.id (t.«at» - 1) (stepAt t (t.«at» - 1)).1.role
-    head := if accepted.role == Reviewer && accepted.decision.state == DecisionApproved then accepted.decision.head
-      else ""
   if head == "" && t.pullState != "" then
     head := t.pullHead
-  if step.phase == Accepting && head == "" then
-    head := t.joinedHead
   return head
+
+/-- Go's `acceptedHead`: the head the owner's sign-off names, read as the engine's sign-off reads it: from the report of
+the step it accepts (the step before the acceptance, the engine's `acceptedRoleOn`), that row's commit or, at a review,
+the approved head, else the head of the task's own pull request; at an acceptance that is the task's first step, the
+pull request's head alone. The acceptance's own row, the sign-off (the loader's `signOffRows`), names no head. -/
+def acceptedHead (rows : List Row) (t : Task) : String :=
+  if 1 < t.«at» then
+    stepHead t (stepAt t (t.«at» - 1)).1 (rowAt rows t.id (t.«at» - 1) (stepAt t (t.«at» - 1)).1.role)
+  else if t.pullState != "" then t.pullHead
+  else ""
+
+/-- Go's `namedHead`: the head a pass names, `acceptedHead` at an acceptance, else `stepHead` of the step and its row. -/
+def namedHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
+  if step.phase == Accepting then acceptedHead rows t else stepHead t step row
+
+/-- Go's `passHead`: the head `passAttested` records of a pass, `namedHead`; and, last, at the owner's sign-off of a
+task that implements nothing (its acceptance, `Accepting`) where `namedHead` names none, what the task joined, its
+joined head: the head the end of its join recorded (the engine's `taskJoined`), its needs' merged work, or the base
+head its branch started at where the join merged nothing in (LEGION, 2026-12-20 04:37:26Z, INFRA-6532). So the order
+at the sign-off is the engine's: the accepted step's commit or approved head, else the pull request's head, else the
+joined head. A planner names no commit, and such a task has no pull request where its branch holds nothing its base
+lacks, so `namedHead` is empty there. The joined head never replaces a head `namedHead` names
+(`SignOffJoined.lean`, `Faults/SignOffJoinedReplaces.lean`). -/
+def passHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
+  if namedHead rows t step row == "" && step.phase == Accepting && !implements t then t.joinedHead
+  else namedHead rows t step row
 
 def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := st
@@ -945,7 +961,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := passHead st.s t step row
+    let head := passHead st.s.rows t step row
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
     -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then

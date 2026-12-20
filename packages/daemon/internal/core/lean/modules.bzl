@@ -579,10 +579,13 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SignOffBeforeJoin",
         "Cores.Workflow.Faults.SignOffHoldFirst",
         "Cores.Workflow.Faults.SignOffIgnored",
+        "Cores.Workflow.Faults.SignOffJoinedReplaces",
         "Cores.Workflow.Faults.SignOffMovesHeld",
         "Cores.Workflow.Faults.SignOffMutants",
+        "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
@@ -629,6 +632,7 @@ MODULES = {
         "Cores.Workflow.SignOffCases",
         "Cores.Workflow.SignOffEvent",
         "Cores.Workflow.SignOffEventCases",
+        "Cores.Workflow.SignOffJoined",
         "Cores.Workflow.SignOffRules",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
@@ -1108,11 +1112,17 @@ MODULES = {
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.Faults.SignOffBeforeJoin": [
+        "Cores.Workflow.Faults.SignOffRefused",
+    ],
     "Cores.Workflow.Faults.SignOffHoldFirst": [
         "Cores.Workflow.SignOffEvent",
     ],
     "Cores.Workflow.Faults.SignOffIgnored": [
         "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.Faults.SignOffJoinedReplaces": [
+        "Cores.Workflow.Faults.SignOffRefused",
     ],
     "Cores.Workflow.Faults.SignOffMovesHeld": [
         "Cores.Workflow.Faults.SignOffMutants",
@@ -1120,6 +1130,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SignOffMutants": [
         "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.Faults.SignOffRefused": [
+        "Cores.Workflow.SignOffJoined",
     ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
@@ -1571,6 +1584,10 @@ MODULES = {
     ],
     "Cores.Workflow.SignOffEventCases": [
         "Cores.Workflow.SignOffEvent",
+    ],
+    "Cores.Workflow.SignOffJoined": [
+        "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.SignOffRules": [
         "Cores.Workflow.AcceptedMark",

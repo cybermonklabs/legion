@@ -2,10 +2,21 @@ package workflow
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
+
+// signOffRefusal is the code and words of the first refusal among effects, "" where none.
+func signOffRefusal(effects []Effect) string {
+	for _, e := range effects {
+		if e.Kind == EffectRefuse {
+			return e.Refuse.Code + ": " + e.Refuse.Words
+		}
+	}
+	return ""
+}
 
 func TestStepSignOff(t *testing.T) {
 	t.Parallel()
@@ -81,13 +92,6 @@ func signOffSequences() []sequence {
 		s.LastEffect = 5
 	})
 
-	// first is task a of a line that starts at the owner's acceptance: no step stands before it.
-	first := with(signed, func(s *State) {
-		s.Tasks[0].Line, s.Tasks[0].At = signOffLine()[2:], 1
-		s.Runs = []Run{{Task: "a", Place: 1, Role: Architect, Claim: owner}}
-		s.Rows = []Row{signOffRow(1)}
-	})
-
 	// attestingSigned is an attesting plan whose task a waits for attestation at its acceptance,
 	// signed off, on a line with no merge (implementer, reviewer, acceptance, retro), so no merge gate
 	// holds its move.
@@ -146,8 +150,6 @@ func signOffSequences() []sequence {
 			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskHeld })),
 		unchangedCase("a task whose step at its acceptance waits does not move on its sign-off",
 			"the sign-off pass reads no wait", with(signed, func(s *State) { s.Tasks[0].Wait = WaitJoin })),
-		unchangedCase("an acceptance with no step before it is left: there is no step the sign-off accepts",
-			"the sign-off pass reads no step before the acceptance", first),
 		{
 			name: "on an attesting plan the attestation settle moves a task signed off at its acceptance on, ending the acceptance's " +
 				"run passed, and tells no phase-finished notice of the sign-off",
@@ -200,5 +202,56 @@ func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
 			t.Errorf("%s: task a is at %d waiting %q, its acceptance's run ended passed %v; want at %d waiting %q, ended %v\n%s",
 				c.name, a.At, a.Wait, ended, c.at, c.wait, c.ended, encoded(effects))
 		}
+	}
+}
+
+// An acceptance that is the task's first step accepts no step's report (the engine's acceptedReport
+// on signoff-joined-head, carried into the core): the sign-off moves the task on to its retro and
+// hands on an empty report, telling no notice. Its fault: the sign-off pass leaves an
+// acceptance-first task where it stands, as S4's first head did.
+func TestASignOffOfAnAcceptanceFirstTaskMovesItOnWithNoReport(t *testing.T) {
+	t.Parallel()
+	first := with(atSignOff(), func(s *State) {
+		s.Tasks[0].Line, s.Tasks[0].At = signOffLine()[2:], 1
+		s.Runs = []Run{{Task: "a", Place: 1, Role: Architect, Claim: owner}}
+		s.Rows = []Row{signOffRow(1)}
+	})
+	got, effects := Step(first, NewSettle(300))
+	owed := false
+	for _, f := range effects {
+		if f.Kind == EffectNotice {
+			t.Errorf("the sign-off told a notice %+v; want none", f.Notice)
+		}
+		if f.Kind == EffectOweTask && f.Owe.Task == "a" {
+			owed = true
+			if f.Owe.Report != (Handoff{}) || f.Owe.Accepted != 0 {
+				t.Errorf("the start after the sign-off carries report %+v and accepted place %d; want no report and no accepted place", f.Owe.Report, f.Owe.Accepted)
+			}
+		}
+	}
+	if got.Tasks[0].At != 2 || !owed {
+		t.Fatalf("after the sign-off task a is at %d, its next start owed %v; want it at its retro (2), owed\n%s", got.Tasks[0].At, owed, encoded(effects))
+	}
+}
+
+// A sign-off of a task whose step at its acceptance waits for the join of its needs is refused
+// SIGNOFF_JOIN_WAITING before the holds, changing nothing (signoff-joined-head's signOffRefusal,
+// carried into the core's judgement). Its control: the same task with no wait is signed off.
+func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
+	t.Parallel()
+	waiting := with(atSignOff(), func(s *State) {
+		s.Tasks[0].Wait = WaitJoin
+		s.Rows = s.Rows[:1]
+		s.Beneath = []string{"LEG-9"}
+	})
+	got, effects := Step(waiting, NewSignOff(300, "a"))
+	if refused := signOffRefusal(effects); !strings.HasPrefix(refused, "SIGNOFF_JOIN_WAITING: ") || !reflect.DeepEqual(got.Tasks, waiting.Tasks) ||
+		!reflect.DeepEqual(got.Rows, waiting.Rows) {
+		t.Fatalf("the sign-off while the join waits was refused %q and left tasks %+v; want SIGNOFF_JOIN_WAITING, before the hold of the issue beneath, and nothing changed",
+			refused, got.Tasks)
+	}
+	free := with(waiting, func(s *State) { s.Tasks[0].Wait, s.Beneath = "", nil })
+	if _, effects := Step(free, NewSignOff(300, "a")); signOffRefusal(effects) != "" {
+		t.Fatalf("the sign-off with no wait was refused %q; want it taken", signOffRefusal(effects))
 	}
 }

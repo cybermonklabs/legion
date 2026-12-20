@@ -12,10 +12,10 @@ import (
 
 // signOff is the owner's sign-off of task, "" where the call names none, at time at (the engine's
 // signOff): refused, 409, by its judgement (signOffJudged), changing nothing but the effect
-// counter; otherwise, where the acceptance has a step before it (else nothing is written, as the
-// engine's acceptedRoleOn fails the sign-off), the acceptance's row completes at at, keeping a
-// completion it holds (the store's MarkSignedOff keeps the first moment), and the settle's sign-off
-// pass runs (settleSignOffs): one rule, with one guard, for the event and the settle.
+// counter; otherwise the acceptance's row completes at at, keeping a completion it holds (the
+// store's MarkSignedOff keeps the first moment), and the settle's sign-off pass runs
+// (settleSignOffs): one rule, with one guard, for the event and the settle. An acceptance that is
+// the task's first step accepts no step's report and hands on none (acceptedReport).
 //
 // Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
 // withdraws none.
@@ -26,9 +26,6 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
-	if _, before := stepAt(t, t.At-1); !before {
-		return s, nil
-	}
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleSignOffs()
 	return st.s, st.effects
@@ -60,8 +57,10 @@ func signedOffRow(s State, t Task, at core.Time) Row {
 // signOffJudged is the judgement of the owner's sign-off of task, "" where the call names none, in
 // the engine's order: a refusal's code and words, or "" and the index of the task the sign-off
 // accepts. First the issue's wait on its open children (WAITING_ON_CHILDREN, where the issue
-// stands in awaiting_children); then the task (signOffTaskOf); then the first hold on the
-// acceptance (acceptanceHoldOf).
+// stands in awaiting_children); then the task (signOffTaskOf); then a task whose step waits for the
+// join of its needs (SIGNOFF_JOIN_WAITING: the move would clear the wait, so the merge and the retro
+// would start on a branch that never took the needs' work; LEGION, 2026-12-19 11:10:53Z); then the
+// first hold on the acceptance (acceptanceHoldOf).
 func signOffJudged(s State, task string) (code, words string, ti int) {
 	if issueStanding(s) == AwaitingChildren {
 		return waitingOnChildren, signOffWaitingWords(s.Issue, waitOwner(s), s.OpenChildren), 0
@@ -69,6 +68,9 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 	ti, code, words = signOffTaskOf(s, task)
 	if code != "" {
 		return code, words, 0
+	}
+	if t := s.Tasks[ti]; t.Wait == WaitJoin {
+		return "SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords(t.ID, s.Issue), ti
 	}
 	if code, names, holds := acceptanceHoldOf(s); holds {
 		return code, signOffHoldWords(code, s.Issue, names, heldAcceptanceBack(s.Tasks[ti])), ti

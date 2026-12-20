@@ -56,6 +56,13 @@ func goesBackWords(t Task) string {
 	return fmt.Sprintf("goes back to %s, the start it holds, by itself", startNamed(t, t.At))
 }
 
+// signOffJoinWaitingWords is the sign-off's SIGNOFF_JOIN_WAITING refusal of task, which stands at
+// its acceptance while its step waits for the join of its needs (main's signOffRefusal words).
+func signOffJoinWaitingWords(task, issue string) string {
+	return fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
+		task, issue)
+}
+
 // signOffWaitingWords is the sign-off's WAITING_ON_CHILDREN refusal to the architect, t the task
 // whose start the wait holds (the engine's waitingRefusal).
 func signOffWaitingWords(issue string, t Task, open []OpenChild) string {
