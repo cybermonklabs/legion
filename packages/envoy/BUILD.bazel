@@ -1378,9 +1378,10 @@ step_test(
     data = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":tree",
+        # packages/envoy as the context keeps it (COPY packages/envoy ./): its context_tree, every
+        # file but the Go test files and testdata, which Dockerfile.dockerignore drops too,
+        # docker/rds-global-bundle.pem and internal/dispatch/pmdoc/schema/blocks.json among it.
+        ":context_tree",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
@@ -1742,7 +1743,8 @@ step_test(
 # (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
 # added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
 # .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone.
+# published for linux/amd64 alone. Its data are the migrations it can lint (:squawk_migration_files)
+# and its own files, so an edit to any other file of the module leaves it unselected.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -1752,7 +1754,7 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        ":squawk_migration_files",
         "//:.github/ci-images.yaml",
         "//:.squawk.toml",
         "//.github/scripts:squawk-migrations.sh",
@@ -1767,10 +1769,20 @@ step_test(
     ],
 )
 
+# The files squawk-migrations.sh can lint: each `*.up.sql` of the module, a superset of the
+# `packages/envoy/**/migrations/*.up.sql` files its git diff lists (bazel/tree_files.bzl).
+# keep
+tree_files(
+    name = "squawk_migration_files",
+    srcs = [":tree"],
+    name_suffixes = [".up.sql"],
+)
+
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line, run from the root: the edited-migrations command with `--base`, the commit
 # the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# through git. `env` runs the command by its runfiles path, which checkout.sh expands. Its data are
+# the command and the tree's files of the stores it compares (:edited_migration_files).
 # keep
 step_test(
     name = "edited_migrations",
@@ -1781,13 +1793,26 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        ":edited_migration_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
     env_inherit = ["LEGION_BASE_SHA"],
     tags = [
         "no-sandbox",
         "x86_64",
+    ],
+)
+
+# The directories of the stores edited-migrations compares in the tree (its stores: Dispatch's,
+# the broker's and the event store's), every file below each, which pgmigrate.Load reads.
+# keep
+tree_files(
+    name = "edited_migration_files",
+    srcs = [":tree"],
+    directories = [
+        "packages/envoy/internal/cipher/store/migrations",
+        "packages/envoy/internal/dispatch/store/migrations",
+        "packages/envoy/internal/dispatch/telemetry/schema",
     ],
 )
 
