@@ -704,6 +704,9 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	// A github-app name's call names the repository it is for, whose account the chooser reads
+	// (chooseGitHubAccount): /v1/stream names none.
+	request.Header.Set("Cipher-Repository", "acme/widget")
 	answer, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("the streamed call through the proxy: %v", err)
@@ -737,7 +740,7 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	}
 	// A new call for the same slot is refused in those words: the open call and the new one are
 	// held to one rule.
-	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
+	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder, "Cipher-Repository", "acme/widget")
 	if refused.StatusCode != http.StatusForbidden || !strings.Contains(body, noAcmeValue) {
 		t.Fatalf("a new call for acme's slot was answered %d %q, want 403 naming %q", refused.StatusCode, body, noAcmeValue)
 	}

@@ -1,0 +1,22 @@
+# proxy-account-swaps-placeholders-own-name: the chooser's slot is kept, but the swap takes the
+# value of the name whose placeholder the request carries instead of the routed secret that
+# serves the repository, so a call carrying the token's placeholder for an App's repository, or
+# the App's for the token's, is not sent with the serving secret's value.
+# must fail: TestEachRepositoryUsesTheOneSecretThatServesIt
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+index 984a047e3d1..b9a9e9004de 100644
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -520,7 +520,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
+ 			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
+ 			return
+ 		}
+-		chosen = pair{name: picked.Secret, slot: githubSlotOf(routed, picked), way: rules.Lookup(picked.Secret).Way}
++		// MUTANT: the swap takes the value of the name whose placeholder the request carries, not
++		// the serving secret's.
++		chosen = pair{name: chosen.name, slot: githubSlotOf(routed, picked), way: chosen.way}
+ 		way = chosen.way
+ 		if s.noKind {
+ 			// Options.NoKind, as above: no routed name's way is dpop.

@@ -1,0 +1,24 @@
+# proxy-account-guess-first-account: a GitHub call that names no account goes under the grant's
+# first routed account - the old checkout guess - and the repository its node id holds is never
+# read, so a mutation naming its pull request by id alone lands under the wrong installation, and
+# one that names nothing at all is sent rather than refused.
+# must fail: TestNodeIDOnlyMutationGoesToTheNodesInstallation
+# must fail: TestLegacyNodeIDIsRefusedNamingTheRepository
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index d986e14465b..b2b6222885c 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -275,7 +275,10 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, body
+ 		return githubAccount{}, refusal
+ 	}
+ 	if len(names) == 0 {
+-		if names = nodeIDNames(body); len(names) > maxNodeRepositories {
++		// MUTANT: a request naming no account goes under the grant's first routed account, the old
++		// checkout guess, and its node ids are never read.
++		account, _, _ := githubname.SplitEntry(routed[0].Serves[0])
++		if names = []githubName{{account: account, source: sourceNodeID}}; len(names) > maxNodeRepositories {
+ 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id alone, more than the broker asks GitHub about for one call; %s", maxNodeRepositories, nameRepository)}
+ 		}
+ 	}

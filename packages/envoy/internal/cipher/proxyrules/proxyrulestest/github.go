@@ -72,6 +72,14 @@ type GitHubOptions struct {
 	// host. A caller names it by IP literal, so no proxy that binds GitHub's names carries the
 	// redirected read. "" answers a log 404.
 	LogsURL string
+	// RepositoryIDs is each repository's id by its full name, owner/repo: the repository GET
+	// /repositories/{id} answers, and the one a node id on the /graphql route names by the
+	// repository id it holds (github_nodes.go). A repository it leaves out has no id here.
+	RepositoryIDs map[string]int64
+	// PublicRepositories are the full names of RepositoryIDs' repositories that every live token
+	// the stand minted reads by id and on /graphql, whatever installation it is of, as GitHub
+	// shows a public repository to every credential.
+	PublicRepositories []string
 }
 
 // GitHubCall is one request the stand answered, as a check reads it back: which host and route,
@@ -87,6 +95,12 @@ type GitHubCall struct {
 	IfNoneMatch     string `json:"if_none_match,omitempty"`
 	IfModifiedSince string `json:"if_modified_since,omitempty"`
 	Status          int    `json:"status"`
+	// Installation is the id of the installation the stand minted the credential for, and 0 for
+	// a credential it never minted: which installation's token the request carried.
+	Installation int64 `json:"installation,omitempty"`
+	// GraphQL is the field a POST /graphql document asked for, of the four that route answers
+	// (graphQLFields), and "" for every other call.
+	GraphQL string `json:"graphql,omitempty"`
 }
 
 // GitHubAnswer is what a GitHubStand answers each token request with: the mode, and the one
@@ -176,7 +190,7 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand serves twelve routes. A github-app profile's installation token is made and spent
+// GitHubStand serves fifteen routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
@@ -190,13 +204,16 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // and GET /installation/repositories lists the repositories an installation token reaches. git's
 // smart HTTP under /{owner}/{repo}.git/ (answerGit) and GET
 // /repos/{owner}/{repo}/actions/jobs/{id}/logs, which redirects (answerLogs), serve the two
-// reads of a pod that leave the API. Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service
-// answering as one makes a github-app secret mint against this process.
+// reads of a pod that leave the API. GET /repositories/{id}, POST /graphql and GET /rate_limit
+// (github_nodes.go) serve the airlock's account choice: a repository read by its id, a GraphQL
+// document that names its repository only by a node id, and a request naming its repository by
+// a header alone. Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service answering as one
+// makes a github-app secret mint against this process.
 //
 // It remembers what each token it minted reaches and holds and when it expires, since the
-// installation's routes decide on that scope, the token each ETag was given to, and each call it
-// answered (Calls). The stand serves several callers at once, so it holds those records and the
-// current token-route answer under the same lock.
+// installation's routes decide on that scope, the token each ETag was given to, each call it
+// answered (Calls), and how many objects its GraphQL route made. The stand serves several callers
+// at once, so it holds those records and the current token-route answer under the same lock.
 type GitHubStand struct {
 	options GitHubOptions
 
@@ -206,6 +223,9 @@ type GitHubStand struct {
 	minted int
 	etags  map[string]string
 	calls  []GitHubCall
+	// created counts the pull requests, issues and merge queue entries the GraphQL route made,
+	// which numbers each one.
+	created int
 }
 
 // githubScope is what one minted token reaches and holds: the account it was minted for, the
@@ -342,6 +362,37 @@ func (g *GitHubStand) remember(token, owner string, repositories []string, permi
 	g.scopes[token] = githubScope{owner: owner, repositories: names, permissions: maps.Clone(permissions), expires: expires}
 }
 
+// expiry is the expires_at of a token minted now: Lifetime from the stand's clock, an hour where
+// it is zero, the life GitHub gives one. It is written to the second, so the token lasts until
+// the second it names rather than a fraction past it.
+func (g *GitHubStand) expiry() time.Time {
+	lifetime := g.options.Lifetime
+	if lifetime <= 0 {
+		lifetime = time.Hour
+	}
+	return g.options.Now().Add(lifetime).UTC().Truncate(time.Second)
+}
+
+// InstallationToken mints owner's installation token as a token request naming no repository and
+// no permission is minted - every repository of the installation, every permission it holds, and
+// metadata at read - and answers it. It is how a Go test that puts the stand behind a bound host
+// hands a grant's values real tokens of this stand without driving the minter: each route
+// answers such a token by its scope, as it answers one the token route minted. An owner the stand
+// has no installation on is a test's own mistake, and panics.
+func (g *GitHubStand) InstallationToken(owner string) string {
+	if _, installed := g.options.Installations[owner]; !installed {
+		panic("the GitHub stand has no installation on " + owner)
+	}
+	permissions := maps.Clone(g.held(owner))
+	if permissions == nil {
+		permissions = map[string]string{}
+	}
+	permissions[githubname.MetadataPermission] = "read"
+	token := g.token(owner, nil)
+	g.remember(token, owner, nil, permissions, g.expiry())
+	return token
+}
+
 // EndTokens ends every installation token the stand-in has minted, as GitHub does when an App is
 // uninstalled and installed again: each route answers such a token 401 from here on, and the
 // token route goes on minting tokens that work.
@@ -374,9 +425,10 @@ func (g *GitHubStand) forget(token string) bool {
 	return minted
 }
 
-// Answer is GitHub's answer to each of the twelve routes, and a 404 naming anything else: a caller
+// Answer is GitHub's answer to each of the fifteen routes, and a 404 naming anything else: a caller
 // that called a route this stand-in does not serve reads which one rather than an empty answer.
-// Each answer is recorded as a GitHubCall.
+// Each answer is recorded as a GitHubCall, with the installation the credential's token is of and
+// the field a GraphQL document asked for.
 func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
 	credential := githubCredential(seen)
 	if credential == "" {
@@ -389,7 +441,16 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 	if credential != "" {
 		sum := sha256.Sum256([]byte(credential))
 		call.TokenSHA256 = hex.EncodeToString(sum[:])
-		_, call.Minted = g.scopeOf(credential)
+		var scope githubScope
+		scope, call.Minted = g.scopeOf(credential)
+		if call.Minted {
+			call.Installation = g.options.Installations[scope.owner]
+		}
+	}
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		if document, _, read := readGraphQL(seen.Body); read {
+			call.GraphQL = graphQLField(document)
+		}
 	}
 	status := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	g.answerRoute(status, r, seen)
@@ -444,8 +505,14 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 		g.answerGit(w, r, seen, route)
 	case "logs":
 		g.answerLogs(w, seen, route)
+	case "repository-id":
+		g.answerRepositoryByID(w, seen, route)
+	case "graphql":
+		g.answerGraphQL(w, seen)
+	case "rate-limit":
+		g.answerRateLimit(w, seen)
 	default:
-		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/ and GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/, GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, GET /repositories/{id}, POST /graphql and GET /rate_limit, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
 }
 
@@ -571,13 +638,7 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 		wider[widerPermission] = widerPermissionLevel
 		permissions = wider
 	}
-	lifetime := g.options.Lifetime
-	if lifetime <= 0 {
-		lifetime = time.Hour
-	}
-	// expires_at is written to the second, so the token lasts until the second it names rather
-	// than a fraction past it.
-	expires := g.options.Now().Add(lifetime).UTC().Truncate(time.Second)
+	expires := g.expiry()
 	g.remember(token, owner, repositories, permissions, expires)
 	answer := map[string]any{
 		"token":                token,
@@ -864,9 +925,11 @@ type githubRoute struct {
 	name                        string
 	owner, repository, sha, job string
 	permission, level           string
+	// id is the repository id GET /repositories/{id} names, as written.
+	id string
 }
 
-// route identifies one of the stand's twelve routes, with its account, repository or required
+// route identifies one of the stand's fifteen routes, with its account, repository or required
 // permission where it has one. A token request for an installation id no owner holds is
 // unrecognized, so the minter reads a 404 rather than a token belonging to nobody.
 func (g *GitHubStand) route(seen Request) githubRoute {
@@ -890,6 +953,15 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 		parts[0] == "repos" && parts[3] == "actions" && parts[4] == "jobs" && parts[6] == "logs" &&
 		parts[1] != "" && parts[2] != "" && parts[5] != "" {
 		return githubRoute{name: "logs", owner: parts[1], repository: parts[2], job: parts[5], permission: "actions", level: "read"}
+	}
+	if id, isRepository := strings.CutPrefix(seen.Path, "/repositories/"); isRepository && seen.Method == http.MethodGet && id != "" && !strings.Contains(id, "/") {
+		return githubRoute{name: "repository-id", id: id}
+	}
+	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
+		return githubRoute{name: "graphql"}
+	}
+	if seen.Method == http.MethodGet && seen.Path == "/rate_limit" {
+		return githubRoute{name: "rate-limit"}
 	}
 	if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
 		return githubRoute{name: "installations"}

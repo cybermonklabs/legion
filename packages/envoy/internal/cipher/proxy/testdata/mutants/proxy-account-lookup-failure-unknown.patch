@@ -1,0 +1,21 @@
+# proxy-account-lookup-failure-unknown: an owner lookup GitHub answered with neither 200 nor 404
+# - a 401 of an ended token, a spent budget, a call that failed - reads as a repository no routed
+# secret can read, so the command is told GITHUB_REPOSITORY_UNKNOWN for a repository GitHub never
+# said it hides, rather than that GitHub did not answer.
+# must fail: TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index a0676fa4da3..88d917d5617 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -830,7 +830,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
+ 			}
+ 		}
+ 	}
+-	if unanswered != nil {
++	// MUTANT: a lookup GitHub did not answer reads as a repository nobody can read.
++	if false && unanswered != nil {
+ 		return "", unanswered
+ 	}
+ 	return "", ErrRepositoryUnknown

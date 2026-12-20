@@ -308,6 +308,8 @@ type Server struct {
 	forward  *http.Transport
 	// githubCache is shared by every connection and stream, after the credential swap.
 	githubCache githubConditionalCache
+	// githubOwners is the pod's answers to the chooser's owner lookups (githubOwnerCache).
+	githubOwners githubOwnerCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
