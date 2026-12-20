@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_comments_test.go
 //
 // The GitHub stand-in's issue comments (github_comments.go): made by REST and by GraphQL's
-// addComment, listed in pages, and made with their answer cut (DropNextWrite), which is the lost
-// answer a write's key is tested against.
+// addComment, listed in pages, made with their answer cut (DropNextWrite), which is the lost
+// answer a write's key is tested against, and held before they are made (HoldNextWrite), which
+// keeps a write in flight while an identical one arrives.
 package proxyrulestest
 
 import (
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // commentStandOptions is the stand the rows below run against: acme's and beta's installations,
@@ -129,5 +131,32 @@ func TestTheGitHubStandCutsTheAnswerOfADroppedWrite(t *testing.T) {
 	}
 	if comments := stand.Comments("acme", "widget", 12); len(comments) != 3 || comments[2].Body != "lost too" {
 		t.Errorf("the stand holds %+v; want the dropped addComment's comment made", comments)
+	}
+}
+
+// TestTheGitHubStandHoldsTheNextWrite: after HoldNextWrite(d) the next comment is made, and
+// answered, no sooner than d after it arrived; the comment after it is not held.
+func TestTheGitHubStandHoldsTheNextWrite(t *testing.T) {
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(commentStandOptions())
+	service.AnswerWith(stand.Answer)
+	acme := stand.InstallationToken("acme")
+	const path, hold = "/repos/acme/widget/issues/12/comments", 400 * time.Millisecond
+	timed := func(body string) time.Duration {
+		start := time.Now()
+		if status, answer := standCall(t, service, http.MethodPost, path, `{"body":"`+body+`"}`, acme); status != http.StatusCreated {
+			t.Fatalf("POST %q answered %d %s; want 201", body, status, answer)
+		}
+		return time.Since(start)
+	}
+	stand.HoldNextWrite(hold)
+	if took := timed("held"); took < hold {
+		t.Errorf("the held write was answered %v after it was sent; want no sooner than %v", took, hold)
+	}
+	if took := timed("not held"); took >= hold {
+		t.Errorf("the write after the held one took %v; want it answered without the hold", took)
+	}
+	if comments := stand.Comments("acme", "widget", 12); len(comments) != 2 || comments[0].Body != "held" {
+		t.Errorf("the stand holds %+v; want the held comment, then the other", comments)
 	}
 }

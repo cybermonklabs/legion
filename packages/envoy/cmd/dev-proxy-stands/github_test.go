@@ -386,6 +386,58 @@ func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
 	}
 }
 
+// TestTheGitHubStandHoldsACommentOnRequest: POST github_hold_url?seconds=N has the next comment the
+// stand makes held N seconds before it is made and answered, which keeps a write in flight while a
+// check sends an identical one; the comment after it is not held. A hold that is no number of
+// seconds is refused 400.
+func TestTheGitHubStandHoldsACommentOnRequest(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
+		"--installation-permissions", "acme-org=metadata:read,issues:write")
+	if out.GitHubHoldURL != out.RecordsURL+"/answers/github-hold" {
+		t.Fatalf("the report names the hold route %q; want it on the recording server at %s", out.GitHubHoldURL, out.RecordsURL)
+	}
+	plain := out.Stands[standGitHub].URL
+	status, body := mintAt(t, plain, 7, `{"repositories":["proofs"],"permissions":{"issues":"write"}}`)
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
+		t.Fatalf("the token request answered %d %s; want 201 and a token", status, body)
+	}
+	hold := func(query string) (int, string) {
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, out.GitHubHoldURL+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return send(t, http.DefaultClient, request)
+	}
+	if status, body := hold("?seconds=soon"); status != http.StatusBadRequest {
+		t.Fatalf("POST %s?seconds=soon answered %d %s; want 400", out.GitHubHoldURL, status, body)
+	}
+	if status, body := hold("?seconds=1"); status != http.StatusNoContent {
+		t.Fatalf("POST %s?seconds=1 answered %d %s; want 204", out.GitHubHoldURL, status, body)
+	}
+	timed := func(text string) time.Duration {
+		start := time.Now()
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, plain+"/repos/acme-org/proofs/issues/3/comments", strings.NewReader(`{"body":"`+text+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+minted.Token)
+		if status, body := send(t, http.DefaultClient, request); status != http.StatusCreated {
+			t.Fatalf("the comment %q answered %d %s; want 201", text, status, body)
+		}
+		return time.Since(start)
+	}
+	if took := timed("held"); took < time.Second {
+		t.Errorf("the held comment was answered %v after it was sent; want no sooner than 1s", took)
+	}
+	if took := timed("not held"); took >= time.Second {
+		t.Errorf("the comment after the held one took %v; want it answered without the hold", took)
+	}
+}
+
 // TestTheRepositoryFlagGivesARepositoryItsID: --repository names a repository's id, which GET
 // /repositories/{id} answers by its full_name to a token of the installation that reaches it and
 // 404 to another installation's, and which a node id on /graphql is read by: an enqueue of a pull
