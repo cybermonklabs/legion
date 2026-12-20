@@ -59,7 +59,9 @@ export function readinessNode(readiness: BlockReadiness): ProseMirrorNode | unde
   const engine = loadedEngine();
   if (engine === undefined) return undefined;
   try {
-    const node = engine.schema.nodeFromJSON(readiness.node);
+    const { attrs, ...rest } = readiness.node as { attrs?: { [name: string]: unknown } };
+    const { invalid: _dropped, ...kept } = attrs ?? {};
+    const node = engine.schema.nodeFromJSON({ ...rest, attrs: kept });
     node.check();
     return node.type.name === "ask" ? node : undefined;
   } catch {
