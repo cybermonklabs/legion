@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The live proof of Dispatch's check states on the real-process development stack: the real Envoy
-# listener this checkout builds, with its GitHub webhook route and its CI record in the broker's
-# bucket envoy_ci_state; the real envoy-dispatch, on a database of its own, with its events on the
-# run's broker, its delivery intake, its CI record watch, its check states settler and its CI
+# listener this checkout builds, with its GitHub webhook route, its CI record in the broker's
+# bucket envoy_ci_state, and the GitHub lane's CI copies on (ENVOY_GITHUB_CI_COPIES); the real
+# envoy-dispatch, on a database of its own, with its events on the run's broker, its delivery
+# intake, its CI intake (which reads those copies through its durable dispatch-ci), its CI record
+# watch, its check states settler and its CI
 # reconcile pass running, and a GitHub App of the run's own; and the whole daemon, which consumes
 # Dispatch's events off the broker over the fake runtime and launches no agent. A case drives
 # GitHub's side alone: each pull_request and check_run delivery is posted to the listener's

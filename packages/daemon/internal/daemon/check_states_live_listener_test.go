@@ -77,7 +77,9 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	return l
 }
 
-// start runs the listener and returns once its /healthz answers healthy.
+// start runs the listener and returns once its /healthz answers healthy. It publishes the GitHub
+// lane's CI copies (ENVOY_GITHUB_CI_COPIES), so Dispatch's CI intake reads each check_run delivery
+// a case posts, as a deployment's does once the copies are on.
 func (l *statesListener) start() {
 	t := l.t
 	t.Helper()
@@ -87,6 +89,7 @@ func (l *statesListener) start() {
 		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=check-states-proof",
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+		"ENVOY_GITHUB_CI_COPIES=on",
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
