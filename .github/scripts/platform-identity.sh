@@ -11,14 +11,14 @@
 # line for each regular file and one `link:<target>  <path>` line for each symbolic link, sorted,
 # so the same packages at the same versions give the same digest on every runner of a CPU.
 #
-# A program a cacheable test may run only as a declared tool, or not at all, is not here:
-# undeclared-tools.txt refuses it (tar and patch, which differ between runner images, are declared
-# tools; tmux no cacheable test runs). Left out of each package: /etc, the configuration an image
-# sets, which differs between images whose programs are the same; and the documentation, manual
-# pages and message translations, since a test runs in the C locale. A program this runner does
-# not have is a line `absent <name>`, a package it does not have is a line
-# `absent-package <name>` (the browser image holds fewer packages than a host runner), and a file
-# no package owns (the compiled locale archive) is hashed by its path.
+# A program a cacheable test may run only as a declared tool is not here: undeclared-tools.txt
+# refuses it (tar, patch and tmux, which differ between runner images, are declared tools). Left
+# out of each package: /etc, the configuration an image sets, which differs between images whose
+# programs are the same; and the documentation, manual pages and message translations, since a
+# test runs in the C locale. A program this runner does not have is a line `absent <name>`, a
+# package it does not have is a line `absent-package <name>` (the browser image holds fewer
+# packages than a host runner), and a file no package owns (the compiled locale archive) is hashed
+# by its path.
 #
 # With --manifest DIR it also writes DIR/files.txt (the hashed lines), DIR/packages.txt (each
 # package, its version, its file count and the digest of its files) and DIR/programs.txt (each

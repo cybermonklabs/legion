@@ -445,7 +445,8 @@ go_srcs(
 # Job test-arm64: the same local acceptance path, with a pinned Bun install and static Go
 # binaries. The source tree contains only declared files, and block-network leaves the NATS and
 # listener processes their own loopback without reaching a host service. curl, flock, openssl and
-# mkfifo, and the python3 bun-checkout.sh runs, are the runner's, keyed by LEGION_RUNNER_TOOLS.
+# mkfifo, and the python3 bun-checkout.sh runs, are the runner's, keyed by LEGION_PLATFORM
+# (.github/scripts/platform-identity.sh).
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],

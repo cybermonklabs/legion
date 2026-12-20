@@ -120,6 +120,8 @@ go_test(
     # (testdb.RequireUnderBazel).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    # The real-tmux tests run the tmux PATH answers (requireTmux): the tmux tool's pinned build.
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
