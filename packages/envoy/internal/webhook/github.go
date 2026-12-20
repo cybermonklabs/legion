@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -67,7 +68,7 @@ const githubMaxBody = 25 << 20
 const githubPublishAction = "github publish"
 
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
-// budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
+// budget (bodybudget.BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
 // would have got room between 5 s and GitHub's 10 s was served before the budget had a room wait
 // and is a 503 now. GitHub does not redeliver a failed delivery itself; the redelivery sweep
@@ -86,7 +87,7 @@ var githubRoomWait = 5 * time.Second
 //
 // The bounds are absolute, so they also cap what a sender that stalls can hold: its one connection
 // for up to about 70 s (the server's 10 s for the header, then githubBodyDeadline), at most twice
-// the bytes it has sent (BodyBudget) for githubBodyDeadline, and, when it holds the budget's right
+// the bytes it has sent (bodybudget.BodyBudget) for githubBodyDeadline, and, when it holds the budget's right
 // to go past the limit, the other deliveries waiting for room for up to their room wait. A
 // delivery waiting for room reads its body under the same deadline, so its wait ends at
 // githubRoomWait with a 503, or at this deadline with a 400 when that comes first.
@@ -112,7 +113,7 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +128,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// wait for room in the budget, which reads nothing from the connection.
 		ctx, cancel := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline))
 		defer cancel()
-		body, release, err := bodies.readBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
+		body, release, err := bodies.ReadBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
 		defer release()
 		if err != nil {
 			log.Printf("github body read failed delivery=%s event=%s content_length=%d read=%d elapsed=%s: %v",
@@ -166,8 +167,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
-		// published line target_id, delivery and the key built from the delivery, and the github
-		// mention detected line delivery. A value holding a space or an `=` adds no field.
+		// published line target_id, delivery and the key built from the delivery, the github ci
+		// lane line delivery and target_id, and the github mention detected line delivery. A value
+		// holding a space or an `=` adds no field.
 		if githubEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
 				githubSenderField(payload, "login"),
@@ -267,7 +269,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
 		// and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
 			return
 		}
 		effect := "ignored"
@@ -432,6 +434,16 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 		object = get(event, "id")
 		if status := get(event, "status"); status != "" {
 			change = status + ":" + get(event, "conclusion")
+		}
+	case "workflow_job":
+		// GitHub can deliver a job that targets an environment queued twice, before and after its
+		// waiting delivery, with bodies that differ only in the deployment's updated_at.
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
+			}
 		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")

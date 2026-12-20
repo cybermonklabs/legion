@@ -332,8 +332,8 @@ var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 //     ends, a failure purging the room's slots, a repair's among them: not stored;
 //   - the update's class is marked stored, by a committed batch, a joined flush, a settlement, a
 //     live write, a catch-up or a repair, or a writer's slot took an update with no class: stored;
-//   - the update's instance has dropped an update the gate refused (roomCursor.refusalDropped):
-//     not stored;
+//   - the update's instance holds an update the store never will, one the gate refused or one
+//     ygo logged unobserved (roomCursor.refusalDropped): not stored;
 //   - an update with no class is appended on its own: stored once that append commits, not stored
 //     when the gate refuses it for the delete or a closed issue or the append fails;
 //   - a fresh copy cannot decode the update, which fails the room: not stored;
@@ -382,9 +382,10 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
 	// An early read of the mark, before the append takes a connection and the document's lock: an
-	// update of an instance that has dropped one the gate refused is dropped here as the gate
-	// would drop it (appendRoomTx), and an append that meets the mark taken after this read is
-	// dropped by the gate all the same.
+	// update of an instance that holds one the store never will - the gate refused it, or ygo
+	// logged it unobserved (classifyDrained) - is dropped here as the gate would drop it
+	// (appendRoomTx), and an append that meets the mark taken after this read is dropped by the
+	// gate all the same.
 	if class.cursor.droppedRefusal() {
 		return false, nil
 	}
@@ -598,9 +599,9 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 // - on a history one client wrote, which is every document the server seeded, 65 ms and 36 MB of
 // each cold settlement of an 8,000-item document (sjawhar/legion#2519), and on a history of many
 // writers, the costliest decode there is, all of it again. A history of several clients declares
-// no single count (updateItems), so the room's decode alone judges it.
+// no single count (UpdateItems), so the room's decode alone judges it.
 func loadableHistory(update []byte) error {
-	if items, named := updateItems(update); named && items > maxUpdateItems {
+	if items, named := UpdateItems(update); named && items > maxUpdateItems {
 		return itemCapRefusal(items, maxUpdateItems)
 	}
 	return nil
@@ -986,7 +987,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	})
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
-	s.installPageUpdateCheck(room, doc)
+	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
@@ -1127,13 +1128,16 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the instance that parked
 // them, which starts the instance's close as StoreUpdateStored's refusal of a browser update does,
 // and any other failed append fails the room. Such a refusal drops bytes that are in no tree, so it
-// does not mark the instance (roomCursor.refusalDropped). Bytes of an instance whose persistence
-// has marked it are dropped unstored, as every later update of it is: the read here, before the
-// append, only spares the append its transaction, and the append reads the mark again once it
-// holds the document's lock (appendRoomTx), which is the read that decides, since the refusal that
-// marks the instance takes the mark under that lock. Bytes wait for an edit the room lacks and can
-// build on the update the gate refused as well; the browser that reconnects to the room loaded
-// after the close sends them again with the edit they wait for.
+// does not mark the instance (roomCursor.refusalDropped). Bytes of a marked instance are dropped
+// unstored, as every later update of it is: the read here, before the append, only spares the
+// append its transaction, and the append reads the mark again once it holds the document's lock
+// (appendRoomTx), which is the read that decides, since the refusal that marks the instance takes
+// the mark under that lock. The drain that marks an instance for a commit ygo logged unobserved
+// does so without that lock (classifyDrained): that commit queues no bytes, and the drain marks
+// the instance before it queues any later bytes of it, so this read finds the mark for each of
+// them. Bytes wait for an edit the room lacks and can build on the update the store never takes
+// as well; the browser that reconnects to the room loaded after the close sends them again with
+// the edit they wait for.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -1167,6 +1171,11 @@ func (s *Service) storeParked(room string) {
 	}
 }
 
+// errUnobservedCommit fails a room whose update log handed its drain a commit ygo called no
+// observer for (crdt.LoggedUpdate.Unobserved, classifyDrained): the live document holds what that
+// commit changed, and no store will.
+var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+
 // classifyDrained records the class of logged, the update room's log handed over at commit
 // position seq in instance, given whether it changed the room's rendered markdown and, when it
 // did, the ask blocks it left: the drain's own copy of its commit note's set, nil where the note
@@ -1185,7 +1194,9 @@ func (s *Service) storeParked(room string) {
 // transaction that wrote it, and a catch-up's are the stored rows themselves, so only another
 // origin's bytes are queued. A commit that only parked
 // is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for it, so no
-// persistence call will ever take a class for it: none is queued.
+// persistence call will ever take a class for it: none is queued. A commit ygo logs unobserved
+// (crdt.LoggedUpdate.Unobserved) queues no class and no parked bytes: it marks the instance
+// (roomCursor.dropRefused) and fails the room.
 //
 // The cursor is the instance's, taken here rather than looked up when the update reaches the
 // store: a room evicted and reloaded in between is a different instance, which did not take this
@@ -1195,6 +1206,27 @@ func (s *Service) storeParked(room string) {
 // (roomInstance.unstored) as it is classified, so a room query of another process can answer with
 // it (unstoredShare).
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
+	if logged.Unobserved {
+		// No observer saw this commit, so ygo never hands it to the room's persistence: a class
+		// queued for it would never be taken (consumeUpdateClass), so the room would never go idle,
+		// and under AnswerOnceStored this instance answers every later frame 0. Loading
+		// from the store is the one state the room and the store agree on, so the room fails: its
+		// eviction closes its sockets, each browser sends what it holds when it reconnects, and the
+		// room that replaces this one loads from the store. failRoom takes the room state's lock, as
+		// the queues below do, then the suppression slots' lock, and evicts on a goroutine of its
+		// own, so this drain waits neither for ygo's close of the room nor for a settlement's
+		// document lock (readPoint).
+		//
+		// The instance is marked first (roomCursor.dropRefused): a later update of it can build on
+		// this commit, which no store holds. The eviction hands the classes no call has taken yet
+		// to the record that replaces this one (handOverFailedRoomLocked), and ygo's stranded
+		// persistence can hand one of them on once the room is no longer failed. The gate refuses
+		// every run of a marked instance (gateAppend), and every later class of this drain is
+		// queued behind the mark.
+		instance.cursor.dropRefused()
+		s.failRoom(room, errUnobservedCommit)
+		return false, false, false
+	}
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0

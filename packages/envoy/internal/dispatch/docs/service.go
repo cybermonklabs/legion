@@ -644,6 +644,14 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
+	// schemaRechecks counts the re-check's passes and the sockets they closed
+	// (recheckSchemaAdmissions); the test hooks serve it (SchemaRechecks).
+	schemaRechecks schemaRecheckCounts
+	// schemaRecheckWindow is the re-check's period (schemaRecheckPeriod); zero, which New leaves
+	// it, means the registry's live window, processes.LiveWindow. Only a test sets it, before it
+	// starts RunSchemaAdmission, to see the ticker's passes in milliseconds: a test that wrote
+	// processes.LiveWindow instead would change the window under every test beside it.
+	schemaRecheckWindow time.Duration
 	// renderings holds, for each resident room document, a weak pointer to the rendering state its
 	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
 	// resident reads, keyed by a weak pointer to that document (keepRendering).
@@ -2679,14 +2687,16 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // lock as every writer of the document does (lockDocumentRoom).
 //
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
-// most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
-// lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
+// most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint
+// that is itself inside another. A lock still held when that runs out fails the statement
+// (lock_not_available, 55P03); rolling back the inner savepoint and then releasing the outer one
+// undoes the statement and the timeout alone and ends both savepoints, so the transaction stays
+// usable outside them, and the settlement leaves the document to resume. The outer savepoint is
+// there because pgx rolls a savepoint back without releasing it, which would leave the rest of the
+// settlement in a subtransaction. Taken, the lock moves to the transaction as the savepoints are
+// released, and the previous lock_timeout, read before the wait, is set again first: a setting
+// made with set_config's local flag outlives a released savepoint (as SET LOCAL does,
+// writeAdvice), and the rest of the settlement runs under the timeout it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
@@ -2703,7 +2713,12 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
-	savepoint, err := tx.Begin(ctx)
+	outer, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
+	}
+	defer outer.Rollback(ctx)
+	savepoint, err := outer.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("open the shutdown settlement savepoint: %w", err)
 	}
@@ -2721,6 +2736,9 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		if err := savepoint.Rollback(ctx); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
 		}
+		if err := outer.Commit(ctx); err != nil {
+			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
+		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
@@ -2730,6 +2748,9 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
+	}
+	if err := outer.Commit(ctx); err != nil {
 		return fmt.Errorf("release the shutdown settlement savepoint: %w", err)
 	}
 	return nil

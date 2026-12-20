@@ -19,6 +19,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	store.SetTestParallelismForTest()
 	os.Exit(storetest.Run(func() int { return store.RunStoreTestsForTest(m) }))
 }
 

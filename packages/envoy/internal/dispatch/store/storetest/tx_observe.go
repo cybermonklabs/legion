@@ -58,7 +58,10 @@ func SerializationFailure(ctx context.Context, db interface {
 	return err
 }
 
-func hiddenObservation(sql string) bool {
+// HiddenObservation reports whether sql is a statement of the write oracle or the class census.
+// Those statements are this package's instrumentation, not the code's work, so a tracer that
+// records the code's statements leaves them out: the recorders here and xidwindowtest's XidTracer.
+func HiddenObservation(sql string) bool {
 	return strings.HasPrefix(sql, txrecord.OracleComment) || strings.HasPrefix(sql, txrecord.CensusComment)
 }
 
@@ -74,6 +77,14 @@ type writeOracle struct {
 // rig judges a violation. The oracle checks no commit while one records, and counts
 // what it left unchecked.
 var xidRecordings atomic.Int32
+
+// StartXidRecording counts one XidTracer measurement as recording (xidRecordings) until the
+// function it returns runs. xidwindowtest's XidTracer.Measure calls it as its capture starts, and
+// the function as the capture ends.
+func StartXidRecording() (stop func()) {
+	xidRecordings.Add(1)
+	return func() { xidRecordings.Add(-1) }
+}
 
 const oracleSQL = txrecord.OracleComment + `
 	select c.relname::text

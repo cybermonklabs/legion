@@ -153,7 +153,7 @@ type StatementRecorder struct {
 }
 
 func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if hiddenObservation(data.SQL) {
+	if HiddenObservation(data.SQL) {
 		return ctx
 	}
 	r.mu.Lock()

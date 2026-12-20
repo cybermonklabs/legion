@@ -130,7 +130,7 @@ func (r *SentStatements) Blind() []string {
 }
 
 func (r *SentStatements) record(statement SentStatement) {
-	if hiddenObservation(statement.SQL) {
+	if HiddenObservation(statement.SQL) {
 		return
 	}
 	r.mu.Lock()
