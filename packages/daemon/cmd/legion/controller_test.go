@@ -2254,12 +2254,9 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 	}
 }
 
-// A refresh answered with another default — the controller's recorded default owner has no live
-// repository left, so the daemon answers the owners the project's live repositories are still of
-// (appauth.ControllerCredential) — writes those owners' directories, and the default's directory
-// goes, as every directory the bundle no longer holds does (ghconfig.WriteBundle). Refused instead,
-// every token of the controller's gh would expire within the hour.
-func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *testing.T) {
+// A controller refresh keeps the recorded default when a malformed answer names another one.
+// Otherwise it would replace the files GH_CONFIG_DIR still points at.
+func TestControllerRefreshRefusesAnAnswerWithAnotherDefault(t *testing.T) {
 	t.Parallel()
 	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2286,14 +2283,14 @@ func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *te
 	if !refreshControllerGitHubCredential(context.Background(), server.URL, "secret", dir, "alpha", slog.New(slog.NewTextHandler(&logs, nil))) {
 		t.Fatal("the refresh stopped the loop, want it to go on")
 	}
-	if hosts, err := os.ReadFile(filepath.Join(dir, "zeta", ghconfig.HostsFile)); err != nil || string(hosts) != ghconfig.Hosts("ghs_zeta_fresh") {
-		t.Errorf("zeta's hosts.yml = %q, %v; want the fresh token", hosts, err)
+	if _, err := os.Stat(filepath.Join(dir, "zeta", ghconfig.HostsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("zeta's hosts.yml = %v, want no file from the refused answer", err)
 	}
-	if _, err := os.Stat(alpha); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("alpha's hosts.yml = %v, want it gone with the owner the bundle no longer holds", err)
+	if hosts, err := os.ReadFile(alpha); err != nil || string(hosts) != ghconfig.Hosts("ghs_alpha_old") {
+		t.Errorf("alpha's hosts.yml = %q, %v; want its previous token kept", hosts, err)
 	}
-	if strings.Contains(logs.String(), "refresh failed") {
-		t.Errorf("the refresh logged %q, want no failure", logs.String())
+	if !strings.Contains(logs.String(), "refresh failed") {
+		t.Errorf("the refresh logged %q, want a failure naming the mismatched default", logs.String())
 	}
 }
 
