@@ -1,4 +1,8 @@
-package executor
+// Package toolwrap is the supervisor of one harness tool process, the program
+// `legion-toolwrap` (cmd/legion-toolwrap), and the record it shares with the executor. It imports
+// no other package of the harness, so the binary an executor starts for every tool call is small
+// and starts fast.
+package toolwrap
 
 import (
 	"bufio"
@@ -17,8 +21,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Spec is what the executor hands `legion harness toolwrap` as the first line of its standard
-// input: the call, the files of its record and output, and the process to run.
+// Identity is the Unix user and groups a tool process runs as. Switching to it needs CAP_SETUID
+// and CAP_SETGID, which toolwrap inherits from the executor that starts it.
+type Identity struct {
+	UID    uint32   `json:"uid"`
+	GID    uint32   `json:"gid"`
+	Groups []uint32 `json:"groups,omitempty"`
+}
+
+// Spec is what the executor hands `legion-toolwrap` as the first line of its standard input: the
+// call, the files of its record and output, and the process to run.
 type Spec struct {
 	Session  uuid.UUID `json:"session"`
 	Call     string    `json:"call"`
@@ -34,18 +46,18 @@ type Spec struct {
 	Grace    int64     `json:"grace_ms"`
 }
 
-// ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
+// Ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
 // its process group, or why there is none; then, after the go line, Running once the record says
 // running and the tool is released.
-type ready struct {
+type Ready struct {
 	PID     int    `json:"pid,omitempty"`
 	Running bool   `json:"running,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 
-// goLine is the line the executor sends toolwrap once tool_started has committed. Standard input
+// GoLine is the line the executor sends toolwrap once tool_started has committed. Standard input
 // ending before it is the abort: the tool never runs.
-const goLine = "go\n"
+const GoLine = "go\n"
 
 // gateScript holds the tool's process before its exec, so its pid and process group exist before
 // the fenced tool_started is written and the tool itself runs only after that write commits. It
@@ -54,37 +66,36 @@ const goLine = "go\n"
 // keeps the pid, the process group and the start time the record holds.
 const gateScript = `read -r go <&3 || exit 125; exec 3<&-; exec "$@"`
 
-// killBound is how long a stop waits for the group to go after its SIGKILL.
-const killBound = 5 * time.Second
+// KillBound is how long a stop waits for the group to go after its SIGKILL.
+const KillBound = 5 * time.Second
 
-// Toolwrap is `legion harness toolwrap`, the supervisor of one tool process. It reads its Spec
-// from in, starts the tool held at the gate in a process group of its own, fills the record and
-// answers the tool's pid on out; then it waits for the go line, makes the record running,
-// releases the tool, says so on out, and records its exit. It kills the tool's group at the
-// deadline, and on SIGTERM, which is how the executor's Kill reaches it. It writes nothing to out
-// after the release: toolwrap outlives the executor that reads it. The answer is toolwrap's exit
-// status.
-func Toolwrap(in io.Reader, out io.Writer) int {
+// Main is `legion-toolwrap`, the supervisor of one tool process. It reads its Spec from in, starts
+// the tool held at the gate in a process group of its own, fills the record and answers the tool's
+// pid on out; then it waits for the go line, makes the record running, releases the tool, says so
+// on out, and records its exit. It kills the tool's group at the deadline, and on SIGTERM, which
+// is how the executor's Kill reaches it. It writes nothing to out after the release: toolwrap
+// outlives the executor that reads it. The answer is toolwrap's exit status.
+func Main(in io.Reader, out io.Writer) int {
 	signal.Ignore(syscall.SIGPIPE, syscall.SIGHUP, syscall.SIGINT)
 	terms := make(chan os.Signal, 1)
 	signal.Notify(terms, syscall.SIGTERM)
 	lines := bufio.NewReader(in)
-	answer := func(r ready) {
+	answer := func(r Ready) {
 		line, _ := json.Marshal(r)
 		_, _ = out.Write(append(line, '\n'))
 	}
 	spec, err := readSpec(lines)
 	if err != nil {
-		answer(ready{Error: err.Error()})
+		answer(Ready{Error: err.Error()})
 		return 2
 	}
 	w, err := startHeld(spec)
 	if err != nil {
-		answer(ready{Error: err.Error()})
+		answer(Ready{Error: err.Error()})
 		return 2
 	}
-	answer(ready{PID: w.cmd.Process.Pid})
-	if line, err := lines.ReadString('\n'); err != nil || line != goLine {
+	answer(Ready{PID: w.cmd.Process.Pid})
+	if line, err := lines.ReadString('\n'); err != nil || line != GoLine {
 		w.abort()
 		return 3
 	}
@@ -93,7 +104,7 @@ func Toolwrap(in io.Reader, out io.Writer) int {
 		w.abort()
 		return 3
 	}
-	answer(ready{PID: w.cmd.Process.Pid, Running: true})
+	answer(Ready{PID: w.cmd.Process.Pid, Running: true})
 	w.supervise(terms)
 	return 0
 }
@@ -157,14 +168,14 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		return nil, fmt.Errorf("toolwrap: start: %w", err)
 	}
 	w := &wrapped{spec: spec, cmd: cmd, gate: gate}
-	self, _ := startTime(os.Getpid())
-	start, _ := startTime(cmd.Process.Pid)
+	self, _ := StartTime(os.Getpid())
+	start, _ := StartTime(cmd.Process.Pid)
 	w.rec = Record{
 		State: StateStarting, Session: spec.Session, Call: spec.Call, Epoch: spec.Epoch,
 		Supervisor: os.Getpid(), SupervisorStart: self,
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Start: start, Output: spec.Output,
 	}
-	if err := writeRecord(spec.Record, &w.rec); err != nil {
+	if err := WriteRecord(spec.Record, &w.rec); err != nil {
 		w.abort()
 		return nil, err
 	}
@@ -192,7 +203,7 @@ func (w *wrapped) abort() {
 	_ = w.gate.Close()
 	_ = w.cmd.Wait()
 	w.rec.State, w.rec.Ended = StateExited, EndedNotStarted
-	if err := writeRecord(w.spec.Record, &w.rec); err != nil {
+	if err := WriteRecord(w.spec.Record, &w.rec); err != nil {
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", err)
 	}
 }
@@ -204,7 +215,7 @@ func (w *wrapped) release() error {
 	if w.spec.Deadline > 0 {
 		w.rec.DeadlineAt = time.Now().Add(time.Duration(w.spec.Deadline) * time.Millisecond).UTC()
 	}
-	if err := writeRecord(w.spec.Record, &w.rec); err != nil {
+	if err := WriteRecord(w.spec.Record, &w.rec); err != nil {
 		return err
 	}
 	_, err := w.gate.WriteString("\n")
@@ -231,7 +242,7 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 		w.rec.Ended = why
 		stopped = make(chan struct{})
 		go func() {
-			stopGroup(w.rec.PGID, time.Duration(w.spec.Grace)*time.Millisecond, killBound)
+			StopGroup(w.rec.PGID, time.Duration(w.spec.Grace)*time.Millisecond, KillBound)
 			close(stopped)
 		}()
 	}
@@ -261,7 +272,7 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 		fmt.Fprintf(os.Stderr, "toolwrap: wait: %v\n", waitErr)
 		w.rec.Ended = EndedLost
 	}
-	if err := writeRecord(w.spec.Record, &w.rec); err != nil {
+	if err := WriteRecord(w.spec.Record, &w.rec); err != nil {
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", err)
 	}
 }

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "conn.go",
         "convert.go",
+        "errors.go",
         "gateway.go",
         "legion.go",
         "stream.go",

@@ -118,6 +118,58 @@ func Extensions() ExtensionSet {
 	}
 }
 
+// ErrorData is the data of every JSON-RPC error the harness's gateway answers. Code names the
+// refusal, so a client tells refusals apart without reading the message; SessionID and State name
+// the session the refusal is about, where there is one; Detail is the reason in words.
+type ErrorData struct {
+	Code      string `json:"code"`
+	SessionID string `json:"sessionId,omitempty"`
+	State     string `json:"state,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// The codes of ErrorData.
+const (
+	// ErrSessionEnded refuses an input to a session that has ended, and answers a prompt whose
+	// session ended before a turn took its input.
+	ErrSessionEnded = "session_ended"
+	// ErrSessionNotFound names a session id the harness does not hold.
+	ErrSessionNotFound = "session_not_found"
+	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
+	ErrInvalidParams = "invalid_params"
+	// ErrAuthRequired refuses every request on a listener's connection until the client
+	// authenticates with AuthMethodToken.
+	ErrAuthRequired = "auth_required"
+	// ErrMethodNotFound answers an ACP method the harness does not serve.
+	ErrMethodNotFound = "method_not_found"
+	// ErrInternal answers a failure of the harness itself, such as its database.
+	ErrInternal = "internal"
+)
+
+// stopReasons maps each turn code of the harness to the ACP stop reason session/prompt answers
+// with. ACP has no stop reason for a provider's failure or a busy session, so those end the turn
+// plainly; the code itself is in the answer's KeyTurnEnded.
+var stopReasons = map[string]acp.StopReason{
+	"done":             acp.StopReasonEndTurn,
+	"cancelled":        acp.StopReasonCancelled,
+	"context_overflow": acp.StopReasonMaxTokens,
+	"cost_limit":       acp.StopReasonMaxTurnRequests,
+	"refused_loop":     acp.StopReasonMaxTurnRequests,
+	"model_refused":    acp.StopReasonRefusal,
+	"provider_error":   acp.StopReasonEndTurn,
+	"busy":             acp.StopReasonEndTurn,
+}
+
+// StopReason is the ACP stop reason of a turn code, and whether the table holds the code; an
+// unknown code reads as end_turn.
+func StopReason(code string) (acp.StopReason, bool) {
+	reason, ok := stopReasons[code]
+	if !ok {
+		return acp.StopReasonEndTurn, false
+	}
+	return reason, true
+}
+
 // Delta is KeyDelta's value. After is the seq of the last committed event the stream sent before
 // the delta, so a client can place it. Failed marks a notice that the model's attempt at this
 // step stopped part way and the next listed model answers: ACP cannot take back text a client

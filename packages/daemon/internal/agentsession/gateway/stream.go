@@ -38,6 +38,9 @@ type stream struct {
 
 	kick  chan struct{}
 	lives chan live
+	// held holds live events of steps after the reply the pump is sending (drainLive); only the
+	// pump touches it.
+	held []live
 
 	mu sync.Mutex
 	// next is the seq the pump reads next.
@@ -102,6 +105,7 @@ func (s *stream) pump() {
 
 // drain sends every committed event from next to the log's head.
 func (s *stream) drain(ctx context.Context) error {
+	defer s.flushHeld(ctx)
 	s.mu.Lock()
 	next := s.next
 	s.mu.Unlock()
@@ -112,7 +116,9 @@ func (s *stream) drain(ctx context.Context) error {
 		}
 		for _, ev := range evs {
 			if ev.Kind == event.KindModelReply {
-				s.drainLive(ctx)
+				if reply, err := event.Decode[event.ModelReply](ev.Body); err == nil {
+					s.drainLive(ctx, step{reply.Turn, reply.Step})
+				}
 			}
 			s.send(ctx, ev)
 			next = ev.Seq + 1
@@ -123,17 +129,42 @@ func (s *stream) drain(ctx context.Context) error {
 	}
 }
 
-// drainLive sends the live events already queued: a driver hands over a reply's deltas before it
-// commits the reply, so they go to the client before it.
-func (s *stream) drainLive(ctx context.Context) {
+// drainLive sends the live events of reply's step and earlier, held or queued: a driver hands
+// over a reply's deltas before it commits the reply, so they go to the client before it. A live
+// event of a later step, queued while the pump read the log behind it, waits in held for its own
+// step's reply, so it does not show before this step's tool calls.
+func (s *stream) drainLive(ctx context.Context, reply step) {
+	later := func(l live) bool { return l.turn > reply.turn || l.turn == reply.turn && l.step > reply.step }
+	keep := s.held[:0]
+	for _, l := range s.held {
+		if later(l) {
+			keep = append(keep, l)
+		} else {
+			s.sendLive(ctx, l)
+		}
+	}
+	s.held = keep
 	for {
 		select {
 		case l := <-s.lives:
-			s.sendLive(ctx, l)
+			if later(l) {
+				s.held = append(s.held, l)
+			} else {
+				s.sendLive(ctx, l)
+			}
 		default:
 			return
 		}
 	}
+}
+
+// flushHeld sends the held live events once the pump has read the log to its head: their steps
+// have no committed reply yet, so they are the reply streaming now.
+func (s *stream) flushHeld(ctx context.Context) {
+	for _, l := range s.held {
+		s.sendLive(ctx, l)
+	}
+	s.held = nil
 }
 
 // sendLive sends l, placed after the last committed event the stream sent. A failed attempt's
@@ -340,16 +371,9 @@ func (s *stream) findEnd(ctx context.Context, w *waiter, seq, until int64) error
 			return nil
 		}
 		for _, ev := range evs {
-			switch ev.Kind {
-			case event.KindSessionEnded:
-				w.resolve(turnEnd{seq: ev.Seq, ended: true})
+			if end, ok := answers(ev, seq); ok {
+				w.resolve(end)
 				return nil
-			case event.KindTurnEnded:
-				end, err := event.Decode[event.TurnEnded](ev.Body)
-				if err == nil && slices.Contains(end.InputSeqs, seq) {
-					w.resolve(turnEnd{seq: ev.Seq, body: end})
-					return nil
-				}
 			}
 		}
 		from = evs[len(evs)-1].Seq + 1

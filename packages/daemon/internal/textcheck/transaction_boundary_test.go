@@ -94,6 +94,13 @@ var allowances = []allowance{
 	// only outside a transaction, on the build's own connection. Its other statements run in
 	// read-only TransactWiths on that connection.
 	{"internal/store", "concurrently", "R3", 1},
+	// Wake's and Follow's LISTEN connection, the harness log's one connection outside the pool: a
+	// pooled connection goes back to the pool between transactions, and a LISTEN must stay on its
+	// session.
+	{"internal/agentsession/sessionlog", "listen", "R3", 1},
+	// sessionlog.Log.Acquire takes a session's lease, not a connection, but it shares a name with
+	// the connection takers, and a method of an interface is checked as one of a pool.
+	{"cmd/legion", "stubTurn", "R2", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
