@@ -1,4 +1,6 @@
 -- 20261113230000_graph_supertags_check_ci_check.up.sql
+-- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8
+-- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:0361e57efe296e4bb340adb9b25774e91d8f3539724d1fe0aeb2e468d306d69a
 --
 -- The block schema moves to version 4. `pmdoc/schema/blocks.json` on main gave the `check` type a
 -- sixth attribute, `ci_check`, a string declared after `negative_control`, and raised the file's
@@ -25,11 +27,13 @@
 -- does not already carry, and the version is set to the value it already holds. The migration
 -- records no event, so every row it writes carries the `source_event` sentinel 0, and its rows
 -- carry a writer of their own, so a reader of the store can tell them from the seed's.
+--
+-- This is the first type change after the seed (`20261109051232`), which must be applied first.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string"}`, with its
 -- name, its store name and its position beside it. `ci_check` is the name of no base attribute,
--- so its store name is its own name (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place
+-- so its store name is its own name (pmdoc/schemanodes.StoreName). The position is its place
 -- among the type's attributes, counted from 0: serves, surface, run, when and negative_control
 -- hold 0 to 4, so ci_check holds 5.
 with change as (

@@ -62,6 +62,7 @@ harness_test(
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
+        "//.github/scripts:ci-targets/targets.py",
         "//.github/scripts:test-lib.sh",
     ],
 )

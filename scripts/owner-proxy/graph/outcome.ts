@@ -93,7 +93,7 @@ const OPEN_STATUSES = ["open", "deferred", "proposed"];
 const PROXY_SESSION = "owner-proxy.graph_items.";
 const SECOND = 1000;
 /** An outcome counts for a verdict only when it shows within this long after the verdict. */
-export const OUTCOME_WINDOW_MS = 7 * DAY_MS;
+const OUTCOME_WINDOW_MS = 7 * DAY_MS;
 const GIT_TIMEOUT_MS = 60_000;
 const PAGE = 100;
 
@@ -535,7 +535,7 @@ export async function outcomeEvents(
 }
 
 /** The final shadow entries made within `window`, both ends included. */
-export function shadowVerdicts(
+function shadowVerdicts(
   entries: readonly GraphEntry[],
   window: { from: string; to: string }
 ): GraphEntry[] {
@@ -574,10 +574,7 @@ export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): O
  * whose record was the owner's open item at the verdict, the earliest shown first. It stands only
  * where no dated event holds the verdict: a dated outcome is scored, one with no date is not known.
  */
-export function undatedOf(
-  entry: GraphEntry,
-  undated: readonly UndatedOutcome[]
-): UndatedOutcome | null {
+function undatedOf(entry: GraphEntry, undated: readonly UndatedOutcome[]): UndatedOutcome | null {
   const at = Date.parse(entry.at);
   const holding = undated
     .filter(

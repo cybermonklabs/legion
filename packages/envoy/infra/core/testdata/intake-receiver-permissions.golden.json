@@ -1,0 +1,20 @@
+{
+  "publish": {
+    "allow": [
+      "envoy.intake.deliveries.>",
+      "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+      "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+      "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+      "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+      "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies",
+      "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies",
+      "$O.envoy_intake_bodies.C.>",
+      "$O.envoy_intake_bodies.M.>"
+    ],
+    "deny": null
+  },
+  "subscribe": {
+    "allow": ["_INBOX_envoy._intake_receiver.>"],
+    "deny": null
+  }
+}

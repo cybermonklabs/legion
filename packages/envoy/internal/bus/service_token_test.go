@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -41,13 +43,28 @@ func unsignedToken(expiry time.Time) string {
 
 // A bus connection presenting a service's token file moves to the later token the file holds,
 // natscred.ServiceRenewBefore ahead of the one it connected with, by one reconnect, and stays up.
-// The keeper first dials a throwaway connection with the later token and reconnects only once
-// that is admitted, so the auth service is presented the later token twice, by that probe and by
-// the connection's one reconnect.
+// The keeper first dials a throwaway connection with the later token and cuts the connection only
+// once that probe is admitted. So the connection is cut once and comes back once, the hub takes a
+// probe's CONNECT before the reconnect's and none after it, and the auth service is presented the
+// first token, then the later one, by the probe and by the reconnect, and nothing once the
+// connection is back.
+//
+// The row reads no exact count of presentations or CONNECTs and not nats.go's Stats().Reconnects,
+// which a loaded machine moves with nothing wrong. The auth service refuses a decision that runs
+// past its budget, the hub a CONNECT it hears no answer to within its authorization timeout, and a
+// client gives up on a CONNECT the hub admits after the client's handshake deadline. Each CONNECT
+// that fails so is made again, presenting its token again: Dial's at its next try, the keeper's
+// probe at its next servicePoll, and the reconnect at nats.go's next attempt, which
+// Stats().Reconnects counts as a reconnect of its own, since nats.go counts each attempt whose dial
+// succeeded, before its handshake (v1.55.0 nats.go:3578). So it counts the connection's cuts and
+// returns by the connection's own events, the bus's `envoy nats disconnected` and `envoy nats
+// reconnected` lines (nats.go reports one disconnect for each cut and one reconnect for each
+// return, however many attempts the return took), and reads the order of the presentations and of
+// the hub's record of the CONNECTs.
 func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)
@@ -56,6 +73,9 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var presented []string
+	// The auth service's lines, printed with the connection's when the row fails: they count the
+	// CONNECTs it refused and say why.
+	serviceLog := &logtest.Buffer{}
 	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
@@ -82,45 +102,96 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 			account := identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub}
 			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 		},
-		Log: slog.New(slog.DiscardHandler),
+		Log: slog.New(slog.NewTextHandler(serviceLog, nil)),
 	})
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	// No span of its own: the service can report ready late on a loaded machine with nothing wrong.
 	ready := testwait.Context(t)
 	require.NoError(t, service.Ready(ready))
-	count := func(token string) int {
+	// presentations is each token the auth service was presented, in the order its decisions read
+	// them: "first", "later" or "another" for a token that is neither. Each decision runs on a
+	// goroutine of its own, so one that a loaded machine holds up can read its token after a later
+	// CONNECT's. The row's order check below fails on that only when a refused Dial attempt's
+	// decision reads its token after the keeper's probe does, which comes after Dial's next try (a
+	// second after the refusal) was admitted and the row wrote the later token.
+	var first, later string
+	presentations := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
-		n := 0
+		labels := make([]string, 0, len(presented))
 		for _, each := range presented {
-			if each == token {
-				n++
+			switch each {
+			case first:
+				labels = append(labels, "first")
+			case later:
+				labels = append(labels, "later")
+			default:
+				labels = append(labels, "another")
 			}
 		}
-		return n
+		return labels
 	}
 
-	first := unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
+	first = unsignedToken(time.Now().Add(natscred.ServiceRenewBefore + 2*time.Second))
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
+	logs := captureBusLogs()
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	})
+	}, bus.WithLogger(logs.logger))
 	require.NoError(t, err)
 	defer nc.Close()
-	require.True(t, nc.IsConnected())
-
-	later := unsignedToken(time.Now().Add(50 * time.Minute))
-	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
-	testwait.Until(t, "the probe and the reconnect with the later token", func() (string, bool) {
-		presented, reconnects := count(later), nc.Stats().Reconnects
-		return fmt.Sprintf("the later token presented %d time(s), %d reconnect(s)", presented, reconnects), presented == 2 && reconnects == 1
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the connection's lines:\n%s\nthe auth service's lines:\n%s", logs.String(), serviceLog.String())
+		}
 	})
-	testwait.Until(t, "the connection to be back up", func() (fmt.Stringer, bool) { return nc.Status(), nc.IsConnected() })
-	require.Never(t, func() bool { return count(later) > 2 || nc.Stats().Reconnects > 1 }, 3*time.Second, 100*time.Millisecond, "the client reconnected more than once")
-	require.Equal(t, 1, count(first))
+	require.True(t, nc.IsConnected())
+	// events is how many times the connection has been cut and has come back, as its writer has
+	// written the lines its own callbacks hand it. Only this connection writes to logs: the probe
+	// has no callbacks.
+	name := nc.Opts.Name
+	events := func() (cuts, returns int) {
+		return logs.count(name, "envoy nats disconnected"), logs.count(name, "envoy nats reconnected")
+	}
+
+	later = unsignedToken(time.Now().Add(50 * time.Minute))
+	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
+	testwait.Until(t, "the connection to come back from the keeper's cut", func() (string, bool) {
+		cuts, returns := events()
+		return fmt.Sprintf("%d cut(s), %d return(s), %s, presented %v", cuts, returns, nc.Status(), presentations()), returns >= 1 && nc.IsConnected()
+	})
+	require.Never(t, func() bool {
+		cuts, returns := events()
+		return cuts > 1 || returns > 1
+	}, 3*time.Second, 100*time.Millisecond, "the connection was cut again once it was back")
+	cuts, returns := events()
+	require.Equal(t, [2]int{1, 1}, [2]int{cuts, returns}, "the connection's cuts and returns")
+	// The hub's record of the connection's CONNECTs and its probes', in the order it took them. A
+	// loaded machine leaves CONNECTs in it that were made again, refused or given up on by the
+	// client after the hub admitted them, so the row reads its order alone: the connection's
+	// reconnect is the last CONNECT of the two and still open, after a probe.
+	var record []string
+	for _, connection := range server.Connections(t) {
+		if connection.Name != name && connection.Name != name+" probe" {
+			continue
+		}
+		state := "open"
+		if connection.Stop != nil {
+			state = connection.Reason
+		}
+		record = append(record, connection.Name+" ("+state+")")
+	}
+	t.Logf("the hub took the connection's and its probes' CONNECTs as %q", record)
+	probed := slices.IndexFunc(record, func(each string) bool { return strings.HasPrefix(each, name+" probe (") })
+	require.True(t, probed >= 0 && record[len(record)-1] == name+" (open)",
+		"the hub took the connection's and its probes' CONNECTs as %q; want the connection's reconnect last and open, after a probe", record)
+	labels := presentations()
+	moved := slices.Index(labels, "later")
+	require.True(t, moved >= 1 && len(labels)-moved >= 2 && !slices.Contains(labels[moved:], "first") && !slices.Contains(labels, "another"),
+		"the auth service was presented %v; want the first token, then the later one at least twice (the admitted probe and the reconnect), and nothing else", labels)
 }
 
 // natscredDump is what one dump of every goroutine says of natscred's goroutines

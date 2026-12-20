@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The background loop that reads an OIDC issuer's discovery document until it succeeds (for the
+  broker's cluster issuers it could not read at boot, and for Dispatch's sign-in and service token
+  issuers) now stops with its context. It starts no read once that context has ended, also when
+  the context ends as the loop's wait between two reads ends. A read it starts runs on that
+  context, so the context's end cancels it, where it ran on for up to 10 s, detached. A read
+  cancelled that way records no failure of the issuer, so the next request that needs the issuer
+  reads it at once. A request that had joined such a read is not answered the loop's end: it
+  waits for another read within its own wait, as before.
+time: 2026-12-19T13:34:15Z
+custom:
+    Issue: INFRA-6469

@@ -300,7 +300,7 @@ func startInFlight(t *testing.T, h *harness) *int {
 	t.Helper()
 	cancelled := 0
 	h.m.startMu.Lock()
-	h.m.cancelStart, h.m.startStopped = func() { cancelled++ }, false
+	h.m.cancelStart, h.m.startStopped = func(error) { cancelled++ }, false
 	h.m.startMu.Unlock()
 	t.Cleanup(func() {
 		h.m.startMu.Lock()
@@ -353,5 +353,29 @@ func TestTheControllersRefusedSuspensionCancelsNoStartInFlight(t *testing.T) {
 				t.Fatal("the operator's suspension cancelled no start in flight, want it cancelled at its arrival")
 			}
 		})
+	}
+}
+
+// An operator's stop of the controller's claim cancels no start in flight. The runtime can refuse
+// to release the controller's pod (the sandbox runtime's guardControllerVolumeReap, while its
+// session is not stored where a new pod reads it), and a stop that had cut the controller's start
+// and then been refused would leave the controller launching, with no start in flight and no
+// process, until a suspension or the next boot. The stop waits for the start instead, as every
+// stop did before stops cut a start. The negative control: the operator's stop of a workflow
+// role's claim cancels its start at its arrival.
+func TestAnOperatorsStopOfTheControllerCancelsNoStartInFlight(t *testing.T) {
+	t.Parallel()
+	controller := newHarnessOf(t, controllerClaim())
+	cancelled := startInFlight(t, controller)
+	_ = controller.handle(RequestStop{Claim: controller.token, By: SuspendedByOperator, Asked: true})
+	if *cancelled != 0 {
+		t.Fatalf("the operator's stop of the controller cancelled its start in flight %d times, want none", *cancelled)
+	}
+
+	worker := newHarness(t)
+	cancelled = startInFlight(t, worker)
+	_ = worker.handle(RequestStop{Claim: worker.token, By: SuspendedByOperator, Asked: true})
+	if *cancelled != 1 {
+		t.Fatalf("the operator's stop of a workflow role cancelled its start in flight %d times, want once", *cancelled)
 	}
 }

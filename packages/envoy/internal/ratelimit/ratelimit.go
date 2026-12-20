@@ -19,15 +19,21 @@ type Limit struct {
 }
 
 // RetryAfterSeconds is the Retry-After a refusal names for wait: its whole seconds, rounded up,
-// and at least 1, since 0 would invite an immediate retry the bucket would refuse again. The
-// broker's own 429s (internal/cipher/api), Dispatch's refusal of an introspection it would not
+// and at least 1, since 0 would invite an immediate retry the bucket would refuse again. A wait
+// past the largest whole second a time.Duration and an int hold names that second, never a
+// smaller or negative count.
+// The broker's own 429s (internal/cipher/api), Dispatch's refusal of an introspection it would not
 // make (internal/dispatch/api) and the listener's refusal of a broker token it would not check
 // pass their bucket's Every, how long one request takes to come back. The listener's refusal of
 // a sender past its limit (cmd/listener) passes the wait until the sender's bucket holds one
 // request (WaitAt), which a bucket deeper than one request reaches sooner. One rounding for every
 // refusal means a caller reads each wait the same way, whichever refused it.
 func RetryAfterSeconds(wait time.Duration) int {
-	return max(int((wait+time.Second-1)/time.Second), 1)
+	if wait <= 0 {
+		return 1
+	}
+	const maxSeconds = min(math.MaxInt, math.MaxInt64/int64(time.Second))
+	return int(min(int64((wait-1)/time.Second)+1, maxSeconds))
 }
 
 // maxBuckets bounds a Keyed's memory: past it, full buckets (indistinguishable from fresh ones)

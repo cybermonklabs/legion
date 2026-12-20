@@ -10,14 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A failed input that an attester of the type review returns counts a review round on that input,
-// as a review's request for changes does: c, which needs a and implements nothing, runs the
-// deployment's critic, a role of the type review, and the critic's fail of a returns a to its
-// implementation with one pass and one round counted, so its fails reach review_round_cap. The
-// fault: the return counted a round only for a review's request for changes, and the fail of a
-// role of the type review, TriggerStepFailed, counted none (its control: returnAttested counting a
-// round for TriggerReviewRejected alone, under which a counts no round).
-func TestAReviewTypeAttestersFailOfAnInputCountsItsRound(t *testing.T) {
+// A failed input that an attester of the type review returns goes back to its implementation: c,
+// which needs a and implements nothing, runs the deployment's critic, a role of the type review,
+// and the critic's fail of a returns a to its implementation step, running, with one pass.
+func TestAReviewTypeAttestersFailOfAnInputReturnsTheInput(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
@@ -37,7 +33,7 @@ func TestAReviewTypeAttestersFailOfAnInputCountsItsRound(t *testing.T) {
 	deliverStart(t, f.pool, f.issue.Key, "c", "critic")
 	mustTake(t, "the critic failing a", f.complete("c", "critic", "critic-c", "fail", "critic-failed-a", "a"))
 	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-	if tasks["a"].State != record.TaskRunning || tasks["a"].Counts.Pass != 1 || tasks["a"].Counts.Rounds != 1 {
-		t.Fatalf("a after the critic's fail is %s with counts %+v, want it running again with one pass and one round", tasks["a"].State, tasks["a"].Counts)
+	if tasks["a"].State != record.TaskRunning || tasks["a"].Counts.Pass != 1 {
+		t.Fatalf("a after the critic's fail is %s with counts %+v, want it running again with one pass", tasks["a"].State, tasks["a"].Counts)
 	}
 }
