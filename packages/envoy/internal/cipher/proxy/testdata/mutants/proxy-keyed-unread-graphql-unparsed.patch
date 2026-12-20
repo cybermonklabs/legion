@@ -1,0 +1,16 @@
+# proxy-keyed-unread-graphql-unparsed: a GraphQL body the chooser did not read (a call through a
+# token of no serves) is classed unparsed, so its query is an unmarked write: held behind an
+# identical query, and answered 409 after a lost answer.
+# must fail: TestGraphQLQueryIsNotKeyed
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -202,7 +202,7 @@
+ 			return t.base.RoundTrip(withBody(out, io.MultiReader(bytes.NewReader(body), rest), out.ContentLength))
+ 		}
+ 		if out.Method == http.MethodPost && out.URL.Path == githubGraphQLPath {
+-			graphql = parseGitHubGraphQL(body)
++			_ = parseGitHubGraphQL // MUTANT: the body the chooser did not read is not parsed.
+ 		}
+ 	}
+ 	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, graphql, t.call.app)
