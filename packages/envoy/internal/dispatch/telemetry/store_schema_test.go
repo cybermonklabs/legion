@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"cmp"
 	"context"
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -762,7 +763,11 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	subject := messages[0].Subject
 	held := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
-	telemetrytest.Direct(t, store, daemon.Publishes[0])
+	defer release()
+	first := telemetrytest.Direct(t, store, daemon.Publishes[0])
+	if len(first.Messages) != 1 {
+		t.Fatalf("the first publish stored %d messages, want one", len(first.Messages))
+	}
 	// The durable delivers again 1 s after a delivery the reader has not acknowledged, and each
 	// held insert takes 2.5 s, so three minutes with one copy is a hold that does not hold.
 	waited := time.Now()
@@ -770,6 +775,27 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
 		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
 	})
+	if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
+		t.Errorf("the first message made %d holds, want one even after redelivery", holds)
+	}
+	if len(daemon.Publishes) < 2 {
+		t.Fatal("the daemon-state case needs two publishes to check distinct holds")
+	}
+	second := telemetrytest.Direct(t, store, daemon.Publishes[1])
+	if len(second.Messages) != 1 || second.Messages[0].Subject != subject {
+		t.Fatalf("the second publish made %d messages, want one on %s", len(second.Messages), subject)
+	}
+	firstHash, secondHash := md5.Sum(first.Messages[0].Data), md5.Sum(second.Messages[0].Data)
+	if firstHash == secondHash {
+		t.Fatal("the two messages have the same body, so they cannot check separate holds")
+	}
+	testwait.Until(t, "the second message's redelivery in events.bus", func() (int, bool) {
+		found := count(t, store, fmt.Sprintf("SELECT count() FROM events.bus WHERE subject = '%s' AND hex(MD5(body)) = '%X'", subject, secondHash))
+		return found, found >= 2
+	})
+	if holds := count(t, store, "SELECT count() FROM control.held"); holds != 2 {
+		t.Errorf("the two distinct messages made %d holds, want one per message even after redelivery", holds)
+	}
 	release()
 	if copies < 2 {
 		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
