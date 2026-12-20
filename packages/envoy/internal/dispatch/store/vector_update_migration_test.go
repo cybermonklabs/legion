@@ -361,7 +361,11 @@ func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
 	if admin, err := pgx.ConnectConfig(ctx, config); err != nil {
 		t.Errorf("connect to the test server's postgres database to drop the database %s and then the role %s: %v", database, role, err)
 	} else {
-		defer admin.Close(ctx)
+		t.Cleanup(func() {
+			if err := admin.Close(ctx); err != nil {
+				t.Errorf("close the test server's postgres database connection: %v", err)
+			}
+		})
 		exec = admin.Exec
 		statement := "drop database if exists " + database + " with (force)"
 		if _, err := admin.Exec(ctx, statement); err != nil {
