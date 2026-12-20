@@ -90,6 +90,161 @@ func TestAReadLeavesOutTheWorkAPreserveTagPushedAfterTheLastFetchHolds(t *testin
 	}
 }
 
+// A fetch with a depth in a pod's whole clone, such as a role's `git fetch --depth=1 origin main`,
+// writes main's new tip into .git/shallow, and jj, which reads that file, records the tip with no
+// parent. Legion's own fetches ask for no depth. jj then reads every older commit of main as one no
+// remote branch reaches, so the read listed main's own history under the local bookmark main as
+// work, and origin's tips (Options.OriginTips) name none of those commits, so the runtime's
+// weighing against origin left them listed. The read leaves out each listed commit that origin's
+// refs reach in Git, which reads each commit's own parents. The control is the same clone after a
+// fetch with no depth, which lists nothing; and a commit of the workspace that origin does not
+// hold is still listed after a fetch with a depth. jj keeps its record after a fetch brings the
+// history back and Git's clone is whole again, so that state reads the same.
+func TestAReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range depthFetchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newDepthFetchFixture(t, tc)
+			var want []string
+			if tc.unpushed {
+				want = []string{f.commit("not on origin")}
+			}
+			g := newRig(t, nil, withOriginTips(f))
+			loc := g.spawn(workerSpec(t))
+			g.store.mu.Lock()
+			g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
+			g.store.mu.Unlock()
+			g.conns.Register(workerToken, &readingConn{Conn: fake.NewConn(), read: f.read})
+
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
+			if err != nil {
+				t.Fatalf("the read: %v", err)
+			}
+			if !slices.Equal(work.Commits, want) || work.Count != len(want) || len(work.OriginHeld) != 0 {
+				t.Errorf("the read = %+v, want the work %v and nothing held by origin's tips", work, want)
+			}
+		})
+	}
+}
+
+// The read of a disk a project's pause holds (workspace.ReadAllWork) counts every visible commit
+// that origin's branches and tags do not reach, and its jj half read main's history as work after a
+// fetch with a depth in the same way. It leaves out what origin's refs reach in Git, with the same
+// controls.
+func TestAPausedDisksReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range depthFetchCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newDepthFetchFixture(t, tc)
+			var want []string
+			if tc.unpushed {
+				want = []string{f.commit("not on origin")}
+			}
+			_, _, work, err := f.readAllWork()
+			if err != nil {
+				t.Fatalf("the read: %v", err)
+			}
+			if !slices.Equal(work, want) {
+				t.Errorf("the read lists %v as work, want %v", work, want)
+			}
+		})
+	}
+}
+
+// depthFetchCases are the states of the reads after a fetch with a depth: the fetch with no depth,
+// its control; the fetch with a depth; the fetch with a depth under a commit of the workspace that
+// origin does not hold; and the fetch with a depth that a fetch of the whole history followed.
+var depthFetchCases = []depthFetchCase{
+	{name: "control: after a fetch with no depth, main's history is no work"},
+	{name: "after a fetch with a depth, main's history is no work", depth: true},
+	{name: "after a fetch with a depth, a commit origin does not hold is still work", depth: true, unpushed: true},
+	{name: "after a fetch with a depth and one that unshallows, main's history is no work", depth: true, unshallow: true},
+}
+
+// depthFetchCase is one state of depthFetchCases: whether the clone fetched main's new tip with a
+// depth, whether a fetch of the whole history followed, and whether the workspace holds a commit
+// origin does not hold.
+type depthFetchCase struct {
+	name                       string
+	depth, unshallow, unpushed bool
+}
+
+// Where the clone lacks the history under its shallow boundary, Git cannot read whether origin
+// holds a commit jj lists, since Git's walk from origin passes over a commit it lacks without a
+// word. The clone here is made with a depth, so it lacks the commit between main's tip and an older
+// branch that it fetched whole and that the workspace starts at; origin then deleted that branch.
+// jj lists the older branch's commits as work, which origin holds under main. Both reads fail and
+// name the fetch that brings the history in, so the pod is kept for a read that could not be made,
+// with no commit answered as held by origin or as work. The control, jj's own listing, shows the
+// commits each read had to decide.
+func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
+	t.Parallel()
+	f := newRemoteFixture(t, "first", "older")
+	f.git(f.seed, "branch", "older")
+	f.pushMain("middle")
+	f.pushMain("tip")
+	f.git(f.seed, "push", "--quiet", f.remote, "older")
+	f.cloneAndAdd("main", "--depth", "1")
+	f.git(f.clone, "fetch", "--quiet", "origin", "refs/heads/older:refs/remotes/origin/older")
+	f.run.Run(f.clone, "jj", "git", "import", "-R", f.clone)
+	f.run.Run(f.ws, "jj", "new", "-R", f.ws, "older@origin")
+	f.git(f.clone, "update-ref", "-d", "refs/remotes/origin/older")
+	f.run.Run(f.clone, "jj", "git", "import", "-R", f.clone)
+	if f.git(f.clone, "rev-parse", "--is-shallow-repository") != "true" {
+		t.Fatal("the clone made with a depth is not shallow, so this test proves nothing")
+	}
+	listed := f.run.Out(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", workspace.WorkRevset, "--no-graph", "-T", `description.first_line() ++ "\n"`)
+	if listed = strings.TrimSpace(listed); listed != "older\nfirst" {
+		t.Fatalf("jj lists %q as work, want the older branch's commits, older and first, for the read to decide", listed)
+	}
+	for name, read := range map[string]func() (string, bool, []string, error){"the read": func() (string, bool, []string, error) { return f.readWork(nil) }, "the paused disk's read": f.readAllWork} {
+		if _, _, work, err := read(); err == nil || !strings.Contains(err.Error(), "git fetch --unshallow origin") {
+			t.Errorf("%s answered the work %v and %v, want a failure that names `git fetch --unshallow origin`", name, work, err)
+		}
+	}
+}
+
+// newDepthFetchFixture is the pod's whole clone of a main of three commits, the workspace on main,
+// and then a fourth commit merged into origin's main, which the clone fetches with a depth of one
+// where tc.depth is set, and with no depth otherwise, before jj imports it as every jj command a
+// role runs does; where tc.unshallow is set, a fetch of the whole history and jj's import follow.
+// The clone's local bookmark main stays at the third commit, where the clone made it, as a pod's
+// clone keeps it (workspace's setIssueHeads). The fixture holds that the fetch with a depth leaves
+// jj with main's tip as a commit with no parent, and the clone shallow until the whole history is
+// fetched, and that the fetch with no depth leaves neither, so each case reads the state it names.
+func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
+	t.Helper()
+	f := newRemoteFixture(t, "first", "second", "third")
+	f.cloneAndAdd("")
+	f.pushMain("fourth")
+	fetch := []string{"fetch", "--quiet"}
+	if tc.depth {
+		fetch = append(fetch, "--depth=1")
+	}
+	f.git(f.clone, append(fetch, "origin", "main")...)
+	f.run.Run(f.clone, "jj", "git", "import", "-R", f.clone)
+	if tc.unshallow {
+		f.git(f.clone, "fetch", "--quiet", "--unshallow", "origin")
+		f.run.Run(f.clone, "jj", "git", "import", "-R", f.clone)
+	}
+	shallow := f.git(f.clone, "rev-parse", "--is-shallow-repository")
+	parent := f.run.Out(f.clone, "jj", "log", "-R", f.clone, "--ignore-working-copy", "-r", "main@origin-", "--no-graph", "-T", "commit_id")
+	if root := strings.Repeat("0", 40); (shallow == "true") != (tc.depth && !tc.unshallow) || (parent == root) != tc.depth {
+		t.Fatalf("%s: the clone reads shallow %s and jj reads main's tip's parent as %s, so this case does not read the state it names", tc.name, shallow, parent)
+	}
+	return f
+}
+
+// readAllWork is the read of a disk a project's pause holds (workspace.ReadAllWork) in the
+// fixture's workspace.
+func (f *originFixture) readAllWork() (string, bool, []string, error) {
+	return workspace.ReadAllWork(func(args ...string) (string, error) {
+		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
+	}, "jj", f.ws, nil)
+}
+
 // The read through a pod's launcher, where no role process runs (PodWorkspaceWork), is weighed
 // against origin as a role's read is: the commit a tag pushed after the last fetch holds is left
 // out by a second read through the launcher, whose frame carries the merged heads the caller gave,
@@ -271,20 +426,31 @@ func withOriginTips(f *originFixture) rigOption {
 }
 
 // originFixture is an issue pod's workspace on a remote that a git origin serves: a bare remote
-// holding main, the pod's colocated clone of it with Legion's git.abandon-unreachable-commits =
-// false, and the issue workspace added to that clone, which a role commits in. The origin serves
-// the remote as the rig's repository and takes the rig's provisioning token. No command fetches
-// after the clone, so the clone's view of origin is the clone's.
+// holding main, which the seed writes, the pod's colocated clone of it with Legion's
+// git.abandon-unreachable-commits = false, and the issue workspace added to that clone, which a
+// role commits in. The clone and the workspace are where workspace.Location lays them out, from
+// which the read derives the clone's Git directory. The origin serves the remote as the rig's
+// repository and takes the rig's provisioning token. No command fetches after the clone unless a
+// test runs one, so the clone's view of origin is the clone's.
 type originFixture struct {
-	t                 *testing.T
-	run               fixturegit.Runner
-	env               []string
-	remote, clone, ws string
-	origin            *fixturegit.HTTPOrigin
-	commits           int
+	t                       *testing.T
+	run                     fixturegit.Runner
+	env                     []string
+	remote, seed, clone, ws string
+	origin                  *fixturegit.HTTPOrigin
+	commits                 int
 }
 
 func newOriginFixture(t *testing.T) *originFixture {
+	t.Helper()
+	f := newRemoteFixture(t, "seed.txt")
+	f.cloneAndAdd("")
+	return f
+}
+
+// newRemoteFixture is an originFixture with its remote alone, whose main holds one commit for each
+// of files, in order; it makes no clone and no workspace.
+func newRemoteFixture(t *testing.T, files ...string) *originFixture {
 	t.Helper()
 	for _, tool := range []string{"jj", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -292,23 +458,52 @@ func newOriginFixture(t *testing.T) *originFixture {
 		}
 	}
 	root := t.TempDir()
+	located, err := workspace.Location(filepath.Join(root, "state"), testRepository, testTree)
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := append(fixtureenv.Isolated(filepath.Join(root, "home")), "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
-	f := &originFixture{t: t, run: fixturegit.Runner{TB: t, Env: env}, env: env,
-		remote: filepath.Join(root, "remote.git"), clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws")}
-	seed := filepath.Join(root, "seed")
+	f := &originFixture{t: t, run: fixturegit.Runner{TB: t, Env: env}, env: env, remote: filepath.Join(root, "remote.git"),
+		seed: filepath.Join(root, "seed"), clone: located.Clone, ws: located.Dir}
+	for _, dir := range []string{filepath.Dir(f.clone), filepath.Dir(f.ws)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
-	f.run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
-	f.write(seed, "seed.txt")
-	f.git(seed, "add", "-A")
-	f.git(seed, "commit", "--quiet", "-m", "seed")
-	f.git(seed, "push", "--quiet", f.remote, "main")
-	// --no-local: a pod clones over the network and gets only what the remote's refs reach.
-	f.git(root, "clone", "--quiet", "--no-local", f.remote, f.clone)
+	f.run.Run(root, fixturegit.InitWorkTree(f.seed, "main")...)
+	for _, file := range files {
+		f.pushMain(file)
+	}
+	return f
+}
+
+// pushMain commits file in the seed, with the file's name as its message, pushes main to the
+// remote, as a merge into origin's main moves it, and answers the commit's id.
+func (f *originFixture) pushMain(file string) string {
+	f.t.Helper()
+	f.write(f.seed, file)
+	f.git(f.seed, "add", "-A")
+	f.git(f.seed, "commit", "--quiet", "-m", file)
+	f.git(f.seed, "push", "--quiet", f.remote, "main")
+	return f.git(f.seed, "rev-parse", "HEAD")
+}
+
+// cloneAndAdd makes the pod's clone of the remote, with args added to its git clone, and adds the
+// issue workspace to it at rev, or where jj adds one where rev is empty: on the clone's main.
+func (f *originFixture) cloneAndAdd(rev string, args ...string) {
+	f.t.Helper()
+	// --no-local, and a file:// URL, which a fetch with a depth honours: a pod clones over the
+	// network and gets only what the remote's refs reach.
+	f.git(filepath.Dir(f.remote), slices.Concat([]string{"clone", "--quiet", "--no-local"}, args, []string{"file://" + f.remote, f.clone})...)
 	f.run.Run(f.clone, fixturegit.JJInit(f.clone, true)...)
 	f.run.Run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
-	f.run.Run(f.clone, "jj", "workspace", "add", "-R", f.clone, "--name", "ws", f.ws)
-	f.origin = fixturegit.NewHTTPOrigin(t, f.remote, testRepository.String(), provisionToken)
-	return f
+	add := []string{"jj", "workspace", "add", "-R", f.clone, "--name", filepath.Base(f.ws)}
+	if rev != "" {
+		add = append(add, "-r", rev)
+	}
+	f.run.Run(f.clone, append(add, f.ws)...)
+	f.origin = fixturegit.NewHTTPOrigin(f.t, f.remote, testRepository.String(), provisionToken)
 }
 
 // commit commits a file of its own in the workspace with message and answers the commit's id.
