@@ -562,27 +562,37 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
-// documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
-// pmdoc.Layout as well, from the same render, for a rendering the room may keep and splice a
-// changed block into later (roomRendering.note).
-func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
+// unsearchedRendering is tree's markdown, block offsets and layout from one whole render with no
+// search (pmdoc.ValidDocument.RenderUnsearchedReading), every block read back at its first
+// reading, for a rendering a room may keep and splice a changed block into later
+// (roomRendering.note): a room's load and a socket's admission make it under no place. It is nil,
+// with no error, where a block does not read back, so the room keeps no rendering and its reads
+// spell the tree within a place (readRendering). A tree that does not render has no rendering and
+// returns the document's rendering error.
+func unsearchedRendering(tree *pmdoc.Node) (*layoutRendering, error) {
+	valid, err := pmdoc.ValidateReadDocument(tree)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return unsearchedValidRendering(valid)
 }
 
-// layoutRenderingOf is tree's markdown, block offsets and layout from the same whole render.
-// A tree that does not render has no rendering and returns the document's rendering error.
-func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
-	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
+// unsearchedValidRendering is unsearchedRendering of a tree its caller validated already.
+func unsearchedValidRendering(valid pmdoc.ValidDocument) (*layoutRendering, error) {
+	markdown, offsets, layout, readsBack, err := valid.RenderUnsearchedReading(everyBlock)
+	countDocumentRender(markdown)
 	if err != nil {
-		return nil, err
+		return nil, documentSchemaError(err)
+	}
+	if !readsBack {
+		return nil, nil
 	}
 	return layoutRenderingWith(markdown, offsets, layout), nil
 }
 
-// documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
-// validated, which the render then does not validate again (pmdoc.ValidDocument.RenderWithLayout).
+// documentRenderingValidWithLayout is documentMarkdownWithOffsets with the rendering's pmdoc.Layout,
+// from the same render, of a tree readForkTree already validated, which the render then does not
+// validate again (pmdoc.ValidDocument.RenderWithLayout).
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := tree.RenderWithLayout()
 	countDocumentRender(markdown)
@@ -626,17 +636,19 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 	return tree, nil
 }
 
-// renderFragmentMarkdown is what fragment renders now, read without pmdoc.Read's copy and with
-// neither its layout nor its tree, for the measures that compare one rendering with another and
-// keep neither's blocks - a live write's shadow (roomShadow.renderLocked) and the fold of a
-// document's stored updates (renderStoredFold) - which pmdoc.RenderWithLayout would hand a
-// pmdoc.Layout each has nothing to do with.
+// renderFragmentMarkdown is what fragment renders now with no search (pmdoc.RenderUnsearched), read
+// without pmdoc.Read's copy and with neither its layout nor its tree, for a live write's shadow
+// (roomShadow.renderLocked), which compares one rendering of the room with the next and keeps
+// neither's blocks: both are written at their nodes' first choices, so two renderings differ
+// where the trees do.
 func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
 		return "", err
 	}
-	return documentMarkdown(tree)
+	markdown, _, err := pmdoc.RenderUnsearched(tree)
+	countDocumentRender(markdown)
+	return markdown, documentSchemaError(err)
 }
 
 // newDocumentCopy is newCappedDocumentCopy at maxUpdateItems, for a decode that runs for no

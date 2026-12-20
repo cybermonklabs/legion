@@ -21,7 +21,8 @@ var errJoinsTwoTables = errors.New("the insert runs from one table into the next
 // such as one a live document already held, at its end. Text without the mark between two runs
 // ends a span, so it is kept, where the browser's reject deletes it with them. A removal the
 // document cannot hold, one the schema refuses or the renderer cannot write, is refused
-// (rejectSpliceRefusal).
+// (rejectSpliceRefusal): the renderer's refusals are of the tree's shape, which its render with no
+// search meets as a spelling would (pmdoc.RenderUnsearched).
 func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 	budget := pmdoc.NewWriteBudget()
 	spans := pmdoc.MarkSpans(tree, string(MarkSuggestion), id)
@@ -53,7 +54,7 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 			return nil, rejectSpliceRefusal(err)
 		}
 	}
-	if _, err := pmdoc.Render(next); err != nil {
+	if _, _, err := pmdoc.RenderUnsearched(next); err != nil {
 		return nil, rejectSpliceRefusal(err)
 	}
 	return next, nil

@@ -177,7 +177,9 @@ type placedVersion struct {
 
 // placeVersion parses one version's markdown and places its blocks, and answers nil for a
 // version with no markdown or one that does not parse. The blocks are those of the render, as
-// the index takes them from it, so their ranges index into the render's markdown.
+// the index takes them from it, so their ranges index into the render's markdown. The render runs
+// no search (pmdoc.RenderUnsearched), as the index's own render of a version does: each node is
+// written at the rung the version wrote it at.
 func placeVersion(refKey string, markdown *string) *placedVersion {
 	if markdown == nil {
 		return nil
@@ -186,7 +188,7 @@ func placeVersion(refKey string, markdown *string) *placedVersion {
 	if err != nil {
 		return nil
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	rendered, offsets, err := pmdoc.RenderUnsearched(tree)
 	if err != nil {
 		return nil
 	}

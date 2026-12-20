@@ -327,12 +327,14 @@ func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 // (pmdoc.TypedContent). A reading never changes the decision it reads, so the decision's words,
 // and the sum a Keep records over them, are the same whether readings hang under it or not. The
 // attributes a markdown rendering never carries - decided_by, kept_by, kept_text_sum - are none
-// of its words.
+// of its words. The render runs no search (pmdoc.RenderUnsearched): a decision read from a stored
+// version is written at the rungs that version wrote it at.
 func DecisionWords(decision *pmdoc.Node) (string, error) {
 	content, _ := pmdoc.TypedContent(decision)
 	own := *decision
 	own.Children = content
-	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{&own}})
+	words, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{&own}})
+	return words, err
 }
 
 // TypedBlockID is a typed block's id as the block index keys it (storedBlockID).

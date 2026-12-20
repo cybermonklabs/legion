@@ -259,7 +259,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 		if took {
 			// kept for one release: stored-ask-state
 			if !kept {
-				if answer.Kept, err = keptMarkdown(tree, text); err != nil {
+				if answer.Kept, err = s.keptMarkdown(ctx, artifactID, tree, text); err != nil {
 					return AskedText{}, err
 				}
 				// kept for one release: stored-ask-state
@@ -270,7 +270,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	}
 	switch {
 	case text == nil && withBlocks:
-		rendered, err := renderDocumentTree(tree)
+		rendered, err := s.readDocumentTree(ctx, artifactID, tree)
 		if err == nil {
 			err = rendered.tokenErr
 		}
@@ -279,7 +279,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 		}
 		answer.Markdown, answer.Token, answer.Blocks = rendered.markdown, rendered.token, rendered.blocks
 	case text == nil:
-		if answer.Markdown, answer.Token, err = renderTokenTree(tree); err != nil {
+		if answer.Markdown, answer.Token, err = s.readTokenTree(ctx, artifactID, tree); err != nil {
 			return AskedText{}, err
 		}
 	case withBlocks:
@@ -298,16 +298,17 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 // keptMarkdown is tree, a document's tree from which TextWithAsks took a server-owned attribute
 // off, in the kept form KeptText serves and a version stores: rendered, the
 // read's own rendering of tree where no ask block of it holds an attribute KeptText takes off, and
-// else that form rendered. A reader that reads asks is served the markdown with the kept
-// attributes taken off too, which no version stores, so its read names its version by this.
+// else that form rendered as a read serves it (readMarkdown). A reader that reads asks is served
+// the markdown with the kept attributes taken off too, which no version stores, so its read names
+// its version by this.
 //
 // kept for one release: stored-ask-state
-func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) {
+func (s *Service) keptMarkdown(ctx context.Context, artifactID string, tree *pmdoc.Node, rendered *renderedDocument) (string, error) {
 	keptTree, took := servedAskTree(tree, true)
 	if !took && rendered != nil {
 		return rendered.markdown, nil
 	}
-	return documentMarkdown(keptTree)
+	return s.readMarkdown(ctx, artifactID, keptTree)
 }
 
 // storedAskedText is askedText for stored, the markdown and the token of the document's latest
@@ -371,7 +372,7 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 	case withBlocks:
 		text.Markdown, text.Blocks, err = documentBlocks(served)
 	case took:
-		text.Markdown, err = documentMarkdown(served)
+		text.Markdown, err = versionTreeMarkdown(served)
 	}
 	if err != nil {
 		return AskedText{}, err

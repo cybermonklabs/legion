@@ -302,8 +302,16 @@ type storedRender struct {
 	renders  bool
 }
 
+// renderStoredFold renders the fold as the server stores a document (pmdoc.Render, which spells
+// it), so a version compares with the spelling the server would store of the fold's tree. The
+// check runs from an operator's command (cmd/dispatch storedorder), which no request of the server
+// starts, so its spelling takes no place.
 func renderStoredFold(doc *crdt.Doc) storedRender {
-	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
+	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
+	if err != nil {
+		return storedRender{}
+	}
+	markdown, err := pmdoc.Render(tree)
 	return storedRender{markdown: markdown, renders: err == nil}
 }
 

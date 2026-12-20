@@ -504,9 +504,10 @@ func carryVerdict(input carryInput) (string, bool, error) {
 // R10's case alone for the turn of an approval request (changesAskAttributesAlone). A's tree is
 // ParseRendering's read of its stored text, so for an A another renderer version stored, A's text
 // read and rendered again by this build (readsAs) is the rendering of that tree, which no second
-// parse needs to say.
+// parse needs to say; its render with no search writes each node at the rung that text wrote it
+// at. Every other render it makes runs no search either (renderSame).
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
-	approvedText, err := pmdoc.Render(input.approved)
+	approvedText, _, err := pmdoc.RenderUnsearched(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
 		return "", false, err
 	}
@@ -607,13 +608,15 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	return alone, nil
 }
 
-// renderSame reports whether the trees a and b render byte for byte the same.
+// renderSame reports whether the trees a and b render byte for byte the same, each rendered with
+// no search at its nodes' first choices (treeAtFirstChoices), so a tree read from a stored text
+// and one written are written alike wherever they are one tree.
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+	aText, _, err := pmdoc.RenderUnsearched(treeAtFirstChoices(a))
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
+	bText, _, err := pmdoc.RenderUnsearched(treeAtFirstChoices(b))
 	return err == nil && aText == bText, err
 }
 

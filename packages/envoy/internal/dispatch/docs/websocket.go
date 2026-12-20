@@ -798,24 +798,26 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
-	// rendering, with the layout and block offsets recorded with it, is the room's rendering state's
-	// first (keepRendering, below), which the room holds from here on and its first commit is
-	// classified against. A load that took a cold socket's preload takes the tree and the
-	// rendering that socket's admission made of the same state, found inside the schema
-	// (roomLoad.takeLoaded), so the document is rendered once.
+	// rendering with no search (unsearchedRendering), with the layout and block offsets recorded
+	// with it, is the room's rendering state's first (keepRendering, below), which the room holds
+	// from here on and its first commit is classified against; where a block does not read back
+	// at its first reading, the room keeps none, and its reads spell the tree within a place. A
+	// load that took a cold socket's preload takes the tree and the rendering that socket's
+	// admission made of the same state, found inside the schema (roomLoad.takeLoaded), so the
+	// document is rendered once.
 	var size int
 	var rendered admissionRendering
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
 	var renderErr error
-	if rendered.tree == nil || rendered.rendering == nil {
+	if rendered.tree == nil || rendered.rendering == nil && !rendered.unread {
 		rendered.tree, renderErr = treeOf(doc)
 		if renderErr == nil {
 			if s.admissionRendered != nil {
 				s.admissionRendered(room)
 			}
-			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
+			rendered.rendering, renderErr = unsearchedRendering(rendered.tree)
 		}
 	}
 	var askBlocks map[string]struct{}

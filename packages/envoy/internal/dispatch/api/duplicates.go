@@ -294,9 +294,13 @@ with new_text as (
 `
 
 // storedMarkdown is text as the store would hold it: the parse and the render every write of a
-// whole document runs over it (docs' SeedText and ReplaceText, pmdoc.ParseWritten over no live
-// document, taken as an upload is taken, then pmdoc.Render), without writing anything. Nothing
-// else of those writes is run here, since nothing else of them changes the markdown.
+// whole document runs over it (docs' SeedText and ReplaceText, the write parse over no live
+// document, taken as an upload is taken, then rendered), without writing anything. Nothing else
+// of those writes is run here, since nothing else of them changes the markdown. The gate holds no
+// place, so neither runs a search: the parse is the write parse with no read-back
+// (pmdoc.ParseFragment of a whole text, whose leading U+FEFF a write drops), and the render writes
+// each node at the rung text wrote it at (pmdoc.RenderUnsearched), which is the spelling a write
+// stores of it wherever that spelling reads back.
 //
 // The near-copy gate reads it (duplicateEqualLexemesQuery): it compares a new spec with
 // document_search.search, the vector of the markdown the seed stored, and a rendering differs from
@@ -314,13 +318,13 @@ func storedMarkdown(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	tree, _, err := pmdoc.ParseWritten(text, nil)
+	tree, err := pmdoc.ParseFragment(strings.TrimPrefix(text, "\uFEFF"), true, pmdoc.NewWriteBudget())
 	if err != nil {
 		return text
 	}
 	tree = pmdoc.StripAnchorMarks(tree)
 	pmdoc.StripServerOwnedAttrs(tree)
-	stored, err := pmdoc.Render(tree)
+	stored, _, err := pmdoc.RenderUnsearched(tree)
 	if err != nil {
 		return text
 	}

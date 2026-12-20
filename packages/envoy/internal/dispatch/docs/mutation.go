@@ -1989,7 +1989,8 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 	return dropped
 }
 
-// Text returns the rendered document the caller sees (readDocument).
+// Text returns the rendered document the caller sees (readDocument): the rendering the read
+// holds, or else the tree's rendering as a read serves one (readMarkdown).
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -2000,7 +2001,7 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 	case tree == nil:
 		return "", nil
 	}
-	return documentMarkdown(tree)
+	return s.readMarkdown(ctx, artifactID, tree)
 }
 
 // TextWithToken returns canonical markdown and a token over its full Proof tree,
@@ -2022,7 +2023,7 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 	case tree == nil:
 		return "", "", nil
 	}
-	return renderTokenTree(tree)
+	return s.readTokenTree(ctx, artifactID, tree)
 }
 
 // documentReadMode says what heldDocument returns for a resident room.
@@ -2109,7 +2110,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	}
 	if mode != readTreeOnly {
 		if rendering := s.renderingOf(live); rendering != nil {
-			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks)
+			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks, s.roomReadRendering(artifactID))
 			return read, tree, true, err
 		}
 	}
@@ -2151,8 +2152,17 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	return tree, &loaded, err
 }
 
-func renderTokenTree(tree *pmdoc.Node) (string, string, error) {
-	markdown, err := documentMarkdown(tree)
+// roomReadRendering is how a resident read of artifactID's room renders the room's tree where the
+// room keeps no rendering of it (residentRead): as a read serves a tree (readValidRendering).
+func (s *Service) roomReadRendering(artifactID string) roomReadRendering {
+	return func(ctx context.Context, tree pmdoc.ValidDocument) (*layoutRendering, bool, error) {
+		return s.readValidRendering(ctx, artifactID, tree)
+	}
+}
+
+// readTokenTree is tree's markdown as a read serves it (readMarkdown) and its document token.
+func (s *Service) readTokenTree(ctx context.Context, artifactID string, tree *pmdoc.Node) (string, string, error) {
+	markdown, err := s.readMarkdown(ctx, artifactID, tree)
 	if err != nil {
 		return "", "", err
 	}
@@ -2195,7 +2205,7 @@ func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string)
 	case tree == nil:
 		return "", nil, false, nil
 	}
-	markdown, blocks, err = documentBlocks(tree)
+	markdown, blocks, err = s.readDocumentBlocks(ctx, artifactID, tree)
 	return markdown, blocks, err == nil, err
 }
 
@@ -2213,7 +2223,7 @@ func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string)
 	case tree == nil:
 		return "", "", nil, nil
 	}
-	rendered, err := renderDocumentTree(tree)
+	rendered, err := s.readDocumentTree(ctx, artifactID, tree)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -2223,9 +2233,20 @@ func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string)
 	return rendered.markdown, rendered.token, rendered.blocks, nil
 }
 
-// documentBlocks renders tree once into its canonical markdown and the blocks whose byte ranges
-// index into it, each with its token and, for a table, the blocks it holds and its rows. It leaves
-// out the document's token, which none of its callers reads.
+// readDocumentBlocks is tree's markdown as a read serves it, with the blocks whose byte ranges
+// index into it (readDocumentTree), leaving out the document's token.
+func (s *Service) readDocumentBlocks(ctx context.Context, artifactID string, tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
+	rendered, err := s.readDocumentTree(ctx, artifactID, tree)
+	if err != nil {
+		return "", nil, err
+	}
+	return rendered.markdown, rendered.blocks, nil
+}
+
+// documentBlocks renders tree, a tree read back from a stored version's markdown, once into its
+// canonical markdown and the blocks whose byte ranges index into it, each with its token and, for
+// a table, the blocks it holds and its rows (renderDocumentTree). It leaves out the document's
+// token, which none of its callers reads.
 func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	rendered, err := renderDocumentTree(tree)
 	if err != nil {
@@ -2298,9 +2319,10 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	return markdown, typed, nil
 }
 
-// renderDocumentTree validates tree once, refusing it as pmdoc.TableRows does, and reads it
-// thereafter without validating it again: its markdown, its blocks and its document token come
-// from that one reading.
+// renderDocumentTree validates tree, a tree read back from a stored version's markdown, once,
+// refusing it as pmdoc.TableRows does, and reads it thereafter without validating it again: its
+// markdown, its blocks and its document token come from that one reading. Its markdown is its
+// render with no search (versionTreeRendering).
 func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
 	if err != nil {
@@ -2310,7 +2332,44 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
-	return assembleRenderedBlocks(valid, rows, nil)
+	return assembleRenderedBlocks(valid, rows, func() (*layoutRendering, error) { return versionTreeRendering(valid) })
+}
+
+// versionTreeRendering is tree's render with no search (pmdoc.ValidDocument.RenderUnsearched), for
+// a tree read back from a stored version's markdown: each node of it carries the rung that
+// markdown wrote it at, which the render writes it at again, so it reads back as the version did.
+func versionTreeRendering(tree pmdoc.ValidDocument) (*layoutRendering, error) {
+	markdown, offsets, layout, err := tree.RenderUnsearched()
+	countDocumentRender(markdown)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return layoutRenderingWith(markdown, offsets, layout), nil
+}
+
+// versionTreeMarkdown is versionTreeRendering's markdown of tree, a tree read back from a stored
+// version's markdown, validated first (pmdoc.RenderUnsearched).
+func versionTreeMarkdown(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := pmdoc.RenderUnsearched(tree)
+	countDocumentRender(markdown)
+	return markdown, documentSchemaError(err)
+}
+
+// readDocumentTree is renderDocumentTree of tree, a document's tree that a read serves, whose
+// markdown is its rendering as a read serves it (readValidRendering).
+func (s *Service) readDocumentTree(ctx context.Context, artifactID string, tree *pmdoc.Node) (renderedDocument, error) {
+	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
+	if err != nil {
+		return renderedDocument{}, documentSchemaError(err)
+	}
+	rows, err := valid.TableRows()
+	if err != nil {
+		return renderedDocument{}, documentSchemaError(err)
+	}
+	return assembleRenderedBlocks(valid, rows, func() (*layoutRendering, error) {
+		rendering, _, err := s.readValidRendering(ctx, artifactID, valid)
+		return rendering, err
+	})
 }
 
 // renderedDocument holds a tree's canonical markdown, its blocks, and
@@ -2324,12 +2383,13 @@ type renderedDocument struct {
 	tokenErr error
 }
 
-// assembleRenderedBlocks assembles the document's blocks and token. It takes exact markdown and offsets
-// from rendered when given one, or renders them from tree. Descendants and tokens always come
-// from the validated tree. A table block carries the rows of the first table in document order
-// with its id, the one an edit naming that id changes. A block token or rendering error refuses
-// the blocks; the document token's error is returned separately in tokenErr.
-func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (renderedDocument, error) {
+// assembleRenderedBlocks assembles the document's blocks and token. It takes exact markdown and
+// offsets from render, which it calls once tree's descendants and block tokens are read, so a tree
+// they refuse renders nothing. Descendants and tokens always come from the validated tree. A table
+// block carries the rows of the first table in document order with its id, the one an edit naming
+// that id changes. A block token or rendering error refuses the blocks; the document token's error
+// is returned separately in tokenErr.
+func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, render func() (*layoutRendering, error)) (renderedDocument, error) {
 	tableDescendants, err := tree.TableDescendantIDs()
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -2338,16 +2398,11 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 	if tokens.blocksErr != nil {
 		return renderedDocument{}, documentSchemaError(tokens.blocksErr)
 	}
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	if rendered != nil {
-		markdown, offsets = rendered.markdown, rendered.offsets
-	} else {
-		markdown, offsets, err = documentMarkdownValidWithOffsets(tree)
-		if err != nil {
-			return renderedDocument{}, err
-		}
+	rendered, err := render()
+	if err != nil {
+		return renderedDocument{}, err
 	}
+	markdown, offsets := rendered.markdown, rendered.offsets
 	tables := make(map[string]*model.BlockTable, len(rows))
 	blocks := make([]model.ArtifactBlock, len(offsets))
 	for index, offset := range offsets {
@@ -2606,21 +2661,23 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 // the document whose rendering is markdown: this build reads stored and renders it again
 // (renderAgain, which counts the render), and the two are one rendering (pmdoc.SameRendering).
 // It is the one rule a whole document is compared by; a fragment cut from one is compared by
-// pmdoc.FragmentReadsAs.
+// refs.FragmentReadsAs.
 func readsAs(stored, markdown string) bool {
 	again, rendered := renderAgain(stored)
 	return rendered && pmdoc.SameRendering(again, markdown)
 }
 
 // renderAgain is what this build renders stored, a version's markdown that any build may have
-// rendered, as (pmdoc.RenderingOf), and false where stored reads as no document or its tree does
-// not render. The render it makes is recorded as every render of a whole document is
-// (countDocumentRender).
+// rendered, as: the tree stored reads as (pmdoc.ParseRendering), rendered with no search at the
+// rungs stored wrote its nodes at (versionTreeMarkdown); and false where stored reads as no document
+// or its tree does not render. The render it makes is recorded as every render of a whole
+// document is (countDocumentRender).
 func renderAgain(stored string) (string, bool) {
-	again, read, err := pmdoc.RenderingOf(stored)
-	if read {
-		countDocumentRender(again)
+	tree, err := pmdoc.ParseRendering(stored)
+	if err != nil {
+		return "", false
 	}
+	again, err := versionTreeMarkdown(tree)
 	return again, err == nil
 }
 

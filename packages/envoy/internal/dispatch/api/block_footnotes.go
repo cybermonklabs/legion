@@ -423,7 +423,7 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // writes its id, and every other block's id is one the parse mints, which names no block a text is
 // cut from and would make the entry depend on more than the markdown, so Called holds the typed
 // blocks alone, and Nested holds ranges, not ids. The ranges are those that the rendering of the
-// parse gives its blocks (pmdoc.RenderWithBlockOffsets), which name the blocks' bytes in the
+// parse gives its blocks (pmdoc.RenderUnsearched), which name the blocks' bytes in the
 // markdown only where that rendering is the markdown byte for byte: where it is not, Nested holds
 // none, and such an ambiguous or unplaced block keeps the prefix its placement gave it
 // (documentBlockPrefix, readGraphPrefixes).
@@ -494,12 +494,13 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 // nestedBlocks is footnoteParse.Nested of markdown, whose parse as a rendering is tree, which
 // footnoteParseOf works out for a read with ranges alone, of a version a pin names or of a latest
 // version a read of an ambiguous or an unplaced block names: the range of each block that the
-// rendering of tree gives a range (pmdoc.RenderWithBlockOffsets), every block but a list item,
-// where its bytes hold more than one line and its lead is not empty; and none where that rendering
-// is not markdown byte for byte, since only then are its ranges the blocks' bytes in markdown. The
-// rendering adds about 38% to the time of the parse (footnoteDocumentsMax).
+// rendering of tree gives a range (pmdoc.RenderUnsearched, which writes each node at the rung
+// markdown wrote it at and runs no search), every block but a list item, where its bytes hold more
+// than one line and its lead is not empty; and none where that rendering is not markdown byte for
+// byte, since only then are its ranges the blocks' bytes in markdown. The rendering adds about 38%
+// to the time of the parse (footnoteDocumentsMax).
 func nestedBlocks(markdown string, tree *pmdoc.Node) [][2]int {
-	rendering, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	rendering, offsets, err := pmdoc.RenderUnsearched(tree)
 	if err != nil || rendering != markdown {
 		return nil
 	}

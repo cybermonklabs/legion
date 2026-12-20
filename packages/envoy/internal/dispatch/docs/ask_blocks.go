@@ -1336,10 +1336,15 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 // the ask reads as changed unless padding its stored rows gives the fingerprint's cells; one the
 // document still had the budget for is written alike and judged as above. An ask over a
 // span-free table with a short body row reads as changed the same way.
+//
+// The check runs under the upload's lock, so it renders with no search
+// (pmdoc.SpanBudget.RenderUnsearched), each node at its first choice (treeAtFirstChoices): an ask
+// read from a room holds no spelling of its own and one parsed from the upload holds the upload's,
+// so both are written alike wherever their trees are.
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	budget := pmdoc.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {
-		return budget.Render(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{ask}}))
+		return budget.RenderUnsearched(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{treeAtFirstChoices(ask)}}))
 	}
 }
 

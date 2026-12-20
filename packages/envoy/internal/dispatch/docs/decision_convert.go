@@ -799,7 +799,7 @@ type keptElsewhere struct {
 // (pmdoc.OtherRenderer), that version's text of the section (decisionCuts, named by its
 // sectionKey) has the Keep's sum, which makes it the text the Keep agreed with, that text stood
 // alone there and the section's text stands alone now (decisionCut.alone), and this build reads
-// that text as the section's text now, both alone (pmdoc.FragmentReadsAs). markdown is this
+// that text as the section's text now, both alone (refs.FragmentReadsAs). markdown is this
 // build's rendering of the document, which the section's key and whether it stands alone now are
 // read from by the same cut; a section that has no cut there matches by its sum alone. A version
 // the parser refuses, one that holds no such text - the heading changed since, or a block left the
@@ -864,7 +864,7 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 				continue
 			}
 			kept, held := cuts[keys[index]]
-			if held && kept.alone && kept.sum == keep.sum && pmdoc.FragmentReadsAs(kept.text, keep.text) {
+			if held && kept.alone && kept.sum == keep.sum && refs.FragmentReadsAs(kept.text, keep.text) {
 				keep.keep.matches = true
 			}
 		}

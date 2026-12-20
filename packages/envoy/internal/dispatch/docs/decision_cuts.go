@@ -100,7 +100,7 @@ type sectionKey struct {
 //
 // A cut stands alone (decisionCut.alone) unless it runs past the closing line of a typed block
 // that holds its heading, and only a cut that stands alone then and now is read alone
-// (pmdoc.FragmentReadsAs); any other is compared by its sum alone. Such a cut holds that closing
+// (refs.FragmentReadsAs); any other is compared by its sum alone. Such a cut holds that closing
 // line without the block's opening line, a fence its text read alone does not read as that
 // block's, so two trees can read as one. Typed blocks nest, so the innermost one decides: a cut
 // that ends at or before that block's closing line ends before the closing line of every typed
@@ -108,7 +108,7 @@ type sectionKey struct {
 // each typed block that holds its heading and holds whole each typed block that opens inside it,
 // so it holds no typed block's opening or closing line without the other, and it holds whole each
 // list, quote or footnote definition it touches, so it loses none of their prefixes
-// (pmdoc.FragmentReadsAs). A typed block writes its lines with no prefix, so such a cut reads
+// (refs.FragmentReadsAs). A typed block writes its lines with no prefix, so such a cut reads
 // alone as it stands.
 //
 // A document the parser refuses gives no cuts, and read false: a version the conversion could not

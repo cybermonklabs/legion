@@ -44,10 +44,18 @@ import (
 //     room's state is exactly the fork's (publishedOn says why that is exact): nothing renders;
 //   - a commit that touched no block and not the fragment, in a room holding a rendering, changed
 //     nothing: nothing is read;
-//   - a room holding a rendering splices the changed, inserted and deleted blocks into it
-//     (pmdoc.Layout.Splice), each block read through the view, unless more than maxTouchedBlocks
-//     blocks changed, a top-level child is not an element, or a guard of Splice declines;
-//   - anything else renders the room whole, through the view.
+//   - a room holding a rendering splices the changed, inserted and deleted blocks into it with no
+//     search (pmdoc.Layout.SpliceUnsearched), each block read through the view and read back at
+//     its first reading, unless more than maxTouchedBlocks blocks changed, a top-level child is
+//     not an element, or a guard of the splice declines;
+//   - anything else renders the room whole, through the view, with no search, reading back only
+//     the blocks the commit changed or inserted.
+//
+// Where a block the note read does not read back, or, rendered whole, a block it did not read
+// holds a candidate, the room keeps no rendering and the note records the class as it would
+// otherwise (unkept). A read of the room then spells its tree within a place (readRendering), and
+// that spelling, where it reads back as the tree, is the rendering the next commit splices into
+// (adoptReadSpelling).
 //
 // The note answers that class as an immutable commitNote, which ygo logs beside the commit's update
 // on every open update log (crdt.LoggedUpdate.Note): its position, whether it changed the
@@ -81,18 +89,19 @@ type roomRendering struct {
 	sizeHolds *heldSizes
 
 	// rendering is the room's markdown, layout and block offsets as its last commit left them
-	// (layoutRendering), nil while its state does not render, after a panic of the note, and
-	// before the load gives it one. It is replaced whole, never written in place.
+	// (layoutRendering), nil while its state does not render, while the room keeps none because a
+	// block did not read back at its first reading (unkept), after a panic of the note, and before
+	// the load gives it one. It is replaced whole, never written in place.
 	rendering *layoutRendering
 	// fragment is the live document root resolved during load (keepRendering), before any reader
 	// needs to take a view.
 	fragment *crdt.YXmlFragment
 	// blocks are the fragment's top-level children as of rendering, in order, each with its block
-	// id and the ask ids its tree holds (roomBlock). While rendering is not nil, every block's ask
-	// ids are exact.
+	// id and the ask ids its tree holds (roomBlock). While asks is not nil, every block's ask ids
+	// are exact.
 	blocks []roomBlock
-	// asks is the union of blocks' ask ids, nil while rendering is nil. A note shares it, so no one
-	// writes it once a note holds it: a commit that changes the set makes another.
+	// asks is the union of blocks' ask ids, nil while the state does not render. A note shares it,
+	// so no one writes it once a note holds it: a commit that changes the set makes another.
 	asks map[string]struct{}
 	// seq is the room instance's commit position: how many commits the note has noted since the
 	// load armed it. ygo logs a replay with no note, so a replay takes none.
@@ -200,11 +209,14 @@ type renderPathCounts struct {
 	// noteRendered counts the commits whose note rendered the room whole.
 	noteRendered atomic.Uint64
 	// noteIncremental counts the commits whose note rendered only the top-level blocks they
-	// changed or inserted, splicing them into the room's markdown (pmdoc.Layout.Splice).
+	// changed or inserted, splicing them into the room's markdown (pmdoc.Layout.SpliceUnsearched).
 	noteIncremental atomic.Uint64
 	// noteUntouched counts the commits whose note found them unchanged without rendering,
 	// since they changed nothing under the document's fragment.
-	noteUntouched  atomic.Uint64
+	noteUntouched atomic.Uint64
+	// noteUnkept counts the commits whose note kept no rendering, since a block it read did not
+	// read back at its first reading, or a block it did not read holds a candidate.
+	noteUnkept     atomic.Uint64
 	beforeFromRoom atomic.Uint64
 	// beforeFromWrite counts the operations whose rendering of the fork before them was the one the
 	// write's previous operation made of the fork it left.
@@ -217,6 +229,9 @@ type renderPathCounts struct {
 	// residentReadJoins counts resident reads that found a build of their generation in
 	// flight and waited for it instead of starting one.
 	residentReadJoins atomic.Uint64
+	// readSpellings counts the reads that spelled a document's tree within a read's place
+	// (spellRead), each shared by every read of its room version or stored state.
+	readSpellings atomic.Uint64
 }
 
 // maxTouchedBlocks is the most top-level blocks one commit may change, insert or delete and still
@@ -447,7 +462,14 @@ type commitHooks struct {
 // changed anything under the fragment, the fragment generation of the resident read, clearing its
 // entry, rendering and flight; classifies the commit (roomRendering) through view's reads
 // alone; brings the rendering state to the state the commit left; offers the resident read this
-// commit's rendering at the generation it moved to; and answers the commit's commitNote.
+// commit's rendering at the generation it moved to; and answers the commit's commitNote. A room
+// that keeps no rendering first takes the one a read spelled of the state before the commit
+// (adoptReadSpelling), which the commit splices into.
+//
+// The note runs no search for spellings: it holds the document's write lock, under which a
+// crafted keystroke's search would stall the room. It reads back only the blocks the commit
+// changed or inserted, each at its first reading, and keeps no rendering where one of them does
+// not read back (unkept): the room's reads and writes then spell its tree within a place.
 //
 // A panic in it is its own to answer (ygo would raise it to the committing caller once the lock is
 // released): the commit counts as a content change with no ask blocks known and an unknown
@@ -489,6 +511,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			changed[block], inFragment = struct{}{}, true
 		}
 	}
+	r.adoptReadSpelling()
 	if inFragment {
 		r.sizeHolds.noteCommit(view, fragment)
 		r.moveGeneration()
@@ -513,30 +536,52 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		note.asks, note.verdict = r.asks, verdictInsideSchema
 		return note
 	case before != nil && len(note.touched) <= maxTouchedBlocks:
-		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
+		if spliced, readsBack := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
-			r.take(note, before, spliced)
+			if readsBack {
+				r.take(note, before, spliced)
+			} else {
+				r.unkept(note, before, spliced.markdown)
+			}
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
 	}
+	reread := r.scratch.reread
 	if stale {
-		blocks = r.childBlocks(view, fragment)
+		blocks, reread = r.childBlocks(view, fragment), nil
 	}
-	r.renderWhole(view, fragment, blocks, note, before)
+	r.renderWhole(view, fragment, blocks, reread, note, before)
 	r.finish(blocks, fragmentChanged || stale, inFragment)
 	return note
 }
 
-// moveGeneration moves the resident read's fragment generation and drops its entry, rendering and
-// flight, which describe the generation before. The caller is the note, under the document's
-// write lock.
+// moveGeneration moves the resident read's fragment generation and drops its entry, rendering,
+// flight and spelling, which describe the generation before. The caller is the note, under the
+// document's write lock.
 func (r *roomRendering) moveGeneration() {
 	cache := &r.resident
 	cache.mu.Lock()
 	cache.generation++
-	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	cache.entry, cache.rendering, cache.flight, cache.spelled = nil, nil, nil, nil
 	cache.mu.Unlock()
+}
+
+// adoptReadSpelling makes the rendering a read spelled of the room's current state the room's own,
+// where the room keeps none (residentRendering.spelled): a spelling that reads back as the tree it
+// spelled, of the generation that state is, so the commits after it splice into it. The caller is
+// the note, under the document's write lock, before it moves the generation.
+func (r *roomRendering) adoptReadSpelling() {
+	if r.rendering != nil {
+		return
+	}
+	cache := &r.resident
+	cache.mu.Lock()
+	spelled := cache.spelled
+	cache.mu.Unlock()
+	if spelled != nil {
+		r.rendering = spelled
+	}
 }
 
 // touch records on note the top-level blocks the commit touched - each block a changed type lies
@@ -820,13 +865,27 @@ func (r *roomRendering) take(note *commitNote, before, rendering *layoutRenderin
 	r.verdict.Store(int32(verdictInsideSchema))
 }
 
-// splice is the room's rendering after the commit, spliced from before (pmdoc.Layout.Splice) with
-// the runs touch left, each block Splice reads read through view, or nil where a child is not an
-// element or a guard of Splice declines.
-func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
+// unkept records the commit as take records a rendering of markdown, the room keeping no copy of
+// it (rendering nil): a block the note read did not read back at its first reading, or a block it
+// did not read holds a candidate, whose spelling it cannot know without a search. Nothing else the
+// note records differs from take's: the state renders, inside the schema, with the ask set the
+// note made (r.asks), and the markdown changed where it is not the rendering before.
+func (r *roomRendering) unkept(note *commitNote, before *layoutRendering, markdown string) {
+	r.paths.noteUnkept.Add(1)
+	note.contentChanged = before == nil || before.markdown != markdown
+	note.asks, note.verdict = r.asks, verdictInsideSchema
+	r.rendering = nil
+	r.verdict.Store(int32(verdictInsideSchema))
+}
+
+// splice is the room's rendering after the commit, spliced from before with no search
+// (pmdoc.Layout.SpliceUnsearched) with the runs touch left, each block it writes read through
+// view and read back at its first reading, with whether every one of them read back; or nil where
+// a child is not an element or a guard of the splice declines.
+func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) (*layoutRendering, bool) {
 	for _, block := range blocks {
 		if _, element := block.node.(*crdt.YXmlElement); !element {
-			return nil
+			return nil, false
 		}
 	}
 	read := func(index int) (*pmdoc.Node, error) {
@@ -835,29 +894,46 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 		}
 		return r.readBlock(view, blocks, index)
 	}
-	markdown, offsets, layout, ok := before.layout.Splice(before.markdown, before.offsets, r.scratch.runs, read)
+	markdown, offsets, layout, ok, readsBack := before.layout.SpliceUnsearched(before.markdown, before.offsets, r.scratch.runs, read)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	return layoutRenderingWith(markdown, offsets, layout), readsBack
 }
 
-// renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole
-// render of a document is (renderPathCounts, countDocumentRender), and records the class on note:
-// a rendering that changed the markdown or not, with the ask ids of its tree, from which every
-// block's are made again; or, for a state that does not render, a content change with no ask
-// blocks known and the verdict its error gives (verdictOf), which drops the room's rendering, so
-// the commits after it render whole until one renders.
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
+// renderWhole renders the room whole through view (pmdoc.ReadInView) with no search
+// (pmdoc.ValidDocument.RenderUnsearchedReading), reading back only the blocks reread names, the
+// ones the commit changed or inserted, counted as every whole render of a document is
+// (renderPathCounts, countDocumentRender), and records the class on note: a rendering that changed
+// the markdown or not, with the ask ids of its tree, from which every block's are made again,
+// which the room keeps only where each block it read reads back and no block it did not read holds
+// a candidate (unkept); or, for a state that does not render, a content change with no ask blocks
+// known and the verdict its error gives (verdictOf), which drops the room's rendering, so the
+// commits after it render whole until one renders. Where the tree does not hold one top-level node
+// for each of blocks, it reads no block.
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, reread []int, note *commitNote, before *layoutRendering) {
 	r.paths.noteRendered.Add(1)
 	tree, err := pmdoc.ReadInView(view, fragment)
-	var rendering *layoutRendering
-	if err != nil {
-		err = documentSchemaError(err)
-	} else {
-		rendering, err = layoutRenderingOf(tree)
+	var valid pmdoc.ValidDocument
+	if err == nil {
+		valid, err = pmdoc.ValidateReadDocument(tree)
+	}
+	reading := make(map[int]bool, len(reread))
+	if err == nil && blocksAlign(tree, blocks) {
+		for _, index := range reread {
+			reading[index] = true
+		}
+	}
+	var markdown string
+	var offsets []pmdoc.BlockOffset
+	var layout *pmdoc.Layout
+	readsBack := false
+	if err == nil {
+		markdown, offsets, layout, readsBack, err = valid.RenderUnsearchedReading(func(index int) bool { return reading[index] })
+		countDocumentRender(markdown)
 	}
 	if err != nil {
+		err = documentSchemaError(err)
 		switch {
 		case errors.Is(err, ErrDocOutsideSchema):
 			logTo(r.logger).Warn("dispatch: updated document outside Proof schema", "room", r.room, "error", LoggedError(err))
@@ -873,7 +949,37 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		return
 	}
 	r.asks = asksOfTree(view, blocks, tree)
-	r.take(note, before, rendering)
+	if !readsBack || holdsUnreadCandidate(tree, reading) {
+		r.unkept(note, before, markdown)
+		return
+	}
+	r.take(note, before, layoutRenderingWith(markdown, offsets, layout))
+}
+
+// holdsUnreadCandidate reports whether a top-level block of tree that reading does not name holds
+// a candidate (pmdoc.HoldsCandidate): a render with no search writes it at its first choice, which
+// only a reading would tell reads back.
+func holdsUnreadCandidate(tree *pmdoc.Node, reading map[int]bool) bool {
+	for index, block := range tree.Children {
+		if !reading[index] && pmdoc.HoldsCandidate(block) {
+			return true
+		}
+	}
+	return false
+}
+
+// blocksAlign reports whether tree, the tree of the fragment blocks lists, holds one top-level node
+// for each of blocks, each an element, so tree's nth top-level node is blocks' nth.
+func blocksAlign(tree *pmdoc.Node, blocks []roomBlock) bool {
+	if tree == nil || len(tree.Children) != len(blocks) {
+		return false
+	}
+	for _, block := range blocks {
+		if _, element := block.node.(*crdt.YXmlElement); !element {
+			return false
+		}
+	}
+	return true
 }
 
 // asksOfTree makes every block's ask ids again from tree, the whole tree the commit left, and
@@ -1072,16 +1178,19 @@ type pointRead struct {
 // in place of reading the room itself, which is of that same state because the load takes it only
 // while the durable head still stands at the version the admission read (takePreload). The room
 // holds loaded as its rendering, at generation 0 of its resident read too, and reads its blocks,
-// with the ask ids each holds, from live's fragment and tree. The caller arms the note last
-// (arm). The weak listing lets reads reach only the rendering state of the document they hold, and
-// live holds the note and the observers, so the state is collected with the room.
+// with the ask ids each holds, from live's fragment and tree. A tree with no rendering and no
+// error is one inside the schema whose render with no search does not read back
+// (unsearchedRendering): the room keeps no rendering, and its reads spell the tree within a place.
+// The caller arms the note last (arm). The weak listing lets reads reach only the rendering state
+// of the document they hold, and live holds the note and the observers, so the state is collected
+// with the room.
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
 	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	verdict := verdictUnknown
 	switch {
-	case loaded != nil:
+	case loaded != nil, renderErr == nil && tree != nil:
 		verdict = verdictInsideSchema
 	case renderErr != nil:
 		verdict = verdictOf(renderErr)
@@ -1090,7 +1199,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	live.View(func(view *crdt.ApplyView) {
 		blocks := appendChildBlocks(nil, view, fragment)
 		rendering.blocks = blocks
-		if loaded != nil {
+		if verdict == verdictInsideSchema {
 			rendering.asks = asksOfTree(view, blocks, tree)
 		}
 	})

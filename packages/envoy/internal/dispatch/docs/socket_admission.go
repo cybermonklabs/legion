@@ -24,16 +24,18 @@ import (
 )
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
-// tree it read from that state, and the rendering it made of that tree (layoutRendering: the
-// markdown, its block offsets and its pmdoc.Layout). The two travel together from the check to the
-// room's load, which takes them in place of reading and rendering the room again
-// (onLoadDocument), so they are one value at every hop between (preloadedDocument, roomLoad,
-// takePreload, offerPreload). A room's load renders the room itself unless it has both: a check
-// that read no tree, and one whose render failed for a reason other than the schema, each leave
-// one of them nil.
+// tree it read from that state, and the rendering it made of that tree with no search
+// (unsearchedRendering: the markdown, its block offsets and its pmdoc.Layout), or unread where a
+// block of it did not read back at its first reading, so the room keeps no rendering. The two
+// travel together from the check to the room's load, which takes them in place of reading and
+// rendering the room again (onLoadDocument), so they are one value at every hop between
+// (preloadedDocument, roomLoad, takePreload, offerPreload). A room's load renders the room itself
+// unless it has the tree and either a rendering or unread: a check that read no tree, and one
+// whose render failed for a reason other than the schema, each leave one of them nil.
 type admissionRendering struct {
 	tree      *pmdoc.Node
 	rendering *layoutRendering
+	unread    bool
 }
 
 // preloadedDocument is the durable state a document socket's admission check decoded, kept for the
@@ -549,7 +551,9 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 // read renders it, and recorded the verdict (residentVerdict), which is taken as it stands: a
 // room it found inside the schema renders nothing here, and one it found outside is refused
 // without a read. Only a room with no verdict - not resident, or one whose note failed - is
-// rendered here. The tree is read either way, since the document's since is
+// rendered here, with no search (unsearchedRendering): the admission holds no place, and the room
+// keeps that rendering only where every block reads back at its first reading. The tree is read
+// either way, since the document's since is
 // read off it and no rendering records it; for a resident room that read holds the room's own
 // document and makes no query of the stored history (heldTree). A cold socket offers the state it
 // read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the
@@ -569,7 +573,8 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingOf(tree)
+		rendered.rendering, renderErr = unsearchedRendering(tree)
+		rendered.unread = renderErr == nil && rendered.rendering == nil
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}

@@ -386,15 +386,16 @@ func keyRuns(earlier, later []cutUnit) {
 
 // readCutVersion parses one stored version with the parser every read of a stored text uses
 // (pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
-// (docs.WithoutAskBlocks) and renders what is left once, with the offset of every block in that
-// text. reads is told what the cut of its typed blocks reads (cutTypedBlocks).
+// (docs.WithoutAskBlocks) and renders what is left once, with no search, each node at the rung the
+// version wrote it at (pmdoc.RenderUnsearched), with the offset of every block in that text. reads
+// is told what the cut of its typed blocks reads (cutTypedBlocks).
 func readCutVersion(markdown string, reads func(bytes int)) (cutVersion, error) {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return cutVersion{}, err
 	}
 	cut := docs.WithoutAskBlocks(tree)
-	text, offsets, err := pmdoc.RenderWithBlockOffsets(cut)
+	text, offsets, err := pmdoc.RenderUnsearched(cut)
 	if err != nil {
 		return cutVersion{}, err
 	}

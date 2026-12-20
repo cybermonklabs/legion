@@ -672,7 +672,7 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	read, err := buildDocumentRead("", DocumentStamp{}, valid)
+	read, err := buildDocumentRead("", DocumentStamp{}, valid, func() (*layoutRendering, error) { return versionTreeRendering(valid) })
 	if err != nil {
 		return 0, err
 	}

@@ -1353,14 +1353,15 @@ func (w lineWords) keepThrough(text string, budget int) string {
 // typedBlockMarkdown then reads with Text alone and gives no text for any block. Every other
 // typed block's content is cut from its stored text (blockTextContent). node comes from the
 // parse of the document's live rendering, which writes every typed block's id, so this
-// rendering writes no id that the document does not hold. A block holding nothing has no
+// rendering writes no id that the document does not hold, and writes each node at the rung that
+// rendering wrote it at, with no search (pmdoc.RenderUnsearched). A block holding nothing has no
 // content and so no tree; one whose content cannot be rendered apart from its document is logged
 // and has none either, since the read's other fields do not depend on it.
 func blockContent(node *pmdoc.Node) string {
 	if len(node.Children) == 0 {
 		return ""
 	}
-	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
+	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
 		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
 		return ""

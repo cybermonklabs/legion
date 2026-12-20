@@ -20,12 +20,44 @@ type respellCandidate struct {
 	storedAt           int
 }
 
+// FragmentReadsAs is pmdoc.FragmentReadsAs running no search: stored and rendering, each cut from
+// a document and read alone (pmdoc.ParseRendering), are one rendering (pmdoc.SameRendering) where
+// stored's read-back rendered again with no search (pmdoc.RenderUnsearched, each node at the rung
+// stored wrote it at) is rendering, or is rendering's read-back rendered again so; false where
+// either holds `[^`, whose reading depends on the definitions its document holds, or reads as no
+// document. A block index's pass and a decisions document's conversion compare so, under no place.
+func FragmentReadsAs(stored, rendering string) bool {
+	if strings.Contains(stored, "[^") || strings.Contains(rendering, "[^") {
+		return false
+	}
+	again, read := renderedAgain(stored)
+	if !read {
+		return false
+	}
+	if pmdoc.SameRendering(again, rendering) {
+		return true
+	}
+	renderingAgain, read := renderedAgain(rendering)
+	return read && pmdoc.SameRendering(again, renderingAgain)
+}
+
+// renderedAgain is markdown read back and rendered again with no search, and whether it read and
+// rendered.
+func renderedAgain(markdown string) (string, bool) {
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return "", false
+	}
+	again, _, err := pmdoc.RenderUnsearched(tree)
+	return again, err == nil
+}
+
 // aloneCandidates keeps, of candidates, each block whose text stands in the version as it reads
 // alone: a top-level block, which no block of blocks encloses, and a block that only typed blocks
 // enclose (pmdoc.IsTypedBlock). A typed block writes the blocks it holds from a line's start with
 // no prefix, so a block that only typed blocks enclose, however many, starts a line and carries no
 // prefix on its later lines. A block inside a list item, a quote or a footnote definition carries
-// its container's marker and prefix, which its text read alone loses (pmdoc.FragmentReadsAs), so it
+// its container's marker and prefix, which its text read alone loses (FragmentReadsAs), so it
 // takes the version whose sum moved; so does every block such a container encloses, however deep,
 // a typed block inside it included, since the container's prefix stands on that block's lines too.
 //
@@ -55,7 +87,7 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 // respelledBlocks keeps, of candidates (aloneCandidates), each block that holds the same tree as
 // the text recorded for it at its storedAt (document_block_texts), spelled by another renderer
 // version: that text stood where it reads alone there (startsLinesOnly), and reads as its text
-// now, both alone (pmdoc.FragmentReadsAs). A text that does not occur in storedAt's stored
+// now, both alone (FragmentReadsAs). A text that does not occur in storedAt's stored
 // markdown, and a version that holds no markdown, keep nothing.
 //
 // It returns the candidates it keeps, and writes nothing: each such block's row takes the new
@@ -100,7 +132,7 @@ func respelledBlocks(ctx context.Context, q store.Queryer, artifactID string, ca
 	var numbers []int
 	markdowns := make(map[int]string)
 	for _, candidate := range candidates {
-		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
+		if body, held := recorded[candidate.block.ID]; held && FragmentReadsAs(body, candidate.body) {
 			readsAlone = append(readsAlone, candidate)
 			if _, named := markdowns[candidate.storedAt]; !named {
 				markdowns[candidate.storedAt] = ""
@@ -146,7 +178,7 @@ func respelledBlocks(ctx context.Context, q store.Queryer, artifactID string, ca
 // which a recorded text stood where it reads alone at its version, as aloneCandidates is for a
 // block's text now: a block that stood inside a list item, a quote or a footnote definition, a
 // typed block such a container holds included, was recorded after that container's marker or
-// prefix (`  `, `> `, `- `, `[^f]: `), which its text read alone loses (pmdoc.FragmentReadsAs),
+// prefix (`  `, `> `, `- `, `[^f]: `), which its text read alone loses (FragmentReadsAs),
 // while a block that stood at the top level or inside typed blocks alone starts a line, since a
 // typed block writes its blocks with no prefix.
 func startsLinesOnly(markdown, body string) bool {

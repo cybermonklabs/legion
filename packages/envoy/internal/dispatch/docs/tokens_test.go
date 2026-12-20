@@ -178,7 +178,7 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = assembleRenderedBlocks(validTokenTree(t, tree), rows, nil)
+	_, err = assembleRenderedBlocks(validTokenTree(t, tree), rows, unsearchedRead(validTokenTree(t, tree)))
 	if !sameError(err, want) {
 		t.Fatalf("assembleRenderedBlocks error = %v, want %v", err, want)
 	}
@@ -186,7 +186,7 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("assembleRenderedBlocks error %v is not a *json.UnsupportedTypeError", err)
 	}
-	_, err = buildDocumentRead("artifact", DocumentStamp{Version: 1}, validTokenTree(t, tree))
+	_, err = buildDocumentRead("artifact", DocumentStamp{Version: 1}, validTokenTree(t, tree), unsearchedRead(validTokenTree(t, tree)))
 	if !sameError(err, want) {
 		t.Fatalf("buildDocumentRead error = %v, want %v", err, want)
 	}
@@ -244,7 +244,7 @@ func TestDocumentTokensKeepEveryBlockWhenOnlyTheDocumentCannotBeEncoded(t *testi
 		t.Fatalf("documentErr = %v, want %v", tokens.documentErr, wantDocumentErr)
 	}
 
-	_, err = buildDocumentRead("artifact", DocumentStamp{Version: 1}, validTokenTree(t, tree))
+	_, err = buildDocumentRead("artifact", DocumentStamp{Version: 1}, validTokenTree(t, tree), unsearchedRead(validTokenTree(t, tree)))
 	if !sameError(err, wantDocumentErr) {
 		t.Fatalf("buildDocumentRead error = %v, want %v", err, wantDocumentErr)
 	}

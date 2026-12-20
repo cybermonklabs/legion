@@ -307,10 +307,11 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-// buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp,
-// and measures its weight. A refusal leaves the caller to answer from the tree.
-func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
-	read, err := assembleDocumentRead(tree, nil)
+// buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp, from
+// tree and its rendering, which render makes, and measures its weight. A refusal leaves the caller
+// to answer from the tree.
+func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, render func() (*layoutRendering, error)) (*documentRead, error) {
+	read, err := assembleDocumentRead(tree, render)
 	if err != nil {
 		return nil, err
 	}
@@ -323,16 +324,15 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 }
 
 // assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
-// the blocks and their tokens. rendered may supply the markdown and offsets of that exact
-// tree; otherwise this renders it. The entry leaves tree nil; cold-cache callers retain tree
-// themselves when holdsAsk is true (buildDocumentRead). A refusal preserves each read's own error
-// from the tree.
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
+// the blocks and their tokens, with the markdown and offsets of that exact tree that render
+// makes. The entry leaves tree nil; cold-cache callers retain tree themselves when holdsAsk is
+// true (buildDocumentRead). A refusal preserves each read's own error from the tree.
+func assembleDocumentRead(tree pmdoc.ValidDocument, render func() (*layoutRendering, error)) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	content, err := assembleRenderedBlocks(tree, rows, rendered)
+	content, err := assembleRenderedBlocks(tree, rows, render)
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +341,23 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
 	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+}
+
+// errRenderingUnread is a render with no search of a tree a block of which does not read back at
+// its first reading (unsearchedRendering), which a read spells within a place instead
+// (readRendering).
+var errRenderingUnread = errors.New("a block of the document does not read back at its first reading")
+
+// unsearchedRead is the render a cold fold makes of tree, its render with no search that reads
+// every block back (unsearchedRendering), or errRenderingUnread where one does not read back.
+func unsearchedRead(tree pmdoc.ValidDocument) func() (*layoutRendering, error) {
+	return func() (*layoutRendering, error) {
+		rendering, err := unsearchedValidRendering(tree)
+		if err == nil && rendering == nil {
+			err = errRenderingUnread
+		}
+		return rendering, err
+	}
 }
 
 // coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,
@@ -412,7 +429,10 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 // foldDocument loads artifactID's stored history decoded once (LoadDocument), reads its tree and
 // renders it (foldLoaded), storing the rendering under the stamp the load read in its own
 // transaction, never the one read before the miss, so a write between the two cannot store old
-// content under a new stamp.
+// content under a new stamp. A tree a block of which does not read back at its first reading is
+// spelled within a read's place (readValidRendering), once for every read that missed the stamp,
+// on the fold's own context; a spelling that fails leaves the fold its tree, as a refused
+// rendering does.
 // Its error is the load's, or a panic recovered from any of it: singleflight re-panics an
 // unrecovered panic of a call it has waiters for in a goroutine nothing can recover, where a read
 // panicking on the request's own goroutine would fail that one request.
@@ -434,7 +454,15 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	}
 	// A rendering refused leaves the fold its tree, from which each read computes its own answer
 	// and refusal, as it would without the cache.
-	fold, _ = foldLoaded(artifactID, loaded)
+	fold, renderErr := foldLoaded(artifactID, loaded)
+	if errors.Is(renderErr, errRenderingUnread) {
+		if valid, err := pmdoc.ValidateReadDocument(fold.tree); err == nil {
+			fold.read, _ = buildDocumentRead(artifactID, loaded.Stamp, valid, func() (*layoutRendering, error) {
+				rendering, _, err := s.spelledReadRendering(foldCtx, artifactID, valid)
+				return rendering, err
+			})
+		}
+	}
 	if fold.read != nil {
 		s.reads.put(fold.read)
 	}
@@ -442,11 +470,11 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 }
 
 // foldLoaded is the fold of loaded, a document its caller has just decoded and holds alone: its
-// tree read once and validated once (pmdoc.ReadUnshared) and rendered without validating it again
-// (buildDocumentRead). A tree the read refuses is the fold's treeErr, the read's error through
-// documentSchemaError as treeOf gives it; a tree the rendering refuses is the fold's tree without
-// a read, and renderErr is the rendering's refusal. A loaded state without a document is the
-// empty fold.
+// tree read once and validated once (pmdoc.ReadUnshared) and rendered with no search without
+// validating it again (buildDocumentRead, unsearchedRead). A tree the read refuses is the fold's
+// treeErr, the read's error through documentSchemaError as treeOf gives it; a tree the rendering
+// refuses, or a block of which does not read back (errRenderingUnread), is the fold's tree without
+// a read, and renderErr is why. A loaded state without a document is the empty fold.
 func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, renderErr error) {
 	if loaded.Doc == nil {
 		return coldFold{}, nil
@@ -455,7 +483,7 @@ func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, render
 	if err != nil {
 		return coldFold{treeErr: documentSchemaError(err)}, nil
 	}
-	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid)
+	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid, unsearchedRead(valid))
 	if err != nil {
 		return coldFold{tree: valid.Node()}, err
 	}

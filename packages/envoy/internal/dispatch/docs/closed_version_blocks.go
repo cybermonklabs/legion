@@ -96,9 +96,12 @@ func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, 
 	if err != nil {
 		return "", nil, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	// The tree carries the rungs stored wrote its nodes at, which a render with no search writes
+	// again.
+	markdown, offsets, err := pmdoc.RenderUnsearched(tree)
+	countDocumentRender(markdown)
 	if err != nil {
-		return "", nil, err
+		return "", nil, documentSchemaError(err)
 	}
 	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
 	match.readLive(live, match.matchTypedBlocks())

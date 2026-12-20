@@ -56,7 +56,7 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 	if section == nil {
 		return HeadingDecision{}, false, nil
 	}
-	markdown, offsets, err := renderTreeWithOffsets(tree)
+	rendering, _, err := s.readRendering(ctx, artifactID, tree)
 	if err != nil {
 		return HeadingDecision{}, false, err
 	}
@@ -65,7 +65,7 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 		return HeadingDecision{}, false, err
 	}
 	ids := section.blockIDs()
-	text, found := sectionText(markdown, blockRanges(offsets), ids)
+	text, found := sectionText(rendering.markdown, blockRanges(rendering.offsets), ids)
 	if !found {
 		return HeadingDecision{}, false, nil
 	}

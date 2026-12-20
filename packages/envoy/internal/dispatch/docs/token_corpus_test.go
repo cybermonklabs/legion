@@ -288,7 +288,7 @@ func BenchmarkTokenCorpusLargest(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if _, err := buildDocumentRead("corpus", DocumentStamp{}, valid); err != nil {
+		if _, err := buildDocumentRead("corpus", DocumentStamp{}, valid, func() (*layoutRendering, error) { return versionTreeRendering(valid) }); err != nil {
 			b.Fatal(err)
 		}
 	}
