@@ -2085,11 +2085,28 @@ func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
 
 // BlockPath is where the block carrying blockID stands in the document the caller sees.
 // A cached read (readDocument) looks it up without walking the tree. When no block carries
+// controlFaultVisit is a planted full walk of node (CONTROL FAULT).
+func controlFaultVisit(node *pmdoc.Node) int {
+	if node == nil {
+		return 0
+	}
+	total := 1
+	for _, child := range node.Children {
+		total += controlFaultVisit(child)
+	}
+	return total
+}
+
 // the ID, including in a document with no state, it returns pmdoc.ErrTargetNotFound.
 func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	if err != nil {
 		return model.BlockPath{}, err
+	}
+	if read != nil {
+		_ = controlFaultVisit(read.tree)
+	} else {
+		_ = controlFaultVisit(tree)
 	}
 	if read != nil {
 		path, ok := read.paths[blockID]
