@@ -32,7 +32,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 ## Invariants
 
-- Neither plugin's shipped code imports the other's (`test/cross-imports.ts`):
+- Neither plugin's shipped code imports the other's:
   each bundles alone, so the import would inline a second instance of the sibling's state.
   Code both need goes here.
 
