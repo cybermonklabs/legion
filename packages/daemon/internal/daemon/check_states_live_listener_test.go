@@ -158,10 +158,50 @@ func (l *statesListener) end(signal syscall.Signal) {
 }
 
 // post sends one GitHub webhook delivery of event to the listener under a delivery id of its own
-// (postAs).
+// (postAs). A terminal check_run delivery of a run in its own suite, the rig's default
+// (statesRunObject), is followed by that suite's completed delivery, as GitHub sends a suite's
+// completion to every App once its last run ends: the listener settles no head whose run names a
+// suite it holds no copy of (cistore's suitesWhole). A row that gives a run another suite posts
+// that suite's deliveries itself.
 func (l *statesListener) post(event string, body map[string]any) {
 	l.t.Helper()
-	l.postAs(event, "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10), body)
+	l.postAs(event, l.deliveryID(), body)
+	if suite := ownSuiteCompletion(event, body); suite != nil {
+		l.postAs("check_suite", l.deliveryID(), suite)
+	}
+}
+
+// deliveryID is a delivery id of the run's own, never used before.
+func (l *statesListener) deliveryID() string {
+	return "check-states-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(l.deliveries.Add(1), 10)
+}
+
+// ownSuiteCompletion is the check_suite completed delivery GitHub sends once the check run body
+// carries has ended, where that run is the one run of its own suite (statesRunObject's id + 1,000,000):
+// the suite's head, head branch and pull requests are the run's, its conclusion the run's, and it
+// counts one run (latest_check_runs_count). It is nil for any other delivery.
+func ownSuiteCompletion(event string, body map[string]any) map[string]any {
+	run, _ := body["check_run"].(map[string]any)
+	if event != "check_run" || run == nil || run["status"] != "completed" {
+		return nil
+	}
+	id, _ := run["id"].(int64)
+	suite, _ := run["check_suite"].(map[string]any)
+	if suiteID, _ := suite["id"].(int64); id == 0 || suiteID != id+1_000_000 {
+		return nil
+	}
+	pulls, held := run["pull_requests"]
+	if !held {
+		pulls = []any{}
+	}
+	object := map[string]any{
+		"id": suite["id"], "head_sha": run["head_sha"], "status": "completed", "conclusion": run["conclusion"],
+		"updated_at": run["completed_at"], "app": run["app"], "latest_check_runs_count": 1, "pull_requests": pulls,
+	}
+	if branch, ok := suite["head_branch"]; ok {
+		object["head_branch"] = branch
+	}
+	return map[string]any{"action": "completed", "check_suite": object, "repository": body["repository"], "sender": body["sender"]}
 }
 
 // postAs sends one GitHub webhook delivery of event to the listener's /webhook/github under the

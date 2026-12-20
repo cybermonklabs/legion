@@ -391,7 +391,25 @@ func (g *statesGitHub) installationAnswer(method, path string) (int, any) {
 			}
 			return http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs}
 		case "check-suites":
-			return http.StatusOK, map[string]any{"total_count": 0, "check_suites": []any{}}
+			// Each run is the one run of its own suite (statesRunObject), which GitHub reports
+			// completed once the run is.
+			g.mu.Lock()
+			held := slices.Clone(g.runs[head])
+			g.mu.Unlock()
+			suites := make([]any, 0, len(held))
+			for _, run := range held {
+				suite := map[string]any{
+					"id": run.id + 1_000_000, "head_sha": head, "status": "in_progress", "conclusion": nil,
+					"updated_at": run.startedAt.UTC().Format(time.RFC3339), "latest_check_runs_count": 1,
+					"app": map[string]any{"id": 15368, "slug": "github-actions"},
+				}
+				if run.status == "completed" {
+					suite["status"], suite["conclusion"] = "completed", run.conclusion
+					suite["updated_at"] = run.completedAt.UTC().Format(time.RFC3339)
+				}
+				suites = append(suites, suite)
+			}
+			return http.StatusOK, map[string]any{"total_count": len(suites), "check_suites": suites}
 		case "status":
 			return http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}, "total_count": 0}
 		default:
