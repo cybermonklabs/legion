@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The cutover runs in a transaction of the store's pool, as the startup announcer opens it. It
@@ -34,7 +36,7 @@ func TestTheDeliveryRankCutoverPutsBackItsTransactionsLockWait(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
 		return tx
 	}
 

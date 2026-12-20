@@ -233,7 +233,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		}
 	}
 	if want := max(4096, 2*records); classCacheBound != want {
-		t.Errorf("classCacheBound = %d, want max(4096, 2*%d) = %d: the spec sets it at twice the %d distinct texts of %s", classCacheBound, records, want, records, corpus)
+		t.Errorf("classCacheBound = %d, want max(4096, 2*%d) = %d: the spec sets it at twice the %d records of %s", classCacheBound, records, want, records, corpus)
 	}
 }
 
