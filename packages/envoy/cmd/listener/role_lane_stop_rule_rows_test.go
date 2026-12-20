@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -450,6 +453,7 @@ func errorLinesOf(logs, eventID string) []map[string]any {
 // count stop_unknown, and no exception.
 func TestAHeldMessageWhoseForwardIsStillInProcessEndsAtTheStopAsUnknown(t *testing.T) {
 	t.Parallel()
+	t.Run("keep_in_process_across_reconnect", keepInProcessAcrossReconnectEndsAtTheStopAsUnknown)
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 400, ErrorCode: 10158, Description: "duplicate message id is in process"})
 	for _, row := range []struct {
@@ -496,4 +500,85 @@ func TestAHeldMessageWhoseForwardIsStillInProcessEndsAtTheStopAsUnknown(t *testi
 			noException(t, probe)
 		})
 	}
+}
+
+// A keep at the stop whose first send the stream refuses as still in process (10158), whose second
+// send the loss of its connection leaves unsent, and whose third send, made once the connection is
+// back (bus.Reconnected), the stream refuses as full has met an earlier publish under its id that
+// may yet be stored, the reconnect between notwithstanding: the message ends with the stop rule's
+// one ERROR line and the count stop_unknown, and no exception. Its forward before the stop sent
+// nothing, so the keep's answers alone decide the count. The second send is a real publish on a bus
+// client of its own that reaches the hub through a hold (testnats.ReplyHold), which cuts the
+// connection after the first refusal and refuses every reconnect until the second send has
+// answered; the publish is marked as made under the role's guard (bus.WithLockHeld), so it answers
+// the cut at once, unsent, rather than wait for the connection and send again itself. The two
+// refusals are the test's stand-ins for the stream's answers. The keep's pause after the refusal
+// (inProcessPause) and the stop's deadline run on a clock the row moves (cfg.clock), so the cut
+// comes before the second send and the reconnect before the deadline, however slow the machine is.
+func keepInProcessAcrossReconnectEndsAtTheStopAsUnknown(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "keep-in-process-across-reconnect"
+	claimFor(t, harness, role, "ses_keep_in_process_across_reconnect")
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	keeps := setupPublishTestClientOn(t, hold.URL())
+	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
+		&natsgo.APIError{Code: 400, ErrorCode: 10158, Description: "duplicate message id is in process"})
+	full := fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull)
+	var mu sync.Mutex
+	var ids []string
+	lost := make(chan error, 1)
+	var forwards atomic.Int32
+	answered := make(chan struct{})
+	clk := clocktest.New(time.Now())
+	cfg := harness.config
+	cfg.clock = clk
+	cfg.forwardRole = countingForward(func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep, holdBound) (func() (bus.StoredAck, error), error) {
+		return nil, notSentForward
+	}, &forwards, 1, answered)
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		mu.Lock()
+		ids = append(ids, msgID)
+		sends := len(ids)
+		mu.Unlock()
+		switch sends {
+		case 1:
+			return bus.StoredAck{}, inProcess
+		case 2:
+			ack, err := keeps.PublishStoredAckKeptFor(bus.WithLockHeld(ctx), subject, item, msgID, keep)
+			lost <- err
+			return ack, err
+		}
+		return bus.StoredAck{}, full
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
+	probe := exceptionProbe(t, harness.client)
+	item, msg := laneMessage(t, role, "keep-in-process-across-reconnect")
+
+	coreNATSDeliveryHandler(cfg)(msg)
+	testwait.Receive(t, "the answer to the held message's forward before the stop", answered)
+	cfg.roleForwards.stopHolding()
+	cfg.roleForwards.keepHeldNow()
+	clk.AwaitArmedAt(t, "the keep's pause after the stream refused its first send as in process", clk.Now().Add(inProcessPause))
+	cutMainConnection(t, hold, keeps)
+	clk.Advance(inProcessPause)
+	if loss := testwait.Receive(t, "the keep's second send, made with its connection cut", lost); !errors.Is(loss, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(loss) {
+		t.Fatalf("the keep's second send answered %v, want the connection's loss, unsent", loss)
+	}
+	hold.Restore()
+	cfg.roleForwards.settled(t)
+
+	mu.Lock()
+	sent := slices.Clone(ids)
+	mu.Unlock()
+	if first := bus.KeptMsgID(item.DedupeKey, role); len(sent) != 3 || sent[0] != first || sent[1] != first || sent[2] != first {
+		t.Fatalf("the keep at the stop sent under %q, want three sends under %s: the refused one, the unsent one and the one after the reconnect", sent, first)
+	}
+	statuses, exceptions := stopEndsAndExceptions(t, harness, probe, item)
+	if len(statuses) != 1 || statuses[0] != roleStopUnknownStatus || len(exceptions) != 0 {
+		t.Fatalf("the message ended under the stop rule as %v and published the delivery exceptions %v, want one end as %s and no exception:\n%s",
+			statuses, exceptions, roleStopUnknownStatus, harness.logs.String())
+	}
+	assertStopRuleEnd(t, harness, item, role, roleStopUnknownStatus)
+	noException(t, probe)
 }
