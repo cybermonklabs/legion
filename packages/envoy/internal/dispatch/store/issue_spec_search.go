@@ -16,10 +16,16 @@ import (
 // and bounded by issueSpecSearchBounds, so none waits inside itself and none outlasts the server's
 // 5 s rule cold.
 
-// IssueSpecSearchLexemeBudget is the most spec lexemes one batch of the owed writes or of the fill
-// enters in a GIN, each lexeme one index entry, the page reads a cold write pays; an issue whose
-// spec alone holds more is a batch of its own.
+// IssueSpecSearchLexemeBudget is the most spec lexemes one batch of the owed writes enters in a
+// GIN, each lexeme one index entry, the page reads a cold write pays; an issue whose spec alone
+// holds more is a batch of its own.
 const IssueSpecSearchLexemeBudget = 6000
+
+// issueSpecFillBudget is the lexeme budget in the stored bytes of the newest spec versions'
+// vectors, which the fill reads from each vector's TOAST pointer (pg_column_size) where a lexeme
+// count would read every page of every candidate's vector: a stored spec vector holds about 15
+// bytes a lexeme.
+const issueSpecFillBudget = IssueSpecSearchLexemeBudget * 15
 
 // IssueSpecSearchNarrowBudget is the most bytes of stored vectors (pg_column_size, read from the
 // TOAST pointer alone) one narrowing batch reads and compares, the TOAST pages it reads cold.
@@ -257,12 +263,12 @@ const issueSpecSearchState = `
 		narrow_cursor, narrow_retry, narrowed_at is not null
 	from issue_spec_search_state for no key update nowait`
 
-// issueSpecFillCandidates reads the next issues above the fill's cursor with the lexeme count of
-// each one's newest spec version (artifact_versions.search, the spec's own vector), 0 for an issue
-// with none.
+// issueSpecFillCandidates reads the next issues above the fill's cursor with the stored bytes of
+// each one's newest spec version's vector (artifact_versions.search, the spec's own vector), 0 for
+// an issue with none.
 const issueSpecFillCandidates = `
 	select i.key, coalesce((
-		select length(v.search) from artifacts a join artifact_versions v on v.artifact_id = a.id
+		select pg_column_size(v.search) from artifacts a join artifact_versions v on v.artifact_id = a.id
 		where a.issue_key = i.key and a.is_primary and v.markdown is not null
 		order by v.number desc limit 1), 0)
 	from issues i where i.key = any($1::text[]) or i.key > $2
@@ -324,7 +330,7 @@ func (s *Store) StepIssueSpecSearch(ctx context.Context, earlier func(context.Co
 			step.Waiting = true
 			return nil
 		case !filled:
-			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecFillCandidates, IssueSpecSearchLexemeBudget,
+			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecFillCandidates, issueSpecFillBudget,
 				issueSpecFillWrite, fillCursor, fillRetry, "fill")
 			step.Filled, step.Skipped = n, skipped
 			return err
