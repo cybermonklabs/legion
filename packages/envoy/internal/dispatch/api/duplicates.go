@@ -180,9 +180,10 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // document's latest vector hold together.
 //
 // The statement drives from term_weights, one row per picked lexeme and its idf, into
-// issues.search and into document_search (migration 20261101182447, one row per document holding
-// its latest version's vector), so each term is one probe of a GIN index and no candidate's spec
-// vector is read more than once per term. project_key, the status and the ancestors are filters
+// issues.search and into each document's read vector (documentSearchHolding: the chunk GIN through
+// the document's complete state, and document_search's GIN where that row is the one read), so each
+// term is one probe of each GIN index and no candidate's spec vector is read at all. project_key,
+// the status and the ancestors are filters
 // on the rows those index scans produced, never the driving predicate.
 //
 // Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
@@ -222,7 +223,7 @@ hits as (
   union
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join document_search d on d.search @@ w.tq
+    join lateral (` + documentSearchHolding("w.tq") + `) d on true
     join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
@@ -263,7 +264,7 @@ scored as (
 // both: with no spec on either side the two empty sets are equal and the titles decide, and with
 // one on either side the specs must hold the same lexemes too. An issue whose primary document
 // has no vector - a file upload, a document of ask blocks alone - is read as the empty set, which
-// is what document_search holds for it.
+// is what document_search_current holds for it.
 //
 // A title that yields no lexemes at all, every word of it a stopword, matches nothing: there is
 // no text to be a copy of. Without that guard it would name every other such issue in the
@@ -289,7 +290,7 @@ with new_text as (
       on i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
      and i.title_lexemes = n.title_lex
     left join artifacts a on a.issue_key = i.key and a.kind = 'doc' and a.is_primary
-    left join document_search d on d.artifact_id = a.id
+    left join document_search_current d on d.artifact_id = a.id
    where cardinality(n.title_lex) > 0
      and coalesce(tsvector_to_array(d.search), '{}') = n.spec_lex
    order by i.updated_at desc`) + `

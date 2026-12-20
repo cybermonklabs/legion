@@ -170,7 +170,7 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
-	    join document_search d on d.artifact_id = a.id
+	    join document_search_current d on d.artifact_id = a.id
 	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)

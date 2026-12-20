@@ -524,14 +524,14 @@ const searchAsOfAskDocumentSession = `(
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
-// insert began at or before the cut (the shadow). document_search holds each document's present
-// newest version with markdown, and its created_at is that version's: trigger 20261101182454 and
-// store.FillDocumentSearch both copy it from the version, and the boot's fill gives every document
-// with markdown its row before the server serves. So a document's newest version at the cut is its
-// present newest one exactly when that row's created_at is at or before the cut, and the two arms
-// split the documents on it:
+// insert began at or before the cut (the shadow). Each document is read by the reading rule of
+// migration 20261220224510 at the version it is read at now, its complete chunk state's or its
+// document_search row's, whose created_at is that version's: the swap and the trigger copy it from
+// the version. So a document's newest version at the cut is the version it is read at exactly when
+// that created_at is at or before the cut, and the two arms split the documents on it:
 //
-//   - At or before the cut: the row's own version, matched through document_search's GIN index.
+//   - At or before the cut: the version read now, its candidates from the chunk GIN or
+//     document_search's GIN (documentSearchMatching).
 //   - After the cut: the newest version at the cut, read through
 //     artifact_versions_artifact_id_number_key, its own search column tested, which no index
 //     holds.
@@ -552,7 +552,7 @@ func searchAsOfDocumentLegs(cut string) string {
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
 	return columns + `
-    from document_search v
+    from ` + documentSearchMatching("(select q.tsq from q)") + ` v
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
@@ -561,7 +561,7 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
-    from document_search d
+    from document_search_current d
     join artifacts a on a.id = d.artifact_id
     cross join lateral (select n.number, n.created_at, n.search from artifact_versions n
                          where n.artifact_id = a.id and n.markdown is not null
