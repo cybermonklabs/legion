@@ -570,7 +570,7 @@ GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLarge
 
 Use the same flags with each name below.
 The tests generate large corpora in temporary directories and remove them through `TestMain` or `t.TempDir`.
-Several tests generate another full corpus, so allow several GB of scratch space.
+`TestTheCorpusHoldsItsLargeBodies` and `TestAMixFileIsBuiltFromAReading` each generate a full corpus, so allow several GB of scratch space.
 Whole-package suites run in CI, not an issue pod.
 
 | Test | Behavior |
