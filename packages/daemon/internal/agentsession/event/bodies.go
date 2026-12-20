@@ -23,6 +23,8 @@ const (
 	SourceEnvoy    Source = "envoy"
 	SourceDispatch Source = "dispatch"
 	SourceChildEnd Source = "child_end"
+	// SourceParent is the task a parent's driver gives its child.
+	SourceParent Source = "parent"
 )
 
 // TurnStarted is the body of KindTurnStarted.
@@ -46,6 +48,8 @@ type ModelReply struct {
 	Usage       Usage  `json:"usage"`
 	Finish      string `json:"finish"`
 	Fault       *Fault `json:"fault,omitempty"`
+	// RequestSeq is the highest seq the request's window held, set on a faulted reply too.
+	RequestSeq int64 `json:"request_seq"`
 }
 
 // Usage is what a model call consumed, with agentloop.Usage's fields.
