@@ -1,4 +1,4 @@
-# ReviewA2's R4-2 probe: a long turn must still compact while its model call is open. Input 1
+# A long turn must still compact while its model call is open. Input 1
 # started the turn, and the reply at 3 held it, so the inputs that started the turn stop being
 # unanswered there. The window fills while call-3 is planned, and the compaction covers up to 14,
 # the whole exchange below the open call. A core that counts the starting inputs for the whole

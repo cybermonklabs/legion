@@ -84,11 +84,9 @@ func stepCoversOpenCall(s agentsession.State, e agentsession.Event) (agentsessio
 // generated valid runs and the saved schedules. The same check fails on the core whose boundary
 // ignores the open call.
 //
-// The call that is open is the one whose reply is still to come: a turn's end aborts it (the end
-// lists the inputs it took, so the model never asks for them again), and only then may a
-// checkpoint cover them. An earlier round of this check missed that and reported the core 57
-// times; seed 9302's run is the case that showed it (a cancel ends the turn at seq 9, and the
-// compaction at seq 10 covers the input the aborted call took).
+// The call that is open is the one whose reply is still to come: a turn's end aborts it, and the
+// end lists the inputs it took, so the model never asks for them again and a checkpoint may cover
+// them.
 func TestCompactKeepsOpenCallsInputs(t *testing.T) {
 	var checked, plantedFaults int
 	var real []string
@@ -122,7 +120,7 @@ func TestCompactKeepsOpenCallsInputs(t *testing.T) {
 		checked, plantedFaults, first)
 }
 
-// stepStartedStaysUnanswered plants the rule ReviewA2's R4-2 found: the inputs that started a turn
+// stepStartedStaysUnanswered plants the rule the design refuses: the inputs that started a turn
 // count as unanswered for the whole turn, not only until its first recorded reply. A compaction
 // asked for while any later model call is open is then skipped, so a long turn never compacts.
 func stepStartedStaysUnanswered(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {

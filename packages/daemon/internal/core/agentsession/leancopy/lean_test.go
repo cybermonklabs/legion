@@ -55,6 +55,7 @@ var (
 	limitKillsNothing   = fault("LimitKillsNothing", "breaks_limitKillsRunning")
 	compactFailedAtOnce = fault("CompactFailedEndsAtOnce", "breaks_limitKillsRunning")
 	listsUnseenInput    = fault("ListsUnseenInput", "breaks_noLostInput")
+	cancelNeedsCancel   = fault("CancelAppliedNeedsCancel", "breaks_limitKillsRunning")
 )
 
 func TestLean_Faults_NoLeaseCheck_breaks(t *testing.T) {
@@ -122,4 +123,10 @@ func TestLean_Faults_ListsUnseenInput_breaks(t *testing.T) {
 }
 func TestLean_Faults_ListsUnseenInput_valid(t *testing.T) {
 	listsUnseenInput.Check(t, "AgentSession.Faults.ListsUnseenInput.valid")
+}
+func TestLean_Faults_CancelAppliedNeedsCancel_breaks(t *testing.T) {
+	cancelNeedsCancel.Check(t, "AgentSession.Faults.CancelAppliedNeedsCancel.breaks_limitKillsRunning")
+}
+func TestLean_Faults_CancelAppliedNeedsCancel_valid(t *testing.T) {
+	cancelNeedsCancel.Check(t, "AgentSession.Faults.CancelAppliedNeedsCancel.valid")
 }
