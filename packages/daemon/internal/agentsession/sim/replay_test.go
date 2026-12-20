@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -21,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// errLeft ends the replay of a trace at a step the model states without one of the harness's own
-// checks: the model leaves out the executor's refusal of a Kill whose epoch is older than one it
-// has seen (README, "What the model leaves out"), so a run that sends one goes where the harness
-// does not.
-var errLeft = errors.New("the trace leaves what the model covers")
 
 // replayRun is one model run replayed against the harness. The model's driver steps are played
 // from the run through the drivers' own interfaces (the log's Acquire, Load, Write and Renew, and
@@ -57,11 +52,12 @@ type replayRun struct {
 	starts          []start
 	// newest is the newest epoch the executor has taken a command of, as its epoch file keeps it.
 	newest int64
-	// orphans are the Runs whose executor died after their fenced write with toolwrap spawned:
-	// each still holds its toolwrap at the gate, which the model counts as a start. phantom is each
-	// such start no tool has made yet (toolwrapStart makes it) or ever will (toolwrapDie).
+	// orphans are the Runs whose executor died with their toolwrap holding the tool at its gate:
+	// each Run stays blocked where it was, as a dead process's call never returns.
 	orphans map[string]*heldRun
-	phantom []start
+	// forgotten is each call the model has forgotten while a Run held the executor: the executor
+	// deletes its record under the session's lock, which the Run holds until its tool's release.
+	forgotten map[string]bool
 }
 
 type heldRun struct {
@@ -90,13 +86,11 @@ func newReplayRun(t *testing.T, db *database) *replayRun {
 }
 
 // replayTrace replays one ITF trace, step by step, and answers the actions it replayed; it stops at
-// the first step the harness disagrees on, or at a step the model covers without the harness's own
-// check (errLeft), which it logs.
-func replayTrace(t *testing.T, db *database, trace modelreplay.Trace) []string {
+// the first step the harness disagrees on.
+func replayTrace(t *testing.T, db *database, trace modelreplay.Trace) (done []string) {
 	t.Helper()
 	r := newReplayRun(t, db)
 	var prev modelState
-	var done []string
 	for i, st := range trace.States {
 		next, err := readModel(st.Vars)
 		if err != nil {
@@ -106,10 +100,7 @@ func replayTrace(t *testing.T, db *database, trace modelreplay.Trace) []string {
 			if st.Action != "init" {
 				t.Fatalf("state 0 is %s, want init", st.Action)
 			}
-		} else if err := r.step(st, prev, next); errors.Is(err, errLeft) {
-			t.Logf("state %d (%s): %v; replayed %d of %d steps", st.Index, st.Action, err, i-1, len(trace.States)-1)
-			return done
-		} else if err != nil {
+		} else if err := r.step(st, prev, next); err != nil {
 			t.Fatalf("state %d (%s %v): %v\nmodel log before: %v\nmodel log after:  %v", st.Index, st.Action, picksOf(st), err, prev.Log, next.Log)
 		}
 		if u, ok := r.answeredEarly(); ok {
@@ -267,18 +258,53 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return nil
 	case "driverCrash":
 		return nil
-	case "exRun":
+	case "exRun", "exRunCrash":
 		cmd := readCommand(mustPick(st, "cmd"))
 		r.take(cmd)
 		done := make(chan error, 1)
+		ex := r.m.current()
 		go func() {
-			done <- r.m.ex.Run(r.ctx, executor.Run{
+			done <- ex.Run(r.ctx, executor.Run{
 				Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch, Name: "sim",
 				Args: toolArgsJSON(cmd.Call), Env: map[string]string{"PATH": os.Getenv("PATH")},
 			})
 		}()
+		// The Run either reaches its fenced write, with its starting record and toolwrap at the
+		// gate, or is refused before: a stale epoch, or a call it has a record of.
 		var runErr error
 		ended := false
+		if err := within("the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
+			if r.exg.count("write/"+cmd.Call) > 0 {
+				return true
+			}
+			select {
+			case runErr = <-done:
+				ended = true
+				return true
+			default:
+				return false
+			}
+		}); err != nil {
+			return err
+		}
+		if ended {
+			if runErr == nil {
+				return fmt.Errorf("Run of %s under epoch %d ended well without its fenced write", cmd.Call, cmd.Epoch)
+			}
+			if !errors.Is(runErr, executor.ErrStale) {
+				r.newest = max(r.newest, cmd.Epoch)
+			}
+			return nil
+		}
+		r.newest = max(r.newest, cmd.Epoch)
+		if st.Action == "exRunCrash" {
+			// The executor dies between its toolwrap's spawn and the fenced write: the Run stays
+			// where it is, toolwrap holds the tool at its gate, and a new executor serves.
+			r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done})
+			r.inbox = nil
+			return r.restartDropping(st)
+		}
+		r.exg.let("write/"+cmd.Call, nil)
 		if err := within("the executor's Run of "+cmd.Call+" commits its tool_started or ends", func() bool {
 			if r.exg.count("started/"+cmd.Call) > 0 {
 				return true
@@ -295,14 +321,10 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		if !ended {
 			r.run = &heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done}
-			r.newest = max(r.newest, cmd.Epoch)
 			return nil
 		}
 		if runErr == nil {
 			return fmt.Errorf("Run of %s under epoch %d returned before its tool_started held", cmd.Call, cmd.Epoch)
-		}
-		if !errors.Is(runErr, executor.ErrStale) {
-			r.newest = max(r.newest, cmd.Epoch)
 		}
 		return nil
 	case "exStart":
@@ -324,8 +346,11 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 	case "exReconcile":
 		cmd := readCommand(mustPick(st, "cmd"))
 		r.take(cmd)
-		rec, err := r.m.ex.Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: cmd.Epoch, Calls: cmd.Calls})
-		if errors.Is(err, executor.ErrStale) && cmd.Epoch < r.newest {
+		rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: cmd.Epoch, Calls: cmd.Calls})
+		if cmd.Epoch < r.newest {
+			if !errors.Is(err, executor.ErrStale) {
+				return fmt.Errorf("Reconcile under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, r.newest, err)
+			}
 			return nil
 		}
 		if err != nil {
@@ -346,13 +371,10 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 	case "exKill":
 		cmd := readCommand(mustPick(st, "cmd"))
 		r.take(cmd)
-		err := r.m.ex.Kill(r.ctx, executor.Kill{Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch})
+		err := r.m.current().Kill(r.ctx, executor.Kill{Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch})
 		if cmd.Epoch < r.newest {
 			if !errors.Is(err, executor.ErrStale) {
 				return fmt.Errorf("Kill under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, r.newest, err)
-			}
-			if prev.Records[cmd.Call] != next.Records[cmd.Call] {
-				return errLeft
 			}
 			return nil
 		}
@@ -376,59 +398,75 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return err
 		}
 		r.exg.let("result/"+c, nil)
-		return r.waitLog(len(next.Log))
+		if err := r.waitLog(len(next.Log)); err != nil {
+			return err
+		}
+		// The executor deletes the record only at the model's exForget.
+		return r.waitHeld(r.exg, "forget/"+c, 1)
+	case "exForget":
+		c := str(mustPick(st, "c"))
+		// A result the log already held, as a may_have_run, commits nothing: the executor's
+		// append of its own passes both gates.
+		r.exg.let("result/"+c, nil)
+		if err := r.waitHeld(r.exg, "forget/"+c, 1); err != nil {
+			return err
+		}
+		r.exg.let("forget/"+c, nil)
+		if r.run != nil {
+			if r.forgotten == nil {
+				r.forgotten = map[string]bool{}
+			}
+			r.forgotten[c] = true
+			return nil
+		}
+		return within("the executor to delete the record of "+c, func() bool { return r.m.record(r.sid, c) == nil })
 	case "exCrash", "machineLost":
-		spawned := false
-		if v, ok := pick(st.NondetPicks, "spawned"); ok {
-			spawned = boolean(v)
+		released := false
+		if v, ok := pick(st.NondetPicks, "released"); ok {
+			released = boolean(v)
 		}
 		switch {
-		case r.run != nil && spawned:
-			// The executor dies after it spawned toolwrap, which holds the tool at its gate: the
-			// Run stays where it is, and toolwrap outlives it.
-			if r.orphans == nil {
-				r.orphans = map[string]*heldRun{}
-			}
-			r.orphans[r.run.call] = r.run
-			r.phantom = append(r.phantom, start{Call: r.run.call, Epoch: r.run.epoch})
+		case r.run != nil && released && st.Action == "exCrash":
+			// The executor dies after it wrote the go line: toolwrap releases the tool and
+			// makes the record running whatever happens to the executor.
+			run := r.run
 			r.run = nil
-		case r.run != nil:
-			r.exg.let("started/"+r.run.call, errCrash)
-			if err := <-r.run.done; err == nil {
-				return fmt.Errorf("Run of %s ended well though its executor died", r.run.call)
+			r.exg.let("started/"+run.call, nil)
+			if err := <-run.done; err != nil {
+				return fmt.Errorf("Run of %s: %w", run.call, err)
 			}
+			r.starts = append(r.starts, start{Call: run.call, Epoch: run.epoch})
+			want := len(r.starts)
+			if err := within("the tool of "+run.call+" writes its journal line", func() bool {
+				got, err := r.tools.starts()
+				return err == nil && len(got) >= want
+			}); err != nil {
+				return err
+			}
+		case r.run != nil:
+			// The executor dies before the go line: toolwrap holds the tool at its gate.
+			r.orphan(r.run)
 			r.run = nil
 		}
 		r.inbox = nil
 		if st.Action == "exCrash" {
-			r.m.restart()
-		} else {
-			r.m.lose()
-			r.orphans = nil
-			r.newest = 0
+			return r.restartDropping(st)
 		}
+		r.m.lose()
+		r.orphans = nil
+		r.newest = 0
 		return nil
-	case "toolwrapStart":
+	case "toolwrapGateClosed":
+		// The orphan toolwrap reads the end of its input, as when its executor's process died,
+		// keeps the gate shut and records the call not_started.
 		c := str(mustPick(st, "c"))
-		o := r.orphans[c]
-		if o == nil {
-			return fmt.Errorf("the model's toolwrap of %s fills its record, but no orphan toolwrap of it is held", c)
-		}
 		delete(r.orphans, c)
-		r.exg.let("started/"+c, nil)
-		if err := <-o.done; err != nil {
-			return fmt.Errorf("the orphan toolwrap of %s: %w", c, err)
+		if err := os.WriteFile(filepath.Join(r.m.eof, c+".eof"), nil, 0o600); err != nil {
+			return err
 		}
-		i := slices.Index(r.phantom, start{Call: c, Epoch: o.epoch})
-		if i < 0 {
-			return fmt.Errorf("no counted start of %s under epoch %d", c, o.epoch)
-		}
-		r.phantom = slices.Delete(r.phantom, i, i+1)
-		r.starts = append(r.starts, start{Call: c, Epoch: o.epoch})
-		want := len(r.starts)
-		return within("the orphan tool of "+c+" writes its journal line", func() bool {
-			got, err := r.tools.starts()
-			return err == nil && len(got) >= want
+		return within("the orphan toolwrap of "+c+" to record it not_started", func() bool {
+			rec := r.m.record(r.sid, c)
+			return rec != nil && rec.State == executor.StateExited && rec.Ended == executor.EndedNotStarted
 		})
 	case "toolwrapDie":
 		c := str(mustPick(st, "c"))
@@ -441,7 +479,17 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if rec.PGID > 0 {
 			_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 		}
-		return within("the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) })
+		if err := within("the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
+			return err
+		}
+		// The restarted executor follows the starting record, and its markLost records a call
+		// whose toolwrap died before the gate opened not_started. The step waits for it, so no
+		// Reconcile reaches the dead toolwrap's starting record first (the model leaves that
+		// race out).
+		return within("the executor to record "+c+" not_started", func() bool {
+			now := r.m.record(r.sid, c)
+			return now != nil && now.State == executor.StateExited && now.Ended == executor.EndedNotStarted
+		})
 	}
 	return fmt.Errorf("no harness step for the model's action %s", st.Action)
 }
@@ -452,6 +500,47 @@ func mustPick(st modelreplay.State, name string) modelreplay.Value {
 		panic(fmt.Sprintf("%s picked no %s", st.Action, name))
 	}
 	return v
+}
+
+// notStartedText is the executor's word, in a call's error result, that its tool never ran.
+const notStartedText = "the tool did not run"
+
+// restartDropping restarts the executor after a crash. Each call of the step's dropped pick had a
+// toolwrap that died while the executor was down, so its toolwrap is killed between the old
+// executor's end and the new one's start, whose scan drops that starting record.
+func (r *replayRun) restartDropping(st modelreplay.State) error {
+	var dropped []string
+	if v, ok := pick(st.NondetPicks, "dropped"); ok {
+		dropped = strSet(v)
+	}
+	var fail error
+	r.m.restartWith(func() {
+		for _, c := range dropped {
+			delete(r.orphans, c)
+			rec := r.m.record(r.sid, c)
+			if rec == nil || rec.Supervisor <= 0 {
+				fail = fmt.Errorf("the model drops %s at the restart, but its record names no toolwrap: %+v", c, rec)
+				continue
+			}
+			_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+			if rec.PGID > 0 {
+				_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
+			}
+			if err := within("the toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
+				fail = err
+			}
+		}
+	})
+	return fail
+}
+
+// orphan keeps a Run whose executor died: it stays blocked at its gate, and its toolwrap holds the
+// tool until it reads the end of its input or dies.
+func (r *replayRun) orphan(run *heldRun) {
+	if r.orphans == nil {
+		r.orphans = map[string]*heldRun{}
+	}
+	r.orphans[run.call] = run
 }
 
 // take removes cmd from the commands not yet handled.
@@ -653,13 +742,25 @@ func (r *replayRun) compare(want modelState) error {
 		}
 		got = append(got, e)
 	}
-	// The model's Kill of a call still starting records it cancelled; the executor kills its held
-	// tool before the gate opens and reports the call as one that did not run, status error.
+	// The model's not_started result is the executor's error result for a call whose tool never
+	// ran (watch.go's ending of EndedNotStarted), which only its text tells apart.
+	for i, ev := range evs {
+		if got[i].Kind == "tool_result" && got[i].Author == "executor" && got[i].Status == "error" &&
+			strings.Contains(string(ev.Body), notStartedText) {
+			got[i].Status = "not_started"
+		}
+	}
+	// An executor result carries its Run's epoch for the record; the model's carries the epoch of
+	// the call's tool_started, 0 for a call that never got one.
+	started := map[string]bool{}
+	for _, e := range got {
+		if e.Kind == "tool_started" {
+			started[e.Call] = true
+		}
+	}
 	for i, e := range got {
-		if e.Kind == "tool_result" && e.Author == "executor" && e.Status == "error" {
-			if rec := r.m.record(r.sid, e.Call); rec != nil && rec.Ended == executor.EndedNotStarted {
-				got[i].Status = "cancelled"
-			}
+		if e.Kind == "tool_result" && e.Author == "executor" && !started[e.Call] {
+			got[i].Epoch = 0
 		}
 	}
 	if !slices.Equal(got, want.Log) {
@@ -705,12 +806,8 @@ func (r *replayRun) compare(want modelState) error {
 	for _, s := range r.starts {
 		calls = append(calls, s.Call)
 	}
-	counted := slices.Concat(r.starts, r.phantom)
-	slices.SortFunc(counted, func(a, b start) int { return compareStrings(fmt.Sprint(a), fmt.Sprint(b)) })
-	model := slices.Clone(want.Starts)
-	slices.SortFunc(model, func(a, b start) int { return compareStrings(fmt.Sprint(a), fmt.Sprint(b)) })
-	if !slices.Equal(tokens, calls) || !slices.Equal(counted, model) {
-		return fmt.Errorf("tool starts: journal %v, Runs %v, held by orphan toolwraps %v, model %v", tokens, r.starts, r.phantom, want.Starts)
+	if !slices.Equal(tokens, calls) || !slices.Equal(r.starts, want.Starts) {
+		return fmt.Errorf("tool starts: journal %v, Runs %v, model %v", tokens, r.starts, want.Starts)
 	}
 	return nil
 }
@@ -726,21 +823,19 @@ func procAlive(pid int) bool {
 	return i >= 0 && i+2 < len(data) && data[i+2] != 'Z'
 }
 
-// recordState is the executor's record of call as the model names it. A starting record is the
-// model's none while its Run holds the executor.
+// recordState is the executor's record of call as the model names it: a starting record counts
+// while its Run holds the executor or its toolwrap lives, and is none once that toolwrap is gone.
 func (r *replayRun) recordState(call, busy string) string {
 	rec := r.m.record(r.sid, call)
 	switch {
-	case rec == nil:
+	case rec == nil, rec.State == executor.StateExited && r.forgotten[call]:
 		return "none"
-	case rec.State == executor.StateStarting && call == busy:
-		return "none"
-	case rec.State == executor.StateStarting && procAlive(rec.Supervisor):
+	case rec.State == executor.StateStarting && (call == busy || procAlive(rec.Supervisor)):
 		return "starting"
 	case rec.State == executor.StateStarting:
 		return "none"
 	case rec.State == executor.StateExited && rec.Ended == executor.EndedNotStarted:
-		return "cancelled"
+		return "not_started"
 	case rec.State == executor.StateRunning:
 		return "running"
 	case rec.State == executor.StateExited && rec.Ended == executor.EndedCancelled:
@@ -831,7 +926,7 @@ func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 		t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
 	}
 	covered := map[string]int{}
-	steps, left := 0, 0
+	steps := 0
 	for _, trace := range traces {
 		var done []string
 		if !t.Run(trace.Name, func(t *testing.T) {
@@ -845,11 +940,8 @@ func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 			covered[a]++
 		}
 		steps += len(done)
-		if len(done) < len(trace.States)-1 {
-			left++
-		}
 	}
-	t.Logf("replayed %d steps; %d traces left the model's coverage; actions: %v", steps, left, covered)
+	t.Logf("replayed %d steps; actions: %v", steps, covered)
 	for _, a := range modelActions {
 		if covered[a] == 0 {
 			t.Errorf("no replayed run took %s: raise the traces or steps", a)
@@ -862,6 +954,6 @@ var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
 	"acquire", "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
-	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exCrash", "machineLost",
-	"resendReconcile", "toolwrapStart", "toolwrapDie",
+	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
+	"machineLost", "resendReconcile", "toolwrapGateClosed", "toolwrapDie",
 }

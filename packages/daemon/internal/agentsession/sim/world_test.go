@@ -2,10 +2,12 @@ package sim
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -55,14 +57,75 @@ func (l *testLog) Write(p []byte) (int, error) {
 }
 
 // toolwrapEnv makes this package's test binary `legion harness toolwrap`, as the executor's own
-// tests do: the executor of a world starts the binary with it as its toolwrap.
-const toolwrapEnv = "LEGION_SIM_TEST_TOOLWRAP"
+// tests do: the executor of a world starts the binary with it as its toolwrap. toolwrapEOFEnv names
+// the directory where the test makes a toolwrap read the end of its input (toolwrapStdin).
+const (
+	toolwrapEnv    = "LEGION_SIM_TEST_TOOLWRAP"
+	toolwrapEOFEnv = "LEGION_SIM_TEST_TOOLWRAP_EOF"
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv(toolwrapEnv) == "1" {
-		os.Exit(executor.Toolwrap(os.Stdin, os.Stdout))
+		os.Exit(executor.Toolwrap(&toolwrapStdin{dir: os.Getenv(toolwrapEOFEnv)}, os.Stdout))
 	}
 	os.Exit(m.Run())
+}
+
+// toolwrapStdin is a toolwrap's standard input in this test binary. It reads as os.Stdin does,
+// and ends once the test creates <dir>/<call>.eof: a toolwrap whose executor dies reads the end of
+// its input, and an executor in the test's own process cannot die while its toolwrap waits.
+type toolwrapStdin struct {
+	dir  string
+	line []byte
+	call string
+	data chan []byte
+}
+
+func (r *toolwrapStdin) Read(p []byte) (int, error) {
+	if r.call == "" {
+		n, err := os.Stdin.Read(p)
+		r.line = append(r.line, p[:n]...)
+		if i := bytes.IndexByte(r.line, '\n'); i >= 0 {
+			var spec executor.Spec
+			_ = json.Unmarshal(r.line[:i], &spec)
+			r.call = spec.Call + "?"
+		}
+		return n, err
+	}
+	if r.data == nil {
+		r.data = make(chan []byte)
+		go func() {
+			defer close(r.data)
+			for {
+				buf := make([]byte, 4096)
+				n, err := os.Stdin.Read(buf)
+				if n > 0 {
+					r.data <- buf[:n]
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case b, ok := <-r.data:
+			if !ok {
+				return 0, io.EOF
+			}
+			return copy(p, b), nil
+		case <-tick.C:
+			if r.dir == "" {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(r.dir, strings.TrimSuffix(r.call, "?")+".eof")); err == nil {
+				return 0, io.EOF
+			}
+		}
+	}
 }
 
 // errCrash fails a held call as the death of the process that made it would.
@@ -300,6 +363,13 @@ type execLog struct {
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
 
 func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	for _, ev := range evs {
+		if key := "write/" + callOf(ev); ev.Kind == event.KindToolStarted && l.held(key) {
+			if err := l.gate.wait(ctx, key); err != nil {
+				return nil, err
+			}
+		}
+	}
 	seqs, err := l.log.Write(ctx, sid, epoch, evs...)
 	if err != nil {
 		return nil, err
@@ -321,11 +391,16 @@ func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...
 	return seqs, nil
 }
 
+// AppendResult holds a result under "result/<call>" before it commits and under "forget/<call>"
+// after, so the executor, which deletes a call's record once the log holds its result, keeps the
+// record until the test lets it go.
 func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	var results []string
 	for _, ev := range evs {
 		if ev.Kind != event.KindToolResult {
 			continue
 		}
+		results = append(results, callOf(ev))
 		key := "result/" + callOf(ev)
 		if l.held(key) {
 			if err := l.gate.wait(ctx, key); err != nil {
@@ -333,7 +408,18 @@ func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.
 			}
 		}
 	}
-	return l.log.AppendResult(ctx, sid, evs...)
+	seqs, err := l.log.AppendResult(ctx, sid, evs...)
+	if err != nil {
+		return nil, err
+	}
+	for _, call := range results {
+		if key := "forget/" + call; l.held(key) {
+			if err := l.gate.wait(ctx, key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return seqs, nil
 }
 
 // callOf is the call id of a tool event's body.
@@ -348,9 +434,11 @@ func callOf(ev event.Event) string {
 // machine is the executor's machine: its directory of records, its workspace and the executor
 // process that serves them, which a test restarts or loses with its records.
 type machine struct {
-	t     *testing.T
-	dir   string
-	work  string
+	t    *testing.T
+	dir  string
+	work string
+	// eof is where the test makes an orphan toolwrap read the end of its input (toolwrapStdin).
+	eof   string
 	tools *tools
 	log   *execLog
 
@@ -367,7 +455,7 @@ func (m *machine) current() *executor.Executor {
 
 func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	t.Helper()
-	m := &machine{t: t, dir: t.TempDir(), work: t.TempDir(), tools: tl, log: log}
+	m := &machine{t: t, dir: t.TempDir(), work: t.TempDir(), eof: t.TempDir(), tools: tl, log: log}
 	m.start()
 	t.Cleanup(func() {
 		if m.ex != nil {
@@ -387,7 +475,7 @@ func (m *machine) start() {
 	}
 	ex, err := executor.New(executor.Config{
 		ID: "sim-executor", Dir: m.dir, Workdir: m.work,
-		Toolwrap: []string{self}, ToolwrapEnv: []string{toolwrapEnv + "=1"},
+		Toolwrap: []string{self}, ToolwrapEnv: []string{toolwrapEnv + "=1", toolwrapEOFEnv + "=" + m.eof},
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
@@ -400,10 +488,16 @@ func (m *machine) start() {
 }
 
 // restart is an executor process that dies and starts again: toolwrap and the records stay.
-func (m *machine) restart() {
+func (m *machine) restart() { m.restartWith(nil) }
+
+// restartWith is restart with down run while no executor serves the machine.
+func (m *machine) restartWith(down func()) {
 	m.t.Helper()
 	if err := m.ex.Close(); err != nil {
 		m.t.Fatal(err)
+	}
+	if down != nil {
+		down()
 	}
 	m.start()
 }
