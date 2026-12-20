@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -445,6 +447,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(silent.Close)
 	subject := fmt.Sprintf("held-handshake.silent.%d", time.Now().UnixNano())
 	arrived := make(chan struct{}, 3)
 	if _, err := silent.Subscribe(subject, func(*nats.Msg) { arrived <- struct{}{} }); err != nil {
@@ -669,6 +672,7 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(silent.Close)
 	subject := fmt.Sprintf("held-handshake.window.%d", time.Now().UnixNano())
 	arrived := make(chan *nats.Msg, 4)
 	if _, err := silent.ChanSubscribe(subject, arrived); err != nil {
@@ -733,10 +737,16 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 
 	releaseUntilConnected(t, hold, conn)
 	inboxesGone("once the hold was released")
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := silent.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case msg := <-arrived:
 		t.Fatalf("the request whose read met a held handshake reached the subscriber: %s", msg.Data)
-	case <-time.After(500 * time.Millisecond):
+	default:
 	}
 }
 
@@ -827,10 +837,11 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // returns for that answer with no replied: then Wait answers while the write holds the lock, and
 // its inbox is still subscribed.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
-	t.Parallel()
+	// Not parallel: goroutinetest.Traces observes the caller blocked in the native unsubscribe.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(responder.Close)
 	subject := fmt.Sprintf("held-write.duplicate.%d", time.Now().UnixNano())
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) {
 		_ = msg.Respond([]byte(`{"stream":"ENVOY_NOTIFICATIONS","seq":0,"duplicate":true}`))
@@ -850,18 +861,38 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	untilPending(t, forward.replies, "the responder's duplicate to reach the forward's inbox")
 
 	thaw := hold.HoldWriteLock(t, conn)
+	t.Cleanup(thaw)
 	answers := make(chan error, 1)
+	finished := make(chan struct{})
+	waiter := make(chan uint64, 1)
+	t.Cleanup(func() {
+		thaw()
+		testwait.Receive(t, "the duplicate forward's Wait to join during cleanup", finished)
+	})
 	go func() {
+		defer close(finished)
+		waiter <- goroutinetest.ID()
 		_, err := forward.Wait()
 		answers <- err
 	}()
-	select {
-	case err := <-answers:
-		subscribed := forward.replies.IsValid()
-		thaw()
-		t.Fatalf("Wait answered %v while a write held nats.go's lock (its inbox still subscribed: %t), want it to end its inbox first, on its own goroutine", err, subscribed)
-	case <-time.After(300 * time.Millisecond):
-	}
+	waiterHeader := fmt.Sprintf("goroutine %d ", testwait.Receive(t, "the forward's Wait caller to start", waiter))
+	// Observe the actual Wait caller inside the native unsubscribe, or its
+	// premature result. No quiet interval proves that it reached that operation.
+	// While the write holds nc.mu, nats.go v1.55.0's Subscription.Unsubscribe
+	// parks in its first IsClosed read, before the unexported unsubscribe.
+	testwait.Until(t, "Wait to block in its own native reply unsubscribe", func() (string, bool) {
+		select {
+		case err := <-answers:
+			t.Fatalf("Wait answered %v while a write held nats.go's lock (its inbox still subscribed: %t), want it to end its inbox first, on its own goroutine", err, forward.replies.IsValid())
+		default:
+		}
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, waiterHeader) && strings.Contains(trace, "(*Subscription).Unsubscribe(") {
+				return "Wait entered native reply unsubscribe on its own goroutine", true
+			}
+		}
+		return "Wait has not entered native reply unsubscribe", false
+	})
 	testnats.RequireLockHeld(t, conn)
 	if !lifeCurrent(forward.watch.life) {
 		t.Fatal("control: the connection left the life the forward's inbox was subscribed in while the write held the lock")

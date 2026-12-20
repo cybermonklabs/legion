@@ -26,7 +26,7 @@ import (
 // connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
 // through it reaches NATS as one from any session holding its own connection does, core NATS for a
 // topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its JetStream
-// requests wait to the shared give-up (answeredRequests), and so does each publish
+// requests take answeredRequests' capped wait, and each publish waits to the shared give-up
 // (eventPublisherBounds).
 func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()

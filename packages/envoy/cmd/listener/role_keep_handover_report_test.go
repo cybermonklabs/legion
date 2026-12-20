@@ -199,7 +199,7 @@ func newReportRig(t *testing.T, role string, forward func(attempt int) error, op
 		rig.forwards <- item.DedupeKey
 		return nil
 	})
-	kept, err := keepRoleMessage(rig.cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00"), bus.Keep{})
+	kept, err := keepRoleMessage(context.Background(), rig.cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00"), bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}

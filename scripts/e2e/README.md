@@ -301,6 +301,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [c-server-production-route-p90.py](docs/c-server-production-route-p90.md)
 
+## [role-lane-field-shape.sh](docs/role-lane-field-shape.md)
+
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)

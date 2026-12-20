@@ -308,7 +308,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if err := ctx.Err(); err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: the recovery operation ended before its forward: %v", errLateFrameUnsettled, err)
 		}
-		ack, err := cfg.forwardAndWait(subject, forward.forwarded(), msgID, roleForwardBound(), original.stored.Keep, bound)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward.forwarded(), msgID, roleForwardBound(), original.stored.Keep, bound)
 		if err != nil {
 			return roleStoredFrame{}, fmt.Errorf("%w: replacement forward: %v", errLateFrameUnsettled, err)
 		}
@@ -330,14 +330,13 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 			roles.ForwardStoredTooLate(resolvedAt, acknowledgedAt, listenerSendRequestBudget) &&
 			roles.ForwardStoredTooLate(resolvedAt, stored.Time, listenerSendRequestBudget) &&
 			frameStoredLate(actual.frame, stored.Time) {
-			receipt, err := settleLateForwardWithdrawal(ctx, cfg, role, resolved.Holder, actual.frame, stored.Sequence, stored.Keep)
-			if err == nil {
-				err = receipt.readErr
-			}
+			// A failed claim read, publish or duplicate read is an error (withdrawLateForward), so
+			// no unreadable receipt is taken for a withdrawal that authorizes another replacement.
+			withdrawn, err := withdrawLateForward(ctx, cfg, role, resolved.Holder, actual.frame, stored.Sequence, stored.Keep)
 			if err != nil {
 				return roleStoredFrame{}, fmt.Errorf("%w: withdraw the replacement stored past its resolution fence: %v", errLateFrameUnsettled, err)
 			}
-			if !receipt.withdrawn {
+			if !withdrawn {
 				return actual, nil
 			}
 			original = actual
@@ -406,19 +405,4 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		return fmt.Errorf("%w: arbitration receipt is not this original's copied envelope", errLateFrameUnsettled)
 	}
 	return nil
-}
-
-// acknowledgedRoleForward settles the stored record a duplicate acknowledgement of a role lane's
-// forward names. Its caller (roleForwarder.publish) calls it only for a duplicate.
-func acknowledgedRoleForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, forward roleForward, ack bus.StoredAck) error {
-	subject := contracts.LegacyAgentSubject(forward.sessionID)
-	original, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward.forwarded(), ack.Sequence)
-	if err != nil {
-		return err
-	}
-	// The pending forward's role is the requested role: a valid fact for another role keeps the
-	// 409 key conflict instead of recovering an original this forward did not ask for.
-	requested := storedFrameRole(forward.item, storedFrameRole(original.frame, ""))
-	_, _, err = settleRoleStoredCopy(ctx, cfg, original, requested, forward.sessionID)
-	return err
 }

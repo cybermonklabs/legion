@@ -71,6 +71,7 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 						}
 					}},
 					handovers: h.guards,
+					metrics:   h.harness.metrics,
 				}, listenerLoops{stop: stopSweep})
 			}()
 
@@ -242,7 +243,7 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 			holder = "ses_kept_stop_admission"
 		)
 		agentSubject := contracts.LegacyAgentSubject(holder)
-		if _, err := keepRoleMessage(cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-first"), bus.Keep{}); err != nil {
+		if _, err := keepRoleMessage(context.Background(), cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-first"), bus.Keep{}); err != nil {
 			t.Fatalf("keep the first role message; the listener log says why:\n%s", harness.logs.String())
 		}
 		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -290,7 +291,7 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 
 		// A sweep pass over a lane with a copy left meets the stopped set: it gives back the
 		// role's guard and its slot, and ends.
-		if _, err := keepRoleMessage(cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-second"), bus.Keep{}); err != nil {
+		if _, err := keepRoleMessage(context.Background(), cfg, role, listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-second"), bus.Keep{}); err != nil {
 			t.Fatalf("keep the second role message; the listener log says why:\n%s", harness.logs.String())
 		}
 		closed := newKeptRoleSweep()
@@ -369,10 +370,10 @@ func newHeldKeptCopies(t *testing.T, role, holder string) *heldKeptCopies {
 	h.first = listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-first")
 	h.second = listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-second")
 	var err error
-	if h.keptFirst, err = keepRoleMessage(h.cfg, role, h.first, bus.Keep{}); err != nil {
+	if h.keptFirst, err = keepRoleMessage(context.Background(), h.cfg, role, h.first, bus.Keep{}); err != nil {
 		t.Fatalf("keep the first role message: %v; the listener log says why:\n%s", err, harness.logs.String())
 	}
-	if _, err = keepRoleMessage(h.cfg, role, h.second, bus.Keep{}); err != nil {
+	if _, err = keepRoleMessage(context.Background(), h.cfg, role, h.second, bus.Keep{}); err != nil {
 		t.Fatalf("keep the second role message: %v; the listener log says why:\n%s", err, harness.logs.String())
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})

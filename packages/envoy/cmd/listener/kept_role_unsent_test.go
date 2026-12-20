@@ -92,7 +92,7 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	harness, _ := heldSessionHarness(t, client)
 	const role = "resolution-guard-down"
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
-	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+	if _, err := keepRoleMessage(context.Background(), harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
@@ -407,16 +407,16 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	item.SourceSession = "ses_" + role + "_sender"
 	// Kept on the rig's clock, which bounds the keep's publish (roleKeepPublishWindow) on a fake
 	// nothing moves, so a loaded machine does not end the rig's setup.
-	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})
+	kept, err := keepRoleMessage(context.Background(), rig.cfg, role, item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	rig.kept = kept
 	claimRoleWith(t, harness, rig.holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	start := forward(client, rig.clk)
-	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
+	rig.cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		rig.forwards.Add(1)
-		return start(subject, item, msgID, timeout, keep, bound)
+		return start(ctx, subject, item, msgID, timeout, keep, bound)
 	}
 	return rig
 }

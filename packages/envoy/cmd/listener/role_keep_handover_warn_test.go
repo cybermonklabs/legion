@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 			item.SourceSession = sender
-			held, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+			held, err := keepRoleMessage(context.Background(), harness.config, role, item, bus.Keep{})
 			if err != nil {
 				t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
