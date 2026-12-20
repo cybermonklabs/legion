@@ -1241,6 +1241,52 @@ class WorkThatRuns(unittest.TestCase):
         self.assertEqual(graph.select("group", event="merge_group").returncode, 1)
         self.assertIn("no whole number of MB", graph.stderr)
 
+    def test_the_leg_memory_budget_is_read_as_bazel_reads_it(self):
+        # The repository's .bazelrc gives a number, so the clash rule is on in CI.
+        targets = QueryFailures().module()
+        root = HERE.parents[2]
+        budget = targets.leg_memory_budget(root / ".bazelrc", root)
+        self.assertIsInstance(budget, int)
+        self.assertGreater(budget, 0)
+        # Each form Bazel accepts, its precedence for `bazel test --config=ci`, and imports.
+        cases = (
+            ("build:ci --local_resources memory=9600\n", {}, 9600),
+            ("build:ci --jobs=4 --local_resources=memory=9600 --keep_going\n", {}, 9600),
+            ("build:ci --local_resources=cpu=4 --local_resources memory=9600\n", {}, 9600),
+            ("common:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_resources=memory=8000\ntest:ci --local_resources=memory=9600\n", {}, 9600),
+            ("test:ci --local_resources=memory=9600\nbuild:ci --local_resources=memory=8000\n", {}, 9600),
+            ("build:ci --local_resources=memory=9600\nbuild --local_resources=memory=4000\n", {}, 9600),
+            ("build:ci --local_resources=memory=8000\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_ram_resources=9600\n", {}, 9600),
+            ("build:other --local_resources=memory=4000\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("import %workspace%/ci.bazelrc\n", {"ci.bazelrc": "build:ci --local_resources=memory=9600\n"}, 9600),
+            ("try-import %workspace%/missing.bazelrc\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_resources=memory=9600\nimport %workspace%/ci.bazelrc\n",
+             {"ci.bazelrc": "build:ci --local_resources=memory=8000\n"}, 8000),
+            ("build:ci --local_resources=cpu=4  # the memory is Bazel's default\n", {}, None),
+            ("build:ci --keep_going\n", {}, None),
+        )
+        for rc, imported, wanted in cases:
+            with self.subTest(rc=rc, imported=imported), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                for name, text in imported.items():
+                    (workspace / name).write_text(text)
+                (workspace / ".bazelrc").write_text(rc)
+                self.assertEqual(targets.leg_memory_budget(workspace / ".bazelrc", workspace), wanted)
+        # A line Bazel may read a budget from that this cannot read is refused, naming the line.
+        for rc, imported, said in (
+                ("build:ci --local_resources=memory=HOST_RAM*.5\n", {}, "HOST_RAM*.5"),
+                ("build:ci --local_resources memory:9600\n", {}, "memory:9600"),
+                ("test:ci --local_ram_resources HOST_RAM\n", {}, "HOST_RAM"),
+                ("import %workspace%/missing.bazelrc\n", {}, "missing.bazelrc")):
+            with self.subTest(refused=rc), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                (workspace / ".bazelrc").write_text(rc)
+                with self.assertRaises(targets.Refusal) as refusal:
+                    targets.leg_memory_budget(workspace / ".bazelrc", workspace)
+                self.assertIn(said, str(refusal.exception))
+
     def test_a_memory_clash_moves_a_test_to_a_leg_without_one(self):
         # Longest first onto the least-loaded leg puts the 450 s test beside the 500 s one, whose
         # reservation it cannot share 9,600 MB with: it goes to the other leg instead.

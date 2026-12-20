@@ -144,6 +144,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -177,13 +178,17 @@ EXCLUSIVE_TAG = "exclusive"
 # 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
 # Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
 RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")
-# The memory a test leg's Bazel hands its local actions at once: .bazelrc's
-# `build:ci --local_resources=memory=<MB>`. Two tests whose resources:memory reservations together
-# exceed it cannot run at once on a leg, so on one leg they run one after the other: in the merged
-# tree of INFRA-6469, go_vet_linux (7,100 MB, 572 s) and dispatch_checkout_builds_test (5,800 MB,
-# 307 s) shared a leg, and it was the longest. The packing keeps such tests on different legs.
+# The memory a test leg's Bazel hands its local actions at once: `--local_resources=memory=<MB>` (or
+# the deprecated `--local_ram_resources=<MB>`) as `bazel test --config=ci` reads it from .bazelrc
+# and the files it imports. Two tests whose resources:memory reservations together exceed it cannot
+# run at once on a leg, so on one leg they run one after the other: in the merged tree of
+# INFRA-6469, go_vet_linux (7,100 MB, 572 s) and dispatch_checkout_builds_test (5,800 MB, 307 s)
+# shared a leg, and it was the longest. The packing keeps such tests on different legs.
 BAZELRC = Path(".bazelrc")
-LEG_MEMORY_LINE = re.compile(r"^\s*build:ci\s+--local_resources=memory=(\S+)\s*(?:#.*)?$")
+# The rc lines `bazel test --config=ci` applies, in Bazel's order: the lines of no config, then the
+# expansion of --config=ci; within each, common (or always), then build, then test lines, each in
+# the order the files hold them. The last value set wins.
+RC_ORDER = [(config, commands) for config in ("", "ci") for commands in (("always", "common"), ("build",), ("test",))]
 MEMORY_TAG = "resources:memory:"
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
@@ -593,22 +598,81 @@ def read_table(path=TIMES):
     return table
 
 
-def leg_memory_budget(path=BAZELRC):
-    """The MB of memory a leg's Bazel hands its local actions at once: the last
-    `build:ci --local_resources=memory=<MB>` line of .bazelrc, as Bazel reads them in order, or None
-    where .bazelrc sets none (Bazel's default then depends on the machine, so no pair is known to
-    clash). A value that is no whole number of MB is refused: which tests can share a leg is
-    then unknown."""
+def rc_lines(path, workspace):
+    """The lines of an rc file, each import's (or try-import's) lines standing where its line does,
+    as Bazel reads them. A missing import is refused, as Bazel refuses it; a missing try-import is
+    skipped."""
+    lines = []
+    for line in path.read_text().splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = None
+        if words and words[0] in ("import", "try-import") and len(words) > 1:
+            imported = Path(words[1].replace("%workspace%", str(workspace)))
+            if imported.exists():
+                lines.extend(rc_lines(imported, workspace))
+            elif words[0] == "import":
+                raise Refusal(f"{path}: {line!r} imports {imported}, which does not exist")
+            continue
+        lines.append(line)
+    return lines
+
+
+def memory_settings(line):
+    """The memory values the options of one rc line set, in order: each `--local_resources=memory=V`
+    or `--local_resources memory=V`, and each `--local_ram_resources=V` or `--local_ram_resources V`,
+    anywhere on the line. A line that names local_resources and memory, or local_ram_resources, in no
+    form this reads, is refused: Bazel may read a budget from it that this would miss."""
+    try:
+        words = shlex.split(line, comments=True)
+    except ValueError:
+        words = None
+    values = []
+    for index, word in enumerate(words or []):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word.startswith("--local_resources="):
+            given = word[len("--local_resources="):]
+        elif word == "--local_resources":
+            given = following
+        elif word.startswith("--local_ram_resources="):
+            given = "memory=" + word[len("--local_ram_resources="):]
+        elif word == "--local_ram_resources":
+            given = "memory=" + following
+        else:
+            continue
+        if given.startswith("memory="):
+            values.append(given[len("memory="):])
+    text = line if words is None else " ".join(words)
+    names_memory = ("local_resources" in text and "memory" in text) or "local_ram_resources" in text
+    if names_memory and not values:
+        raise Refusal(f"the rc line {line!r} names the local memory resource in no form this reads, so the "
+                      f"memory budget of a test leg is unknown: write it as --local_resources=memory=<MB>")
+    for value in values:
+        if not value.isdigit():
+            raise Refusal(f"the rc line {line!r} sets the local memory resource to {value!r}, no whole number of "
+                          f"MB, so which reached tests can share a test leg is unknown: write the MB")
+    return [int(value) for value in values]
+
+
+def leg_memory_budget(path=BAZELRC, workspace=None):
+    """The MB of memory a leg's Bazel hands its local actions at once under `bazel test --config=ci`:
+    the last memory value of .bazelrc and the files it imports, in RC_ORDER, or None where they set
+    none (Bazel's default then depends on the machine, so no pair is known to clash). Every line is
+    checked, so a malformed one is refused whichever config it names."""
     if not path.exists():
         return None
+    lines = rc_lines(path, workspace or path.resolve().parent)
+    settings = [(line, memory_settings(line)) for line in lines]
     budget = None
-    for line in path.read_text().splitlines():
-        match = LEG_MEMORY_LINE.match(line)
-        if match:
-            if not match.group(1).isdigit():
-                raise Refusal(f"{path} sets build:ci --local_resources=memory={match.group(1)}, no whole number of "
-                              f"MB, so which reached tests can share a test leg is unknown: write the MB")
-            budget = int(match.group(1))
+    for config, commands in RC_ORDER:
+        for line, values in settings:
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if values and words and words[0].partition(":")[::2] in [(command, config) for command in commands]:
+                budget = values[-1]
     return budget
 
 

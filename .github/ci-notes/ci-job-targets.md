@@ -158,7 +158,9 @@ Where reach is unknown, execution rates measured for slow tests and browser shar
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
 It then places exclusive work, other serial work (external or resource-tagged) and ordinary work, longest first within each group.
-It keeps two reached, non-exclusive tests whose `resources:memory` tags together exceed the leg's memory budget (`.bazelrc`'s `build:ci --local_resources=memory`) on different legs where a leg without such a test exists, since Bazel would run them one after the other on one leg; it refuses a budget that is no whole number of MB, and with no budget line the rule is off.
+It keeps two reached, non-exclusive tests whose `resources:memory` tags together exceed the leg's memory budget on different legs where a leg without such a test exists, since Bazel would run them one after the other on one leg.
+It reads the budget as `bazel test --config=ci` does: `--local_resources=memory=<MB>` or `--local_resources memory=<MB>` (or `--local_ram_resources`) anywhere on a line of `.bazelrc` or a file it imports, with Bazel's order of plain lines before `ci` ones and `common`, `build`, then `test` lines within each.
+It refuses a line that names the memory resource in a form it cannot read, or a value that is no whole number of MB; with no such line the rule is off.
 It preserves the full uncached sum separately for time limits.
 The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows.
 Each run's directory holds its leg artifacts and `ci-targets` (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`) beside its API object (`gh api repos/{owner}/{repo}/actions/runs/<run> > <artifacts>/<run>/run.json`).
