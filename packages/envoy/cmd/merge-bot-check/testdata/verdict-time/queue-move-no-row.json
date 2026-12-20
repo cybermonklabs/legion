@@ -448,20 +448,46 @@
       }
     ]
   },
-  "branch_rules": [
+  "rulesets": [
     {
-      "type": "pull_request",
-      "parameters": {}
-    },
-    {
-      "type": "required_status_checks",
-      "parameters": {
-        "required_status_checks": [
-          {
-            "context": "ci-ok"
+      "id": 12331919,
+      "source_type": "Repository",
+      "source": "acme/widgets",
+      "created_at": "2026-02-01T01:00:09Z",
+      "versions": [
+        {
+          "version_id": 1,
+          "updated_at": "2026-12-01T00:00:00Z",
+          "state": {
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {
+              "ref_name": {
+                "include": [
+                  "~DEFAULT_BRANCH"
+                ],
+                "exclude": []
+              }
+            },
+            "rules": [
+              {
+                "type": "pull_request",
+                "parameters": {}
+              },
+              {
+                "type": "required_status_checks",
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci-ok"
+                    }
+                  ]
+                }
+              }
+            ]
           }
-        ]
-      }
+        }
+      ]
     }
   ],
   "pull_requests": [
