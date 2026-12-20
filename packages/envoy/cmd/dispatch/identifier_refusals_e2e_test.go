@@ -483,6 +483,7 @@ type identifierCoverageTracker struct {
 	warningNotApplicable map[string]map[string]bool
 	refusalRan           map[string]map[string]bool
 	familiesRan          map[string]bool
+	readsRan             map[string]bool
 	r4Ran                map[string]bool
 }
 
@@ -492,6 +493,7 @@ func newIdentifierCoverageTracker() *identifierCoverageTracker {
 		warningNotApplicable: map[string]map[string]bool{},
 		refusalRan:           map[string]map[string]bool{},
 		familiesRan:          map[string]bool{},
+		readsRan:             map[string]bool{},
 		r4Ran:                map[string]bool{},
 	}
 }
@@ -528,6 +530,12 @@ func (c *identifierCoverageTracker) recordFamily(name string) {
 	c.familiesRan[name] = true
 }
 
+func (c *identifierCoverageTracker) recordRead(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.readsRan[id] = true
+}
+
 func (c *identifierCoverageTracker) recordR4Case(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -549,6 +557,8 @@ func (c *identifierCoverageTracker) ran(u identifierShardUnit) bool {
 		}
 	case identifierUnitFamily:
 		return c.familiesRan[u.Name]
+	case identifierUnitRead:
+		return c.readsRan[u.Name]
 	case identifierUnitR4:
 		return c.r4Ran[u.Name]
 	}
@@ -577,6 +587,9 @@ func (c *identifierCoverageTracker) units() []identifierShardUnit {
 		if name != identifierR4Family {
 			out = append(out, identifierShardUnit{Kind: identifierUnitFamily, Name: name})
 		}
+	}
+	for id := range c.readsRan {
+		out = append(out, identifierShardUnit{Kind: identifierUnitRead, Name: id})
 	}
 	for name := range c.r4Ran {
 		out = append(out, identifierShardUnit{Kind: identifierUnitR4, Name: name})
@@ -8250,7 +8263,7 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 	h.UpgradedDB = storetest.Empty(owner)
 	h.seedWarningOnce(t, owner, h.UpgradedDB)
 	// B-own's copy is taken here, the one point where W has stopped and H has not yet booted on it.
-	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famMiscMixedBuildFamily) {
+	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famMiscMixedBuildFamily, h.Inventory) {
 		h.upgradedReference = famMiscReference(owner, h.UpgradedDB)
 	}
 	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
@@ -8901,7 +8914,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	// holds requests it.
 	for _, name := range familyOrder {
 		fam := families[name]
-		if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name) {
+		if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name, inv) {
 			h.ensureUpgradedFromWarning(t)
 			break
 		}
@@ -8913,14 +8926,18 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		if !slices.Contains(fam.Modes, inputs.Mode) {
 			continue
 		}
-		if !fam.Implemented || fam.Run == nil || !inputs.holdsFamily(fam.Name) {
+		if !fam.Implemented || fam.Run == nil || !inputs.holdsFamily(fam.Name, inv) {
 			continue
 		}
 		t.Run(fam.Name, func(t *testing.T) {
 			identifierMemCase(t)
 			identifierInventoryPhase(t, "family")
 			fam.Run(t, h)
-			h.Coverage.recordFamily(fam.Name)
+			// A family whose units span shards, reads, runs in each shard that holds one of them, and
+			// its own unit counts in the one shard that holds it.
+			if inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name}) {
+				h.Coverage.recordFamily(fam.Name)
+			}
 		})
 	}
 
@@ -9062,6 +9079,13 @@ func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, build
 		}
 		if fam.Run == nil {
 			continue
+		}
+		if fam.Name == identifierReadsFamily {
+			for _, entry := range inv.Entries {
+				if actRowIsReadEntry(entry) {
+					rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitRead, Name: entry.ID})
+				}
+			}
 		}
 		if fam.Name != identifierR4Family {
 			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name})

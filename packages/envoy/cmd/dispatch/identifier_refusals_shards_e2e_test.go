@@ -37,6 +37,7 @@ const (
 
 	identifierUnitEntry  = "entry"
 	identifierUnitFamily = "family"
+	identifierUnitRead   = "read"
 	identifierUnitR4     = "r4"
 
 	identifierPhaseWarning       = "warning-build"
@@ -45,10 +46,14 @@ const (
 
 	// identifierR4Family runs its cases one by one, so its cases are units of their own.
 	identifierR4Family = "r4"
+	// identifierReadsFamily reads more entries than one shard can run inside its limit, so each
+	// entry it reads is a unit of its own (actRowIsReadEntry); its family unit stands for the
+	// readers it runs outside those entries (actRowRunLegacyReaders).
+	identifierReadsFamily = "reads"
 )
 
 // identifierShardUnit is one unit of work a shard runs: one form of an inventory entry in one
-// phase, one registered family other than r4, or one R4 case.
+// phase, one registered family other than r4, one entry the reads family reads, or one R4 case.
 type identifierShardUnit struct {
 	Kind  string `json:"kind"`
 	Phase string `json:"phase,omitempty"`
@@ -62,15 +67,19 @@ func (u identifierShardUnit) key() string {
 }
 
 func (u identifierShardUnit) describe(routes map[string]identifierShardRoute) string {
+	route := func(id string) string {
+		if r, ok := routes[id]; ok {
+			return fmt.Sprintf(" (%s %s field=%s branch=%s)", r.Method, r.Pattern, r.Field, r.Branch)
+		}
+		return ""
+	}
 	switch u.Kind {
 	case identifierUnitEntry:
-		s := u.Phase + "/" + u.Name + "/" + u.Form
-		if r, ok := routes[u.Name]; ok {
-			s += fmt.Sprintf(" (%s %s field=%s branch=%s)", r.Method, r.Pattern, r.Field, r.Branch)
-		}
-		return s
+		return u.Phase + "/" + u.Name + "/" + u.Form + route(u.Name)
 	case identifierUnitFamily:
 		return "family " + u.Name
+	case identifierUnitRead:
+		return "read " + u.Name + route(u.Name)
 	case identifierUnitR4:
 		if u.PRow != "" {
 			return "r4/" + u.Name + " (" + u.PRow + ")"
@@ -91,14 +100,15 @@ type identifierShardRoute struct {
 	Branch  string `json:"branch"`
 }
 
-// identifierShardRule gives a shard every entry whose ID entries matches, every family it names
-// and every R4 case whose group (the first segment of its name) it names. The logs family protects
-// the values the keyed, structured-member and stored-identifier families seed, which each
-// enforcement build's stop scans its stderr for, so those four share a shard
-// (TestIdentifierRefusalsShardAssignment holds it).
+// identifierShardRule gives a shard every entry whose ID entries matches, every entry the reads
+// family reads whose ID reads matches, every family it names and every R4 case whose group (the
+// first segment of its name) it names. The logs family protects the values the keyed,
+// structured-member and stored-identifier families seed, which each enforcement build's stop scans
+// its stderr for, so those four share a shard (TestIdentifierRefusalsShardAssignment holds it).
 type identifierShardRule struct {
 	shard    string
 	entries  *regexp.Regexp
+	reads    *regexp.Regexp
 	families []string
 	r4Groups []string
 }
@@ -107,7 +117,9 @@ var identifierShardRules = []identifierShardRule{
 	{shard: "r01-post", entries: regexp.MustCompile(`^r01-post-`), r4Groups: []string{"github"}},
 	{shard: "r01-other", entries: regexp.MustCompile(`^r01-(delete|patch|put)-`), r4Groups: []string{"outputs", "client-target", "client-refusal-log"}},
 	{shard: "r02-head", entries: regexp.MustCompile(`^r02-head-`), r4Groups: []string{"architecture-title", "architecture-failure", "broadcast-title", "delivery-title", "roster", "ci-refusal"}},
-	{shard: "r02-get", entries: regexp.MustCompile(`^r02-get-`), families: []string{"reads", "client", "upload-clients", "reply-controls", "delivery-acceptance-controls", "own-session-subscriber-controls"}},
+	{shard: "r02-get", entries: regexp.MustCompile(`^r02-get-`), families: []string{"client", "upload-clients", "reply-controls", "delivery-acceptance-controls", "own-session-subscriber-controls"}},
+	{shard: "reads-get", reads: regexp.MustCompile(`^r02-get-`), families: []string{identifierReadsFamily}},
+	{shard: "reads-head", reads: regexp.MustCompile(`^r02-head-`)},
 	{shard: "r02-post", entries: regexp.MustCompile(`^r02-post-`), families: []string{"suggestion-sweep-hold", "compaction-run"}},
 	{shard: "r02-put", entries: regexp.MustCompile(`^r02-put-`), r4Groups: []string{"copies", "last-error", "cause"}},
 	{shard: "r02-delete-patch", entries: regexp.MustCompile(`^r02-(delete|patch)-`)},
@@ -135,6 +147,8 @@ func (r identifierShardRule) matches(u identifierShardUnit) bool {
 		return r.entries != nil && r.entries.MatchString(u.Name)
 	case identifierUnitFamily:
 		return slices.Contains(r.families, u.Name)
+	case identifierUnitRead:
+		return r.reads != nil && r.reads.MatchString(u.Name)
 	case identifierUnitR4:
 		group, _, _ := strings.Cut(u.Name, "/")
 		return slices.Contains(r.r4Groups, group)
@@ -143,9 +157,9 @@ func (r identifierShardRule) matches(u identifierShardUnit) bool {
 }
 
 // identifierShardOf is the one shard that runs u: the first rule that matches it, or the catch-all,
-// so a new entry, family or case always lands in a shard. An entry's phases are not looked at, so
-// every phase of an entry shares a shard: refusal-build compares each form with the answer
-// warning-build recorded in the same process.
+// so a new entry, read entry, family or case always lands in a shard. An entry's phases are not
+// looked at, so every phase of an entry shares a shard: refusal-build compares each form with the
+// answer warning-build recorded in the same process.
 func identifierShardOf(u identifierShardUnit) string {
 	for _, r := range identifierShardRules {
 		if r.matches(u) {
@@ -159,13 +173,22 @@ func (in *identifierRefusalsInputs) holds(u identifierShardUnit) bool {
 	return in.Shard == "" || identifierShardOf(u) == in.Shard
 }
 
-func (in *identifierRefusalsInputs) holdsFamily(name string) bool {
-	if name != identifierR4Family {
-		return in.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: name})
+// holdsFamily reports whether the run starts family name: r4 wherever it holds one of its cases,
+// reads wherever it holds its family unit or one of the entries of inv it reads, and any other
+// family where it holds the family's unit.
+func (in *identifierRefusalsInputs) holdsFamily(name string, inv identifierInventoryFile) bool {
+	family := in.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: name})
+	switch name {
+	case identifierR4Family:
+		return slices.ContainsFunc(r4RegisteredCases(), func(c r4Case) bool {
+			return in.holds(identifierShardUnit{Kind: identifierUnitR4, Name: c.Name})
+		})
+	case identifierReadsFamily:
+		return family || slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool {
+			return actRowIsReadEntry(e) && in.holds(identifierShardUnit{Kind: identifierUnitRead, Name: e.ID})
+		})
 	}
-	return slices.ContainsFunc(r4RegisteredCases(), func(c r4Case) bool {
-		return in.holds(identifierShardUnit{Kind: identifierUnitR4, Name: c.Name})
-	})
+	return family
 }
 
 // identifierShardRecord is what one run of TestIdentifierRefusalsLive ran, and with what. Manifest
@@ -668,7 +691,8 @@ func TestIdentifierRefusalsShardUnion(t *testing.T) {
 
 // TestIdentifierRefusalsShardAssignment holds the shard rules to the registry and inventory this
 // build compiles: every rule names registered units and no unit two rules name, every shard holds
-// a unit, and the wrapper refuses no shard this file lists. It runs no stack.
+// a unit, and the wrapper refuses no shard this file lists; and it holds the reads family's split
+// to the rules over an inventory of its own (identifierShardReadEntriesHold). It runs no stack.
 func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	inv := loadIdentifierInventory(t)
 	idRefRegistryMu.Lock()
@@ -688,6 +712,9 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	var units []identifierShardUnit
 	for _, e := range inv.Entries {
 		units = append(units, identifierShardUnit{Kind: identifierUnitEntry, Name: e.ID})
+		if actRowIsReadEntry(e) {
+			units = append(units, identifierShardUnit{Kind: identifierUnitRead, Name: e.ID})
+		}
 	}
 	for _, id := range builderIDs {
 		units = append(units, identifierShardUnit{Kind: identifierUnitEntry, Name: id})
@@ -725,7 +752,7 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	}
 	for _, s := range identifierShards {
 		if held[s] == 0 {
-			t.Errorf("shard %s holds no registered entry, family or R4 case", s)
+			t.Errorf("shard %s holds no registered entry, read entry, family or R4 case", s)
 		}
 	}
 	if !slices.Contains(identifierShards, identifierShardCatchAll) {
@@ -740,6 +767,9 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 		seen[r.shard] = true
 		if r.entries != nil && !slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool { return r.entries.MatchString(e.ID) }) {
 			t.Errorf("shard %s: entry rule %s matches no inventory entry", r.shard, r.entries)
+		}
+		if r.reads != nil && !slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool { return actRowIsReadEntry(e) && r.reads.MatchString(e.ID) }) {
+			t.Errorf("shard %s: read rule %s matches no entry the reads family reads", r.shard, r.reads)
 		}
 		for _, name := range r.families {
 			if name == identifierR4Family {
@@ -779,6 +809,84 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	for _, s := range identifierShards {
 		t.Logf("shard %s holds %d registered units", s, held[s])
 	}
+
+	t.Run("read entries", identifierShardReadEntriesHold)
+}
+
+// identifierShardReadEntriesHold holds the reads family's split to the shard rules: each entry the
+// family reads is a read unit in reads-get or reads-head by its method, while the same entry's
+// phases stay in r02-get or r02-head; the family's own unit is reads-get's; a read entry no rule
+// names falls to the catch-all; and a shard starts the family only where it holds one of the
+// family's units.
+func identifierShardReadEntriesHold(t *testing.T) {
+	const (
+		get   = "r02-get-api-v1-inbox-q-session-person-token"
+		head  = "r02-head-api-v1-inbox-q-session-person-token"
+		stray = "r02-trace-api-v1-inbox-q-session-person-token"
+		label = "r06-get-api-v1-issues-q-label"
+		write = "r02-get-api-v1-things-q-session"
+	)
+	read := func(id string) identifierShardUnit { return identifierShardUnit{Kind: identifierUnitRead, Name: id} }
+	refusal := func(id string) identifierShardUnit {
+		return identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: id, Form: "ordinary"}
+	}
+	entry := func(id string, row int, class string) identifierInventoryEntry {
+		return identifierInventoryEntry{ID: id, Row: row, Class: class}
+	}
+	inv := identifierInventoryFile{Entries: []identifierInventoryEntry{
+		entry(get, 2, entryClassReads), entry(head, 2, entryClassReads), entry(label, 6, entryClassReads), entry(write, 2, "refuses"),
+	}}
+	withStray := identifierInventoryFile{Entries: append(slices.Clone(inv.Entries), entry(stray, 2, entryClassReads))}
+
+	for _, c := range []struct {
+		unit identifierShardUnit
+		want string
+	}{
+		{read(get), "reads-get"},
+		{read(head), "reads-head"},
+		{read(stray), identifierShardCatchAll},
+		{refusal(get), "r02-get"},
+		{refusal(head), "r02-head"},
+		{identifierShardUnit{Kind: identifierUnitFamily, Name: identifierReadsFamily}, "reads-get"},
+	} {
+		if got := identifierShardOf(c.unit); got != c.want {
+			t.Errorf("%s runs in shard %s, want %s", c.unit.describe(nil), got, c.want)
+		}
+	}
+	for _, e := range withStray.Entries {
+		if got, want := actRowIsReadEntry(e), e.ID != label && e.ID != write; got != want {
+			t.Errorf("entry %s (row %d, class %s): a read entry=%t, want %t", e.ID, e.Row, e.Class, got, want)
+		}
+	}
+
+	for _, c := range []struct {
+		shard  string
+		inv    identifierInventoryFile
+		reads  []string
+		family bool
+	}{
+		{shard: "", inv: withStray, reads: []string{get, head, stray}, family: true},
+		{shard: "reads-get", inv: withStray, reads: []string{get}, family: true},
+		{shard: "reads-head", inv: withStray, reads: []string{head}, family: true},
+		{shard: "r02-get", inv: withStray},
+		{shard: "r02-head", inv: withStray},
+		{shard: identifierShardCatchAll, inv: inv},
+		{shard: identifierShardCatchAll, inv: withStray, reads: []string{stray}, family: true},
+	} {
+		in := identifierRefusalsInputs{Shard: c.shard}
+		var held []string
+		for _, e := range c.inv.Entries {
+			if actRowIsReadEntry(e) && in.holds(read(e.ID)) {
+				held = append(held, e.ID)
+			}
+		}
+		if !slices.Equal(held, c.reads) {
+			t.Errorf("shard %q holds the read entries %v, want %v", c.shard, held, c.reads)
+		}
+		if got := in.holdsFamily(identifierReadsFamily, c.inv); got != c.family {
+			t.Errorf("shard %q over %d inventory entries starts the reads family=%t, want %t", c.shard, len(c.inv.Entries), got, c.family)
+		}
+	}
 }
 
 // TestIdentifierRefusalsShardUnionNamesEachFault drives identifierShardUnion over records it
@@ -796,6 +904,8 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		{ID: "r01-post-api-v1-things-title", Method: "POST", Pattern: "/api/v1/things", Field: "title", Class: "refuses", Ordinary: identifierInventoryOrdinary{Status: 201}},
 		{ID: "r02-get-api-v1-things-q-session", Method: "GET", Pattern: "/api/v1/things", Field: "?session", Class: "refuses", WarningBuild: "absent", Ordinary: identifierInventoryOrdinary{Status: 200}},
 		{ID: "r02-put-api-v1-things-key-owner", Method: "PUT", Pattern: "/api/v1/things/{key}", Field: "owner", Class: "refuses", Ordinary: identifierInventoryOrdinary{Status: 200}},
+		{ID: "r02-get-api-v1-inbox-q-session-person-token", Row: 2, Method: "GET", Pattern: "/api/v1/inbox", Field: "?session", Branch: "person-token", Class: entryClassReads, Ordinary: identifierInventoryOrdinary{Status: 200}},
+		{ID: "r02-head-api-v1-inbox-q-session-person-token", Row: 2, Method: "HEAD", Pattern: "/api/v1/inbox", Field: "?session", Branch: "person-token", Class: entryClassReads, Ordinary: identifierInventoryOrdinary{Status: 200}},
 	}}
 	byID := map[string]identifierInventoryEntry{}
 	builders := map[string]registeredEntryBuilder{}
@@ -813,11 +923,12 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		}
 	}
 	families := map[string]identifierFamilyHook{
-		"keyed":            {Name: "keyed", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
-		"main-control":     {Name: "main-control", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
-		identifierR4Family: {Name: identifierR4Family, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		"keyed":               {Name: "keyed", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		identifierReadsFamily: {Name: identifierReadsFamily, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		"main-control":        {Name: "main-control", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		identifierR4Family:    {Name: identifierR4Family, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
 	}
-	order := []string{"keyed", "main-control", identifierR4Family}
+	order := []string{"keyed", identifierReadsFamily, "main-control", identifierR4Family}
 	cases := []r4Case{{Name: "github/workflow/all-failures", PRow: "P07"}, {Name: "native/decoded-interest", PRow: "P02"}}
 	rule := identifierEveryEntryRanRule(idRefModeComplete, inv, builders, formSpecs, order, families, cases)
 	if failures := rule.staticFailures(); len(failures) != 0 {
@@ -884,6 +995,8 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 	}
 
 	refusal := identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: "r01-post-api-v1-things-title", Form: "lf"}
+	getRead := identifierShardUnit{Kind: identifierUnitRead, Name: "r02-get-api-v1-inbox-q-session-person-token"}
+	headRead := identifierShardUnit{Kind: identifierUnitRead, Name: "r02-head-api-v1-inbox-q-session-person-token"}
 	missingBuilder := inv
 	missingBuilder.Entries = append(slices.Clone(inv.Entries), identifierInventoryEntry{ID: "r02-patch-api-v1-things-key-label", Method: "PATCH", Pattern: "/api/v1/things/{key}", Field: "labels[]"})
 	brokenRule := identifierEveryEntryRanRule(idRefModeComplete, missingBuilder, builders, formSpecs, order, families, cases)
@@ -930,6 +1043,15 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		{name: "duplicated family", mutate: func(r map[string]*identifierShardRecord) {
 			r["r01-post"].Ran = append(r["r01-post"].Ran, identifierShardUnit{Kind: identifierUnitFamily, Name: "keyed"})
 		}, want: "family keyed ran in 2 shards"},
+		{name: "missing read entry", mutate: func(r map[string]*identifierShardRecord) {
+			s := r[identifierShardOf(headRead)]
+			s.Ran = slices.DeleteFunc(slices.Clone(s.Ran), func(u identifierShardUnit) bool { return u.key() == headRead.key() })
+		}, want: "read r02-head-api-v1-inbox-q-session-person-token (HEAD /api/v1/inbox field=?session branch=person-token) ran in no shard (the assignment gives it to shard reads-head)"},
+		{name: "duplicated read entry", mutate: func(r map[string]*identifierShardRecord) { r["r02-get"].Ran = append(r["r02-get"].Ran, getRead) },
+			want: "read r02-get-api-v1-inbox-q-session-person-token (GET /api/v1/inbox field=?session branch=person-token) ran in 2 shards: r02-get, reads-get"},
+		{name: "duplicated reads family", mutate: func(r map[string]*identifierShardRecord) {
+			r["reads-head"].Ran = append(r["reads-head"].Ran, identifierShardUnit{Kind: identifierUnitFamily, Name: identifierReadsFamily})
+		}, want: "family reads ran in 2 shards: reads-get, reads-head"},
 		{name: "missing case", mutate: func(r map[string]*identifierShardRecord) {
 			s := r["r01-post"]
 			s.Ran = slices.DeleteFunc(slices.Clone(s.Ran), func(u identifierShardUnit) bool { return u.Kind == identifierUnitR4 })
