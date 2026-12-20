@@ -429,19 +429,18 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 	}
 }
 
-// A completion of a task of a plan of several whose agent runs no step is keyed by that task and
-// judged where that task stands (record.StandingOfTask), never where the issue stands: task a of
-// LEGION-219 stands at its implementer's step, so the issue stands in implementing, and task b was
-// stopped at its tester's step at pass 2, which holds b from testing for the stop. The tester's
-// report of the run the stop ended, which the tester's claim ran on b's step, is keyed by the phase
-// it is of, its run's testing, and b's pass, and names task b; sent again, it is refused in words
-// that name where b stands, held, and task b.
+// A completion of a task of a plan of several whose agent runs no step is judged where that task
+// stands (record.StandingOfTask), never where the issue stands: task a of LEGION-219 stands at its
+// implementer's step, so the issue stands in implementing, and task b was stopped at its tester's
+// step at pass 2, which holds b from testing for the stop. The tester's report of the run the stop
+// ended, which the tester's claim ran on b's step, is refused 409 TASK_STOPPED in words that name
+// task b and its step, and nothing is recorded: no completion key and no fact.
 //
 // The fault it catches is a completion of a task whose agent runs no step read at the issue's
-// phase, so its key and its phase checks are those of another task's step (its control:
-// handoffPosition leaving pos.issue the issue itself for a plan of several tasks, in place of
-// record.StandingOfTask, under which the completion is keyed as task a's).
-func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
+// phase, so its phase checks are those of another task's step (its control: handoffPosition
+// leaving pos.issue the issue itself for a plan of several tasks, in place of
+// record.StandingOfTask, under which the report is taken as task a's).
+func TestACompletionOfATaskWhoseAgentRunsNoStepIsJudgedWhereThatTaskStands(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-219"
 	ctx, records := context.Background(), record.NewStore()
@@ -494,17 +493,16 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 
 	written := tester.report("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
-	completion(t, h.complete(request))
-	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:testing:b:2:0::pass"; len(got) != 1 || got[0] != want {
-		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, at the phase its run is of", key, got, want)
+	refusedSaying(t, h.complete(request), http.StatusConflict, "TASK_STOPPED",
+		"task b of "+key+" was stopped by its owner. Step 2 (tester) has ended. This report moved nothing. dispatch steps --issue "+key+" shows how that run ended.")
+	if got := completionKeys(t, h, key); len(got) != 0 {
+		t.Fatalf("the completion keys of %s = %q, want none: a refused report records nothing", key, got)
 	}
-	applied := facts.recorded()
-	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "b" {
-		t.Fatalf("the tester's report of %s applied %#v, want a completion of task b", key, applied[len(applied)-1])
+	if applied := facts.recorded(); len(applied) != 0 {
+		if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); ok {
+			t.Fatalf("the tester's refused report of %s applied %#v, want no completion", key, fact)
+		}
 	}
-	request.GrantID = tester.grant(t)
-	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase testing of task b (pass 2 through it) with its test report was already received; this call changed nothing")
 }
 
 // A completion of a task that is done, while its issue still runs another task, is refused

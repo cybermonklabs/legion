@@ -30,8 +30,7 @@ The helper fails, naming both sides, when a binary:
 - has a modified flag that disagrees with the tree now.
 
 The stamp does not hash a changed tree, so an edit made after the build to a tree that was already changed goes unseen.
-Inline-build callers run the helper right after their build.
-The prebuilt-input modes of [`claude-backend-tmux.sh`](../claude-backend-tmux.md#prebuilt-public-inputs) supplement that stamp with the arm's effective tree and recorded output digests; ordinary callers keep the original interface.
+Every caller runs the helper right after its build.
 
 Under git, the stamp and the helper both read `git status --porcelain`, which lists an untracked file that git does not ignore.
 An untracked file that another process has in the checkout when `go build` reads the status, and has removed before the helper runs, makes the stamp say modified while the tree is clean, so the helper refuses the binary.

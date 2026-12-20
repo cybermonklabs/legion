@@ -52,8 +52,9 @@
 -- so the same statement puts the reopened tester's claim one entry behind the tester's open run
 -- (claims.given_entry): the release before's admission pass sends a claim behind its run's entry
 -- that entry's task again (workflow's OwedEntry and SendOwedEntry), so the tester is owed its start
--- again. The reopening reads the serial through the row's JSON, so a second run, after the drop,
--- reopens nothing and moves no claim.
+-- again. The reopening runs only where a tester's row still holds a serial, read through the row's
+-- JSON, so a second run, after the drop, runs none of it, and none of its reads of the plan and the
+-- step runs is parsed where no row could be reopened.
 -- It drops states_serial, so that the roll-forward adds it again, null on every row, and no row the release
 -- before completed carries a serial of this release's. It deletes the keys head, waits_for, waiting
 -- and failing from each queued notice: this release's tester's phase-finished notice of the testing
@@ -66,21 +67,29 @@
 -- roll-forward's Migrate runs this file again. It runs twice with no error.
 --
 -- begin;
--- with reopened as (update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '',
---   summary = '', decision = null, completed_at = '0001-01-01 00:00:00+00'
---   where p.role = 'tester' and to_jsonb(p)->>'states_serial' is not null and (p.handoff_commit <> '' or p.handoff_record <> '')
---   and exists (select 1 from issues i where i.key = p.issue and (
---     (p.step_task = '' and i.phase = 'testing' and not exists
---       (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation))
---     or exists (select 1 from plan_tasks t
---       join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
---       where t.issue = i.key and t.generation = i.generation and t.task = p.step_task
---       and t.state = 'running' and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester')))
---   returning p.issue, p.claim)
--- update claims c set given_entry = least(coalesce(c.given_entry, 0), run.entry - 1)
---   from reopened r, lateral (select max(s.entry) as entry from step_starts s
---     where s.issue = r.issue and s.claim = r.claim and s.run = 'open') run
---   where c.token = r.claim and c.role = 'tester' and run.entry > 0;
+-- do $$
+-- begin
+--   if exists (select 1 from phases p where p.role = 'tester' and to_jsonb(p)->>'states_serial' is not null) then
+--     execute $reopen$
+--       with reopened as (update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '',
+--         handoff_session = '', summary = '', decision = null, completed_at = '0001-01-01 00:00:00+00'
+--         where p.role = 'tester' and p.states_serial is not null and (p.handoff_commit <> '' or p.handoff_record <> '')
+--         and exists (select 1 from issues i where i.key = p.issue and (
+--           (p.step_task = '' and i.phase = 'testing' and not exists
+--             (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation))
+--           or exists (select 1 from plan_tasks t
+--             join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
+--             where t.issue = i.key and t.generation = i.generation and t.task = p.step_task
+--             and t.state = 'running' and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester')))
+--         returning p.issue, p.claim)
+--       update claims c set given_entry = least(coalesce(c.given_entry, 0), run.entry - 1)
+--         from reopened r, lateral (select max(s.entry) as entry from step_starts s
+--           where s.issue = r.issue and s.claim = r.claim and s.run = 'open') run
+--         where c.token = r.claim and c.role = 'tester' and run.entry > 0
+--     $reopen$;
+--   end if;
+-- end
+-- $$;
 -- alter table phases drop column if exists states_serial;
 -- update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
 -- update outbox set payload = (payload - 'step_verdict') || jsonb_build_object('verdict', payload->'step_verdict')

@@ -55,17 +55,15 @@
 #
 #   <kind> <dir> <test regex or case> <file>...
 #   cmd <dir> <name> [<file>...] -- <command> [<argument>...]
-#   python <dir> <module.Class.test> <required production file> <test file>...
 #
 # Blank lines, and lines whose first field starts with #, are passed over; a list with no other line
 # is refused, since a run over nothing proves nothing. Each path is relative to the top of the
-# checkout. Each file of a line - a test file, or a fixture, a helper or a driver's file the test
-# needs - is copied as the checkout's working tree holds it, committed or not, over the base's copy
-# at the same path; a go, bun, python or e2e line names at least one, and a cmd line names any
-# number. A python line names its required production file separately and does not copy it.
+# checkout. Each <file> is copied as the checkout's working tree holds it, committed or not, over the
+# base's copy at the same path; a go, bun or e2e line names at least one, and a cmd line names any
+# number.
 #
 #   go   <dir> is the package directory. The run is
-#          go -C <dir> test -json -count=1 -gcflags=-e -run <regex> .
+#          go -C <dir> test -json -count=1 -run <regex> .
 #        and the tool reads go's stream of events, in which each result is an event of its own,
 #        apart from what a test prints: a test that prints "--- FAIL: X" and passes reads as passed.
 #        Its reader of the stream is a Go program of its own (scripts/red-at-base/go-verdict), which
@@ -75,8 +73,7 @@
 #        -c), and a base that does not build there reads NO-TEST, so that a build that fails after
 #        the copy is the failure of the line's files. When it builds none, because <dir> is new or a
 #        build constraint leaves out each of its files, the line's files are the whole package.
-#        A build of the run that fails is BUILD-FAILED, and the line names each of go's compile
-#        errors once (-gcflags=-e reports them all). Otherwise only the results of the tests the
+#        A build of the run that fails is BUILD-FAILED. Otherwise only the results of the tests the
 #        regex selects count. The regex is read as the testing package reads it: split at each / and
 #        | outside [] and (), into alternatives of one pattern for each level of a test's name, and
 #        each pattern rewritten as the testing package rewrites names (each blank, U+00A0 among
@@ -99,15 +96,6 @@
 #        or hook of it ran, is BUILD-FAILED; an import of a package that is not installed is
 #        NO-TEST. A pass with no failure is GREEN; skips or todos alone, and "matched 0 tests", are
 #        NO-TEST.
-#   python <dir> is the directory of a Python unittest. The third field names exactly one test by
-#        module, class and method; the fourth is the production file the test requires, which stays
-#        at the base. The following files are copied test files. The runner enumerates the exact
-#        selected test before running it; no interpreter, import error, a missing test, skips and
-#        unrelated setup errors are NO-TEST. Exactly one enumerated test blocked at setUpClass by
-#        the guard's explicit missing-production-file error, a FileNotFoundError whose message
-#        ends "production implementation missing: <the required file's path>", is BUILD-FAILED; an
-#        assertion failure is RED and a passing test GREEN. As with Go and Bun, BUILD-FAILED alone
-#        proves no assertion.
 #   e2e  <dir> is the e2e script, a .sh file of the checkout, and the third field is one case, or
 #        several with commas between them. The run, at the top of the worktree, is
 #          <NAME>_E2E_CASES=<cases> bash <script>
@@ -129,9 +117,8 @@
 #        does; after the copy, a driver that does not build is the failure of the line's files,
 #        BUILD-FAILED, and the script does not run. That line names what the base lacks, as go's
 #        errors name it (undefined: <name>, <type> has no field or method <name>, unknown field
-#        <name> of <type>), and each of go's compile errors. A driver that builds runs the script,
-#        and its cases decide. A line with no Go file has no driver to build, and only its cases
-#        decide.
+#        <name> of <type>), and go's first error. A driver that builds runs the script, and its
+#        cases decide. A line with no Go file has no driver to build, and only its cases decide.
 #   cmd  a command: its words are what follows the field --, run as they are, with no shell, in
 #        <dir> of the worktree, after the line's files are copied. <name> names the line and
 #        nothing else. The command runs with no input and with TMPDIR set to an empty directory of
@@ -153,12 +140,11 @@
 #        the change's reason.
 #
 # What a run reads. Each run gets the tool's own environment, so a database URL, GOCACHE, GOTMPDIR
-# and GOFLAGS reach the test as the caller set them. GOPROXY and GOWORK are the tool's own, set to
-# off for each go command it runs, each e2e script and each cmd line's command; a bun or python
-# line's run gets them as the caller set them. So the tool's go needs no network - a module the
-# module cache does not hold fails the run (NO-TEST) instead of a download, and bun runs with
-# --no-install - and go reads each module's own go.mod, so that a package of a module no go.work
-# lists builds as well as one of a module a go.work lists.
+# and GOFLAGS reach the test as the caller set them; GOPROXY and GOWORK are the tool's own, set to
+# off for every run it starts, the go runs, the e2e script and a cmd line's command alike. So the
+# tool needs no network - a module the module cache does not hold fails the run (NO-TEST) instead
+# of a download, and bun runs with --no-install - and go reads each module's own go.mod, so that a
+# package of a module no go.work lists builds as well as one of a module a go.work lists.
 # The tool's two Go programs, each a directory of scripts/red-at-base beside it (a module of their
 # own, which no Go workspace of the repository lists), are built from a copy in the tool's own
 # directory with the caller's GOCACHE, and with no GOFLAGS, GOWORK off and no switch of toolchain
@@ -170,28 +156,6 @@
 # entry. Any other directory, such as bun's store node_modules/.bun or a package a hoisted install
 # put there, becomes a link to the checkout's; a dot directory other than .bin and .bun, a cache
 # that a tool writes, is left out.
-# With LEGION_E2E_PREBUILT_INPUTS set and not empty, an e2e line gets no mirror. The variable names
-# a record of prebuilt inputs (scripts/e2e/docs/claude-backend-tmux.md), which the line's script
-# checks with scripts/e2e/lib/built-from.sh --check-inputs, and whose dependencies output is an
-# installed checkout, named by its path and held to a digest of all it holds but its .git and .jj:
-# the files its install wrote and generated, which git ignores, as well as the tracked ones. So
-# the tool, which then needs jq, reads the record and checks that its production_revision is the
-# base, that its fixture_revision is the commit LEGION_E2E_PREBUILT_FIXTURE_REF names, and that
-# the installed checkout is at the base (its HEAD), so that its install is the base's. It copies
-# each untracked file and directory of that checkout that the repository's own ignore rules
-# ignore (git ls-files --others --ignored, with no excludes file of the user's), its node_modules
-# trees and the files its install generates among them, into the worktree at the same path, as
-# files of their own (cp -a: each mode and the text of each link kept, nothing linked to the
-# checkout). Before any copy it refuses a path the worktree holds already, a tracked file of the
-# base or a file the line copied, and after the copies, a link of them that is absolute or leads
-# out of the worktree. It hands the script, in LEGION_E2E_PREBUILT_INPUTS, a copy of the record in
-# the tool's own directory whose one change is outputs.dependencies.path, the worktree. stderr
-# names the record and its copy, each with its sha256, the installed checkout, the worktree, the
-# recorded digest and each entry copied. A refusal reads NO-TEST, and the script does not run. The
-# copied script's own built-from.sh --check-inputs then takes the recorded digest at the worktree,
-# so a byte, mode, link or file that differs from the record, or is missing, is refused there,
-# before any case starts (NO-TEST). The tool writes nothing into the record or the installed
-# checkout, and records nothing anew.
 #
 # What it writes. Nothing in the checkout's working tree: the worktree and each file of a run are
 # in the tool's own directory under TMPDIR, which must not be inside the checkout. git worktree add
@@ -222,8 +186,7 @@ usage() {
 usage: bash scripts/red-at-base.sh --base <commit> --list <file>
 
 Runs each test of the list at the base commit, and prints RED, BUILD-FAILED, GREEN or NO-TEST for
-each line. A line is <kind> <dir> <test regex or case> <file>..., its kind one of go, bun and e2e;
-python <dir> <module.Class.test> <required production file> <test file>...;
+each line. A line is <kind> <dir> <test regex or case> <file>..., its kind one of go, bun and e2e,
 or cmd <dir> <name> [<file>...] -- <command> [<argument>...].
 The header of this script says how each kind runs and how each verdict is read.
 exit: 0 every line is red (RED or BUILD-FAILED), 1 a line is not, 2 a refused argument or list
@@ -286,7 +249,6 @@ dirs=()
 tests=()
 line_files=()
 bun_tests=()
-python_required=()
 commands=()
 number=0
 while IFS= read -r raw || [[ -n $raw ]]; do
@@ -300,24 +262,6 @@ while IFS= read -r raw || [[ -n $raw ]]; do
   dir=${field[1]%/}
   test=${field[2]}
   files=("${field[@]:3}")
-  required=''
-  if [[ $kind == python ]]; then
-    ((${#field[@]} >= 5)) ||
-      refuse "line $number of $list: a python line names a required production file and at least one test file"
-    required=${field[3]}
-    files=("${field[@]:4}")
-    safe_path "$number" "$required"
-    [[ -f ${repo}/${required} ]] ||
-      refuse "line $number of $list: $required is no production file of the checkout"
-    required_source="$(realpath -e -- "${repo}/${required}")" ||
-      refuse "line $number of $list: the required production file cannot be resolved"
-    for path in "${files[@]}"; do
-      file_source="$(realpath -m -- "${repo}/${path}")" ||
-        refuse "line $number of $list: $path cannot be resolved"
-      [[ $file_source != "$required_source" ]] ||
-        refuse "line $number of $list: a python line does not copy its required production file"
-    done
-  fi
   command_words=()
   if [[ $kind == cmd ]]; then
     [[ $test != -- ]] || refuse "line $number of $list: a cmd line names itself before its field --"
@@ -338,7 +282,7 @@ while IFS= read -r raw || [[ -n $raw ]]; do
     [[ -f ${repo}/${path} ]] || refuse "line $number of $list: $path is no file of the checkout"
   done
   case $kind in
-  go | bun | python | cmd)
+  go | bun | cmd)
     [[ -d ${repo}/${dir} ]] || refuse "line $number of $list: $dir is no directory of the checkout"
     ;;
   e2e)
@@ -348,7 +292,7 @@ while IFS= read -r raw || [[ -n $raw ]]; do
       refuse "line $number of $list: $test is no case name, nor several with commas between them"
     ;;
   *)
-    refuse "line $number of $list: $kind is no kind; a kind is go, bun, python, e2e or cmd"
+    refuse "line $number of $list: $kind is no kind; a kind is go, bun, e2e or cmd"
     ;;
   esac
   bun_files=''
@@ -376,7 +320,6 @@ while IFS= read -r raw || [[ -n $raw ]]; do
   tests+=("$test")
   line_files+=("${files[*]}")
   bun_tests+=("${bun_files# }")
-  python_required+=("$required")
   commands+=("${command_words[*]}")
 done <"$list"
 ((${#kinds[@]} > 0)) || refuse "the list $list holds no line to run, and a run over nothing proves nothing"
@@ -521,8 +464,6 @@ mirror_installed_packages() {
     mirror_dir "${repo}/${directory}/node_modules" "${wt}/${directory}/node_modules"
   done < <(git -C "$repo" ls-files -z -- package.json '*/package.json')
 }
-source "${programs_source}/prebuilt-inputs.sh"
-
 
 status=0
 # run_in <directory> <command>...: the command, in the directory and with no input, its output in
@@ -555,17 +496,6 @@ first_error() {
   awk '/^[^ \t#].*:[0-9]+:[0-9]+: / { print; found = 1; exit }
     first == "" && NF { first = $0 }
     END { if (!found) print first }' "$log"
-}
-
-# compile_errors: each of the run's compiler error lines once, in go's order, with "; " between
-# them, or else its first line.
-compile_errors() {
-  awk '/^[^ \t#].*:[0-9]+:[0-9]+: / && !($0 in seen) {
-      seen[$0] = 1
-      out = out (out == "" ? "" : "; ") $0
-    }
-    first == "" && NF { first = $0 }
-    END { print (out != "" ? out : first) }' "$log"
 }
 
 # The tool's Go programs, each built the first time a line needs it, into the tool's own directory
@@ -666,7 +596,7 @@ check_line_driver() {
   fi
   lacks="$(missing_symbols)"
   ((${#lacks} <= 600)) || lacks="${lacks:0:600}..."
-  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(compile_errors)"
+  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
 }
 
 # bun_verdict <exit status>: "<VERDICT><tab><what decided it>" for a bun test run of one file, read
@@ -853,7 +783,6 @@ for i in "${!kinds[@]}"; do
   make_worktree
   result=''
   drivers=()
-  prebuilt_environment=()
   if [[ $kind == go ]]; then
     remove_changed_tests "$dir"
     check_base_package "$dir"
@@ -867,16 +796,10 @@ for i in "${!kinds[@]}"; do
   fi
   if [[ -z $result ]]; then
     copy_files "$number" "${files[@]}"
-    # An e2e line with prebuilt inputs gets its copies of the installed checkout the record names in
-    # place of the mirror (the header's "What a run reads"); every other line gets the mirror.
-    if [[ $kind == e2e && -n ${LEGION_E2E_PREBUILT_INPUTS:-} ]]; then
-      stage_prebuilt_inputs "${files[@]}"
-    else
-      mirror_installed_packages
-    fi
+    mirror_installed_packages
     case $kind in
     go)
-      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -gcflags=-e -run "$test" .
+      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
       # The reader writes the run's text to stderr, and its verdict to stdout.
       result="$("$go_reader" "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2
@@ -892,21 +815,6 @@ for i in "${!kinds[@]}"; do
         result="$(most_red "$result" "$file_result")"
       done
       ;;
-    python)
-      required_path="$(realpath -m -- "${wt}/${python_required[i]}")"
-      if [[ $required_path != "$wt/"* ]]; then
-        result="NO-TEST"$'\t'"the required production path leads out of the worktree"
-      else
-        python_answer="${tmp}/python-answer"
-        rm -f -- "$python_answer"
-        run_logged "${wt}/${dir}" python3 "${programs_source}/python-verdict.py" "$test" "$required_path" "$python_answer" "$wt" "${files[@]}"
-        if [[ -f $python_answer ]]; then
-          result="$(<"$python_answer")"
-        else
-          result="NO-TEST"$'\t'"the Python test runner did not produce a verdict (exit $status)"
-        fi
-      fi
-      ;;
     e2e)
       for driver in "${drivers[@]}"; do
         [[ -z $result ]] || break
@@ -916,8 +824,7 @@ for i in "${!kinds[@]}"; do
         name=${dir##*/}
         name=${name%.sh}
         name=${name^^}
-        run_logged "$wt" env GOWORK=off GOPROXY=off "${name//[^A-Z0-9]/_}_E2E_CASES=${test}" \
-          "${prebuilt_environment[@]}" bash "$dir"
+        run_logged "$wt" env GOWORK=off GOPROXY=off "${name//[^A-Z0-9]/_}_E2E_CASES=${test}" bash "$dir"
         result="$(e2e_verdict "$test" "$status")"
       fi
       ;;
@@ -931,7 +838,6 @@ for i in "${!kinds[@]}"; do
     esac
   fi
   drop_worktree
-  rm -rf -- "$prebuilt_dir"
   remove_tree "$command_tmp"
   [[ -n $result ]] || result="NO-TEST"$'\t'"the tool could not read the run's log"
   verdict=${result%%$'\t'*}
