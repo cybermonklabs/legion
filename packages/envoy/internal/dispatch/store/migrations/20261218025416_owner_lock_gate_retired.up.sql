@@ -56,7 +56,7 @@ create or replace function public.owner_lock_legacy_arrival() returns trigger la
 begin
   raise exception using
     errcode = 'check_violation',
-    message = pg_catalog.format('%s refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)', tg_table_name);
+    message = pg_catalog.format('%s refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)', tg_table_name);
 end $$;
 
 -- This refusal takes no gate lock, writes no mark and needs no lock_timeout setting.
@@ -64,7 +64,7 @@ create or replace function public.owner_lock_legacy_registration() returns trigg
 begin
   raise exception using
     errcode = 'check_violation',
-    message = pg_catalog.format('%s refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)', tg_table_name);
+    message = pg_catalog.format('%s refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)', tg_table_name);
 end $$;
 
 -- The previous release still passes the two window arguments and reads legacy_fleet, so the

@@ -25,7 +25,7 @@ body: |-
 
   After the migration, a protocol-0 build cannot publish its dashboard or register its process,
   even if the row already exists. The database returns SQLSTATE `23514` with
-  `<table> refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)`.
+  `<table> refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)`.
   Do not deploy or roll back to a build older than `91be99d7ce57`, the rollback floor.
   Use a build at or above that floor for operator subcommands too, and fix forward rather
   than rolling back farther.
