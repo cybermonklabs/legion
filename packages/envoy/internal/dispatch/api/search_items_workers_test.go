@@ -649,7 +649,13 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.Trac
 	}
 
 	bound := idle + searchItemsWorkerInterval + time.Second
-	for {
+	// The wait holds once every item's row is in search_items, or once the bound has passed, so a
+	// worker that never takes over fails at the bound, not at the test binary's deadline.
+	type reading struct {
+		complete bool
+		missing  []string
+	}
+	last := testwait.Until(t, "every item's row in search_items, or the bound past the freeze", func() (reading, bool) {
 		want := expectedSearchItems(t, database, `where id = any($1)`, ids)
 		got := storedSearchItems(t, database, `where id = any($1)`, ids)
 		var missing []string
@@ -658,15 +664,13 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.Trac
 				missing = append(missing, key.kind+" "+key.id)
 			}
 		}
-		if len(want) == len(keys) && len(missing) == 0 {
-			break
-		}
-		if waited := time.Since(frozeAt); waited > bound {
-			slices.Sort(missing)
-			t.Fatalf("%v after the first process's batch froze idle in its transaction, past the bound of %v (idle timeout %v, a tick, a second), "+
-				"search_items still lacks the rows of %v", waited.Round(time.Millisecond), bound, idle, missing)
-		}
-		time.Sleep(10 * time.Millisecond)
+		now := reading{complete: len(want) == len(keys) && len(missing) == 0, missing: missing}
+		return now, now.complete || time.Since(frozeAt) > bound
+	})
+	if !last.complete {
+		slices.Sort(last.missing)
+		t.Fatalf("%v after the first process's batch froze idle in its transaction, past the bound of %v (idle timeout %v, a tick, a second), "+
+			"search_items still lacks the rows of %v", time.Since(frozeAt).Round(time.Millisecond), bound, idle, last.missing)
 	}
 	t.Logf("all %d items reached search_items %v after the first process's batch froze idle in its transaction (idle timeout %v)",
 		len(keys), time.Since(frozeAt).Round(time.Millisecond), idle)

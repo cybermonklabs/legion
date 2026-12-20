@@ -144,17 +144,19 @@ func TestTwoSearchWorkersLockWaitsUnderLoad(t *testing.T) {
 		}
 	})
 
-	giveUpAt, bounded := testwait.GiveUpAt(t)
+	// A probe comment goes out every 100 ms while the load runs, and each reading takes in the probes
+	// search_items now holds, at testwait's own pace, until the load has stopped and no probe is
+	// pending. Until gives up where testwait.GiveUpAt says, and prints how many probes are pending.
 	var latencies []time.Duration
 	pending := map[string]time.Time{}
-	for next := time.Now(); loadCtx.Err() == nil || len(pending) > 0; {
+	next := time.Now()
+	testwait.Until(t, "every probe comment in search_items once the load stopped", func() (int, bool) {
 		if loadCtx.Err() == nil && !time.Now().Before(next) {
 			id := uuid.NewString()
 			searchItemsCommit(t, database, "a probe comment", []searchItemsStatement{insertSearchComment(id, "A probe comment.")})
 			pending[id] = time.Now()
 			next = next.Add(100 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
 		ids := make([]string, 0, len(pending))
 		for id := range pending {
 			ids = append(ids, id)
@@ -165,10 +167,8 @@ func TestTwoSearchWorkersLockWaitsUnderLoad(t *testing.T) {
 			latencies = append(latencies, read.Sub(pending[key.id]))
 			delete(pending, key.id)
 		}
-		if bounded && read.After(giveUpAt) {
-			t.Fatalf("%d probe comments are not in search_items, and the test binary's deadline is near", len(pending))
-		}
-	}
+		return len(pending), loadCtx.Err() != nil && len(pending) == 0
+	})
 	load.Wait()
 	elapsed := time.Since(began)
 	for _, worker := range workers {
