@@ -37,6 +37,7 @@ import {
   type CarriedAnswers,
   type LegacyOmission,
   type SessionAnswersRequest,
+  withoutSessionAnswers,
   withSessionAnswers,
 } from "./session-answers-context";
 import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "./stop-withdrawn";
@@ -55,6 +56,8 @@ import {
  *  exports, where the prefix cases below then fail on bytes rather than at import. */
 const REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+const UPDATE =
+  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.";
 const NO_ITEM = `${SESSION_ANSWERS_MARKER}\n\nNo item: every item an earlier list showed was withdrawn or is now older than 72 hours.`;
 
 /** An answers message as a request carries it (`userTextMessage`): one user message with a text
@@ -67,6 +70,10 @@ function sent(...blocks: string[]) {
  *  list. */
 function listOf(text: string) {
   return sent(text, REPLACES);
+}
+
+function deltaOf(text: string) {
+  return sent(text, `${UPDATE}\nThis read succeeded; it replaces earlier read-failure lines.`);
 }
 
 // Message shapes as Oh My Pi hands them to a `context` handler, and the answers messages a request
@@ -1289,7 +1296,17 @@ test("a request an older copy already gave the list gets no second one and no re
     )
   ).toEqual([skill, ask, olderAppended, readCall, readResult]);
   expect(recordedFor(session)).toStrictEqual([
-    { after: "user@1", blocks: [OLDER, REPLACES], taken_rule: true },
+    {
+      after: "user@1",
+      blocks: [OLDER, REPLACES],
+      words: sessionAnswersWords(answerCache.items),
+      snapshot: {
+        items: answerCache.items,
+        options: olderOptions(answerCache, undefined),
+        shown: [{ kind: "message", id: "older-answer" }],
+      },
+      taken_rule: true,
+    },
   ]);
   const failure = sent(sessionAnswersFailureLine("database is down"));
   expect(await withSessionAnswers([ask, failure], requestOf(read, noBranch))).toEqual([
@@ -1299,11 +1316,24 @@ test("a request an older copy already gave the list gets no second one and no re
   expect(calls()).toBe(0);
 });
 
-// A list an older copy placed carries no item fingerprints, so only its text is left to compare,
-// and every difference but the line naming the read counts as something new. Here the read note's
-// own length pushed an item past the reader's character cap, so a list is appended after the last
-// message: a prompt-cache miss, and never a person's words held back. Reading that text more
-// closely to spare the miss swallowed an item twice (see `showsNew`).
+test("an older handler's recovered structured list appends only its new item", async () => {
+  const session = {};
+  const updated = { items: [olderMessage, olderAnswer], readAt: OLDER_READ_AT };
+  const request = olderCopyRequest(readingEach(undefined), noBranch, session, [
+    answerCache,
+    updated,
+  ]);
+  await withSessionAnswers([skill, ask, olderPlaced], request);
+  const next = await withSessionAnswers(
+    [skill, ask, readCall, readResult, sent(olderText(updated))],
+    request
+  );
+  expect(JSON.stringify(next?.at(-1))).toContain("Also check the docs.");
+  expect(JSON.stringify(next?.at(-1))).not.toContain("Ship it.");
+});
+
+// The recovered cache also says which items the older list printed. A shortened read reports its
+// omitted tail and the identity no longer returned without repeating the unchanged item.
 const bothCache: OlderCache = { items: [olderMessage, olderAnswer], readAt: OLDER_READ_AT };
 const cappedCache: OlderCache = { items: [olderMessage], readAt: OLDER_READ_AT, total: 2 };
 const OLDER_CAPPED = olderText(cappedCache, "Dispatch did not answer within 800 ms");
@@ -1324,7 +1354,17 @@ test("an older copy's list the cap shortened is appended after the last message,
       [...turn, sent(OLDER_CAPPED)],
       olderCopyRequest(read, noBranch, session, caches)
     )
-  ).toEqual([skill, ask, listOf(fresh), readCall, readResult, listOf(OLDER_CAPPED)]);
+  ).toEqual([
+    skill,
+    ask,
+    listOf(fresh),
+    readCall,
+    readResult,
+    sent(
+      `${SESSION_ANSWERS_MARKER}\nAs read at ${OLDER_READ_AT}; this read failed: Dispatch did not answer within 800 ms.\n\n1 older item left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`,
+      `${UPDATE}\nThis read failed; the cached-read line above replaces earlier read-failure lines.\nItems no longer in the latest read: ["message","older-answer"].`
+    ),
+  ]);
   expect(calls()).toBe(0);
 });
 
@@ -1411,13 +1451,20 @@ test("an older copy's list naming a failed read tells that failure once per epis
     ["Dispatch did not answer within 800 ms.", false],
   ];
   expect(told).toStrictEqual(toldTwice);
-  // The failure line is appended, the cached list after it is appended, and a failure kept behind
-  // that list is not told: no read has answered since the episode began.
+  // The failure line is appended; the cached read after it preserves the cached-read line without
+  // repeating its unchanged item.
   const tools = [...turn, grepCall, grepResult];
   const failed = [...kept, grepCall, grepResult, failureLine];
   expect(await withSessionAnswers([...tools, failureLine], request)).toEqual(failed);
   const tail = [...tools, reply];
-  const cached = [...failed, reply, listOf(OLDER_CACHED)];
+  const cached = [
+    ...failed,
+    reply,
+    sent(
+      `${SESSION_ANSWERS_MARKER}\nAs read at ${OLDER_READ_AT}; this read failed: Dispatch did not answer within 800 ms.\n\nNo new or changed items were shown.`,
+      `${UPDATE}\nThis read failed; the cached-read line above replaces earlier read-failure lines.`
+    ),
+  ];
   expect(await withSessionAnswers([...tail, sent(OLDER_CACHED)], request)).toEqual(cached);
   expect(await withSessionAnswers([...tail, sent(OLDER_WAITING)], request)).toEqual(cached);
   expect(told).toStrictEqual(toldTwice);
@@ -1562,11 +1609,7 @@ test("readFailed is told once per failure episode, shown or not, and again after
   ]);
 });
 
-// A person's own paragraph can read like the line the renderer writes when the cap dropped older
-// items. It must not be taken for that line: an item whose only unseen words sit in such a
-// paragraph would be swallowed, and the model would never read what that person wrote. Both lists
-// are an older copy's, which its local cache renders whole with no item marked targeted, so this
-// copy reads them by their text.
+// A person's paragraph that resembles the cap's line is still a new item.
 test("a person's paragraph that reads like the cap's own line still counts as a new item", async () => {
   const session = {};
   const alice: SessionAnswer = {
@@ -1601,7 +1644,16 @@ test("a person's paragraph that reads like the cap's own line still counts as a 
       [...turn, sent(withNew)],
       olderCopyRequest(read, noBranch, session, caches)
     )
-  ).toEqual([skill, ask, listOf(quoting), readCall, readResult, listOf(withNew)]);
+  ).toEqual([
+    skill,
+    ask,
+    listOf(quoting),
+    readCall,
+    readResult,
+    deltaOf(
+      `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T11:00:00.000Z · user u-bob · sent you a message\nDirect message b1, on no issue\n1 older item left out of the plan: hold the deployment.`
+    ),
+  ]);
 });
 
 test("a person's own last message quoting the list's marker is never moved", async () => {
@@ -1980,6 +2032,147 @@ function listText(...items: SessionAnswer[]): string {
   return text;
 }
 
+test("a new item after a structured list appends only the unseen item", async () => {
+  const session = {};
+  const newer = {
+    ...threadComment,
+    id: "comment-new",
+    at: "2026-10-27T11:30:00.000Z",
+    text: "New answer only.",
+  };
+  const read = readingEach(answeredWith(threadComment), answeredWith(newer, threadComment));
+  const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(JSON.stringify(first)).toContain("Ship it.");
+  const next = await withSessionAnswers(
+    [skill, ask, readCall, readResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(JSON.stringify(next?.at(-1))).toContain("New answer only.");
+  expect(JSON.stringify(next?.at(-1))).not.toContain("Ship it.");
+  expect(JSON.stringify(next?.at(-1))).not.toContain("This list replaces every earlier list");
+});
+
+test("a compaction that keeps a later update restores only items its cut removed", async () => {
+  const session = {};
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const read = readingEach(answeredWith(threadComment), answeredWith(newer, threadComment));
+  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  await withSessionAnswers([skill, ask, readCall, readResult], requestOf(read, noBranch, session));
+  const compacted = await withSessionAnswers(
+    [summary, readCall, readResult, grepCall, grepResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(JSON.stringify(compacted?.at(-1))).toContain("Ship it.");
+  expect(JSON.stringify(compacted?.at(-1))).not.toContain("New answer only.");
+});
+
+test("a capped read does not repeat its omitted-tail notice after partial compaction", async () => {
+  const session = {};
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const withTail = (...items: SessionAnswer[]): CarriedAnswers => {
+    const options = { now: TAKE_NOW, total: 3 };
+    const rendered = renderSessionAnswers(items, options);
+    return {
+      ...answeredWith(...items),
+      text: rendered.text,
+      snapshot: { items, options, shown: rendered.shown },
+    };
+  };
+  const read = readingEach(withTail(threadComment), withTail(newer, threadComment));
+  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  await withSessionAnswers([skill, ask, readCall, readResult], requestOf(read, noBranch, session));
+  const compacted = [summary, readCall, readResult, grepCall, grepResult];
+  const restored = await withSessionAnswers(compacted, requestOf(read, noBranch, session));
+  expect(JSON.stringify(restored?.at(-1))).toContain("Ship it.");
+  const next = await withSessionAnswers(
+    [...compacted, done, docs],
+    requestOf(read, noBranch, session)
+  );
+  expect(next?.at(-1)).toBe(docs);
+});
+
+test("successive updates retain earlier items, report a retraction once, and restore the full list after compaction", async () => {
+  const session = {};
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const edited = {
+    ...threadComment,
+    text: "Updated old answer.",
+    edited_at: "2026-10-27T11:45:00.000Z",
+  };
+  const newest = { ...threadComment, id: "comment-latest", text: "Third answer." };
+  const read = readingEach(
+    answeredWith(threadComment),
+    answeredWith(newer, threadComment),
+    answeredWith(newer, edited),
+    answeredWith(newer),
+    answeredWith(newer),
+    answeredWith(newest, newer),
+    answeredWith(newest, newer)
+  );
+  const turns = [
+    opened,
+    deep,
+    asked,
+    followed,
+    [...followed, { role: "user", content: [{ type: "text", text: "Again." }], timestamp: 20 }],
+    [...followed, { role: "user", content: [{ type: "text", text: "Next." }], timestamp: 21 }],
+    [
+      summary,
+      { role: "user", content: [{ type: "text", text: "After compaction." }], timestamp: 999 },
+    ],
+  ];
+  const results: (unknown[] | undefined)[] = [];
+  for (const messages of turns) {
+    results.push(await withSessionAnswers(messages, requestOf(read, noBranch, session)));
+  }
+  const update = JSON.stringify(results[2]?.at(-1));
+  expect(update).toContain("Updated old answer.");
+  expect(update).not.toContain("New answer only.");
+  const retraction = JSON.stringify(results[3]?.at(-1));
+  expect(retraction).toContain("Items no longer in the latest read");
+  expect(retraction).toContain("comment-1");
+  expect(retraction).not.toContain("Updated old answer.");
+  expect(JSON.stringify(results[4]?.at(-1))).toContain("Again.");
+  const third = JSON.stringify(results[5]?.at(-1));
+  expect(third).toContain("Third answer.");
+  expect(third).not.toContain("New answer only.");
+  expect(third).not.toContain("comment-1");
+  const compacted = JSON.stringify(results[6]?.at(-1));
+  expect(compacted).toContain("Third answer.");
+  expect(compacted).toContain("New answer only.");
+});
+
+test("an opaque legacy list is replaced once and does not return after a restart", async () => {
+  const legacy = answersSentEntry(
+    {
+      after: messageKey(ask),
+      blocks: [`${SESSION_ANSWERS_MARKER}\n\nOpaque old words.`, REPLACES],
+      taken_rule: true,
+    },
+    "legacy"
+  );
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const read = async () => answeredWith(newer, threadComment);
+  const session = {};
+  const branch = branchOf(ask, legacy, readCall, readResult);
+  const messages = [skill, ask, readCall, readResult];
+  const first = await withSessionAnswers([...messages], requestOf(read, branch, session));
+  expect(JSON.stringify(first)).not.toContain("Opaque old words.");
+  expect(JSON.stringify(first?.at(-1))).toContain("New answer only.");
+  expect(JSON.stringify(first?.at(-1))).toContain("Ship it.");
+
+  const saved = recordedFor(session).map((entry, index) =>
+    answersSentEntry(entry, `saved-${index}`)
+  );
+  const resumed = await withSessionAnswers(
+    [...messages, grepCall, grepResult],
+    requestOf(read, branchOf(ask, legacy, readCall, readResult, ...saved, grepCall, grepResult))
+  );
+  expect(JSON.stringify(resumed)).not.toContain("Opaque old words.");
+  expect(JSON.stringify(resumed)).toContain("New answer only.");
+  expect(JSON.stringify(resumed?.at(-1))).not.toContain("New answer only.");
+});
+
 /** What a session's record proves it took: the messages `ids` name, and no
  *  `pi.sendUserMessage` turn. */
 function takesOf(...ids: string[]): SessionTakes {
@@ -2035,7 +2228,7 @@ test("a targeted message the session has not taken leaves the list; the request 
       ...requestOf(read, branchOf(ask, typedTurn, answer), session),
       takes: took,
     })
-  ).toEqual([skill, ask, listOf(without), typedTurn, answer, listOf(listText(...all))]);
+  ).toEqual([skill, ask, listOf(without), typedTurn, answer, deltaOf(listText(waitingSend))]);
 });
 
 test("a targeted message whose frame has not reached the plugin has no take and leaves the list at once; the item of a Dispatch that names no target goes on as at main, with no record read", async () => {
@@ -2206,19 +2399,13 @@ test("a card and a `pi.sendUserMessage` turn the request carries as new input le
   ).toEqual([...replied, listOf(listText(textSend, cardSend, threadComment, onIssue))]);
 });
 
-test("a `task` subagent's request reads its parent's record and carries none of its parent's conversation, so a message the parent took is listed there", async () => {
-  const parentEntries = [{ type: "message", id: "t1", message: typedTurn }];
+test("a task subagent removes a list an older handler placed after its request", () => {
   const task = {
     role: "user",
     content: [{ type: "text", text: "Summarize the diff." }],
     timestamp: 3,
   };
-  expect(
-    await withSessionAnswers([skill, task], {
-      ...requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(task)),
-      takes: () => sessionTakes(parentEntries, "ses_parent"),
-    })
-  ).toEqual([skill, task, listOf(listText(waitingSend, threadComment))]);
+  expect(withoutSessionAnswers([skill, task, list], [])).toEqual([skill, task]);
 });
 
 test("an answers message an earlier build sent that printed a targeted message the session has not taken is rebuilt without it, by the read's target where its items name none; once the session took it, the message keeps its bytes", async () => {
@@ -2245,7 +2432,7 @@ test("an answers message an earlier build sent that printed a targeted message t
   const safe = listOf(listText(threadComment));
   expect(
     await withSessionAnswers([...messages], requestOf(read, branchOf(ask, recorded, reply)))
-  ).toEqual([skill, ask, safe, reply, safe]);
+  ).toEqual([skill, ask, safe, reply]);
 
   // A legacy record, with words alone, cannot be split: the request's own safe list stands in.
   const legacy = answersSentEntry(
@@ -2254,7 +2441,7 @@ test("an answers message an earlier build sent that printed a targeted message t
   );
   expect(
     await withSessionAnswers([...messages], requestOf(read, branchOf(ask, legacy, reply)))
-  ).toEqual([skill, ask, safe, reply, safe]);
+  ).toEqual([skill, ask, safe, reply]);
 
   expect(
     await withSessionAnswers([...messages], {
@@ -2299,7 +2486,7 @@ test("new-input ids are excluded from every rebuilt list, not only the current l
       ),
       takes: () => takesOf(waitingSend.id),
     })
-  ).toEqual([skill, ask, safe, reply, typedTurn, safe]);
+  ).toEqual([skill, ask, safe, reply, typedTurn]);
 });
 
 test("stored target metadata identifies an unsafe legacy list when the current read fails; only that list is omitted and the failure line remains", async () => {
@@ -2437,7 +2624,7 @@ test("a written local command report does not prove a final POST: not_known stay
   expect(await withSessionAnswers([...conversation], request())).toEqual([
     ...conversation,
     safe,
-    listOf(listText(command, threadComment)),
+    deltaOf(listText(command)),
   ]);
 });
 
@@ -2536,7 +2723,7 @@ test("a list main placed last, with its record in the branch, gives way to this 
     readResult,
     grepCall,
     grepResult,
-    listOf(text),
+    deltaOf(listText(waitingSend)),
   ]);
   expect(paths).toEqual(["cache", "cache"]);
 });

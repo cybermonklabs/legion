@@ -30,6 +30,7 @@ import {
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
+import { answersDelta } from "./session-answers-delta";
 import { withdrawnMessages } from "./stop-withdrawn";
 import { newInputMessages, type SessionTakes } from "./untaken-messages";
 
@@ -190,7 +191,7 @@ export interface AnswersSent {
   readonly after: string;
   readonly blocks: readonly [string, ...string[]];
   readonly words?: readonly string[];
-  /** Structured source for selective Stop withdrawal. Absent in records from older builds. */
+  /** Structured source of the items in these blocks, used for Stop and take filtering. */
   readonly snapshot?: SessionAnswersSnapshot;
   /** Set on every record a copy that applies the take rule writes, and absent on an older copy's,
    *  which reads the record as any other and rebuilds its bytes. A request in which an older copy
@@ -208,12 +209,7 @@ function ownRecords(entries: readonly unknown[]): unknown[] {
   });
 }
 
-/** The sentence every list a request appends carries as its second text block, the "no item"
- *  list's too. A newer list never takes an earlier one's place, since that would change bytes a
- *  request already sent: it goes after the last message, and this sentence tells the model that
- *  it replaces every earlier list and failure line, any a compaction summary repeats included. The
- *  list stays the first block, so its text stays the renderer's capped output and an older copy's
- *  check of the first block still finds the marker. The failure line carries no sentence. */
+/** The sentence a full list or no-item list carries after its first block. */
 export const SESSION_ANSWERS_REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
 
@@ -362,6 +358,21 @@ function withoutPlacedLists(
     clean?.push(message);
     anchor = messageKey(message);
   }
+  return clean;
+}
+
+/** Suppress answers addressed to another session, including a list an older handler placed. */
+export function withoutSessionAnswers(
+  messages: readonly unknown[],
+  entries: readonly unknown[]
+): unknown[] | undefined {
+  let clean = withoutPlacedLists(messages, entries);
+  const current = clean ?? messages;
+  if (endsWithSessionAnswers(current) && isPerRequestMessage(current.at(-1))) {
+    clean = current.slice(0, -1);
+  }
+  markDecided(messages);
+  if (clean !== undefined) markDecided(clean);
   return clean;
 }
 
@@ -637,6 +648,7 @@ function rebuilt(
   | {
       readonly messages: unknown[];
       readonly present: readonly AnswersSent[];
+      readonly visible: readonly AnswersSent[];
       readonly omitted: LegacyOmission | undefined;
     }
   | undefined {
@@ -644,12 +656,29 @@ function rebuilt(
   if (recorded.length === 0) return undefined;
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
+  // A legacy list without identities cannot be differenced without guessing from people's text.
+  // Replace that prefix once a structured list can stand in for it, including after a restart.
+  let structuredLater =
+    hasStructuredSource(carried) && carried.text !== undefined && isList(carried.text);
+  let resetThrough = -1;
+  for (let i = recorded.length - 1; i >= 0; i--) {
+    const sent = recorded[i];
+    if (sent === undefined || !lastAt.has(sent.after) || !isList(sent.blocks[0])) continue;
+    if (sent.snapshot !== undefined) structuredLater = true;
+    else if (sent.words === undefined && structuredLater) {
+      resetThrough = i;
+      break;
+    }
+  }
   const after = new Map<number, AnswersSent[]>();
   const present: AnswersSent[] = [];
   let omitted: LegacyOmission | undefined;
-  for (const recordedSent of recorded) {
+  const visible: AnswersSent[] = [];
+  for (const [recordIndex, recordedSent] of recorded.entries()) {
     const index = lastAt.get(recordedSent.after);
-    if (index === undefined) continue;
+    if (index === undefined || (recordIndex <= resetThrough && isList(recordedSent.blocks[0]))) {
+      continue;
+    }
     // Compare the read with what was sent, not with this request's sanitized rendering. The
     // removal still appends one new current list, even though no old list may repeat its body.
     present.push(recordedSent);
@@ -665,6 +694,7 @@ function rebuilt(
       continue;
     }
     const there = after.get(index);
+    visible.push({ ...sent, words: recordedSent.words });
     if (there === undefined) after.set(index, [sent]);
     else there.push(sent);
   }
@@ -674,7 +704,7 @@ function rebuilt(
     withSent.push(message);
     for (const sent of after.get(index) ?? []) withSent.push(userTextMessage(...sent.blocks));
   }
-  return { messages: withSent, present, omitted };
+  return { messages: withSent, present, visible, omitted };
 }
 
 /**
@@ -757,9 +787,8 @@ function addedBlocks(
  * with its bytes (`rebuilt`), and one is appended after the last message only when the read shows
  * a change against them (`addedBlocks`):
  *
- * - a read with text appends it when the request holds none of them, or when it shows something
- *   the newest of them did not (`showsNew`): a list with `SESSION_ANSWERS_REPLACES` as its second
- *   block, the failure line alone;
+ * - a read with text appends a full list when the request holds no list, otherwise only new or
+ *   changed items and notices of removals (`answersDelta`); a failure line is appended alone;
  * - a read with no text that gives words appends the "no item" list (`SESSION_ANSWERS_NO_ITEM`)
  *   when the newest list among them shows an item those words no longer hold while its time is
  *   inside the read's window (`sessionAnswersChanged`), or is an older copy's, which has no words.
@@ -808,7 +837,19 @@ function withAnswersSent(
           text: sessionAnswersFailureLine(LEGACY_OMISSIONS[omitted].reason),
         }
       : carried;
-  const added = addedBlocks(sent?.present ?? [], current);
+  const present = sent?.present ?? [];
+  const visible = sent?.visible ?? [];
+  const full = addedBlocks(present, current);
+  // A compaction can remove the full list while leaving a later update. Then the held update is
+  // not a complete base, so add items its cut removed even when the read itself did not change.
+  const missingBase =
+    visible.some((sent) => isList(sent.blocks[0])) &&
+    !visible.some((sent) => isList(sent.blocks[0]) && sent.blocks[1] === SESSION_ANSWERS_REPLACES);
+  const delta =
+    (full !== undefined || missingBase) && current?.text !== undefined && isList(current.text)
+      ? answersDelta(visible, current, SESSION_ANSWERS_REPLACES)
+      : undefined;
+  const added = delta === null ? undefined : (delta?.blocks ?? full);
   tellFailure(carried, request, added !== undefined);
   if (added === undefined) return sent?.messages;
   const words = current?.words;
@@ -816,7 +857,11 @@ function withAnswersSent(
     after: messageKey(messages.at(-1)),
     blocks: added,
     ...(words === undefined ? {} : { words }),
-    ...(current?.snapshot === undefined ? {} : { snapshot: current.snapshot }),
+    ...(delta !== undefined && delta !== null
+      ? { snapshot: delta.snapshot }
+      : current?.snapshot === undefined
+        ? {}
+        : { snapshot: current.snapshot }),
     taken_rule: true,
   });
   return [...(sent?.messages ?? messages), userTextMessage(...added)];
@@ -902,8 +947,7 @@ export interface SessionAnswersRequest {
    *  (`ANSWERS_SENT_ENTRY`); when the second read gives undefined, the request decides from the
    *  first. */
   readonly branch: () => readonly unknown[] | undefined;
-  /** The branch that owns the answers list, when it differs from this conversation's branch.
-   *  A task subagent reads its parent's Stop records, including changes while the read waits. */
+  /** A separate source of Stop records, when supplied by the caller. */
   readonly withdrawals?: () => readonly unknown[] | undefined;
   /** The session the request is for (its `sessionManager`): the key of its last conversion, and
    *  with `id` the key of its failure episode. */
@@ -972,13 +1016,11 @@ export interface SessionAnswersRequest {
  * (`ANSWERS_SENT_ENTRY`, through `request.record`),
  * except while a compaction may be converting the conversation (below), and each later request
  * rebuilds every one whose anchor it still holds right after that message, from the blocks
- * recorded (`withAnswersSent`). A read that shows a change appends one more message after the last
- * message and records it: a list, when the request holds no message sent or the list shows
- * something the newest of them did not, with the sentence `SESSION_ANSWERS_REPLACES` as its second
- * block, so the model reads only the newest as current; the failure line, when the request holds
- * no message sent or the newest is a list, so a run of failed reads appends it once; the "no item"
- * list (`SESSION_ANSWERS_NO_ITEM`), when a read with no text shows an item of the newest list sent
- * withdrawn inside the window. Nothing else is appended: a failed read that gives the cached list
+ * recorded (`withAnswersSent`). A read that shows a change appends a message after the last
+ * conversation message: a full list when no earlier list remains, or new and changed items and
+ * notices of removals when it does. A failure line follows a list once; the "no item" list
+ * (`SESSION_ANSWERS_NO_ITEM`) follows when the final item was withdrawn inside the window.
+ * Nothing else is appended: a failed read that gives the cached list
  * with the same items keeps the bytes sent, and a recovery to an empty window keeps the failure
  * line sent as the newest message. Except for Stop and take filtering, a request whose read shows
  * nothing new carries the same bytes as the request before it. Other changes preserve those bytes
@@ -1153,9 +1195,8 @@ async function decidedInTurn(
  *
  * A list's structured source is taken only from a local raw cache of the same session and
  * Dispatch URL whose re-render equals the whole list (`request.legacySnapshot`), and the host is
- * told which path ran (`legacyFallback`). With that source, the list is the request's read: as
- * its text alone where none of its items carries `targeted` and no Stop withdrew a message, and
- * by its items otherwise. With none, this copy's own ordered read, under its deadline, decides
+ * told which path ran (`legacyFallback`). With that source, the request compares structured
+ * items rather than guessing from their text. With none, this copy's own ordered read decides
  * the request, and the list is left out unless that read stands in for it (`unsafeLegacy`). A
  * failure line names no message: it is the request's read, unless a Stop withdrew a message or
  * the request carries a person's message as its new input, when this copy's own read decides the
@@ -1194,17 +1235,13 @@ async function placedLegacy(
   }
   const recorded = conversions.get(request.session);
   const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
-  const structured =
-    snapshot !== undefined &&
-    (withdrawn.size > 0 ||
-      snapshot.items.some((item) => item.kind === "message" && item.targeted === true));
   const carried: CarriedAnswers = {
     text,
     reason,
     answered: reason === undefined && isList(text),
-    ...(structured && snapshot !== undefined
-      ? { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }
-      : {}),
+    ...(snapshot === undefined
+      ? {}
+      : { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }),
   };
   const along = { unsafeLegacy: false, alongOlder: true };
   return decide(clean, () => request.branch() ?? [], carried, request, compacting, along);
