@@ -488,14 +488,51 @@ const solRefusal = () => ({
   stopReason: "error",
   errorMessage: CYBER_POLICY_REFUSAL,
 });
+/** OpenAI's own content filter ending a turn Sol served
+ * (`packages/ai/src/providers/openai-completions.ts:3052-3053` at the pinned tag). */
+const SOL_FILTER_TEXT = "Provider finish_reason: content_filter";
+const solFilter = () => ({ ...solRefusal(), errorMessage: SOL_FILTER_TEXT });
 
+// A cyber_policy refusal is about the content of the one request OpenAI refused, not about the
+// route: Oh My Pi cools no route for it and keeps nothing of it past that request, and neither
+// does this runner.
 describe("OpenAI's cyber_policy refusal", () => {
-  test("a settled cyber_policy refusal is recorded with Oh My Pi as Sol's failure, with its own text", () => {
+  test("a settled cyber_policy refusal records nothing and reads no route", () => {
     const pane = fixture(SOL);
 
     pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
+    pane.runner.runStarted();
+    const coded = { ...solRefusal(), errorMessage: `${CYBER_POLICY_REFUSAL} (code=cyber_policy)` };
+    pane.runner.turnSettled(pane.finalized({ messages: [coded] }), pane.ctx);
 
-    expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } }]);
+    expect(pane.recorded).toEqual([]);
+    expect(pane.calls).toEqual([]);
+    expect(pane.warnings).toEqual([]);
+  });
+
+  test("OpenAI's other content filter on the same route is still recorded", () => {
+    const pane = fixture(SOL);
+
+    pane.runner.turnSettled(pane.finalized({ messages: [solFilter()] }), pane.ctx);
+
+    expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: SOL_FILTER_TEXT } }]);
+  });
+
+  test("another provider's filter whose text names cyber_policy is still recorded", () => {
+    const NEON = "google/gemini-4-neon";
+    const text = "Request blocked by Google (SAFETY): flagged for possible cybersecurity risk";
+    const pane = fixture(NEON);
+
+    pane.runner.turnSettled(
+      pane.finalized({
+        messages: [
+          { role: "assistant", ...routeOf(NEON), stopReason: "error", errorMessage: text },
+        ],
+      }),
+      pane.ctx
+    );
+
+    expect(pane.recorded).toEqual([{ model: NEON, failure: { reason: text } }]);
   });
 
   test("a cyber_policy refusal Oh My Pi goes on from is its own; the turn its next route answers records nothing", () => {
@@ -545,10 +582,10 @@ describe("a reply a model-call guard of the host held", () => {
     expect(pane.recorded).toEqual([]);
     expect(pane.calls).toEqual([]);
 
-    // The control: the same route's refusal from the provider itself is recorded.
+    // The control: the same route's content filter from the provider itself is recorded.
     pane.runner.runStarted();
-    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
-    expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } }]);
+    pane.runner.turnSettled(pane.finalized({ messages: [solFilter()] }), pane.ctx);
+    expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: SOL_FILTER_TEXT } }]);
   });
 });
 
@@ -560,7 +597,7 @@ describe("the runner makes no switch and keeps no cooldown", () => {
   test("Sol to Opus 5.5 and Opus 5.5 to Sol: each refusal is one record of the route that served it, and the router's choice is the only move", () => {
     const pane = fixture(SOL);
 
-    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
+    pane.runner.turnSettled(pane.finalized({ messages: [solFilter()] }), pane.ctx);
     // The router serves the next run on Opus 5.5; Opus 5.5 refuses after text.
     pane.live.now += 30 * MINUTE;
     pane.live.serving = OPUS;
@@ -573,7 +610,7 @@ describe("the runner makes no switch and keeps no cooldown", () => {
     pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
 
     expect(pane.recorded).toEqual([
-      { model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } },
+      { model: SOL, failure: { reason: SOL_FILTER_TEXT } },
       { model: OPUS, failure: { reason: REFUSAL_TEXT } },
     ]);
     expect(pane.calls).toEqual(["current", "recordFailure", "current", "recordFailure"]);
