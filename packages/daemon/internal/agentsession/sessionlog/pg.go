@@ -156,6 +156,9 @@ func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 	if s.Depth < 0 {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
 	}
+	if s.Key != "" && s.Parent == nil {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: key %q names no parent", s.Key)
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, err
@@ -185,11 +188,23 @@ func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 	if s.Root != uuid.Nil {
 		root = &s.Root
 	}
+	var key *string
+	if s.Key != "" {
+		key = &s.Key
+	}
+	created := id
 	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`
-			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env)
-			values ($1, $2, coalesce($3, (select root_id from sessions where id = $2), $1), $4, $5, $6, $7, $8, $9, $10)`,
-			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON)))
+		created = id
+		err := tx.QueryRow(ctx, pg.Write(`
+			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key)
+			values ($1, $2, coalesce($3, (select root_id from sessions where id = $2), $1), $4, $5, $6, $7, $8, $9, $10, $11)
+			on conflict (parent_id, create_key) where create_key is not null do nothing
+			returning id`,
+			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key)).Scan(&created)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+				s.Parent, key)).Scan(&created)
+		}
 		return err
 	})
 	if isForeignKeyViolation(err) {
@@ -198,7 +213,7 @@ func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: %w", err)
 	}
-	return id, nil
+	return created, nil
 }
 
 // fence is the fenced-write predicate over a sessions row: epoch is the row's live lease epoch
