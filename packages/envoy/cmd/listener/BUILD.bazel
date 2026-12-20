@@ -3,7 +3,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
-# These go list tests are compiled only by listener_source_guards_test.
+# The go list guard is compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
 
 # The listener's test of the event store (event_store_route_test.go): the listener on the NATS
@@ -942,12 +942,10 @@ go_test_part(
     tags = ["requires-docker"],
 )
 
-# These guards read the listener's dependency graph with go list -deps, which they run with the
-# declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout): the listener's sources (guards_go_srcs) and the workspace and module files (the go
-# tool's //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox and
-# Bazel can reuse its result. They run apart from listener_test, under race as main's race unit ran
-# them (#9561).
+# The guard reads the listener's dependency graph with go list -deps, using the declared go and
+# module proxy in a tree of the listener's sources and workspace and module files. A file it does
+# not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+# It runs apart from listener_test, under race.
 # keep
 go_test(
     name = "listener_source_guards_test",
