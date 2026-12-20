@@ -803,10 +803,6 @@ if (import.meta.main) {
   // (`action` provenance) does not carry itself.
   const servedBy = identityFile ? servedByIdentity(readFileSync(identityFile, "utf8")) : undefined;
   console.log(
-    JSON.stringify(
-      servedBy ? blocks.map((block) => ({ ...block, servedBy })) : blocks,
-      null,
-      2
-    )
+    JSON.stringify(servedBy ? blocks.map((block) => ({ ...block, servedBy })) : blocks, null, 2)
   );
 }
