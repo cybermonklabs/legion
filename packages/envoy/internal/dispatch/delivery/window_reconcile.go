@@ -68,7 +68,7 @@ import (
 
 // WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
 // unrepaired at most. One pass is bound to windowPassTimeout, and its file reads to at most
-// windowFileReadsTimeout past that, both inside it.
+// windowFileReadsLeast past that, both inside it.
 const WindowReconcileInterval = 5 * time.Minute
 
 // WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
@@ -287,13 +287,13 @@ const (
 	windowPassTimeout = 4 * time.Minute
 	// Leave the rest of the pass or refresh for repository and event reads.
 	windowMergeableTimeout = time.Minute
-	// windowFileReadsTimeout is the least time a complete pass's file reads have (readPassFiles):
-	// they run until the later of the pass's deadline and windowFileReadsTimeout after they start,
+	// windowFileReadsLeast is the least time a complete pass's file reads have (readPassFiles):
+	// they run until the later of the pass's deadline and windowFileReadsLeast after they start,
 	// so the repositories' reads, which on 2026-12-20 took every pass's four minutes, cannot leave
 	// them none. It is below WindowReconcileInterval less windowPassTimeout, so a pass still ends
 	// before the next is due; the lease is a session advisory lock with no expiry
 	// (duty.Exclusive), so the longer pass overlaps no other process's.
-	windowFileReadsTimeout = 45 * time.Second
+	windowFileReadsLeast = 45 * time.Second
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
 	windowWakeGap = 2 * time.Second

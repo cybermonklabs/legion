@@ -34,7 +34,7 @@ const (
 	// clock: the pages of its list and the read that confirms its head and base. A read it cuts
 	// short records nothing, so that pull request alone keeps its code owners unread, and the reads
 	// go on to the next. On 2026-12-20 a list near 3,000 files, GitHub's most, was 30 pages of
-	// about 0.8 s each. It is below windowFileReadsTimeout, the least time a pass's file reads have,
+	// about 0.8 s each. It is below windowFileReadsLeast, the least time a pass's file reads have,
 	// so the first read of every pass meets its own bound before their end: a list that never fits,
 	// such as 300 pages of 10 files or pages GitHub answers slowly, then records its failed read
 	// (merge_window_file_failures) and goes behind the pull requests whose read never failed at their
@@ -92,7 +92,7 @@ func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo)
 // readPassFiles reads, after every repository's read of a complete pass, the changed files of the
 // pull requests of each of repos, the repositories the pass read completely, in their order
 // (passFileHeads, readHeadsFiles), until the later of passEnd, the pass's deadline, and
-// windowFileReadsTimeout from now: outer, the pass's context before its deadline, bounds them, so
+// windowFileReadsLeast from now: outer, the pass's context before its deadline, bounds them, so
 // a repository read that took the whole pass still leaves them time. It chooses each repository's
 // pull requests before it reads any, so cost counts those of a repository the end of the reads
 // left unreached among those not read. Their end is no failure; any other error is the
@@ -102,7 +102,7 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 		return nil
 	}
 	end := passEnd
-	if least := r.clock.Now().Add(windowFileReadsTimeout); least.After(end) {
+	if least := r.clock.Now().Add(windowFileReadsLeast); least.After(end) {
 		end = least
 	}
 	ctx, cancel := r.clock.WithDeadline(outer, end)

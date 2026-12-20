@@ -415,11 +415,11 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 // their end, and the file reads still end before the next pass is due.
 func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
 	t.Parallel()
-	if windowFileReadTimeout >= windowFileReadsTimeout {
-		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsTimeout %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsTimeout)
+	if windowFileReadTimeout >= windowFileReadsLeast {
+		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsLeast %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsLeast)
 	}
-	if windowPassTimeout+windowFileReadsTimeout >= WindowReconcileInterval {
-		t.Fatalf("a pass and its file reads, %s, reach the next pass, due %s after the last", windowPassTimeout+windowFileReadsTimeout, WindowReconcileInterval)
+	if windowPassTimeout+windowFileReadsLeast >= WindowReconcileInterval {
+		t.Fatalf("a pass and its file reads, %s, reach the next pass, due %s after the last", windowPassTimeout+windowFileReadsLeast, WindowReconcileInterval)
 	}
 }
 
