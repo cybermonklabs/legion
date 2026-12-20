@@ -709,7 +709,9 @@ func (b *rankBoardRig) windowLeaseFree(what string) {
 		b.t.Fatal(err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	testwait.WithinPolling(b.t, testwait.Bounded(b.t, 30*time.Second, 5*time.Second), 100*time.Millisecond, what, func() bool {
+	bound := testwait.Bounded(b.t, 30*time.Second, 5*time.Second)
+	var holders string
+	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
 		var took bool
 		if err := conn.QueryRow(b.t.Context(), `select pg_try_advisory_lock($1, hashtext('merge-window'))`, rankLeaseNamespace).Scan(&took); err != nil {
 			b.t.Fatal(err)
@@ -718,9 +720,18 @@ func (b *rankBoardRig) windowLeaseFree(what string) {
 			if _, err := conn.Exec(b.t.Context(), `select pg_advisory_unlock($1, hashtext('merge-window'))`, rankLeaseNamespace); err != nil {
 				b.t.Fatal(err)
 			}
+			return true
 		}
-		return took
-	})
+		if err := conn.QueryRow(b.t.Context(), `select coalesce(string_agg(format('pid %s application %s started %s', a.pid, a.application_name, a.backend_start), '; '), 'no session')
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where l.locktype = 'advisory' and l.granted and l.objsubid = 2
+				and l.classid = $1::bigint::oid and l.objid = hashtext('merge-window')::oid`, rankLeaseNamespace).Scan(&holders); err != nil {
+			holders = "unreadable: " + err.Error()
+		}
+		return false
+	}) {
+		b.t.Fatalf("waited %s for the proof to take the merge-window lease, which shows that %s: the lease is held by %s", bound, what, holders)
+	}
 	b.note("%s: the proof took the merge-window lease and gave it back", what)
 }
 
@@ -735,7 +746,7 @@ const rankStandDown = "the pass stands down"
 // after the cutover. The proof holds the lease until the cutover, so the earlier process's first
 // pass is after it. Once that pass has stood down and the lease is free, the roll ends: the
 // earlier process stops, and the branch process's window turns on and judges once its own
-// complete read has recorded the review rules of the base (turnOnRead).
+// complete read has recorded the review rules of the base (rollTo).
 func (p *deliveryRankProof) noSettingWindowStandDown() {
 	binary, env := p.earlierServer()
 	board, win := p.windowBoardOf(binary, env)
@@ -760,11 +771,7 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 	}
 	board.note("the earlier process's window pass after the cutover stood down and posted nothing")
 	board.windowLeaseFree("the earlier process gave the merge-window lease back after its pass stood down")
-	if !board.server.stop() {
-		p.t.Fatal("the earlier process did not stop cleanly")
-	}
-	board.note("the earlier process stopped")
-	win.turnOnRead(branch)
+	win.rollTo(branch)
 	win.verdicts("W5 held by W6, and W6 not held by W5", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, pr5, pr6)
 	for _, run := range win.github.created(pr5.Head) {
 		if run.Conclusion == "success" {
@@ -785,9 +792,9 @@ type rankPrepared struct {
 // at each of which the earlier rule (priority first) and R1 (board order) differ. The cutover
 // commits while the pass is held, and then the hook lets it go: it posts no more runs than it
 // prepared, and its next pass, which the cutover's project.updated of A wakes, posts nothing. Then
-// the roll ends: the earlier process stops, and the branch process's window turns on. Its first
-// pass after its own complete read has recorded the review rules of the base (turnOnRead) judges
-// both heads again and posts the verdict of R1 over each; no pass of it posts X's head a success.
+// the roll ends: the earlier process stops, and the branch process's window turns on. Once its own
+// complete read has recorded the review rules of the base (rollTo), it posts the verdict of R1 over
+// both heads within rankWindowWait, and no run it posts at X's head is a success.
 func (p *deliveryRankProof) noSettingWindowInFlight() {
 	hold := p.t.TempDir()
 	board, win := p.windowBoardOf(p.earlierHeld(), []string{rankSigningKey})
@@ -840,12 +847,8 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 		}
 	}
 	board.note("the held pass posted %d runs, each one it prepared, and its next pass stood down posting nothing", len(posted))
-	if !board.server.stop() {
-		p.t.Fatal("the earlier process did not stop cleanly")
-	}
-	board.note("the earlier process stopped")
 	mark = win.github.count()
-	win.turnOnRead(branch)
+	win.rollTo(branch)
 	win.verdicts("Y not held, and X held by Y", func(v map[int]rankVerdict) bool { return v[2].free() && v[1].held(2) }, prX, prY)
 	for _, run := range win.github.since(mark) {
 		if run.Head == prX.Head && run.Conclusion == "success" {
