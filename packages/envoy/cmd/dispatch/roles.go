@@ -102,7 +102,7 @@ var jobs = [...]struct {
 	duties []string
 }{
 	jobListenerHub:                    {"listener hub", roles.All, nil, nil},
-	jobRoomSync:                       {"room sync", roles.All, nil, nil},
+	jobRoomSync:                       {"room sync", roles.Set(roles.API | roles.Rooms), nil, nil},
 	jobSchemaInstaller:                {"schema installer", roles.All, nil, nil},
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
