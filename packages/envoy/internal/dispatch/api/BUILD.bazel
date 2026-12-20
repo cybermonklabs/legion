@@ -1933,6 +1933,8 @@ go_test(
         "search_coverage_test.go",
         "search_deleted_post_test.go",
         "search_embed_beside_read_test.go",
+        "search_embed_budget_test.go",
+        "search_embed_calls_test.go",
         "search_embed_wait_bound_test.go",
         "search_headline_test.go",
         "search_index_test.go",
