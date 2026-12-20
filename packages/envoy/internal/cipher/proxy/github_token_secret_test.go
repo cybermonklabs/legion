@@ -5,10 +5,12 @@
 // everything its account reaches, and writes are the boundary, reads are not. A read (a GET or
 // HEAD, or a GraphQL document of no mutation) goes under it as the chooser routed it, by the
 // header or a repository the call names, and may read whatever the token reads. A REST write goes
-// under it only where its path names a repository it serves; a GraphQL mutation only where it is
-// its document's one operation, names a repository other than by the header, and holds no node
-// id whose repository the broker does not read. An installation's token needs none of this:
-// GitHub refuses it on another installation's repository.
+// under it only where its path names a repository it serves and its body names no account it does
+// not serve. A GraphQL mutation goes under it only where it is its document's one operation, each
+// of its root fields is a mutation of one repository's object named by a node id, and GitHub,
+// asked under the token, reads each such id as an object of a repository it serves. An
+// installation's token needs none of this: GitHub refuses it on another installation's
+// repository.
 package proxy
 
 import (
@@ -32,10 +34,17 @@ func tokenGrantRig(t *testing.T) *routedRig {
 		tokenRouted(routedPublic, []string{"upstream/*"}, "upstream"))
 }
 
+// isLookup reports whether the stand's call is one the proxy made to read whose a repository or
+// a node is (an owner lookup: GET /repositories/{id}, or nodes(ids:)), not the command's call.
+func isLookup(call proxyrulestest.GitHubCall) bool {
+	return strings.HasPrefix(call.Path, "/repositories/") && call.Method == http.MethodGet || call.GraphQL == "nodes"
+}
+
 // checkTokenCarried checks that a call went out under the stored token: the proxy refused nothing
-// of it, the stand saw its path, whatever it answered, and the proxy wrote its call line, the
-// calls'th, naming the token secret, no slot (a value slot is named by none), the account upstream
-// and source, where the chooser read it.
+// of it, the stand saw its path, whatever it answered, in a call that is no nodes(ids:) read, and
+// the proxy wrote its call line, the calls'th, naming the token secret, no slot (a value slot is
+// named by none), the account upstream and source, where the chooser read it. An owner lookup
+// writes no such line (logCapture.calls), so the line is the command's own.
 func checkTokenCarried(t *testing.T, rr *routedRig, what string, calls, seen int, path, source string, answer *http.Response, body string) {
 	t.Helper()
 	if strings.HasPrefix(body, "airlock:") {
@@ -43,22 +52,29 @@ func checkTokenCarried(t *testing.T, rr *routedRig, what string, calls, seen int
 		return
 	}
 	testwait.Until(t, what+": the stand to see a call of "+path, func() (bool, bool) {
-		return true, slices.ContainsFunc(rr.standCalls(seen), func(call proxyrulestest.GitHubCall) bool { return call.Path == path })
+		return true, slices.ContainsFunc(rr.standCalls(seen), func(call proxyrulestest.GitHubCall) bool { return call.Path == path && call.GraphQL != "nodes" })
 	})
 	checkAccountLine(t, what, rr.logs.callsAtLeast(t, calls+1)[calls], routedPublic, "", "upstream", source, 0)
 }
 
 // checkTokenRefused checks that a call the token rule refused was answered 403
 // GITHUB_REPOSITORY_NOT_SERVED naming the token secret and words, that it wrote no call line, and
-// that the stand saw nothing of it but the owner lookups, which write lines of their own.
+// that the stand saw nothing of it but the lookups (isLookup), which write lines of their own.
 func checkTokenRefused(t *testing.T, rr *routedRig, what string, calls, seen int, answer *http.Response, body string, words ...string) {
 	t.Helper()
 	checkRefused(t, rr.rig, what, answer, body, http.StatusForbidden, refusedNotServed, append([]string{routedPublic, "stored token"}, words...)...)
+	checkNothingSent(t, rr, what, calls, seen)
+}
+
+// checkNothingSent checks that a refused call wrote no call line and that the stand saw nothing of
+// it but the lookups (isLookup).
+func checkNothingSent(t *testing.T, rr *routedRig, what string, calls, seen int) {
+	t.Helper()
 	if got := len(rr.logs.calls()); got != calls {
 		t.Errorf("%s: the proxy wrote %d call lines, %d before it; want none for a refused call", what, got, calls)
 	}
 	for _, call := range rr.standCalls(seen) {
-		if call.Path != "/repositories/303" {
+		if !isLookup(call) {
 			t.Errorf("%s: the stand saw %+v; want nothing of a refused call", what, call)
 		}
 	}
@@ -112,16 +128,51 @@ func TestAStoredTokenReadsAsRoutedAndWritesOnlyToAPathOfARepositoryItServes(t *t
 	}
 }
 
+// TestAStoredTokensWriteNamingAnAccountInItsBodyIsHeldToItsServes: a REST write whose path names
+// upstream/u, which the token serves, can make something in another account through its body: a
+// fork into the organization its organization names, a repository generated under its owner, a
+// transfer to its new_owner. Each such write goes out under the stored token only where the token
+// serves every repository of the account the body names (an "OWNER/*" entry): into upstream it
+// goes out, and into acme it is refused 403 GITHUB_REPOSITORY_NOT_SERVED naming acme before GitHub
+// sees it, as is a write whose body is larger than the broker reads, which it cannot read for an
+// account. The named revert: proxy-token-secret-body-accounts-unread.
+func TestAStoredTokensWriteNamingAnAccountInItsBodyIsHeldToItsServes(t *testing.T) {
+	rr := tokenGrantRig(t)
+	held := rr.holder(routedPublic, "")
+	for _, row := range []struct{ what, path, body string }{
+		{"a fork into upstream", "/repos/upstream/u/forks", `{"organization":"upstream"}`},
+		{"a repository generated under upstream", "/repos/upstream/u/generate", `{"owner":"upstream","name":"x"}`},
+		{"a transfer to upstream", "/repos/upstream/u/transfer", `{"new_owner":"Upstream"}`},
+	} {
+		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+		answer, body := rr.call(http.MethodPost, row.path, row.body, held)
+		checkTokenCarried(t, rr, row.what, calls, seen, row.path, "path", answer, body)
+	}
+	for _, row := range []struct{ what, path, body, says string }{
+		{"a fork into acme", "/repos/upstream/u/forks", `{"organization":"acme"}`, "acme"},
+		{"a repository generated under acme", "/repos/upstream/u/generate", `{"owner":"acme","name":"x"}`, "acme"},
+		{"a transfer to acme", "/repos/upstream/u/transfer", `{"new_owner":"acme"}`, "acme"},
+		{"a fork into upstream past the body the broker reads", "/repos/upstream/u/forks", `{"organization":"upstream","pad":"` + strings.Repeat("x", 1<<20) + `"}`, "larger"},
+	} {
+		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+		answer, body := rr.call(http.MethodPost, row.path, row.body, held)
+		checkTokenRefused(t, rr, row.what, calls, seen, answer, body, row.says)
+	}
+}
+
 // TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes: a GraphQL document of no mutation is a
 // read and goes under a stored token as the chooser routed it - viewer by the header alone,
 // viewer and an unqualified search beside upstream/u, two queries, a project's node id beside
-// upstream/u. A mutation goes under it only where it is its document's one operation, names a
-// repository other than by the header, and holds no node id whose repository the broker does not
-// read: a comment on upstream/u's pull request by its id goes out, and a mutation named by the
-// header alone, one holding a project's node id, one beside a query in its document, and a body
-// the broker does not read are each refused 403 GITHUB_REPOSITORY_NOT_SERVED, naming the part
-// refused, before GitHub sees it. The named reverts: proxy-token-secret-operations,
-// proxy-token-secret-unread-node-ids, proxy-token-secret-header-named-mutation,
+// upstream/u. A mutation goes under it only where it is its document's one operation, each of its
+// root fields is a mutation of one repository's object named by a node id (storedTokenMutations),
+// and GitHub, asked under the token (nodes(ids:)), reads each such id as an object of a repository
+// the token serves: a comment on upstream/u's pull request by its id, by gh's input object, and
+// under an alias, and an issue created in upstream/u by its id, each go out. A mutation the broker
+// does not send a token on, named by the header alone; one of a listed field beside an unlisted
+// one; one holding a project's node id; one beside a query in its document; one of no root field;
+// and a body the broker does not read are each refused 403 GITHUB_REPOSITORY_NOT_SERVED, naming
+// the part refused, before GitHub sees it. The named reverts: proxy-token-secret-root-fields-unlisted,
+// proxy-token-secret-operations, proxy-token-secret-unread-node-ids,
 // proxy-token-secret-unread-body and proxy-token-secret-queries-held.
 func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 	rr := tokenGrantRig(t)
@@ -129,7 +180,8 @@ func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 	header := []string{"Cipher-Repository", "upstream/u"}
 	const repository = `repository(owner:"upstream",name:"u"){id}`
 	const comment = `addComment(input:{subjectId:$id,body:"x"}){clientMutationId}`
-	pull := `{"id":"` + proxyrulestest.GitHubNodeID("PR", 303, 1) + `"}`
+	pullID := proxyrulestest.GitHubNodeID("PR", 303, 1)
+	pull := `{"id":"` + pullID + `"}`
 	project := proxyrulestest.GitHubNodeID("PVT", 303, 9)
 	for _, row := range []struct {
 		what, body, source string
@@ -140,6 +192,9 @@ func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 		{"two queries beside upstream/u", graphQL(`query A{`+repository+`} query B{viewer{login}}`, `{}`), "graphql", nil},
 		{"a project's node id beside upstream/u", graphQL(`query($p:ID!){`+repository+` node(id:$p){id}}`, `{"p":"`+project+`"}`), "graphql", nil},
 		{"a comment on upstream/u's pull request by its id", graphQL(`mutation($id:ID!){`+comment+`}`, pull), "node-id", nil},
+		{"a comment on upstream/u's pull request by gh's input object", graphQL(`mutation CommentCreate($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}`, `{"input":{"subjectId":"`+pullID+`","body":"x"}}`), "node-id", nil},
+		{"a comment on upstream/u's pull request under an alias", graphQL(`mutation($id:ID!){made:`+comment+`}`, pull), "node-id", nil},
+		{"an issue created in upstream/u by its id", graphQL(`mutation($r:ID!){createIssue(input:{repositoryId:$r,title:"x"}){issue{url}}}`, `{"r":"`+proxyrulestest.GitHubRepositoryNodeID(303)+`"}`), "node-id", nil},
 	} {
 		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
 		answer, body := rr.call(http.MethodPost, "/graphql", row.body, held, row.headers...)
@@ -149,13 +204,91 @@ func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 		what, body, says string
 		headers          []string
 	}{
-		{"a status set as the token's owner, the header naming upstream/u", graphQL(`mutation{changeUserStatus(input:{message:"x"}){clientMutationId}}`, `{}`), "header", header},
-		{"upstream/u's pull request added to a project by the project's node id", graphQL(`mutation($p:ID!,$id:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$id}){item{id}}}`, `{"p":"`+project+`","id":"`+proxyrulestest.GitHubNodeID("PR", 303, 1)+`"}`), "node id", nil},
+		{"a status set as the token's owner, the header naming upstream/u", graphQL(`mutation{changeUserStatus(input:{message:"x"}){clientMutationId}}`, `{}`), "changeUserStatus", header},
+		{"a status set beside a comment on upstream/u's pull request, a second root field", graphQL(`mutation($id:ID!){a:`+comment+` b:changeUserStatus(input:{message:"x"}){clientMutationId}}`, pull), "changeUserStatus", nil},
+		{"upstream/u's pull request added to a project by the project's node id", graphQL(`mutation($p:ID!,$id:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$id}){item{id}}}`, `{"p":"`+project+`","id":"`+pullID+`"}`), "addProjectV2ItemById", nil},
+		{"an issue of upstream/u put in a project by the project's node id", graphQL(`mutation($r:ID!,$p:ID!){createIssue(input:{repositoryId:$r,title:"x",projectIds:[$p]}){issue{url}}}`, `{"r":"`+proxyrulestest.GitHubRepositoryNodeID(303)+`","p":"`+project+`"}`), "node id", nil},
 		{"a comment beside a query in one document", graphQL(`query A{viewer{login}} mutation B($id:ID!){`+comment+`}`, pull), "operations", nil},
+		{"a mutation of no root field, the header naming upstream/u", graphQL(`mutation{}`, `{}`), "no root field", header},
 		{"a batch of a comment the broker does not read, the header naming upstream/u", `[` + graphQL(`mutation($id:ID!){`+comment+`}`, pull) + `]`, "cannot tell", header},
 	} {
 		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
 		answer, body := rr.call(http.MethodPost, "/graphql", row.body, held, row.headers...)
+		checkTokenRefused(t, rr, row.what, calls, seen, answer, body, row.says)
+	}
+}
+
+// TestAStoredTokensMutationNamedByUnusedVariablesNamesNoAccount: a mutation the broker does not
+// send a token on - a status set, or a commit created on a branch the input names by
+// repositoryNameWithOwner - whose request names upstream/u only in the variables owner and repo,
+// which its document does not use, names no account, so it is refused 400 GITHUB_ACCOUNT_UNNAMED
+// before GitHub sees it, as GitHub would read no such name. The named revert:
+// proxy-graphql-names-unused-variables, under which the chooser hands it to the token.
+func TestAStoredTokensMutationNamedByUnusedVariablesNamesNoAccount(t *testing.T) {
+	rr := tokenGrantRig(t)
+	held := rr.holder(routedPublic, "")
+	for _, row := range []struct{ what, body string }{
+		{"a status set", graphQL(`mutation{changeUserStatus(input:{message:"x"}){clientMutationId}}`, `{"owner":"upstream","repo":"u"}`)},
+		{"a commit created on acme/a's main", graphQL(`mutation($input:CreateCommitOnBranchInput!){createCommitOnBranch(input:$input){commit{url}}}`,
+			`{"input":{"branch":{"repositoryNameWithOwner":"acme/a","branchName":"main"},"message":{"headline":"x"},"expectedHeadOid":"0000000000000000000000000000000000000000"},"owner":"upstream","repo":"u"}`)},
+	} {
+		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+		answer, body := rr.call(http.MethodPost, "/graphql", row.body, held)
+		checkRefused(t, rr.rig, row.what+" named by unused variables", answer, body, http.StatusBadRequest, refusedUnnamed)
+		checkNothingSent(t, rr, row.what+" named by unused variables", calls, seen)
+	}
+}
+
+// TestARootFragmentOfAStoredTokensMutationIsRefused: a mutation whose root holds a fragment - a
+// spread of a fragment defined on Mutation, or an inline fragment - is refused 403
+// GITHUB_REPOSITORY_NOT_SERVED, naming the fragment, even beside a comment on upstream/u's pull
+// request: the broker holds each root field of a mutation to its list, and a fragment's fields
+// are root fields it would not read. The named revert: proxy-token-secret-root-fragments.
+func TestARootFragmentOfAStoredTokensMutationIsRefused(t *testing.T) {
+	rr := tokenGrantRig(t)
+	held := rr.holder(routedPublic, "")
+	pull := `{"id":"` + proxyrulestest.GitHubNodeID("PR", 303, 1) + `"}`
+	const comment = `addComment(input:{subjectId:$id,body:"x"}){clientMutationId}`
+	const status = `changeUserStatus(input:{message:"x"}){clientMutationId}`
+	for _, row := range []struct{ what, body string }{
+		{"a spread of a fragment on Mutation", graphQL(`mutation($id:ID!){`+comment+` ...F} fragment F on Mutation{`+status+`}`, pull)},
+		{"an inline fragment", graphQL(`mutation($id:ID!){`+comment+` ... on Mutation{`+status+`}}`, pull)},
+	} {
+		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+		answer, body := rr.call(http.MethodPost, "/graphql", row.body, held)
+		checkTokenRefused(t, rr, row.what+" at a mutation's root", calls, seen, answer, body, "fragment")
+	}
+}
+
+// TestAForgedNodeIDIsReadByTheObjectItNames: GitHub reads a node id by the object it names and
+// ignores the repository id written in it, so an id written with upstream/u's repository id and
+// the number of a pull request of beta/b (public, and served by no secret of the grant) reaches
+// that pull request. The chooser reads the written id and hands the comment to the stored token
+// serving upstream/*; the broker asks GitHub under the token which repository each target is in,
+// reads beta/b, and refuses the comment 403 GITHUB_REPOSITORY_NOT_SERVED naming beta/b. A forged
+// id of a pull request of acme/a, which the token does not see, is refused naming the node GitHub
+// shows it none of. Nothing reaches GitHub but the lookups. The named revert:
+// proxy-token-secret-targets-trusted.
+func TestAForgedNodeIDIsReadByTheObjectItNames(t *testing.T) {
+	options := routedStand()
+	options.PublicRepositories = append(options.PublicRepositories, "beta/b")
+	rr := newRoutedRig(t, options,
+		appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"),
+		tokenRouted(routedPublic, []string{"upstream/*"}, "upstream"))
+	rr.stand.PlaceObject("PR", 77, 1415231272)
+	rr.stand.PlaceObject("PR", 78, 101)
+	held := rr.holder(routedPublic, "")
+	const comment = `mutation($id:ID!){addComment(input:{subjectId:$id,body:"x"}){clientMutationId}}`
+	for _, row := range []struct {
+		what   string
+		object int64
+		says   string
+	}{
+		{"a comment by an id of beta/b's pull request written with upstream/u's repository id", 77, "beta/b"},
+		{"a comment by an id of acme/a's pull request written with upstream/u's repository id", 78, "no node"},
+	} {
+		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+		answer, body := rr.call(http.MethodPost, "/graphql", graphQL(comment, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 303, row.object)+`"}`), held)
 		checkTokenRefused(t, rr, row.what, calls, seen, answer, body, row.says)
 	}
 }
