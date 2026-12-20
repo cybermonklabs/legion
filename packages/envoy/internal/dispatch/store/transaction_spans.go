@@ -44,9 +44,8 @@ func (c *wireConn) Write(b []byte) (int, error) {
 }
 
 func (c *wireConn) Read(b []byte) (int, error) {
-	if c.wrote.Swap(false) {
-		c.trips.Add(1)
-	}
+	c.wrote.Store(false)
+	c.trips.Add(1)
 	return c.Conn.Read(b)
 }
 
