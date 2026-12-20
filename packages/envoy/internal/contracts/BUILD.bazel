@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ci_lane.go",
         "ci_observations.go",
+        "ci_ok.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -63,6 +64,7 @@ go_test(
         "mappers_test.go",
         "message_envelope_test.go",
         "normalize_fixtures_test.go",
+        "normalize_pushed_at_test.go",
         "normalize_test.go",
         "parallel_rule_test.go",
         "plan_rating_test.go",
@@ -87,6 +89,7 @@ go_test(
     ],
     embed = [":contracts"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts/fixturetest",
         "//packages/envoy/internal/logtest",

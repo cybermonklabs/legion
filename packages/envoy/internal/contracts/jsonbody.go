@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"time"
 )
 
 // decodeBody decodes raw, a webhook delivery's body or one object a REST listing holds, into the
@@ -128,6 +129,28 @@ func (n GithubNumber) Positive() uint64 {
 		return 0
 	}
 	return id
+}
+
+// GithubTime is a time GitHub writes as RFC 3339 text or, as a push event writes
+// repository.pushed_at, as a JSON number of Unix seconds: text as the body carried it, and seconds
+// as RFC 3339 in UTC, as the normalizer read such a field when it decoded a body into a map. Any
+// other value reads as none, and it never refuses the body it is in. It is a string, so a body
+// decoded into its struct and encoded again decodes to the same field.
+type GithubTime string
+
+// UnmarshalJSON reads one JSON value of any type, and refuses none.
+func (t *GithubTime) UnmarshalJSON(raw []byte) error {
+	*t = ""
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		*t = GithubTime(text)
+		return nil
+	}
+	var seconds float64
+	if json.Unmarshal(raw, &seconds) == nil {
+		*t = GithubTime(time.Unix(int64(seconds), 0).UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // jsonPresent says a body carried a value under its key, any value but null, as a map's read of

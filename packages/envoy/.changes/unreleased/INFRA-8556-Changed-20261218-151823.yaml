@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A search whose condition's words many items hold reads its keyword candidates faster. The read
+  now counts those rows through the GIN index however many hold them, with a bitmap that stays
+  exact, where before it read the table in order for such words and tested each row's stored
+  vector (0.80 s to count 50,001 rows on production). So it reads condition-first up to 100,000
+  candidates, against 20,000 before: on production, over the 11 searches whose words more than
+  5,000 rows held, nine read 0.15 to 7.26 s faster, one that answered 503 among them (6.97 s, now
+  2.60 s), and two whose words about 200,000 rows held read 0.23 and 0.24 s slower. The count runs
+  in the function search_condition_words, whose 16 MB of work_mem holds for its own statement alone,
+  and stops after 500 ms: a count whose pages are not in memory then gives way to the ordered scans
+  the read took before, rather than reading on for seconds.
+time: 2026-12-18T15:18:23Z
+custom:
+  Issue: INFRA-8556
