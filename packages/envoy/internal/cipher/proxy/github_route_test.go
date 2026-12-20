@@ -1,0 +1,68 @@
+// packages/envoy/internal/cipher/proxy/github_route_test.go
+//
+// The rows about the route a GitHub call's line names: a REST path with every part that names one
+// object made a placeholder, and a GraphQL document named by its operation and the first field it
+// selects. A count by route is what a reader of the call lines asks first (which polls an hour of
+// calls is made of), so two calls of one shape name one route, and no route holds an owner, a
+// number, a commit or a file's path.
+package proxy
+
+import (
+	"net/http"
+	"testing"
+)
+
+// TestRESTRouteNamesItsTemplate: each part of a REST path that names one object is a placeholder:
+// the owner and repository after /repos/, an owner after /orgs/ and /users/, every all-digit
+// segment, every 40-hex commit, and everything after /contents/, /git/refs/, /compare/ and
+// /branches/, which is a path or a ref of its own that may hold slashes. Other segments, the
+// words of GitHub's API, stay as written, and a query never reaches the route.
+func TestRESTRouteNamesItsTemplate(t *testing.T) {
+	for _, row := range []struct{ method, path, want string }{
+		{http.MethodGet, "/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
+		{http.MethodGet, "/repos/Acme/a.b/pulls/550/reviews", "/repos/{owner}/{repo}/pulls/{id}/reviews"},
+		{http.MethodGet, "/repos/acme/a/commits/0123456789abcdef0123456789abcdef01234567/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/contents/docs/a/b.md", "/repos/{owner}/{repo}/contents/{path}"},
+		{http.MethodGet, "/repos/acme/a/git/refs/heads/feature/x", "/repos/{owner}/{repo}/git/refs/{path}"},
+		{http.MethodGet, "/repos/acme/a/compare/main...feature/x", "/repos/{owner}/{repo}/compare/{path}"},
+		{http.MethodGet, "/repos/acme/a/branches/release/1.2", "/repos/{owner}/{repo}/branches/{path}"},
+		{http.MethodPost, "/repos/acme/a/issues/12/comments", "/repos/{owner}/{repo}/issues/{id}/comments"},
+		{http.MethodGet, "/orgs/acme/members", "/orgs/{owner}/members"},
+		{http.MethodGet, "/users/ada/repos", "/users/{owner}/repos"},
+		{http.MethodGet, "/repositories/1344760051/pulls", "/repositories/{id}/pulls"},
+		{http.MethodGet, "/rate_limit", "/rate_limit"},
+		{http.MethodGet, "/search/issues", "/search/issues"},
+		{http.MethodGet, "/repos/acme", "/repos/{owner}"},
+		{http.MethodGet, "/", "/"},
+	} {
+		if got := githubRoute(row.method, row.path, nil); got != row.want {
+			t.Errorf("githubRoute(%s, %s) = %q; want %q", row.method, row.path, got, row.want)
+		}
+	}
+}
+
+// TestGraphQLRouteNamesOperationAndField: a POST to /graphql is named by its document: the
+// operation's type (query when the document opens with a bare selection), and the first field it
+// selects. The operation's name and its variable definitions are skipped, and a comment or a
+// string is never read as the field. A document the route cannot read is "graphql", so the line
+// still says which API it was.
+func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
+	for _, row := range []struct{ body, want string }{
+		{`{"query":"mutation{addComment(input:{subjectId:\"I_1\",body:\"b\"}){clientMutationId}}"}`, "graphql mutation addComment"},
+		{`{"query":"query Q{repository(owner:\"acme\",name:\"a\"){id}}"}`, "graphql query repository"},
+		{`{"query":"{viewer{login}}"}`, "graphql query viewer"},
+		{`{"query":"query PullRequestStatus($owner: String!, $repo: String!) {\n  repository(owner: $owner, name: $repo) { id }\n}","variables":{"owner":"acme","repo":"a"}}`, "graphql query repository"},
+		{`{"query":"# a comment {notAField}\nmutation M($id:ID!){ enqueuePullRequest(input:{pullRequestId:$id}){ clientMutationId } }"}`, "graphql mutation enqueuePullRequest"},
+		{`{"query":"query { alias: search(query:\"repo:acme/a\", type: ISSUE, first: 1) { issueCount } }"}`, "graphql query search"},
+		{`{"query":"subscription{ ping }"}`, "graphql subscription ping"},
+		{`not json`, "graphql"},
+		{``, "graphql"},
+	} {
+		if got := githubRoute(http.MethodPost, "/graphql", []byte(row.body)); got != row.want {
+			t.Errorf("githubRoute(POST, /graphql, %s) = %q; want %q", row.body, got, row.want)
+		}
+	}
+	if got := githubRoute(http.MethodPost, "/graphql", nil); got != "graphql" {
+		t.Errorf("githubRoute(POST, /graphql, no body read) = %q; want graphql", got)
+	}
+}
