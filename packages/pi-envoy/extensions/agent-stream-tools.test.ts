@@ -13,7 +13,7 @@ import {
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import * as agentStreamTools from "../src/agent-stream-tools";
+import * as sessionFile from "../src/omp-session-file";
 import type { EnvoyModule } from "../test/envoy-module";
 import { createPi, sessionContext, useExtensionHarness } from "../test/extension-harness";
 import { natsState, responseWithRegistration } from "../test/listener-stand-in";
@@ -837,7 +837,7 @@ describe("envoy OMP extension", () => {
       sessionManager: { ...base.sessionManager, getSessionFile: () => file },
     };
     const watched = new Set<string>();
-    const watch = spyOn(agentStreamTools, "watchChildSession").mockImplementation((_, child) => {
+    const watch = spyOn(sessionFile, "watchChildSession").mockImplementation((_, child) => {
       watched.add(child);
       return () => watched.delete(child);
     });

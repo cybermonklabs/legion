@@ -16,9 +16,10 @@ import { AgentWork, type AgentWorkOwned } from "@legion/pi-shared/agent-work";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { fileSessionStorage } from "../test/session-storage";
-import { OmpAgentStreamTools, type OmpCursorSource, watchChildSession } from "./agent-stream-tools";
-import type { ChildTimes, OmpJob } from "./omp-jobs";
-import { SessionFileCalls } from "./omp-session-file";
+import { OmpAgentStreamTools, type OmpCursorSource } from "./agent-stream-tools";
+import type { ChildTimes, OmpJob, OmpLiveRun } from "./omp-jobs";
+import { OmpLiveRuns, type OmpLiveSource } from "./omp-live-runs";
+import { SessionFileCalls, watchChildSession } from "./omp-session-file";
 import { transcriptMessages } from "./transcript-messages";
 
 // Cut from a recorded Oh My Pi 18.18.6 session: a `todo` list worked through, one `task` call that
@@ -96,12 +97,14 @@ function session(
   branch: readonly unknown[],
   sessionFile = SESSION_FILE,
   changed: () => void = () => undefined,
-  owned: AgentWorkOwned = () => false
+  owned: AgentWorkOwned = () => false,
+  live: Partial<OmpLiveSource> = {}
 ) {
   const watched = new Set<string>();
   const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
     changed,
     live: {
+      confirmed: () => undefined,
       entries: () => undefined,
       forgotten: () => undefined,
       owned,
@@ -109,6 +112,9 @@ function session(
       reported: () => false,
       results: () => [],
       runs: () => undefined,
+      takenUp: () => undefined,
+      tookUp: () => undefined,
+      ...live,
     },
     mint: (body) => publisher.mintCursor(body),
     sessionFile: () => sessionFile,
@@ -1676,7 +1682,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
     const reader = new SessionFileCalls(
       file,
-      { live: () => undefined, results: () => [], storage: () => fileSessionStorage },
+      {
+        confirmed: () => undefined,
+        live: () => undefined,
+        results: () => [],
+        storage: () => fileSessionStorage,
+      },
       new AgentWork<ChildTimes>(),
       { make: (_id, _record, since) => ({ since }) },
       ["Kid"]
@@ -2005,5 +2016,136 @@ describe("Oh My Pi's tool calls in the live view", () => {
       stop();
     }
     expect(wholeReads).toBe(0);
+  });
+});
+
+describe("the runs this process's events give a child", () => {
+  test("an end its work holds as older news leaves the child running, so a later run only a frame reported moves no start its records gave", () => {
+    let runs: OmpLiveRun[] | undefined;
+    const { tools } = session([], "", undefined, undefined, {
+      runs: (id) => (id === "C" ? runs : undefined),
+    });
+    tools.restore([], 0);
+    const progress = [{ assignment: "Task C", id: "C", status: "running" }];
+    tools.updated(TASK, "task", { details: { progress } }, 5_000);
+    runs = [
+      { current: true, end: 2_000, first: true, index: 0, source: "frame", start: 1_000 },
+      { current: true, first: false, index: 1, source: "frame", start: 6_000 },
+    ];
+    tools.liveChanged("C");
+    expect(tools.subagents().find(({ id }) => id === "C")).toMatchObject({
+      startedAt: 5_000,
+      state: "running",
+    });
+  });
+});
+
+describe("a subagent's call results its own binding heard end", () => {
+  const SUB = { id: "C", kind: "sub", parentId: "Main" } as const;
+  /** A record of the session S, whose subagent C binds over `branch`, and a reader of C's session
+   *  through that record, as the session's view reads it. */
+  const served = (branch: unknown[]) => {
+    const live = new OmpLiveRuns();
+    live.bind(() => undefined).sessionStarted(undefined, "S", false);
+    const sub = live.bind(() => undefined);
+    sub.sessionStarted(SUB, "S-C", true, () => branch);
+    const source = live.source("S");
+    const reader = new SessionFileCalls(
+      "C.jsonl",
+      {
+        confirmed: (toolCallId) => source.confirmed("C", toolCallId),
+        live: () => source.entries("C"),
+        results: () => source.results("C"),
+        storage: () => undefined,
+      },
+      new AgentWork<ChildTimes>(),
+      { make: (_id, _record, since) => ({ since }) },
+      ["C"]
+    );
+    const read = async () =>
+      (await reader.read(undefined, () => true))?.map(({ status, toolCallId }) => [
+        toolCallId,
+        status,
+      ]);
+    const kept = () => [...source.results("C")].map(({ toolCallId }) => toolCallId);
+    return { kept, read, sub };
+  };
+
+  test("a result the binding heard reaches its call before the branch holds it, as the release's own message gives it", async () => {
+    const { read, sub } = served([journal(assistantCall("k1", "bash", "Dating", 10))]);
+    sub.messageEnded(SUB, toolResult("k1", "bash", 20, {}));
+    expect(await read()).toEqual([["k1", "completed"]]);
+  });
+
+  test("a result heard for a call a move of the branch cut, as a rewind's, adds no call", async () => {
+    const branch: unknown[] = [
+      journal(assistantCall("k1", "bash", "Dating", 10)),
+      journal(assistantCall("cut", "bash", "Listing", 30)),
+    ];
+    const { read, sub } = served(branch);
+    sub.messageEnded(SUB, toolResult("k1", "bash", 20, {}));
+    sub.messageEnded(SUB, toolResult("cut", "bash", 40, {}));
+    expect(await read()).toEqual([
+      ["k1", "completed"],
+      ["cut", "completed"],
+    ]);
+    branch.splice(1);
+    expect(await read()).toEqual([["k1", "completed"]]);
+  });
+
+  test("a call the release runs again under its id reads in progress, not with the result of its run before", async () => {
+    const branch: unknown[] = [journal(assistantCall("k1", "bash", "Dating", 10))];
+    const { read, sub } = served(branch);
+    sub.toolStarted(SUB, "S-C", { toolCallId: "k1" });
+    sub.messageEnded(SUB, { ...toolResult("k1", "bash", 20, {}), isError: true });
+    // The release's tool replay strips that failed result and runs the call again
+    // (`session/turn-recovery.ts:345-362`), journaling its start first.
+    branch.push(startEntry("k1", "bash", 30));
+    sub.toolStarted(SUB, "S-C", { toolCallId: "k1" });
+    expect(await read()).toEqual([["k1", "in_progress"]]);
+  });
+
+  test("seventeen results heard before any read all read completed, and a read that finds them on the branch lets go of each", async () => {
+    const ids = Array.from({ length: 17 }, (_, index) => `k${index}`);
+    const branch: unknown[] = ids.map((id, index) =>
+      journal(assistantCall(id, "bash", "Listing", 10 + index))
+    );
+    const { kept, read, sub } = served(branch);
+    for (const [index, id] of ids.entries()) {
+      sub.messageEnded(SUB, toolResult(id, "bash", 100 + index, {}));
+    }
+    expect(await read()).toEqual(ids.map((id) => [id, "completed"]));
+    branch.push(...ids.map((id, index) => journal(toolResult(id, "bash", 100 + index, {}))));
+    await read();
+    expect(kept()).toEqual([]);
+  });
+
+  test("a binding that stops lets go of the results it heard, its session read from the storage from then on", () => {
+    const { kept, sub } = served([journal(assistantCall("k1", "bash", "Dating", 10))]);
+    sub.messageEnded(SUB, toolResult("k1", "bash", 20, {}));
+    expect(kept()).toEqual(["k1"]);
+    sub.stop();
+    expect(kept()).toEqual([]);
+  });
+});
+
+describe("what this process's events say of a session's subagents", () => {
+  test("a subagent the session's work forgets goes with every subagent below it, at every depth", () => {
+    const live = new OmpLiveRuns();
+    live.bind(() => undefined).sessionStarted(undefined, "S", false);
+    /** The subagent `id`, spawned by `parentId`, bound, its `task` call `call` starting `next`
+     *  by the start frame on its own bus. */
+    const spawned = (id: string, parentId: string, call: string, next: string) => {
+      const agent = { id, kind: "sub", parentId } as const;
+      const binding = live.bind(() => undefined);
+      binding.sessionStarted(agent, `${id}-session`, true, () => []);
+      binding.toolStarted(agent, `${id}-session`, { toolCallId: call });
+      binding.frame({ id: next, parentToolCallId: call, status: "started" }, 1_000);
+    };
+    spawned("C", "Main", "tc", "G");
+    spawned("G", "C", "tg", "L");
+    expect(live.record().agents).toEqual(["S:C", "S:G", "S:L"]);
+    live.source("S").forgotten("C");
+    expect(live.record().agents).toEqual([]);
   });
 });

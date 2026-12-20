@@ -17,23 +17,27 @@ import {
   type AgentStreamToolResultFields,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream";
-import { AgentWork, type AgentWorkOwned, type AgentWorkResult } from "@legion/pi-shared/agent-work";
+import { AgentWork, type AgentWorkResult } from "@legion/pi-shared/agent-work";
 import { cardCallStatus } from "@legion/pi-shared/call-status";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import {
   type BranchCall,
   type ChildKeeper,
   type ChildTimes,
+  callResult,
   entryTime,
   isCount,
   isTime,
   jobRecord,
-  type LiveRunState,
+  liveRunState,
+  noteRuns,
   noteWork,
   type OmpJob,
+  type RunsNoted,
   TOOL_EXECUTION_START,
+  workEnded,
 } from "./omp-jobs";
-import type { OmpLiveProgress, OmpLiveRun } from "./omp-live-runs";
+import type { OmpLiveSource } from "./omp-live-runs";
 import {
   childSessionKey,
   readSessionBranch,
@@ -188,37 +192,10 @@ interface Child extends ChildTimes {
   file?: SessionFileCalls<Child>;
   /** Keeps the children its own session's records name. */
   keeper?: ChildKeeper<Child>;
-  /** Whether its watch polls the storage, as for a child no binding of this process reports. */
-  polled?: boolean;
   reading?: boolean;
   readAgain?: boolean;
-  /** How many of the runs this process's events gave it the work holds, and whether the last of
-   *  those had its end then (`#applyLive`). */
-  applied?: { readonly runs: number; readonly ended: boolean };
-}
-
-/** What this process's own events say of the session (`OmpLiveRuns`, for one session). */
-export interface OmpLiveSource {
-  /** The runs of the child `id`, oldest first: empty for one whose own binding took its session
-   *  but started none, undefined for one no event of this process reported. */
-  readonly runs: (id: string) => readonly OmpLiveRun[] | undefined;
-  /** The active branch of the child `id`'s own session, read off its binding in this process;
-   *  undefined where none reports it. */
-  readonly entries: (id: string) => readonly unknown[] | undefined;
-  /** Whether a binding of this process reports the child `id`'s own session (`entries`), asked
-   *  without reading its branch. */
-  readonly reported: (id: string) => boolean;
-  /** The newest call results the binding of the child `id` heard end, each as the entry its
-   *  session will record of it, which its branch may not hold yet. */
-  readonly results: (id: string) => Iterable<unknown>;
-  /** Whether work under the session's call `rootCall`, and under the children `ids`, is work the
-   *  serving process saw start. */
-  readonly owned: AgentWorkOwned;
-  /** The newest progress of each `task` call of the session's own (`agent` undefined), or of its
-   *  child `agent`, that the serving process saw, which no journal keeps an entry of. */
-  readonly progress: (agent?: string) => Iterable<OmpLiveProgress>;
-  /** The session's work forgot the child `id` past its limit. */
-  readonly forgotten: (id: string) => void;
+  /** What the work holds of the runs this process's events gave it (`noteRuns`). */
+  applied?: RunsNoted;
 }
 
 /** What a session's adapter needs of its host to mint and answer cursors. */
@@ -252,51 +229,6 @@ export interface OmpCursorSource {
   ) => AgentStreamHistoryPage;
 }
 
-/** Follows a child's own session that no binding of this process reports, another process's run
- *  or a worker thread's, for `OmpAgentStreamHost.watch`. The release's storage has no change event
- *  (`session/session-storage.ts:474-960`), so a poll every 250 ms of the size it holds at the key
- *  puts a record the session gains in the bar within a second, also one made after the watch
- *  began: `readStoredSize` under SQL storage, a fresh read that sees every process's appends
- *  (`session/indexed-session-storage.ts:1529-1542`), else the size a read from past the end
- *  gives, one stat under file storage (`session/session-storage.ts:2212-2217`). */
-export function watchChildSession(
-  storage: () => HostSessionStorage | undefined,
-  path: string,
-  changed: () => void
-): () => void {
-  let size: number | undefined;
-  let polling = false;
-  const timer = setInterval(() => {
-    const read = storage();
-    if (read === undefined || polling) return;
-    polling = true;
-    void storedSize(read, path)
-      .then((now) => {
-        if (now === undefined || now === size) return;
-        size = now;
-        changed();
-      })
-      .finally(() => {
-        polling = false;
-      });
-  }, 250);
-  timer.unref?.();
-  return () => clearInterval(timer);
-}
-
-/** The size `storage` holds at `path`, undefined where it holds none there yet. */
-async function storedSize(storage: HostSessionStorage, path: string): Promise<number | undefined> {
-  try {
-    if (storage.readStoredSize !== undefined) return await storage.readStoredSize(path);
-    if (storage.readTextFrom !== undefined) {
-      return (await storage.readTextFrom(path, Number.MAX_SAFE_INTEGER)).size;
-    }
-    return Buffer.byteLength(await storage.readText(path));
-  } catch {
-    return undefined;
-  }
-}
-
 /** The older part of a restored branch whose call starts are read only when a page needs one. */
 interface UnreadStarts {
   readonly branch: readonly unknown[];
@@ -327,20 +259,16 @@ export class OmpAgentStreamTools {
   #plan: PlanSnapshot = EMPTY_PLAN;
   /** The calls whose status the work they started moved since the last `takeRedraws`. */
   readonly #moved = new Set<string>();
-  readonly #work = new AgentWork<Child>({
-    callsMoved: (toolCallIds) => {
-      for (const toolCallId of toolCallIds) this.#moved.add(toolCallId);
-    },
-    forget: (id, child, pastLimit) => {
-      this.#unwatch(child);
-      if (pastLimit) this.#host.live.forgotten(id);
-    },
-  });
+  readonly #work: AgentWork<Child>;
   /** Keeps a card of each of the session's own children (`#keeper`). */
   readonly #sessionKeeper = this.#keeper(() => this.#host.sessionFile(), []);
-  /** The way to stop watching the file of each kept child that runs or whose own records started
-   *  work that runs. */
-  readonly #watchers = new Map<Child, () => void>();
+  /** How the session follows the file of each kept child that runs or whose own records started
+   *  work that runs: by a poll of the storage, while no binding of this process reports the
+   *  child, else by that binding's events (`liveChanged`). */
+  readonly #following = new Map<
+    Child,
+    { readonly by: "poll"; readonly stop: () => void } | { readonly by: "binding" }
+  >();
   /** Moves on at each `stop`, so a read begun before it changes nothing. */
   #generation = 0;
   /** Whether `stop` came after the last event of the records: no file is watched until the next
@@ -356,6 +284,16 @@ export class OmpAgentStreamTools {
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
+    this.#work = new AgentWork<Child>({
+      callsMoved: (toolCallIds) => {
+        for (const toolCallId of toolCallIds) this.#moved.add(toolCallId);
+      },
+      forget: (id, child, pastLimit) => {
+        this.#unwatch(child);
+        if (pastLimit) this.#host.live.forgotten(id);
+      },
+      takenUp: host.live.takenUp(),
+    });
   }
 
   readonly describer: AgentStreamToolDescriber = {
@@ -413,17 +351,14 @@ export class OmpAgentStreamTools {
       this.#noteProgress(toolCallId, toolName, partialResult, at);
     }
     if (jobs !== undefined) {
+      const at = Date.now();
+      const lastAt = entryTime(branch.at(-1));
       noteWork(
         this.#work,
-        {
-          at: Date.now(),
-          jobs,
-          kind: "listed",
-          lastAt: entryTime(branch.at(-1)),
-          owned: this.#host.live.owned,
-        },
+        { at, jobs, kind: "listed", lastAt, owned: this.#host.live.owned },
         this.#sessionKeeper
       );
+      this.#host.live.tookUp(at, lastAt);
     }
     this.#stopped = false;
     this.#syncWatches();
@@ -520,11 +455,11 @@ export class OmpAgentStreamTools {
   }
 
   /**
-   * The host left the session for another with `/new` or `/resume`, which first cancels every job
-   * the session owns (`#cancelOwnAsyncJobs`, `session/agent-session.ts:5296-5309`, at `:17910` and
-   * `:20250`): each of the session's own jobs that is no child ends at `at`, no cancelled job
-   * writing a result, and each subagent run such a job holds ends by its own events, the cancel
-   * cutting it (`task/executor.ts:1583-1594`).
+   * The host left the session for another with `/new`, `/resume` or a branch, each of which
+   * cancels every job the session owns (`#cancelOwnAsyncJobs`, `session/agent-session.ts:
+   * 5296-5309`, at `:17910`, `:20250`, `:20736` and `:20881`): each of the session's own jobs
+   * that is no child ends at `at`, no cancelled job writing a result, and each subagent run such a
+   * job holds ends by its own events, the cancel cutting it (`task/executor.ts:1583-1594`).
    */
   cancelled(at: number): void {
     this.#work.jobsCancelled(at);
@@ -592,8 +527,10 @@ export class OmpAgentStreamTools {
   stop(): void {
     this.#generation += 1;
     this.#stopped = true;
-    for (const close of this.#watchers.values()) close();
-    this.#watchers.clear();
+    for (const following of this.#following.values()) {
+      if (following.by === "poll") following.stop();
+    }
+    this.#following.clear();
   }
 
   /**
@@ -630,12 +567,11 @@ export class OmpAgentStreamTools {
       child,
     };
     this.#syncWatches();
-    const state = this.#work.state(child)?.state;
     try {
       return source.page(
         end === undefined ? messages : messages.slice(0, end),
         (start) => this.#host.mint(JSON.stringify(["c", child, start])),
-        state !== undefined && agentStreamSubagentEnded(state)
+        workEnded(this.#work, child)
       );
     } finally {
       this.#scope = undefined;
@@ -677,6 +613,7 @@ export class OmpAgentStreamTools {
    *  that binding heard, else the storage. */
   #sourceOf(id: string): SessionSource {
     return {
+      confirmed: (toolCallId) => this.#host.live.confirmed(id, toolCallId),
       live: () => this.#host.live.entries(id),
       results: () => this.#host.live.results(id),
       storage: () => this.#host.storage(),
@@ -737,63 +674,19 @@ export class OmpAgentStreamTools {
           ),
         };
       },
-      live: (id) => this.#liveState(id),
+      live: (id) => liveRunState(this.#host.live.runs(id), this.#host.live.reported(id)),
     };
   }
 
-  /** How far this process's events give the runs of the child `id` (`ChildKeeper.live`): a run
-   *  that started in an earlier serving of the session and never ended gives none, its process
-   *  having let it go. */
-  #liveState(id: string): LiveRunState | undefined {
-    const runs = this.#host.live.runs(id);
-    if (runs === undefined) return undefined;
-    const last = runs.at(-1);
-    if (last === undefined || last.end !== undefined) return "held";
-    if (!last.current) return undefined;
-    // A run its start frame opened is the binding's once one reports the child, before the
-    // binding's `agent_start` comes.
-    return last.source === "frame" && !this.#host.live.reported(id) ? "framed" : "held";
-  }
-
-  /**
-   * Gives the work each start and end of a kept child's runs that this process's events gave and
-   * the work does not hold yet: a run's start, but for one that started in an earlier serving of
-   * the session and never ended, and its end, at which the run its `task` call began also ends
-   * all the work the child's own records started, as the release reaps it then
-   * (`task/executor.ts:5417`, `:5456` and `:5461`), and a later run ends none; and an end frame's
-   * judgment that a run its `agent_end` ended `completed` failed. A start only a frame reported
-   * moves no start the child's own session gave before, the frame coming late. Then the newest
-   * live progress of each of the child's own `task` calls, which its session keeps no entry of,
-   * names the children it starts under the child's scope.
-   */
+  /** Gives the work each start and end of a kept child's runs that this process's events gave
+   *  and the work does not hold yet (`noteRuns`), then the newest live progress of each of the
+   *  child's own `task` calls, which its session keeps no entry of, names the children it starts
+   *  under the child's scope. */
   #applyLive(): void {
-    for (const { id, facts: child, state } of this.#work.children()) {
+    for (const { id, facts: child } of this.#work.children()) {
       const runs = this.#host.live.runs(id);
       if (runs === undefined || runs.length === 0) continue;
-      const applied = child.applied ?? { ended: false, runs: 0 };
-      let ended = agentStreamSubagentEnded(state);
-      for (const run of runs) {
-        if (run.index < applied.runs - 1) continue;
-        const fresh = run.index >= applied.runs;
-        if (fresh && run.start !== undefined && (run.current || run.end !== undefined)) {
-          if (run.source === "frame" && !ended) this.#work.running(id, run.start);
-          else this.#work.restarted(id, run.start);
-          ended = false;
-        }
-        if (run.end !== undefined && (fresh || !applied.ended)) {
-          this.#work.ended(id, { at: run.end, state: run.state ?? "completed" });
-          if (run.first) this.#work.processGone(run.end, id);
-          ended = true;
-        }
-        if (run.state === "failed" && run.index === runs.at(-1)?.index) {
-          this.#work.endFailed(id, run.end);
-        }
-      }
-      const last = runs.at(-1);
-      child.applied = {
-        ended: last?.end !== undefined,
-        runs: last === undefined ? 0 : last.index + 1,
-      };
+      child.applied = noteRuns(this.#work, id, runs, child.applied);
       this.#applyProgress(id, child);
     }
   }
@@ -841,12 +734,11 @@ export class OmpAgentStreamTools {
       call.intent ??= text(data.intent);
       return;
     }
-    const message = entry?.type === "message" ? fields(entry.message) : undefined;
-    const toolCallId = text(message?.toolCallId);
-    if (message?.role !== "toolResult" || toolCallId === undefined) return;
-    const call = this.#call(toolCallId);
-    if (isTime(message.timestamp)) call.endedAt ??= message.timestamp;
-    call.ended ??= message.isError === true ? "failed" : "completed";
+    const result = entry?.type === "message" ? callResult(entry.message) : undefined;
+    if (result === undefined) return;
+    const call = this.#call(result.toolCallId);
+    if (result.at !== undefined) call.endedAt ??= result.at;
+    call.ended ??= result.isError ? "failed" : "completed";
   }
 
   /** A call's record, reading the older part of the branch back for a call stamped there. */
@@ -958,8 +850,9 @@ export class OmpAgentStreamTools {
   }
 
   #unwatch(child: Child): void {
-    this.#watchers.get(child)?.();
-    this.#watchers.delete(child);
+    const following = this.#following.get(child);
+    if (following?.by === "poll") following.stop();
+    this.#following.delete(child);
   }
 
   /** Gives the work the runs this process's events gave (`#applyLive`), then follows the session
@@ -978,14 +871,15 @@ export class OmpAgentStreamTools {
       } else if (!this.#stopped && child.path !== undefined) {
         // A child is polled only while no binding of this process reports it, which can start
         // after its card does, as a `task` call's progress lists it before it binds.
-        const polled = !this.#host.live.reported(id);
-        if (this.#watchers.has(child) && child.polled === polled) continue;
+        const by = this.#host.live.reported(id) ? "binding" : "poll";
+        if (this.#following.get(child)?.by === by) continue;
         this.#unwatch(child);
         const path = child.path;
-        child.polled = polled;
-        this.#watchers.set(
+        this.#following.set(
           child,
-          polled ? this.#host.watch(path, () => this.#readCalls(id, child, true)) : () => undefined
+          by === "poll"
+            ? { by, stop: this.#host.watch(path, () => this.#readCalls(id, child, true)) }
+            : { by }
         );
         this.#readCalls(id, child, true);
       }
@@ -1001,9 +895,7 @@ export class OmpAgentStreamTools {
    * where a `stop` cut it off and a watch of the file started since.
    */
   #readCalls(id: string, child: Child, grew = false): void {
-    const state = this.#work.state(id)?.state;
-    const ended = state !== undefined && agentStreamSubagentEnded(state);
-    const key = `${ended ? "ended" : "runs"}:${child.progressKey ?? ""}`;
+    const key = `${workEnded(this.#work, id) ? "ended" : "runs"}:${child.progressKey ?? ""}`;
     const path = child.path;
     if ((!grew && key === child.readKey) || path === undefined) return;
     child.readKey = key;
@@ -1032,7 +924,7 @@ export class OmpAgentStreamTools {
         if (changed && current()) {
           this.#syncWatches();
           this.#host.changed();
-        } else if (child.readAgain && this.#watchers.has(child)) {
+        } else if (child.readAgain && this.#following.has(child)) {
           this.#readCalls(id, child, true);
         }
       }

@@ -23,9 +23,6 @@ export const TOOL_EXECUTION_START = "tool_execution_start";
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
 
-/** The message Oh My Pi hands a session an IRC message in (`session/irc-bridge.ts:299-301`). */
-const IRC_INCOMING = "irc:incoming";
-
 /** A background job's state, as Oh My Pi's job statuses give it. */
 type JobState = "running" | "completed" | "failed";
 
@@ -67,7 +64,11 @@ export function entryTime(raw: unknown): number | undefined {
 /** The background job a call's result or live update names (`details.async`). Oh My Pi's own
  *  terminal and ACP mapper keep such a call in progress while that job's state is `running`, and
  *  settle it on the job's end (`interactive-mode.ts`, `acp-event-mapper.ts` at the pinned
- *  release). */
+ *  release). Its id names a job only within one job manager, one root session's
+ *  (`sdk.ts:2854-2862`), which numbers its jobs anew in each process (`bg_<n>`,
+ *  `async/job-manager.ts:1146`) and never gives an id a live job holds to another
+ *  (`:1140-1160`): so the id of an earlier process's job can name a new one, which
+ *  `AgentWork.jobStarted` tells apart by when each started. */
 function namedJob(
   details: unknown
 ): { readonly job: string; readonly state: JobState } | undefined {
@@ -125,6 +126,37 @@ export type JobRecord =
   | Extract<WorkRecord, { readonly kind: "exit" | "jobs" }>
   | (CallWork & { readonly failed: boolean });
 
+/** A call's result as its `toolResult` message gives it, in the session's journal or as the
+ *  session's binding hears it end (`message_end`). */
+export interface CallResult {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly details: unknown;
+  readonly isError: boolean;
+  /** When it was written, by the message's own stamp. */
+  readonly at: number | undefined;
+}
+
+/** The call result the message `raw` gives; undefined for any message that is no call's result. */
+export function callResult(raw: unknown): CallResult | undefined {
+  const message = fields(raw);
+  const toolCallId = text(message?.toolCallId);
+  if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
+  return {
+    at: isTime(message.timestamp) ? message.timestamp : undefined,
+    details: message.details,
+    isError: message.isError === true,
+    toolCallId,
+    toolName: text(message.toolName) ?? "",
+  };
+}
+
+/** What a call's result records of the work its call started. */
+function resultRecord(result: CallResult): Extract<JobRecord, { readonly kind: "call" }> {
+  const { at, details, isError, toolCallId, toolName } = result;
+  return { at, details, failed: isError, kind: "call", startedAt: undefined, toolCallId, toolName };
+}
+
 /** Reads what one journal entry records of the work its session's calls start: the end of the
  *  session's process, the jobs an `async-result` message reports, or a call's result. */
 export function jobRecord(raw: unknown): JobRecord | undefined {
@@ -135,18 +167,8 @@ export function jobRecord(raw: unknown): JobRecord | undefined {
   if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
     return { at: entryTime(raw), jobs: fields(entry.details)?.jobs, kind: "jobs" };
   }
-  const message = entry?.type === "message" ? fields(entry.message) : undefined;
-  const toolCallId = text(message?.toolCallId);
-  if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
-  return {
-    at: isTime(message.timestamp) ? message.timestamp : undefined,
-    details: message.details,
-    failed: message.isError === true,
-    kind: "call",
-    startedAt: undefined,
-    toolCallId,
-    toolName: text(message.toolName) ?? "",
-  };
+  const result = entry?.type === "message" ? callResult(entry.message) : undefined;
+  return result === undefined ? undefined : resultRecord(result);
 }
 
 /** What a reader keeps of each child its records name beyond the child's state (`AgentWork`):
@@ -161,6 +183,50 @@ export interface ChildTimes {
  *  run only a lifecycle frame reported runs, whose end a dropped frame can leave to its records;
  *  `held` while its own binding reports its runs, or once the last one ended. */
 export type LiveRunState = "framed" | "held";
+
+/** One run of a subagent as this process's events gave it (`OmpLiveRuns`). */
+export interface OmpLiveRun {
+  /** Its place among all the subagent's runs, the oldest kept ones let go of. */
+  readonly index: number;
+  /** When it started, by its start frame or its `agent_start`; none where only its end was
+   *  heard. */
+  readonly start?: number;
+  /** When it ended, by its `agent_end` or its end frame; none while it runs or waits on work. */
+  readonly end?: number;
+  readonly state?: AgentWorkEnd;
+  /** Whether it is the run the subagent's `task` call began, at whose end the release cancels
+   *  and reaps every job the subagent owns (`task/executor.ts:5417`, `:5456`, `:5461`); a later
+   *  run, a wake turn, reaps none. */
+  readonly first: boolean;
+  /** What reported its start: the subagent's own binding (`hook`), or only a lifecycle frame. */
+  readonly source: "hook" | "frame";
+  /** Whether it started while the process serves its session now, since its latest
+   *  `session_start` or `session_switch`. */
+  readonly current: boolean;
+}
+
+/** How far `runs`, a child's runs as this process's events gave them, give that child's runs,
+ *  where `reported` says whether a binding of this process reports its own session: a run that
+ *  started in an earlier serving of the session and never ended gives none, its process having
+ *  let it go. */
+export function liveRunState(
+  runs: readonly OmpLiveRun[] | undefined,
+  reported: boolean
+): LiveRunState | undefined {
+  if (runs === undefined) return undefined;
+  const last = runs.at(-1);
+  if (last === undefined || last.end !== undefined) return "held";
+  if (!last.current) return undefined;
+  // A run its start frame opened is the binding's once one reports the child, before the
+  // binding's `agent_start` comes.
+  return last.source === "frame" && !reported ? "framed" : "held";
+}
+
+/** Whether the child or job `id` has ended, as `work` reads it now. */
+export function workEnded<T>(work: AgentWork<T>, id: string): boolean {
+  const state = work.state(id)?.state;
+  return state !== undefined && agentStreamSubagentEnded(state);
+}
 
 /** How the session keeps the children its records and its children's own files name. */
 export interface ChildKeeper<T extends ChildTimes> {
@@ -214,9 +280,9 @@ function recordGives<T extends ChildTimes>(
  *   whose start nothing gave takes it (`AgentWork.dated`);
  * - each dated record of a child's own file is that child's (`seen`): it gives the child its start
  *   where nothing did, and moves an end no record gave, a process's, to the newest such record
- *   (`AgentWork.dated`); and a message handed to the child, a prompt or a delivery, dated after
- *   its end starts a later run of it then (`prompted`), as a revive or a wake does, whose end a
- *   record of it dated later gives (`AgentWork.restarted`);
+ *   (`AgentWork.dated`); and a message that runs the child, a prompt or a delivery that starts a
+ *   turn, dated after its end starts a later run of it then (`prompted`), as a revive or a wake
+ *   does, whose end a record of it dated later gives (`AgentWork.restarted`);
  * - a `task` call's details make each child their `progress` and `results` name and give it its
  *   state, and start no job: the job its result names (`details.async`) is its first background
  *   child;
@@ -281,6 +347,48 @@ export function noteWork<T extends ChildTimes>(
     noteSnapshots(work, fields(record.details)?.jobs, record.at, keeper);
   }
   return started || ended;
+}
+
+/** How many of a child's runs this process's events gave (`OmpLiveRun`) its work holds, and
+ *  whether the last of those had its end then (`noteRuns`). */
+export interface RunsNoted {
+  readonly runs: number;
+  readonly ended: boolean;
+}
+
+/**
+ * Gives `work` each start and end of `runs`, the runs of the child `id` this process's events
+ * gave, that `noted` says it does not hold yet: a run's start, but for one that started in an
+ * earlier serving of the session and never ended, and its end, at which the run its `task` call
+ * began also ends all the work the child's own records started, as the release reaps it then
+ * (`task/executor.ts:5417`, `:5456` and `:5461`), and a later run ends none; and an end frame's
+ * judgment that a run its `agent_end` ended `completed` failed or was cut, keeping that end's
+ * time. A start only a frame reported moves no start the child's own session gave before while
+ * the work reads it running, the frame coming late. What the work holds of the runs now.
+ */
+export function noteRuns<T>(
+  work: AgentWork<T>,
+  id: string,
+  runs: readonly OmpLiveRun[],
+  noted: RunsNoted = { ended: false, runs: 0 }
+): RunsNoted {
+  const last = runs.at(-1);
+  for (const run of runs) {
+    if (run.index < noted.runs - 1) continue;
+    const fresh = run.index >= noted.runs;
+    if (fresh && run.start !== undefined && (run.current || run.end !== undefined)) {
+      if (run.source === "frame" && !workEnded(work, id)) work.running(id, run.start);
+      else work.restarted(id, run.start);
+    }
+    if (run.end !== undefined && (fresh || !noted.ended)) {
+      work.ended(id, { at: run.end, state: run.state ?? "completed" });
+      if (run.first) work.processGone(run.end, id);
+    }
+    if (run === last && run.state !== undefined && run.state !== "completed") {
+      work.endJudged(id, run.state, run.end);
+    }
+  }
+  return { ended: last?.end !== undefined, runs: last === undefined ? 0 : last.index + 1 };
 }
 
 /** A `task` call's details (`TaskToolDetails`): each child's progress, and each one's result once
@@ -461,7 +569,7 @@ function noteEnd<T extends ChildTimes>(
   if (known === undefined) return false;
   const endedAt = record.settledAt ?? record.at;
   if (!recordGives(keeper, id, true)) {
-    if (end === "failed") work.endFailed(id, endedAt);
+    if (end === "failed") work.endJudged(id, end, endedAt);
     return work.state(id)?.state === end;
   }
   const startedAt = known.startedAt ?? work.facts(id)?.since;
@@ -493,6 +601,8 @@ interface CallRecord {
     readonly failed: boolean;
     readonly at: number | undefined;
     readonly toolName?: string;
+    /** Whether the session's binding heard it end, and the branch holds no entry of it yet. */
+    readonly heard: boolean;
   };
 }
 
@@ -515,20 +625,21 @@ export class BranchCalls<T extends ChildTimes> {
   }
 
   add(raw: unknown): void {
-    this.#dated(raw);
+    const entry = fields(raw);
+    // A prompt runs the session it is handed to, and so does a delivery, an `async-result` or an
+    // IRC message among them, that the session records as starting a turn (`startedTurn`,
+    // `session/session-entries.ts:499-500`, set at `session/agent-session.ts:6513-6519`); one
+    // recorded without a turn, as an IRC message to an idle session in plan mode
+    // (`session/irc-bridge.ts:346-349`), runs nothing.
+    const runs =
+      (entry?.type === "custom_message" && entry.startedTurn === true) ||
+      (entry?.type === "message" && fields(entry.message)?.role === "user");
+    this.#dated(entryTime(raw), runs);
     const record = jobRecord(raw);
     if (record !== undefined) {
-      noteWork(this.#work, record, this.#keeper, this.#scope);
-      if (record.kind === "call") {
-        this.#call(record.toolCallId).returned = {
-          at: record.at,
-          failed: record.failed,
-          ...(record.toolName && { toolName: record.toolName }),
-        };
-      }
+      this.#note(record, false);
       return;
     }
-    const entry = fields(raw);
     if (entry?.type === "custom" && entry.customType === TOOL_EXECUTION_START) {
       const toolCallId = text(fields(entry.data)?.toolCallId);
       if (toolCallId !== undefined) this.#call(toolCallId).started = true;
@@ -547,27 +658,40 @@ export class BranchCalls<T extends ChildTimes> {
     }
   }
 
-  /** A call's result, `raw` the entry the session will record of it, that the session's binding
-   *  heard end before the branch holds it: added as that entry is, unless the branch gave the call
-   *  its result already, so a read of a branch without it yet leaves the call with this result. */
-  heard(raw: unknown): void {
-    const record = jobRecord(raw);
-    if (record?.kind !== "call" || this.#byId.get(record.toolCallId)?.returned !== undefined)
-      return;
-    this.add(raw);
+  /** A call's result the session's binding heard end before the branch holds it: added as the
+   *  entry the session will record of it is, for a call the branch holds with no result yet, so a
+   *  read of a branch without it yet leaves the call with this result; a call a move of the branch
+   *  cut takes none. */
+  heard(result: CallResult): void {
+    const call = this.#byId.get(result.toolCallId);
+    if (call === undefined || call.returned !== undefined) return;
+    this.#dated(result.at, false);
+    this.#note(resultRecord(result), true);
   }
 
-  /** Gives a child's own session's dated record to the work as that child's (`seen`), and a
-   *  message that runs it as such (`prompted`): a prompt, or an incoming IRC message, for which
-   *  the release wakes an idle session (`wakeForIrc`, `session/irc-bridge.ts:299-351`). */
-  #dated(raw: unknown): void {
-    const at = entryTime(raw);
+  /** Whether an entry of the branch gave the call `toolCallId` its result. */
+  holds(toolCallId: string): boolean {
+    return this.#byId.get(toolCallId)?.returned?.heard === false;
+  }
+
+  /** Gives the work what one record records, and its call the result it gives, one its binding
+   *  `heard` end or the branch's own. */
+  #note(record: JobRecord, heard: boolean): void {
+    noteWork(this.#work, record, this.#keeper, this.#scope);
+    if (record.kind !== "call") return;
+    this.#call(record.toolCallId).returned = {
+      at: record.at,
+      failed: record.failed,
+      heard,
+      ...(record.toolName && { toolName: record.toolName }),
+    };
+  }
+
+  /** Gives a child's own session's record dated `at` to the work as that child's (`seen`), or,
+   *  where `runs` says it is a message that runs the child, as such (`prompted`). */
+  #dated(at: number | undefined, runs: boolean): void {
     if (at === undefined || this.#scope === undefined) return;
-    const entry = fields(raw);
-    const handed =
-      (entry?.type === "custom_message" && entry.customType === IRC_INCOMING) ||
-      (entry?.type === "message" && fields(entry.message)?.role === "user");
-    noteWork(this.#work, { at, kind: handed ? "prompted" : "seen" }, this.#keeper, this.#scope);
+    noteWork(this.#work, { at, kind: runs ? "prompted" : "seen" }, this.#keeper, this.#scope);
   }
 
   /** The newest `count` calls, else all of them. */

@@ -269,11 +269,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import {
-  OmpAgentStreamTools,
-  type OmpCursorSource,
-  watchChildSession,
-} from "../src/agent-stream-tools";
+import { OmpAgentStreamTools, type OmpCursorSource } from "../src/agent-stream-tools";
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import {
   CardWake,
@@ -306,6 +302,7 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
+import { watchChildSession } from "../src/omp-session-file";
 import { opensAsk } from "../src/opens-ask";
 import {
   createRegistrationState,
@@ -4334,7 +4331,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       agentStreams.delete(session);
       // The ring it was filled into is gone, so the session is filled again when it is taken up.
       restoredAgentStreams.delete(session);
-      if (session !== hostSessionID()) liveRuns.drop(session);
+      if (session !== hostSessionID()) liveFacts.dropped(session);
     }
   };
   const agentStreamOf = (session: string): AgentStreamPublisher => {
@@ -4346,15 +4343,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionOpen(session) ? activeSessionContext?.sessionManager : undefined;
       const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
         changed: () => publishAgentStreamTools(session),
-        live: {
-          entries: (id) => liveRuns.entries(session, id),
-          forgotten: (id) => liveRuns.forget(session, id),
-          owned: (ids, rootCall) => liveRuns.owned(session, ids, rootCall),
-          progress: (agent) => liveRuns.progress(session, agent),
-          reported: (id) => liveRuns.reported(session, id),
-          results: (id) => liveRuns.results(session, id),
-          runs: (id) => liveRuns.runs(session, id),
-        },
+        live: liveRuns.source(session),
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
         storage: () => served()?.getStorage?.(),
@@ -5716,8 +5705,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tools = agentStreamTools.get(ring);
     return tools === undefined ? undefined : { ring, session: host, tools };
   };
-  /** The host left `session` with `/new` or `/resume`, which cancels every job the session owns
-   *  first (`OmpAgentStreamTools.cancelled`). */
+  /** The host left `session` with `/new`, `/resume` or a branch, which cancels every job the
+   *  session owns (`OmpAgentStreamTools.cancelled`). */
   const cancelSessionWork = (session: string): void => {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
@@ -7594,7 +7583,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (left !== undefined) cancelSessionWork(left);
     return rebindDispatch(event.reason, context);
   });
-  pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
+  pi.on("session_branch", (_event, context) => {
+    const left = liveFacts.branched(context.agent, context.sessionManager.getSessionId());
+    if (left !== undefined) cancelSessionWork(left);
+    return rebindDispatch(undefined, context);
+  });
   pi.on("session_tree", (_event, context) => {
     if (!shuttingDown) {
       const session = context.sessionManager.getSessionId();
@@ -7620,7 +7613,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId());
     announce(event.reason, context);
   });
-  pi.on("session_before_branch", async (_event, context) => announce(undefined, context));
+  pi.on("session_before_branch", async (_event, context) => {
+    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId());
+    announce(undefined, context);
+  });
 
   // Gives back at the listener each role claim this process holds, before the stop deletes the
   // session's record, so the session's next process claims the role at once: the listener
@@ -8136,7 +8132,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("agent_end", async (event, context) => {
     const id = eventSessionID(context);
     const settledTurn = event.willContinue !== true || event.awaitingAsyncWork === true;
-    liveFacts.agentEnded(context.agent, id, event);
+    liveFacts.agentEnded(context.agent, event);
     if (agentStreamTurn?.session === id && settledTurn) {
       settleAgentStreamTurn();
     }

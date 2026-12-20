@@ -1,11 +1,13 @@
 // An Oh My Pi session's active branch: read off the live session of its binding in this process,
-// or through the release's session storage, whole or on from where the last read ended.
+// or through the release's session storage, whole or on from where the last read ended, and
+// followed there as it grows.
 import path from "node:path";
 import type { AgentWork } from "@legion/pi-shared/agent-work";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import {
   type BranchCall,
   BranchCalls,
+  type CallResult,
   type ChildKeeper,
   type ChildTimes,
   entryTime,
@@ -74,10 +76,12 @@ export function childSessionKey(sessionKey: string, id: string): string | undefi
 
 /** Where a child's own session is read: the active branch its own binding in this process holds
  *  (`live`), while one reports it, with the call results that binding heard end, which the branch
- *  may not hold yet (`results`), else the session's storage at the child's key. */
+ *  may not hold yet (`results`), and which a read that finds one there lets go of (`confirmed`),
+ *  else the session's storage at the child's key. */
 export interface SessionSource {
   readonly live: () => readonly unknown[] | undefined;
-  readonly results: () => Iterable<unknown>;
+  readonly results: () => Iterable<CallResult>;
+  readonly confirmed: (toolCallId: string) => void;
   readonly storage: () => HostSessionStorage | undefined;
 }
 
@@ -91,6 +95,59 @@ export async function readSessionBranch(
   if (live !== undefined) return live;
   const storage = source.storage();
   return storage === undefined ? undefined : sessionBranch(await storage.readText(key));
+}
+
+/** Follows a child's own session that no binding of this process reports, another process's run
+ *  or a worker thread's, for `OmpAgentStreamHost.watch`. The release's storage has no change event
+ *  (`session/session-storage.ts:474-960`), so a poll every 250 ms of the size it holds at the key
+ *  puts a record the session gains in the bar within a second, also one made after the watch
+ *  began: `readStoredSize` under SQL storage, a fresh read that sees every process's appends
+ *  (`session/indexed-session-storage.ts:1529-1542`), else the size a read from past the end
+ *  gives, one stat under file storage (`session/session-storage.ts:2212-2217`). */
+export function watchChildSession(
+  storage: () => HostSessionStorage | undefined,
+  key: string,
+  changed: () => void
+): () => void {
+  let size: number | undefined;
+  let polling = false;
+  const timer = setInterval(() => {
+    const read = storage();
+    if (read === undefined || polling) return;
+    polling = true;
+    void storedSize(read, key)
+      .then((now) => {
+        if (now === undefined || now === size) return;
+        size = now;
+        changed();
+      })
+      .finally(() => {
+        polling = false;
+      });
+  }, 250);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
+/** The size `storage` holds at `key`, undefined where it holds none there yet. */
+async function storedSize(storage: HostSessionStorage, key: string): Promise<number | undefined> {
+  try {
+    if (storage.readStoredSize !== undefined) return await storage.readStoredSize(key);
+    return (await storedTextFrom(storage, key, Number.MAX_SAFE_INTEGER)).size;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The text `storage` holds at `key` past the byte `from`, with the size the read saw. */
+async function storedTextFrom(
+  storage: HostSessionStorage,
+  key: string,
+  from: number
+): Promise<{ readonly text: string; readonly size: number }> {
+  if (storage.readTextFrom !== undefined) return storage.readTextFrom(key, from);
+  const bytes = Buffer.from(await storage.readText(key));
+  return { size: bytes.length, text: bytes.subarray(from).toString("utf8") };
 }
 
 /**
@@ -159,7 +216,10 @@ export class SessionFileCalls<T extends ChildTimes> {
     if (live !== undefined) {
       if (!current()) return undefined;
       this.#readLive(live);
-      for (const result of this.#source.results()) this.#walk.heard(result);
+      for (const result of this.#source.results()) {
+        if (this.#walk.holds(result.toolCallId)) this.#source.confirmed(result.toolCallId);
+        else this.#walk.heard(result);
+      }
       return this.#walk.calls(count);
     }
     const offset = this.#offset;
@@ -226,10 +286,7 @@ export class SessionFileCalls<T extends ChildTimes> {
   async #gained(from: number): Promise<string | undefined> {
     const storage = this.#source.storage();
     if (storage === undefined) return "";
-    const { size, text: gained } =
-      storage.readTextFrom === undefined
-        ? textFrom(await storage.readText(this.#key), from)
-        : await storage.readTextFrom(this.#key, from);
+    const { size, text: gained } = await storedTextFrom(storage, this.#key, from);
     if (size < from) return undefined;
     const whole = gained.slice(0, gained.lastIndexOf("\n") + 1);
     this.#offset = from + Buffer.byteLength(whole);
@@ -247,10 +304,4 @@ export class SessionFileCalls<T extends ChildTimes> {
     }
     return true;
   }
-}
-
-/** `whole` past the byte `from`, with its size, for a storage that reads only whole texts. */
-function textFrom(whole: string, from: number): { readonly text: string; readonly size: number } {
-  const bytes = Buffer.from(whole);
-  return { size: bytes.length, text: bytes.subarray(from).toString("utf8") };
 }
