@@ -875,7 +875,11 @@ async function controllerNotice(body: unknown): Promise<Response> {
   const { grantId, key } = parsed.data;
   const asked = outboxKeyRow(key);
   if (asked === undefined) {
-    return failure(400, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>:<created_at>");
+    return failure(
+      400,
+      "INVALID_KEY",
+      "key must be an outbox key, legion-outbox:<id>:<created_at>"
+    );
   }
   const refused = resolveGrant(grantId);
   if (refused) return refused;
