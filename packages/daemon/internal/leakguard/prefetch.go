@@ -19,12 +19,12 @@ import (
 // repository and runs no git for this; none where the push runs under GIT_NO_LAZY_FETCH, under
 // which git fetches no object a read lacks (promisor-remote.c's fetch_objects), so the guard
 // fetches none either; and none where the configuration cannot be read, which leaves every read
-// to fetch what it lacks as before.
+// to fetch what it lacks.
 func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
 		return nil
 	}
-	if noLazyFetch, set := lookup(g.base(), "GIT_NO_LAZY_FETCH"); set && configTrue(noLazyFetch, true) {
+	if configTrue(value(g.base(), "GIT_NO_LAZY_FETCH"), true) {
 		return nil
 	}
 	remotes, err := g.promisorRemotes(ctx, req.Dir)
@@ -46,14 +46,14 @@ func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 // --batch-check that fetches nothing (Guard.lackedObjects), and fetched as git fetches an object a
 // read lacks, all of them on one fetch's standard input (Guard.fetchObjects).
 //
-// It decides nothing. The read that follows reads every object as before: it fetches a blob the
-// prefetch did not, as it reads it, and a blob fetched that it does not read costs that blob's
-// bytes alone. A partial clone that lacks none of the blobs fetches nothing. A listing that fails
-// fetches nothing and says nothing, and the read then fetches each blob it lacks as before; where
-// the walk or a merge's listing failed, the read fails the same way, as it runs them again. A
-// fetch that fails writes one line (Guard.noteLine), and the read then fetches each blob as
-// before. Only full object ids are fetched: a name a pre-push line hands the hook for a blob is
-// the pushing session's own text, which git fetch would read as a refspec.
+// It decides nothing. The read that follows reads every object: it fetches a blob the prefetch
+// did not, as it reads it, and a blob fetched that it does not read costs that blob's bytes alone.
+// A partial clone that lacks none of the blobs fetches nothing. A listing that fails fetches
+// nothing and says nothing, and the read then fetches each blob it lacks; where the walk or a
+// merge's listing failed, the read fails the same way, as it runs them again. A fetch that fails
+// writes one line (Guard.noteLine), and the read then fetches each blob it lacks. Only full object
+// ids are fetched: a name a pre-push line hands the hook for a blob is the pushing session's own
+// text, which git fetch would read as a refspec.
 func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string, read *pushRead) {
 	wanted := map[string]bool{}
 	var trees []string
@@ -123,15 +123,15 @@ func (g *Guard) promisorRemotes(ctx context.Context, dir string) ([]string, erro
 	}
 	var remotes []string
 	partialClone := ""
-	// --show-scope writes each entry's scope as a field of its own just before the entry.
 	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	if len(fields)%2 != 0 {
 		return nil, errors.New("git config wrote an entry without its scope")
 	}
 	for i := 0; i < len(fields); i += 2 {
-		name, value, valued := strings.Cut(fields[i+1], "\n")
+		scope, entry := fields[i], fields[i+1]
+		name, value, valued := strings.Cut(entry, "\n")
 		if name == "extensions.partialclone" {
-			if fields[i] == "local" {
+			if scope == "local" {
 				partialClone = value
 			}
 			continue
@@ -153,7 +153,7 @@ func (g *Guard) promisorRemotes(ctx context.Context, dir string) ([]string, erro
 // configTrue is whether value is true as git reads a boolean setting (config.c's
 // git_parse_maybe_bool, then git_config_int): a key with no value at all, true, yes, on, or a
 // number other than 0. A number git reads with a k, m or g suffix is not read so here; such a
-// remote is then taken for no promisor, and a read fetches from it as before.
+// remote is then taken for no promisor, and a read fetches from it.
 func configTrue(value string, valued bool) bool {
 	if !valued {
 		return true
@@ -176,7 +176,8 @@ func (g *Guard) fileBlobs(ctx context.Context, dir string, commits []pushCommit,
 	var others strings.Builder
 	for _, commit := range commits {
 		if len(commit.parents) < 2 {
-			others.WriteString(commit.id + "\n")
+			others.WriteString(commit.id)
+			others.WriteByte('\n')
 			continue
 		}
 		files, err := g.mergeFiles(ctx, dir, commit.id, commit.parents)
@@ -184,13 +185,7 @@ func (g *Guard) fileBlobs(ctx context.Context, dir string, commits []pushCommit,
 			return err
 		}
 		for _, file := range files {
-			if file.entry.ours == "" {
-				continue
-			}
-			wanted[file.entry.ours] = true
-			for _, their := range file.entry.theirs {
-				wanted[their.blob] = true
-			}
+			wantEntry(wanted, file.entry)
 		}
 	}
 	if others.Len() > 0 {
@@ -204,6 +199,18 @@ func (g *Guard) fileBlobs(ctx context.Context, dir string, commits []pushCommit,
 		}
 	}
 	return nil
+}
+
+// wantEntry adds to wanted the blobs a read of entry asks cat-file for (fileReader.read): its own
+// and each one it is compared with, none where nothing of it is read.
+func wantEntry(wanted map[string]bool, entry rawEntry) {
+	if entry.ours == "" {
+		return
+	}
+	wanted[entry.ours] = true
+	for _, their := range entry.theirs {
+		wanted[their.blob] = true
+	}
 }
 
 // diffBlobs runs one git diff-tree with renames off and args after it,
@@ -269,7 +276,7 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 				}
 				// The field's first two words are the modes rawMeta has read; diff-tree writes a
 				// symbolic link's as 120000.
-				modes := strings.Fields(string(field[1:]))
+				modes := strings.Fields(meta[1:])
 				theirLink, ourLink = modes[0] == "120000", modes[1] == "120000"
 				head = true
 				return nil
@@ -286,12 +293,7 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 				}
 			default:
 				entry, _, _ := rawHead(meta, "")
-				if entry.ours != "" {
-					wanted[entry.ours] = true
-				}
-				for _, their := range entry.theirs {
-					wanted[their.blob] = true
-				}
+				wantEntry(wanted, entry)
 			}
 			return nil
 		})

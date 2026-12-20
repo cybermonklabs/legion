@@ -153,8 +153,8 @@ func PushName(remote string) string {
 // (Guard.prefetch), so that neither the shared check nor the guard's own read fetches them one at
 // a time. A failure of those reads then refuses the push before the shared check runs, where in
 // any other clone it refuses it after. The rule file is read first in any clone, and a rule file
-// that cannot be used refuses the push after the shared check, as before; where none is named,
-// the guard runs no git at all.
+// that cannot be used refuses the push after the shared check; where none is named, the guard runs
+// no git at all.
 //
 // The records are scanned one at a time as they are read (pass), so the rule pass never holds the
 // push's whole content: a commit's files are read one at a time (Guard.fileLines).
@@ -166,21 +166,21 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	}
 	defer check.remove()
 	rules, rulesErr := g.rules(what)
-	var plan pushPlan
+	var read *pushRead
 	planned := false
 	defer func() {
-		if plan.read != nil && plan.read.parent.scratch != "" {
-			g.removeParentScratch(ctx, req, plan.read.parent.scratch)
+		if read != nil && read.parent.scratch != "" {
+			g.removeParentScratch(ctx, req, read.parent.scratch)
 		}
 	}()
 	if rulesErr == nil && rules != nil {
 		if remotes := g.pushPromisors(ctx, req); len(remotes) > 0 {
-			if plan, err = g.planPush(ctx, req, what, rules); err != nil {
+			if read, err = g.planPush(ctx, req, what); err != nil {
 				return err
 			}
 			planned = true
-			if plan.read != nil {
-				g.prefetch(ctx, req, remotes, plan.read)
+			if read != nil {
+				g.prefetch(ctx, req, remotes, read)
 			}
 		}
 	}
@@ -207,40 +207,31 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		return nil
 	}
 	if !planned {
-		if plan, err = g.planPush(ctx, req, what, rules); err != nil {
+		if read, err = g.planPush(ctx, req, what); err != nil {
 			return err
 		}
 	}
-	if plan.read == nil {
+	if read == nil {
 		return nil
 	}
-	pass := plan.rules.newPass(ctx)
-	if err := g.pushRecords(ctx, req, plan.read, pass.add); err != nil && pass.err == nil {
+	pass := rules.newPass(ctx)
+	if err := g.pushRecords(ctx, req, read, pass.add); err != nil && pass.err == nil {
 		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
 	}
 	return pass.end(what)
 }
 
-// pushPlan is what the guard reads a push's records with (Guard.planPush): the deployment's
-// private-name rules, and what it reads of the push before its records (Guard.readPush). read is
-// nil where the guard reads no record, for a destination that is not public.
-type pushPlan struct {
-	rules *RuleSet
-	read  *pushRead
-}
-
-// planPush reads, under the deployment's rules, the destination's visibility
-// (Guard.scanThrough) and, for a public destination, what the push adds (Guard.readPush). Where
-// the read of what the push adds fails, the plan still holds it, so that the caller removes the
+// planPush reads the destination's visibility (Guard.scanThrough) and, for a public destination,
+// what the push adds (Guard.readPush), and answers nil for a destination that is not public. Where
+// the read of what the push adds fails, the answer still holds it, so that the caller removes the
 // fork parent's scratch repository the read made.
-func (g *Guard) planPush(ctx context.Context, req PushRequest, what string, rules *RuleSet) (pushPlan, error) {
+func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pushRead, error) {
 	slug := RepoFromURL(req.URL)
 	public, err := g.scanThrough(ctx, what, slug)
 	if err != nil || !public {
-		return pushPlan{}, err
+		return nil, err
 	}
-	read, err := g.readPush(ctx, req, what, slug)
-	return pushPlan{rules: rules, read: read}, err
+	return g.readPush(ctx, req, what, slug)
 }
 
 // pushRead is what the guard reads of a push before its records (Guard.readPush): objects, the

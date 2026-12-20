@@ -78,11 +78,15 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 	return files.end(err)
 }
 
-// mergeFile is a path at which a merge's tree differs from every parent's (Guard.mergeFiles):
-// entry, the merge's file there and the parents' files it is compared with, its ours empty where
-// nothing of the file is read, and added, whether no parent has anything at the path.
+// mergeFile is a path the first diff of a merge's listing lists (Guard.mergeFiles): entry, the
+// merge's file there and the parents' files it is compared with, its ours empty where nothing of
+// the file is read; diffs, how many of the diffs read so far list the path, counted only while each
+// one has, since a path one diff leaves out is one the merge has as that parent has it; and added,
+// whether each of them lists it as one the merge adds, so whether no parent has anything at the
+// path.
 type mergeFile struct {
 	entry rawEntry
+	diffs int
 	added bool
 }
 
@@ -98,18 +102,9 @@ func (g *Guard) mergeFiles(ctx context.Context, dir, merge string, parents []str
 		asked.WriteString(parent)
 		asked.WriteByte('\n')
 	}
-	// listedPath is a path the first diff lists: entry, the merge's file there and the parents'
-	// files it is compared with; diffs, how many of the diffs read so far list the path, counted
-	// only while each one has, since a path one diff leaves out is one the merge has as that
-	// parent has it; and added, whether each of them lists it as one the merge adds.
-	type listedPath struct {
-		entry rawEntry
-		diffs int
-		added bool
-	}
 	// listed are the paths the first diff lists, in its order, each at its index.
 	index := map[string]int{}
-	var listed []listedPath
+	var listed []mergeFile
 	diffs := 0
 	// theirs, ours and status are the entry whose path comes next, where head is true.
 	var theirs, ours string
@@ -142,7 +137,7 @@ func (g *Guard) mergeFiles(ctx context.Context, dir, merge string, parents []str
 				path := string(field)
 				at = len(listed)
 				index[path] = at
-				listed = append(listed, listedPath{entry: rawEntry{ours: ours, path: path, from: path}, added: true})
+				listed = append(listed, mergeFile{entry: rawEntry{ours: ours, path: path, from: path}, added: true})
 			case !seen || listed[at].diffs != diffs-1:
 				return nil
 			}
@@ -171,11 +166,5 @@ func (g *Guard) mergeFiles(ctx context.Context, dir, merge string, parents []str
 	case diffs != len(parents):
 		return nil, fmt.Errorf("git diff-tree of merge %s answered %d diffs for its %d parents", short(merge), diffs, len(parents))
 	}
-	var files []mergeFile
-	for _, kept := range listed {
-		if kept.diffs == diffs {
-			files = append(files, mergeFile{entry: kept.entry, added: kept.added})
-		}
-	}
-	return files, nil
+	return slices.DeleteFunc(listed, func(file mergeFile) bool { return file.diffs != diffs }), nil
 }

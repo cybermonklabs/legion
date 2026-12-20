@@ -147,7 +147,7 @@ The shared check and the guard's own reads then find those files present.
 A failure of the visibility read or of the read of what the push adds then refuses the push before the shared check runs, where in a clone with no promisor remote it refuses it after; a rule file that cannot be used refuses it after the shared check in any clone.
 The guard lists the files with its reads' own walk of the push: one `git diff-tree --stdin -r --raw -z --no-renames --root` of every commit of at most one parent, the listing above of each merge, and one `git diff-tree` of each tree a ref is at; it finds the ones the clone lacks with one `git cat-file --batch-check` under `GIT_NO_LAZY_FETCH=1`, and fetches only full object ids.
 A partial clone that lacks none of the files fetches nothing.
-The fetch decides nothing: the reads then read every file as before, and a fetch that fails prints one `legion leak-check:` line, after which each file the clone lacks is fetched as it is read.
+The fetch decides nothing: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which each file the clone lacks is fetched as it is read.
 
 A gh call has these records:
 
