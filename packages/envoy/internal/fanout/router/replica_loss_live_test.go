@@ -22,17 +22,18 @@ import (
 // gone. A second replica starts fanouttest.SurvivorStart after the renewal, so that its read finds
 // the partition's key gone as late as its read interval allows: 10.9 s after the renewal with reads
 // each second, its default, and 14.9 s with reads every five seconds, as a five-second default
-// would read. Its proxy drops the answers to some of its deletes of the crashed
-// owner's fence versions of the partition, which reach the stream all the same.
+// would read. Its proxy drops the answers to some of its deletes of the crashed owner's fence
+// versions of the partition, and holds the answer to each other one just under the delete timeout
+// (fanouttest.AnsweredDeleteLate); every delete reaches the stream.
 //
-// With reads each second and two answers lost, one to each fence's delete, the second replica
-// takes the router over, sends each delete again, takes the partition over and copies the message
-// within 15 s of the renewal. With a third answer lost, its partition takeover stops at the third,
-// reporting NATS unavailable (store.ErrUnavailable), before any copy: a takeover that sent the
-// delete a fourth time would install the mailbox fence and copy within the 15 s, and report
+// With reads each second and the copy fence's delete losing one answer, the second replica takes
+// the router over, sends the delete again, takes the partition over and copies the message within
+// 15 s of the renewal. With the mailbox fence's delete losing one answer too, its partition takeover
+// stops at that second lost answer, reporting NATS unavailable (store.ErrUnavailable), before any
+// copy: a takeover that sent the delete again would install the mailbox fence and copy, and report
 // nothing. The deletes are then answered again, and its next round takes the partition over,
 // installing both fences, and copies the message and one stored after the report, each once. With
-// reads every five seconds and two answers lost, the copy lands past the 15 s.
+// reads every five seconds and one answer lost, the copy lands past the 15 s.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -49,9 +50,9 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		lostCopy, lostMailbox int
 		want                  int
 	}{
-		{name: "reads each second, two answers lost", lostCopy: 1, lostMailbox: 1, want: resumes},
-		{name: "reads each second, three answers lost", lostCopy: 2, lostMailbox: 1, want: unavailable},
-		{name: "reads every five seconds, two answers lost", contendEvery: 5 * time.Second, lostCopy: 1, lostMailbox: 1, want: late},
+		{name: "reads each second, one answer lost", lostCopy: 1, want: resumes},
+		{name: "reads each second, two answers lost", lostCopy: 1, lostMailbox: 1, want: unavailable},
+		{name: "reads every five seconds, one answer lost", contendEvery: 5 * time.Second, lostCopy: 1, want: late},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

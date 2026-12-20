@@ -135,9 +135,10 @@ const (
 
 // MaxLostDeleteAnswers is how many fence deletes of one takeover, or of one refresh, are sent again
 // because no answer came. After an 11 s detection, the 15 s bound less three round trips of 0.05 s
-// holds three whole DeleteTimeouts, one of them counted for the delete that is answered. One more
-// lost answer means NATS is not answering (ErrUnavailable).
-const MaxLostDeleteAnswers = 2
+// holds three whole DeleteTimeouts: one for each install's delete of the version it replaced, whose
+// answer can come just under the timeout, and one lost answer. One more lost answer means NATS is
+// not answering (ErrUnavailable).
+const MaxLostDeleteAnswers = 1
 
 // Why an owner stops, each a StopError's Cause.
 var (

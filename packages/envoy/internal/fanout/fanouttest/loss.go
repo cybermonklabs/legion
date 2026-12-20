@@ -30,6 +30,10 @@ const ReplicaLossBound = 15 * time.Second
 // reading every five seconds, at its third, 14.9 s after it.
 const SurvivorStart = 4900 * time.Millisecond
 
+// AnsweredDeleteLate is how long a replica-loss test holds the answer to each fence delete it does
+// not drop: just under store.DeleteTimeout, the slowest an answered delete can be.
+const AnsweredDeleteLate = 900 * time.Millisecond
+
 // AwaitRenewal waits, reading through js, for partition's owner to renew its liveness key next,
 // and answers the time the bucket stored the renewal.
 func AwaitRenewal(t testing.TB, js jetstream.JetStream, partition uint32) time.Time {
@@ -52,9 +56,10 @@ func AwaitRenewal(t testing.TB, js jetstream.JetStream, partition uint32) time.T
 }
 
 // LoseDeleteAnswers has proxy drop the answers to the next n deletes of the message at seq of
-// stream that fan-out sends, {"seq":<seq>,"no_erase":true}; each delete reaches the stream.
+// stream that fan-out sends, {"seq":<seq>,"no_erase":true}, and hold the answer to each later one
+// for AnsweredDeleteLate; each delete reaches the stream.
 func LoseDeleteAnswers(proxy *testnats.Proxy, stream string, seq uint64, n int) *testnats.LostAnswers {
-	return proxy.LoseAnswers("$JS.API.STREAM.MSG.DELETE."+stream, fmt.Sprintf(`{"seq":%d,`, seq), n)
+	return proxy.LoseAnswers("$JS.API.STREAM.MSG.DELETE."+stream, fmt.Sprintf(`{"seq":%d,`, seq), n, AnsweredDeleteLate)
 }
 
 // RequireLost fails t unless lost dropped every answer it was to drop, which names.
