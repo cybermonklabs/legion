@@ -647,9 +647,10 @@ const BACK_CHILD_BOUND_MS = 30_000;
 /**
  * A directory a write still running after its row makes again, and one a row's leftover work makes
  * after its row's afterEach, each fail the file at its end, naming where it was made. This reads a
- * `bun test` of its own: its first row makes a directory, and its second makes one of its own,
- * makes the first again, and asks for one more from a callback the afterEach's removal process
- * outlasts. Both leftovers are removed with the failure, so the child's TMPDIR ends empty.
+ * `bun test` of its own: its first row makes a directory through a helper of its file, so the
+ * failure names the helper's line and then the row's; its second makes one of its own, makes the
+ * first again, and asks for one more from an `onTestFinished`, which Bun runs after the row's
+ * afterEach. Both leftovers are removed with the failure, so the child's TMPDIR ends empty.
  */
 describe("a directory a row leaves behind", () => {
   const makeDirectory = temporaryDirectories("test-fixtures-back");
@@ -661,20 +662,23 @@ describe("a directory a row leaves behind", () => {
       const childTmp = join(work, "tmp");
       mkdirSync(childTmp);
       const child = [
-        `import { test } from "bun:test";`,
+        `import { onTestFinished, test } from "bun:test";`,
         `import { mkdirSync } from "node:fs";`,
         `import { join } from "node:path";`,
         `import { temporaryDirectories } from ${fixtureModule};`,
         `const make = temporaryDirectories("back");`,
+        // Work after the call keeps the helper's frame: Bun's transpiler folds a call whose result is
+        // returned at once into a tail call, and JavaScriptCore gives a module's tail call no frame.
+        `const helper = (suffix: string) => { const directory = make(suffix); console.log(\`helper made \${directory}\`); return directory; };`,
         `let first = "";`,
         `test("a row whose directory a later write makes again", () => {`,
-        `  first = make("first");`,
+        `  first = helper("first");`,
         `  console.log(\`made \${first}\`);`,
         `});`,
         `test("a row that writes there, and asks for a directory once it has ended", () => {`,
         `  make("second");`,
         `  mkdirSync(join(first, "turns"), { recursive: true });`,
-        `  setImmediate(() => console.log(\`made \${make("late")}\`));`,
+        `  onTestFinished(() => console.log(\`made \${make("late")}\`));`,
         `});`,
         "",
       ];
@@ -690,12 +694,13 @@ describe("a directory a row leaves behind", () => {
       const stdout = run.stdout.toString();
       const output = `${stdout}${run.stderr.toString()}`;
       const [first, late] = [...stdout.matchAll(/^made (.+)$/gm)].map((line) => line[1] ?? "");
+      const at = (text: string) => `${file}:${child.findIndex((line) => line.includes(text)) + 1}`;
 
       expect(output).toContain(
-        `${first} exists again after its row's afterEach removed it; made at ${file}:${child.findIndex((line) => line.includes('make("first")')) + 1}; it holds turns`
+        `${first} exists again after its row's afterEach removed it; made at ${at("make(suffix)")}, called from ${at('helper("first")')}; it holds turns`
       );
       expect(output).toContain(
-        `${late} was made after its row's afterEach, so nothing removed it; made at ${file}:${child.findIndex((line) => line.includes('make("late")')) + 1}; it holds nothing`
+        `${late} was made after its row's afterEach, so nothing removed it; made at ${at('make("late")')}; it holds nothing`
       );
       expect(readdirSync(childTmp)).toEqual([]);
       expect(run.exitCode).not.toBe(0);

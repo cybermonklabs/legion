@@ -105,14 +105,15 @@ const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
  * removal waiting on a loaded disk holds the hook alone, never the process's event loop, under the
  * hook limit and the clock NO_HOOK_LIMIT describes.
  *
- * The maker keeps where each directory was made: the file and line of its call, and the calls
- * above it up to the first in a `.test.` file, which is the row's own. Bun names no running row
- * to a hook. An `afterAll`, registered with the `afterEach`, looks again at the end of the scope:
- * a directory that exists again after its removal, which a write still running after its row
- * ended makes, and one made after its row's `afterEach`, which nothing removed, each fail that
- * scope naming where the directory was made and what it holds, and are removed. A write that
- * lands only after the scope has ended still leaves its directory for the command that ran the
- * file to find, with no row named.
+ * The maker keeps where each directory was made: the file and line of its call and of each call
+ * above it, through the last of the calls in a `.test.` file, so a row that makes a directory
+ * through a helper of its own file is named by the helper's line and then by its own. Bun names
+ * no running row to a hook. An `afterAll`, registered with the `afterEach`, looks again at the
+ * end of the scope: a directory that exists again after its removal, which a write still running
+ * after its row ended makes, and one made after its row's `afterEach` that nothing removed, each
+ * fail that scope naming where the directory was made and what it holds, and are removed. A write
+ * that lands only after the scope has ended still leaves its directory for the command that ran
+ * the file to find, with no row named.
  */
 export function temporaryDirectories(
   prefix: string,
@@ -134,7 +135,8 @@ export function temporaryDirectories(
     // Every directory still listed was made after the afterEach last began. With none begun yet,
     // as when the maker was made inside a row and Bun runs a hook registered there in its own
     // order, the afterEach still removes them.
-    const unremoved = rowsEnded === 0 ? [] : made.splice(0);
+    const unremoved =
+      rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => existsSync(directory));
     if (back.length === 0 && unremoved.length === 0) return;
     // What each holds, two levels down, says what wrote there.
     const found = [
@@ -169,11 +171,12 @@ export function temporaryDirectories(
 type Made = { readonly directory: string; readonly madeAt: string };
 
 /** How many frames a maker's call keeps: a row's helpers rarely nest deeper. */
-const MADE_AT_FRAMES = 4;
+const MADE_AT_FRAMES = 6;
 
 /**
- * Where the maker running now was called: the file and line of each call above it, up to the first
- * in a `.test.` file, at most MADE_AT_FRAMES of them.
+ * Where the maker running now was called: the file and line of each call above it, through the
+ * last of the consecutive calls in a `.test.` file (a helper of the file, then its row), at most
+ * MADE_AT_FRAMES of them.
  */
 function madeAt(): string {
   const limit = Error.stackTraceLimit;
@@ -185,11 +188,15 @@ function madeAt(): string {
     Error.stackTraceLimit = limit;
   }
   const calls: string[] = [];
+  let inTestFile = false;
   for (const frame of stack.split("\n").slice(1)) {
     const location = frameLocation(frame);
     if (location === undefined || location.file === import.meta.path) continue;
+    const testFrame = /\.test\.[cm]?[jt]sx?$/.test(location.file);
+    if (inTestFile && !testFrame) break;
+    inTestFile ||= testFrame;
     calls.push(location.at);
-    if (/\.test\.[cm]?[jt]sx?$/.test(location.file) || calls.length === MADE_AT_FRAMES) break;
+    if (calls.length === MADE_AT_FRAMES) break;
   }
   return calls.length === 0 ? "a call whose stack names no file" : calls.join(", called from ");
 }
