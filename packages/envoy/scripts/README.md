@@ -255,6 +255,14 @@ session row's title (`refill <set> <index> v<n>`) and an interest row's director
 subject captures, so no seeded record carries its variant in a topic. `refillrig register` asks for
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
+A registration the listener refuses with a `503` that says to ask again (one with a `Retry-After`,
+or `consumer_error`) is sent again after the answer's `Retry-After` (a second where it names none)
+for up to 10 s from its first refusal: a CI leg whose machine stalls for a few seconds under the
+load of other tests gets that answer from a listener whose bus did not answer within the
+registration's 3.5 s, and a plugin registers again after it. One stall catches only the
+registrations in flight, so a run with more refused registrations than its `-concurrency` (8)
+fails, as does a registration refused past the 10 s and any other refusal. A run that sent any
+registration again ends with a line that says how many and quotes the first refusal.
 
 A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
 every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
