@@ -132,8 +132,10 @@ grant usage on schema public to agentsession_driver, agentsession_gateway, agent
 grant select on schema_version, sessions, events, output_chunks, agent_definitions to agentsession_reader;
 grant select (id, url) on executors to agentsession_reader;
 
+-- Every part reads schema_version, to check the schema before it serves (CheckSchema).
+grant select on schema_version to agentsession_driver, agentsession_gateway, agentsession_executor;
+
 -- The driver reads and writes everything, and deletes nothing.
-grant select on schema_version to agentsession_driver;
 grant select, insert, update on sessions, events, output_chunks, agent_definitions, executors to agentsession_driver;
 
 -- The gateway creates sessions, appends inputs and stores definitions. Its appends lock and update

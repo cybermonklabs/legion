@@ -101,6 +101,11 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		logins[role] = l
 	}
 	gw, drv, exe, rd := logins["gateway"], logins["driver"], logins["executor"], logins["reader"]
+	for role, l := range logins {
+		if err := l.CheckSchema(ctx); err != nil {
+			t.Fatalf("the %s login's schema check: %v", role, err)
+		}
+	}
 
 	definition := []byte("---\nmodel: m\n---\nthe role\x00")
 	digest, err := gw.PutAgentDefinition(ctx, "implementer", definition)
@@ -160,6 +165,37 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	})
 	if err != nil || where != "http://127.0.0.1:1" {
 		t.Fatalf("the reader's read of an executor's url: %q, %v", where, err)
+	}
+}
+
+// CheckSchema refuses a database that has not applied every embedded migration, an empty one or
+// one whose newest migration's record is gone, and passes a migrated one.
+func TestCheckSchemaRefusesAnOlderDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	if err := l.CheckSchema(ctx); !errors.Is(err, ErrSchemaOld) {
+		t.Fatalf("an empty database: %v, want ErrSchemaOld", err)
+	}
+	if _, err := l.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.CheckSchema(ctx); err != nil {
+		t.Fatalf("a migrated database: %v", err)
+	}
+	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`delete from schema_version where version = (select max(version) from schema_version)`))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.CheckSchema(ctx); !errors.Is(err, ErrSchemaOld) {
+		t.Fatalf("a database missing its newest migration: %v, want ErrSchemaOld", err)
 	}
 }
 

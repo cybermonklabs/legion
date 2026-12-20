@@ -157,6 +157,55 @@ func (l *PG) Migrate(ctx context.Context) (int, error) {
 	return applied, nil
 }
 
+// CheckSchema answers ErrSchemaOld, naming the missing migrations, when the database has not
+// recorded every migration this binary embeds. It only reads schema_version, so any role's login
+// can run it before it serves; Migrate is the operator's step that brings the schema forward.
+func (l *PG) CheckSchema(ctx context.Context) error {
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		missing = missing[:0]
+		var exists bool
+		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+			return err
+		}
+		recorded := map[int64]bool{}
+		if exists {
+			rows, err := tx.Query(ctx, pg.Read(`select version from schema_version`))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var version int64
+				if err := rows.Scan(&version); err != nil {
+					return err
+				}
+				recorded[version] = true
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		for _, m := range all {
+			if !recorded[m.version] {
+				missing = append(missing, m.name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sessionlog: check the schema: %w", err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: the database has not applied %v", ErrSchemaOld, missing)
+	}
+	return nil
+}
+
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {

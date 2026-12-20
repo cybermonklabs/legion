@@ -164,6 +164,9 @@ var (
 	ErrBusy = errors.New("sessionlog: the session is busy")
 	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
 	ErrIdle = errors.New("sessionlog: the session is idle")
+	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
+	// binary embeds: run Migrate (legion harness migrate) first.
+	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
 	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
