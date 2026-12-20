@@ -42,6 +42,9 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 			// The pull request LEGION-1 left open on Acme/Widgets, in GitHub's spelling, when its
 			// record moved to acme/gadgets.
 			{Issue: "LEGION-1", Repo: "Acme/Widgets", Number: 86, State: record.PullRequestOpen},
+			// Another it left there, whose row spells the repository in lowercase: the spelling
+			// with a capital is kept, whichever the read lists last.
+			{Issue: "LEGION-1", Repo: "acme/widgets", Number: 93, State: record.PullRequestOpen},
 			// One it left on acme/finished that GitHub closed: nothing of it is news any more.
 			{Issue: "LEGION-1", Repo: "acme/finished", Number: 87, State: record.PullRequestClosed},
 			// LEGION-2's own pull request, on the repository its record names in GitHub's spelling.
