@@ -31,10 +31,11 @@
 -- attempt or boot.
 --
 -- `issues_open_p0` keys `issues (project_key) where priority = 0 and status <> 'done'`, which held
--- 161 of 13,279 production issues. The runner uses
+-- 161 of 13,279 production issues on 2026-11-23. The runner uses
 -- the file's `-- pgmigrate:non-transactional` marker.
 -- An ordinary index refuses and rewrites no row.
 -- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:6c81979440a253750c01d2032f6de1891ea80bed9e0ae780f409e94235dec896
 -- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:b1b7b93059f266b292b07683d5c0ee5ebf83f990f235547802f085af4e630c24
+-- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:1006718cc815342ecb5c7613196ac7fa7aacaba3170e29fd57346b5621b3ff10
 create index concurrently if not exists issues_open_p0 on issues (project_key)
     where priority = 0 and status <> 'done';

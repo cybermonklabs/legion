@@ -7,8 +7,10 @@
 -- the same request is answered the first request's stored status and body and runs nothing again;
 -- the key with another request is refused 422 KEY_REUSED; a repeat while the first still runs is
 -- 409 KEY_IN_FLIGHT. It replaces the two hand-written key tables: broadcast_idempotency_keys
--- (migration 0055), which this release neither reads nor writes and a later release drops, and the
--- single-session send's table, which this branch added and never shipped.
+-- (migration 0055), the broadcast's own key table before it, which from this release on nothing
+-- reads or writes, kept through this release so a deploy of it could roll back and dropped in a
+-- later release by 0141_drop_broadcast_idempotency_keys; and the single-session send's table,
+-- which this branch added and never shipped.
 --
 -- login is whom the key belongs to, as requestKeyLogin (api/request_keys.go) names a caller.
 -- request_digest is a SHA-256 of the fields writeRequestFields (api/request_keys.go) writes and

@@ -1,6 +1,7 @@
 -- 0066_asks_handed_back_reply_fkey.up.sql
 -- replaces: 0066_asks_handed_back_reply_fkey.up.sql sha256:f2b34807389adc9846f8c2d76ab2b2b532db66742063efed81721403e1871b11
 -- replaces: 0066_asks_handed_back_reply_fkey.up.sql sha256:a073457816da87a24a5552b00f75ab8844cad0ae95ab34e3b5fdd3b5e4c2ab84
+-- replaces: 0066_asks_handed_back_reply_fkey.up.sql sha256:ea910f94d9eb204fb7c1d742f375d491e8274ab2dd6bf6c089b80854d2cdacb8
 -- asks.handed_back_reply_id (0064) names a comment: the reply a hand-back answered.
 --
 -- Adding a foreign key takes SHARE ROW EXCLUSIVE on both tables, asks and comments, which waits
@@ -17,9 +18,9 @@
 -- after it starts to wait, so a write that closes the cycle within that second fails this
 -- migration, and one that closes it later fails itself, answered 500. Half a second, shorter than
 -- deadlock_timeout, makes this migration give up first instead, before either check runs: it
--- fails the boot with 55P03, applying nothing, the comment write finishes, and the next boot
--- applies it. The same bound fails the boot when any comment write holds comments for longer than
--- that.
+-- gives up with 55P03, applying nothing, the comment write finishes, and the runner's next attempt
+-- (pgmigrate.RetryLockTimeouts), or the next boot, applies it. The cost is that a comment write
+-- holding comments past half a second on every attempt fails the boot those attempts belong to.
 --
 -- Migrations `0064`–`0066` let an approval request follow its document's versions. This migration
 -- sets its own `lock_timeout` of 500 ms. An autovacuum of either table fails the boot if it holds
