@@ -91,6 +91,37 @@ export const EnvelopeSchema = z.object({
   supersedes: z.string().min(1).optional(),
   urgency: z.enum(["low", "med", "high", "blocking"]).optional(),
   expects_reply: z.literal(EXPECTS_REPLY_VALUES).optional(),
+  /**
+   * The `X-GitHub-Event` of the delivery a GitHub envelope stands for, on a non-CI envelope of a
+   * listener that publishes GitHub's body (`ENVOY_GITHUB_BODIES`), beside exactly one of
+   * `github_body` and `github_body_omitted`.
+   */
+  github_event: z.string().min(1).optional(),
+  /** GitHub's body as GitHub sent it, a JSON text, read whole: no field of it is cut. */
+  github_body: z.string().min(2).optional(),
+  /**
+   * The marker of a body too large for one message: why it was left out, its size in bytes, and
+   * the delivery and the object it names, which a reader reads from GitHub once. The envelope
+   * keeps its capped `payload`.
+   */
+  github_body_omitted: z
+    .object({
+      body_omitted: z.string().min(1),
+      body_bytes: z.number().int().min(0),
+      event: z.string().min(1),
+      action: z.string().optional(),
+      delivery: z.string().min(1),
+      repository: z.string().min(1),
+      object_id: z.string().optional(),
+      object_name: z.string().optional(),
+      number: z.string().optional(),
+      head_sha: z.string().optional(),
+      before: z.string().optional(),
+      pusher: z.string().optional(),
+      sender: z.string().optional(),
+      head_subject: z.string().optional(),
+    })
+    .optional(),
 });
 
 export type Envelope = z.infer<typeof EnvelopeSchema>;
