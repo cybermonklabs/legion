@@ -1,12 +1,10 @@
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.writeAdmittedError	api.server.writeAdmittedError a code it cannot read	1
 writer api.server.writeBranchUnreadableError	api.server.writeBranchUnreadableError 409 ISSUE_CLOSED	1
-writer api.server.writeHandlerError	api.server.writeHandlerError 400 INVALID_BODY	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 404 NOT_FOUND	1
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
 writer api.server.writeInterfaceHelperError	api.server.writeInterfaceHelperError 409 ISSUE_CLOSED	1
 writer api.server.writeOutOfModuleNamedError	api.server.writeOutOfModuleNamedError 413 REQUEST_TOO_LARGE	1
 writer api.server.writeOutOfModuleUnnamedError	api.server.writeOutOfModuleUnnamedError 400 INVALID_BODY	1
 writer api.server.writeThirdHelperError	api.server.writeThirdHelperError 409 ISSUE_CLOSED	1
-writer api.writeError	api.writeError a code it cannot read	1
-writer api.writeErrorAt	api.writeErrorAt a code it cannot read	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 ISSUE_CLOSED	1

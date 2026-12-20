@@ -488,8 +488,9 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 
 // judgeAskFollower judges a step of PUT and DELETE /api/v2/asks/{id}/followers/{session_id} as
 // changeAskFollowerV2 answers it: who the credential acts as for the path's session
-// (askFollowerActor's decision), then, for an unfollow, whether the session follows the ask
-// (unfollowRefusal). The follow's own writes are stops of the census.
+// (askFollowerActor's decision), then the ask's owner and scope, read as the write reads them
+// first (loadAskOwnerAndScope, with no lock), then, for an unfollow, whether the session follows
+// the ask (unfollowRefusal). The follow's own writes are stops of the census.
 func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	askID, sessionID := step.path.PathValue("id"), strings.TrimSpace(step.path.PathValue("session_id"))
 	if !caller.human {
@@ -509,6 +510,9 @@ func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCal
 		default:
 			return nil, followerRefusal(asTheSession, sessionErr, sessionID)
 		}
+	}
+	if _, _, err := s.loadAskOwnerAndScope(ctx, q, askID); err != nil {
+		return nil, missingTargetUnreadable(err)
 	}
 	if step.route.Method != http.MethodDelete {
 		return nil, nil

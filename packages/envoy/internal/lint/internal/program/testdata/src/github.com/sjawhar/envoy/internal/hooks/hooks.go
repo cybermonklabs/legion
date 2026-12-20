@@ -1,4 +1,4 @@
-package hooks // want package:`\Q") internal/hooks (declares 2): hooks.Close {0 OnClose -> nothing arg 0 unread}; hooks.Apply {0 o.Write -> nothing arg 0 unread}}\E$`
+package hooks // want package:`\Q") internal/hooks (declares 2): hooks.Close {0 OnClose -> nothing arg 0 unread}; hooks.Apply {returns 0 (result 0 of a call of stored internal/hooks.Options.Write), 0 o.Write -> nothing arg 0 unread}}\E$`
 
 // OnClose runs when a room closes. Package rooms, which imports this one, stores the function.
 var OnClose func(id string)

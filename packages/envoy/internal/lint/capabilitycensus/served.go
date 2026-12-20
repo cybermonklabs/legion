@@ -1,0 +1,199 @@
+package capabilitycensus
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// serverPath is the Dispatch server's main package. The packages it links are the served
+// program, whose every non-test package the module-wide checks read.
+const serverPath = report.ModulePath + "/cmd/dispatch"
+
+// servedPass holds, in the pass of the server's main package, the module-wide checks of the forms
+// that carry no mapped error to the packages the server links besides package api's program,
+// which the test pass of package api reads itself (sinkFaults, readOutside): no function of one
+// changes a package-level variable of a package outside the module where it can hand it code of
+// the module, or assigns a package-level error of the module after its declaration, and no type
+// of one implements context.Context with an Err of its own unless a type of package api's program
+// does too, since package api's pass reads ctx.Err by its own program alone. Package api's pass
+// follows a call of an interface's method, and a func value a variable or a field holds, by its
+// own program alone too (outsideInterface, storedFuncs), so no such package converts a value to an
+// interface that pass follows, writes a variable or a field it follows, or calls a function whose
+// parameter is written there or that declares a literal written there (servedFollows). Each
+// package the server links, followed through the imports of the summaries, must load (a summary of
+// it in the program).
+func servedPass(pass *analysis.Pass) error {
+	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+	byPath := map[string]*program.Package{}
+	sentinels := map[string]bool{}
+	for _, pkg := range prog.Packages {
+		byPath[pkg.Path] = pkg
+		for _, each := range pkg.Sentinels {
+			sentinels[pkg.Strings[each.Var]] = true
+		}
+	}
+	reach := func(root string) (map[string]bool, []string) {
+		reached, queue := map[string]bool{root: true}, []string{root}
+		var missing []string
+		for len(queue) > 0 {
+			path := queue[0]
+			queue = queue[1:]
+			pkg := byPath[path]
+			if pkg == nil {
+				missing = append(missing, path)
+				continue
+			}
+			for _, imported := range pkg.Imports {
+				if !reached[imported.Path] {
+					reached[imported.Path] = true
+					queue = append(queue, imported.Path)
+				}
+			}
+		}
+		return reached, missing
+	}
+	served, missing := reach(serverPath)
+	api, _ := reach(apiPath)
+	for _, path := range slices.Sorted(slices.Values(missing)) {
+		report.Absence(pass, 0, "%s: %s: the census cannot load package %s, which the server links: the module-wide checks read every package the server links",
+			checkInput, strings.TrimPrefix(serverPath, report.ModulePath+"/"), strings.TrimPrefix(path, report.ModulePath+"/"))
+	}
+	apiContext := false
+	for path := range api {
+		apiContext = apiContext || byPath[path] != nil && len(byPath[path].Contexts) > 0
+	}
+	for _, fn := range prog.Functions {
+		if !served[fn.Package.Path] || api[fn.Package.Path] {
+			continue
+		}
+		site := fn.Package.Site(fn.Function.At)
+		for _, variable := range fn.Function.Assigns {
+			name := fn.Package.Strings[variable]
+			short := strings.TrimPrefix(name, report.ModulePath+"/")
+			switch {
+			case !report.InModule(packageOf(name)):
+				program.Report(pass, site, "%s: %s: it changes %s, a package-level variable of a package outside the module: the census reads that package's calls "+
+					"as carrying no error a writer maps only while the module keeps none of its state there", checkRule, fn.Name, short)
+			case sentinels[name]:
+				program.Report(pass, site, "%s: %s: it assigns %s, a package-level error of the module, after its declaration: the census follows a sentinel "+
+					"as the error it was declared with only while no function assigns it", checkRule, fn.Name, short)
+			}
+		}
+	}
+	servedFollows(pass, prog, served, api)
+	if apiContext {
+		return nil
+	}
+	for _, path := range slices.Sorted(maps.Keys(served)) {
+		pkg := byPath[path]
+		if pkg == nil || api[path] {
+			continue
+		}
+		for _, each := range pkg.Contexts {
+			report.Absence(pass, 0, "%s: %s: %s implements context.Context with an Err of its own, and no type of package api's program does: the census reads "+
+				"ctx.Err as carrying no mapped error only while no served type declares its own Err", checkRule, strings.TrimPrefix(path, report.ModulePath+"/"),
+				strings.TrimPrefix(pkg.Strings[each], report.ModulePath+"/"))
+		}
+	}
+	return nil
+}
+
+// servedFollows reports, in the pass of the server's main package, each package the server links
+// besides package api's program that converts a value to an interface whose calls package api's
+// pass follows into the types of its own program, writes a variable or a field that program
+// writes, or calls a function of that program that writes a parameter there or declares a literal
+// written there (servedPass).
+func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool) {
+	others := func(yield func(*program.Package) bool) {
+		for _, pkg := range prog.Packages {
+			if served[pkg.Path] && !api[pkg.Path] && !yield(pkg) {
+				return
+			}
+		}
+	}
+	var apiPackages []*program.Package
+	for _, pkg := range prog.Packages {
+		if api[pkg.Path] {
+			apiPackages = append(apiPackages, pkg)
+		}
+	}
+	values := newInterfaceValues(apiPackages)
+	followed := map[string]bool{}
+	for _, pkg := range apiPackages {
+		for _, fn := range pkg.Functions {
+			for _, c := range fn.Calls {
+				if c.Names.Interface > 0 && c.Names.Interface <= len(pkg.Interfaces) {
+					if key := pkg.Interfaces[c.Names.Interface-1].Key; !values.outside(key) {
+						followed[key] = true
+					}
+				}
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for pkg := range others {
+			for _, each := range pkg.Conversions {
+				if from := pkg.Strings[each.From]; each.Via && followed[pkg.Strings[each.Interface]] && !followed[from] {
+					followed[from], changed = true, true
+				}
+			}
+		}
+	}
+	for pkg := range others {
+		for _, each := range pkg.Conversions {
+			to, from := pkg.Strings[each.Interface], pkg.Strings[each.From]
+			if !followed[to] || each.Via || !each.Outside && api[packageOf(strings.TrimPrefix(from, "*"))] {
+				continue
+			}
+			report.Absence(pass, 0, "%s: %s: it converts %s to %s, whose calls package api's pass follows into the types of its own program alone: "+
+				"convert it in a package of that program, or leave the interface's calls unread", checkRule, strings.TrimPrefix(pkg.Path, report.ModulePath+"/"),
+				strings.TrimPrefix(from, report.ModulePath+"/"), strings.TrimPrefix(to, report.ModulePath+"/"))
+		}
+	}
+	stores := map[string]bool{}
+	writers := map[*program.Func]string{}
+	for _, pkg := range apiPackages {
+		for _, store := range pkg.Stores {
+			key := pkg.Strings[store.Var]
+			stores[key] = true
+			for _, each := range store.Params {
+				if fn := prog.Function(pkg, each.Func); fn != nil {
+					writers[fn] = key
+				}
+			}
+			for _, value := range store.Values {
+				if fn := prog.Function(pkg, value.Func); fn != nil && fn.Function.Name == "" && fn.Declaring != nil {
+					writers[fn.Declaring] = key
+				}
+			}
+		}
+	}
+	for pkg := range others {
+		for _, store := range pkg.Stores {
+			if key := pkg.Strings[store.Var]; stores[key] {
+				report.Absence(pass, 0, "%s: %s: it writes %s, whose func values package api's pass follows through the writes of its own program alone: "+
+					"write it in a package of that program, or leave its calls unread", checkRule, strings.TrimPrefix(pkg.Path, report.ModulePath+"/"), strings.TrimPrefix(key, report.ModulePath+"/"))
+			}
+		}
+	}
+	for _, fn := range prog.Functions {
+		if !served[fn.Package.Path] || api[fn.Package.Path] {
+			continue
+		}
+		for _, c := range fn.Calls {
+			for callee := range c.Runs() {
+				if key, ok := writers[callee]; ok {
+					program.Report(pass, c.Site(), "%s: %s: it calls %s, which writes %s, whose func values package api's pass follows at the calls of its own program alone: "+
+						"call it from a package of that program, or leave its calls unread", checkRule, fn.Name, callee.Name, strings.TrimPrefix(key, report.ModulePath+"/"))
+				}
+			}
+		}
+	}
+}

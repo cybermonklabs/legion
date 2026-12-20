@@ -1,0 +1,9 @@
+readfirst DELETE /api/v2/comments/{id}	api.server.deleteCommentV2 api.server.requireRowThenReadV2	1
+readfirst PATCH /api/v1/comments/{id}	api.server.editCommentAs api.server.requireCommentReads	1
+readfirst PATCH /api/v1/messages/{id}	api.server.editMessageAs api.server.requireMessageReads	1
+readfirst PATCH /api/v2/asks/{id}	api.server.editAskV2 api.server.requireReadRowV2	1
+readfirst PATCH /api/v2/comments/{id}	api.server.editCommentV2 api.server.requireReadRowV2	1
+readfirst POST /api/v1/asks/{id}/answer	api.server.recordAnswer api.server.requireCommentReads	1
+readfirst POST /api/v1/comments/{id}/reopen	api.server.reopenCommentAs api.server.requireCommentReads	1
+readfirst POST /api/v1/results/{id}/retract	api.server.retractCheckResultAs api.server.requireCommentReads	1
+readfirst api.server.answerHeldKey	api.server.answerHeldKey route.readsRow	1

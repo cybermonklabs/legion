@@ -1,4 +1,4 @@
-package store // want package:`\Q") internal/store (declares 2): store.Record {0 store.Writer.Write -> nothing arg 0 unread}}\E$`
+package store // want package:`\Q") internal/store (declares 2): store.Record {returns 0 (result 0 of call 0), 0 store.Writer.Write -> nothing arg 0 unread}}\E$`
 
 // Writer is what Record writes through. No type of this package implements it.
 type Writer interface {

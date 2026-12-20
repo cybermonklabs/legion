@@ -1,0 +1,12 @@
+-- Whether a key's kept answer was made before its route's read check passed: true for the answer
+-- of a write whose handler refused it on a rule that reads no row before it asked whether the
+-- caller may read the row its path names (api's requireCallerReads), and false for every other
+-- answer and for a key that holds none. A repeat under a key whose kept answer was made before that
+-- check replays the answer as it is, since it tells nothing of the row; a repeat under any other key
+-- of such a route asks the check first, in every state its key holds (api's answerHeldKey).
+-- Rollout: one constant-default column, so no row is rewritten and nothing is locked past the
+-- catalog change. A row the release before this one keeps holds the default, false, and is checked
+-- before it is answered from. That release names its columns in every insert and update of the
+-- table and reads none by position, so it rolls beside this one (internal/dispatch/store/README.md,
+-- "Rolling releases").
+alter table request_keys add column answered_before_read_check boolean not null default false;

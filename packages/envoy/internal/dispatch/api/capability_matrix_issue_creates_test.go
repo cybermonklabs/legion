@@ -8,9 +8,10 @@ import "testing"
 // the create asks about a parent or a blocker of another project (foreignDependencyTargets). Its
 // cases name capabilityFixture's private issue, so its fill writes nothing.
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name:  "issue-creates",
-	fill:  func(*testing.T, capabilityMatrixFill) error { return nil },
-	cases: capabilityMatrixIssueCreatesCases,
+	name:    "issue-creates",
+	private: privateTestProject,
+	fill:    func(*testing.T, capabilityMatrixFill) error { return nil },
+	cases:   capabilityMatrixIssueCreatesCases,
 })
 
 func TestCapabilityMatrixIssueCreates(t *testing.T) {
@@ -24,10 +25,14 @@ func TestCapabilityMatrixIssueCreates(t *testing.T) {
 var capabilityMatrixIssueCreatesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue", state: "scoped-parent-in-a-private-project",
 		policy: map[string]any{"project": brokerTestProject, "title": "A child of the private project's issue", "parent": capabilityPrivateIssue, "force": true},
-		want:   matrixIssuesWant(wantAllowed(), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")})},
+		want:   matrixIssuesWant(wantAllowed(), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")}),
+		// The parent check holds a token to its list (access.CredentialCovers), not to what its
+		// person reads, and the unseen class's token lists the parent's project.
+		unseen: &matrixUnseenAllowed},
 	{tool: "dispatch_issue", state: "scoped-blocker-in-a-private-project",
 		policy: map[string]any{"project": brokerTestProject, "title": "A create that waits on the private project's issue", "blocked_by": []any{capabilityPrivateIssue}, "force": true},
-		want:   matrixIssuesWant(wantAllowed(), map[string]matrixWant{"project-scoped": wantDenied("BLOCKED_BY_INPUT")})},
+		want:   matrixIssuesWant(wantAllowed(), map[string]matrixWant{"project-scoped": wantDenied("BLOCKED_BY_INPUT")}),
+		unseen: &matrixUnseenAllowed},
 }
 
 var _ = capabilityMatrixStates{
