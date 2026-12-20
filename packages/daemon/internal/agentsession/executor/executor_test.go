@@ -712,19 +712,15 @@ func (r *rig) held(call string) (io.WriteCloser, *toolwrap.Record) {
 	return stdin, rec
 }
 
-// notStartedNote is the line the model reads for a call whose tool never ran, as the executor
-// must write it: spelled out here, not taken from ending, so a change to the note fails the tests.
-const notStartedNote = "the tool did not run: its executor ended before it released the tool"
-
-// requireNotStarted waits for call's one result and requires the result of a call that never ran:
-// an error whose second line is notStartedNote, with the tool's mark absent and the record gone
-// once the result is in the log.
+// requireNotStarted waits for call's one result and requires the result of a call whose tool never
+// ran: status not_started, an error with a note for the model (whatever its words), the tool's mark
+// absent, and the record gone once the result is in the log.
 func (r *rig) requireNotStarted(call string) {
 	r.t.Helper()
 	res := r.result(call)
-	if res.Status != event.StatusError || !res.Result.IsError || len(res.Result.Content) != 2 ||
-		res.Result.Content[1].Text != notStartedNote || fileExists(r.file("ran")) {
-		r.t.Fatalf("result %+v; want an error whose second line is %q", res, notStartedNote)
+	if res.Status != event.StatusNotStarted || !res.Result.IsError || len(res.Result.Content) != 2 ||
+		strings.TrimSpace(res.Result.Content[1].Text) == "" || fileExists(r.file("ran")) {
+		r.t.Fatalf("result %+v; want status %s, an error with a note", res, event.StatusNotStarted)
 	}
 	if _, n, _ := r.log.result(r.t, r.sid, call); n != 1 {
 		r.t.Fatalf("%d results for %s, want 1", n, call)

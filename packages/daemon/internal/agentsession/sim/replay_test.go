@@ -711,14 +711,6 @@ func (r *replayRun) compare(want modelState) error {
 		}
 		got = append(got, e)
 	}
-	// The model's not_started result is the executor's error result for a call whose tool never
-	// ran (watch.go's ending of EndedNotStarted), which only its text tells apart.
-	for i, ev := range evs {
-		if got[i].Kind == "tool_result" && got[i].Author == "executor" && got[i].Status == "error" &&
-			strings.Contains(string(ev.Body), executor.NotStartedText) {
-			got[i].Status = "not_started"
-		}
-	}
 	// An executor result carries its Run's epoch for the record; the model's carries the epoch of
 	// the call's tool_started, 0 for a call that never got one.
 	started := map[string]bool{}

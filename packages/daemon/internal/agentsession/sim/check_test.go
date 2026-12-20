@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
@@ -202,7 +200,7 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 				if c.result == 0 {
 					c.result, c.status = ev.Seq, b.Status
 				}
-				if ev.Author == event.AuthorExecutor && strings.Contains(string(ev.Body), executor.NotStartedText) {
+				if ev.Author == event.AuthorExecutor && b.Status == event.StatusNotStarted {
 					c.notStarted = true
 				}
 			}
