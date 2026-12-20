@@ -32,6 +32,7 @@ import (
 // with that broker, so the start names no broker either. The shell builds it with -tags e2e; run
 // by hand, it skips.
 func TestServedRowsLaunch(t *testing.T) {
+	t.Parallel()
 	out := os.Getenv("SERVED_ROWS_LAUNCH_OUT")
 	if out == "" {
 		t.Skip("runs only for scripts/e2e/claude-served-rows.sh")

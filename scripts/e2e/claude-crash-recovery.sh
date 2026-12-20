@@ -152,7 +152,8 @@ if [[ $(bun "$fixture/fixture.ts" --traced "$rows") == yes ]]; then
 fi
 head=$(git -C "$root" rev-parse HEAD 2>/dev/null || printf 'unknown')
 printf '%s\n' "$head" >"$out/head.txt"
-sha256sum "$tools"/* "$fixture"/*.ts "$fixture"/*.txt "$fixture"/controls/*.patch "$work/claude-envoy/dist/envoy-channel.js" | tee "$out/tools.sha256"
+sha256sum "$tools"/* "$fixture"/*.ts "$package/crashfixture_test.go" "$root/packages/daemon/internal/launcher/crashkeeper_test.go" \
+  "$fixture"/controls/*.patch "$work/claude-envoy/dist/envoy-channel.js" | tee "$out/tools.sha256"
 "$tools/claude-2.1.310" --version
 "$tools/claude-2.1.311" --version
 bun --version
