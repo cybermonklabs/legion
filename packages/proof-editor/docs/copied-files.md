@@ -57,7 +57,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 21. Asks whose content breaks the ask's rule.
     `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins.
-    `src/lib.ts` calls `relaxContentChecks(schema, blockSchema)` from `./content-shapes` before it binds the shared document (93), and installs `./ask-content-plugin`'s `keepHeldAndAskBlocks` (`.use(keepHeldAndAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
+    `src/lib.ts` calls `relaxContentChecks(schema, blockSchema)` from `./content-shapes` before it binds the shared document (94), and installs `./ask-content-plugin`'s `keepHeldAndAskBlocks` (`.use(keepHeldAndAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxContentChecks` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
@@ -345,7 +345,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
-93. Content shapes, the manifest's `content_versions`, through legion's own `./content-shapes`, `./declined-edits` and `./uncreatable-shape-error`.
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+
+94. Content shapes, the manifest's `content_versions`, through legion's own `./content-shapes`, `./declined-edits` and `./uncreatable-shape-error`.
     In `src/block-schema.ts`: `uncreatableNode` answers an `Error` in place of a message, and refuses too a node that holds a content shape the schema's version does not create (`uncreatableShape`), as an `UncreatableShapeError`; `assertCreatable` throws the error it answers; the `typedBlockSpec` parse runner builds, with `state.close()` and `state.push`, a block whose content follows a content shape's wider rule where `createAndFill` cannot (`readContentShapeNode`), with a comment saying why; and the spec's comment names `relaxContentChecks`.
     In `src/lib.ts`: the options `onEditDeclined` and `onLocalEdit`, which it hands to `setEditReporter` for its view, and clears in `destroy`; `reportingDispatch` installed as the view's `dispatchTransaction` through `editorViewOptionsCtx`, with a comment; `relaxContentChecks(schema, opts.blockSchema)` in place of the ask's relax (21); and the type exports of `EditDeclined` and `UncreatableShapeError`.
     `src/lib-headless.ts`'s `readOnly` comment says that both modes are reads that keep a block holding a content shape typed, and names `relaxContentChecks`.
