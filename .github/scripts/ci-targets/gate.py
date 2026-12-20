@@ -46,6 +46,11 @@ DECISIONS = ("check", "draft", "stale", "held")
 # The decisions of a run that posts no passing plain ci-ok: a draft's posts under a name of its
 # own, and an older head's and a hold's post a failed plain ci-ok, or a hold's a name of its own.
 NO_PLAIN_PASS = ("draft", "stale", "held")
+# The ends of a gate job after which its attempt posts no passing plain ci-ok: ci-ok judges every
+# job it needs, gate among them (ci-ok-judge.sh), so such a gate fails it, and where that gate gave
+# no decision ci-ok posts under `ci-ok (not decided: the gate gave no decision)` and build and the
+# tests skip.
+GATE_JOB_NO_PASS = ("cancelled", "failure")
 
 
 class Refusal(Exception):
@@ -110,12 +115,15 @@ NO_RUNS = {"verdicts": [], "runs": []}
 def read_head_runs(path):
     """pr-state.sh's read of the head's other runs: each plain ci-ok verdict at the head, one for
     each run of this pull request's ci.yaml (the newest attempt's: GitHub's `filter=latest`), with
-    its conclusion (`verdicts`); and each other run of ci.yaml at the head with its status and its
-    gate decision, null where its current attempt's ci-gate-<attempt> artifact holds none (`runs`).
-    A decision outside DECISIONS, one an earlier version of this gate wrote such as `test`, is kept
-    as read, so could_pass counts that run as one whose plain pass could still come. Unread, it
-    holds nothing and says so (`unread`): the gate then counts no pass and no run, and a hold fails
-    the plain ci-ok, since a pass it could not read may stand at the head."""
+    its conclusion (`verdicts`); and each other run of ci.yaml at the head (`runs`) with its status;
+    its gate decision, null where the gate job its current attempt carries recorded none; for a run
+    that has not ended with no such record, how its current attempt's gate job ended (`gate_job`,
+    null while it runs, or where not read); and `read`, false where that record or those jobs could
+    not be read. A decision outside DECISIONS, one an earlier version of this gate wrote such as
+    `test`, is kept as read, so could_pass counts that run as one whose plain pass could still
+    come. Unread as a whole, it holds nothing and says so (`unread`): the gate then counts no pass
+    and no run, and a hold fails the plain ci-ok, since a pass it could not read may stand at the
+    head."""
     runs = read_json(path, "the head's other runs")
     if isinstance(runs, dict) and runs.get("unread") is True:
         print(f"gate: the head's other runs could not be read ({runs.get('why')}), so none is counted", file=sys.stderr)
@@ -125,9 +133,11 @@ def read_head_runs(path):
                     for verdict in runs["verdicts"])
             and isinstance(runs.get("runs"), list)
             and all(isinstance(run, dict) and is_run_id(run.get("id")) and isinstance(run.get("status"), str)
-                    and (run.get("decision") is None or isinstance(run.get("decision"), str)) for run in runs["runs"])):
-        raise Refusal(f"the head's other runs ({path}) are neither unread nor verdicts and runs with their status "
-                      f"and decision: {one_line(json.dumps(runs))}")
+                    and (run.get("decision") is None or isinstance(run.get("decision"), str))
+                    and "gate_job" in run and (run["gate_job"] is None or isinstance(run["gate_job"], str))
+                    and isinstance(run.get("read"), bool) for run in runs["runs"])):
+        raise Refusal(f"the head's other runs ({path}) are neither unread nor verdicts and runs with their status, "
+                      f"decision, gate job's end and read flag: {one_line(json.dumps(runs))}")
     return runs
 
 
@@ -142,14 +152,24 @@ def standing_pass(head_runs):
     return None
 
 
+def gate_job_ended_with_no_pass(run):
+    """Whether a run with no gate record can post no plain pass any more, as its jobs show: its
+    record was read and holds none, and its current attempt's gate job ended cancelled or failed
+    (GATE_JOB_NO_PASS), as when the run was cancelled before its gate decided (#10405) or its gate
+    was cut at its timeout. A gate job that is still queued or running, one GitHub did not list,
+    and jobs or a record that could not be read leave it a run that could pass."""
+    return run["decision"] is None and run["read"] and run["gate_job"] in GATE_JOB_NO_PASS
+
+
 def could_pass(head_runs):
     """The head's other runs that have not ended and whose plain ci-ok could still pass, oldest
-    first: each but those that decided one of NO_PLAIN_PASS, so those that decided `check` and
-    those whose decision is unknown (no record yet, one that could not be read, or one of an
-    earlier version of this gate). A run that decided `draft`, `held` or `stale` posts no plain
-    pass, so a hold over it needs no failing ci-ok of its own."""
+    first: each but those that decided one of NO_PLAIN_PASS and those with no record whose gate job
+    ended with no pass (gate_job_ended_with_no_pass), so those that decided `check` and those whose
+    decision is unknown (no record yet, one that could not be read, or one of an earlier version of
+    this gate). A run that decided `draft`, `held` or `stale` posts no plain pass, nor does one
+    whose gate job was cancelled or failed, so a hold over it needs no failing ci-ok of its own."""
     return [run["id"] for run in head_runs["runs"] if run["status"] != "completed"
-            and run["decision"] not in NO_PLAIN_PASS]
+            and run["decision"] not in NO_PLAIN_PASS and not gate_job_ended_with_no_pass(run)]
 
 
 def decide_run(event_head, draft, state, head_runs):

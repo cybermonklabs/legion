@@ -14,9 +14,12 @@
 # one with a short timeout; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
 # fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set;
-# build.txt holds a pull request's impacted rules but the manual ones and the tests its parts hold,
-# //... less those tests where it selects every test, and nothing for an empty change or on another
-# route), the refusals (a failed query of those rules among them; a
+# build-parts hold a pull request's impacted rules, or every rule of //... where it selects every
+# test, as explicit labels, but the manual ones and every test its parts hold or it leaves out,
+# over legs of at most 1000 labels each, never more than 6 nor than its packages, each package
+# whole, dealt largest first; an empty change and every other route give one empty leg, and
+# `build-legs` names them),
+# the refusals (a failed query of those rules among them; a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
 # empty answer: an impacted file naming no target of this repository, and a change whose impacted
@@ -100,16 +103,19 @@ FAKE_BAZEL = textwrap.dedent(r'''
                              f"'{package}' defined by /work/{package}/BUILD.bazel\n")
         sys.exit(failed)
     if "--output=label" in args:
-        build = re.fullmatch(r'let r = kind\(rule, (set\(.*\))\) in \$r except attr\(tags, "\\bmanual\\b", \$r\)', text, re.S)
+        build = re.fullmatch(r'let r = kind\(rule, (//\.\.\.|set\(.*\))\) in \$r'
+                             r'( except attr\(tags, "\\bmanual\\b", \$r\))?', text, re.S)
         if build:
             # kind(rule, ...) drops a source file: one of kind "source file" in the graph, or a label
             # the graph does not hold.
-            rules = [label for label in listed(build.group(1))
-                     if label in graph and graph[label]["kind"] != "source file"]
+            universe = list(graph) if build.group(1) == "//..." else listed(build.group(1))
+            rules = [label for label in universe if label in graph and graph[label]["kind"] != "source file"]
             if any(graph[label].get("silent_failure") for label in rules):
                 sys.stderr.write("Loading: 0 packages loaded\n")
                 sys.exit(failed)
-            print("\n".join(sorted(label for label in rules if "manual" not in graph[label].get("tags", []))))
+            if build.group(2):
+                rules = [label for label in rules if "manual" not in graph[label].get("tags", [])]
+            print("\n".join(sorted(rules)))
             sys.exit(0)
         match = re.fullmatch(r'kind\("source file", deps\((set\(.*\))\)\) \+ buildfiles\(deps\(\1\)\)', text)
         if not match:
@@ -240,9 +246,11 @@ X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
-# A widened pull request's build.txt: every target, less each test the selection puts in a part,
-# which its leg builds; the tests the route leaves out stay in //..., since no leg builds them.
-WIDE_BUILD = ["//...", *sorted(f"-{label}" for label in ARM + X86 + BROWSER)]
+# A widened pull request's build list: every rule of the graph, explicit labels, less the manual
+# ones and every test the selection puts in a part, which its leg builds, or leaves out (external,
+# or a reader of the listener image), which the merge group builds and runs.
+WIDE_BUILD = sorted(label for label, rule in GRAPH.items() if "manual" not in rule.get("tags", [])
+                    and label not in ARM + X86 + BROWSER + ["//a:external_test"] + IMAGE)
 # The test Docker's canary: tagged ci-step, so it is in no part and runs as a step of a leg whose
 # entry says docker, and requires-docker, the fact it names.
 CANARY = "//packages/envoy/internal/dockercanary:dockercanary_test"
@@ -403,9 +411,18 @@ class Graph:
         """pr-left-out.json: each reached test the pull_request route leaves out, with its reason."""
         return json.loads((self.out / "pr-left-out.json").read_text())
 
+    def build_parts(self):
+        """Each build-parts/<n>.txt, what leg n of a pull request's `build` job builds, one label a
+        line, for n in the `build-legs` output, which must be 1 to their count."""
+        numbers = self.outputs("build-legs")
+        files = sorted(path.name for path in (self.out / "build-parts").iterdir())
+        if numbers != list(range(1, len(numbers) + 1)) or files != sorted(f"{n}.txt" for n in numbers):
+            raise AssertionError(f"build-legs={numbers} and build-parts holds {files}")
+        return [(self.out / "build-parts" / f"{number}.txt").read_text().splitlines() for number in numbers]
+
     def build(self):
-        """build.txt: what a pull request's `build` job builds, one label or pattern a line."""
-        return (self.out / "build.txt").read_text().splitlines()
+        """Every label the `build` job's legs build, sorted."""
+        return sorted(label for part in self.build_parts() for label in part)
 
 
 EVERYTHING = sorted(label for label, rule in GRAPH.items() if rule["kind"].endswith("_test"))
@@ -457,7 +474,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(empty.leg_numbers(), {job: [1] for job in JOBS})
         for job in JOBS:
             self.assertEqual((empty.out / f"parts/{job}-1.txt").read_text(), "")
-        self.assertEqual(empty.build(), [])
+        self.assertEqual(empty.build_parts(), [[]])
         self.assertEqual(empty.pr_left_out(), {})
 
     def test_an_empty_answer_for_a_change_is_unknown_and_refused(self):
@@ -527,14 +544,16 @@ class Routes(unittest.TestCase):
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         self.assertSelected(graph, ARM + ["//a:external_test"], X86, BROWSER, IMAGE)
         self.assertIn("tests(//...)", graph.queries()[0])
-        self.assertEqual(graph.build(), [])
+        self.assertEqual(graph.build_parts(), [[]])
         self.assertEqual(graph.pr_left_out(), {})
         # impacted.sh's //... (the two commits could not be compared) is the whole graph too.
         whole = Graph()
         self.assertEqual(whole.select("pull_request", impacted=["//..."]).returncode, 0, whole.stderr)
         self.assertIn("tests(//...)", whole.queries()[0])
         self.assertSelected(whole, ARM, X86, BROWSER)
+        # Explicit labels, which the build legs can split, not the pattern //...: every rule of it.
         self.assertEqual(whole.build(), WIDE_BUILD)
+        self.assertIn('let r = kind(rule, //...) in $r except attr(tags, "\\bmanual\\b", $r)', whole.queries())
 
     def test_manual_main_full_leaves_out_merge_group_excluded(self):
         graph = Graph()
@@ -622,7 +641,7 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertSelected(graph, ["//a:arm_test"], [], [])
             # Its one impacted rule is a test its leg builds, so the build job has nothing to build.
-            self.assertEqual(graph.build(), [], path)
+            self.assertEqual(graph.build_parts(), [[]], path)
             self.assertNotIn("every test is selected", graph.stderr, path)
         # No change at all widens nothing either.
         unchanged = Graph()
@@ -1830,27 +1849,29 @@ class PullRequestSelection(unittest.TestCase):
         self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
         self.assertEqual(group.labels("test-arm64"), sorted(fixture))
 
-    def test_build_txt_holds_the_impacted_rules_no_leg_builds(self):
+    def test_build_parts_hold_the_impacted_rules_no_leg_builds(self):
         # A source file is no rule, another repository's target is no target of ours, a manual rule
-        # is one no wildcard builds either (//a:arm2_test_inner, a wrapper's inner), and a test the
-        # selection puts in a part is built by its leg (//a:arm_test, //x:x86_test). A reached test
-        # the route leaves out stays, since no leg builds it: external, long, or a reader of the
-        # listener image.
+        # is one no wildcard builds either (//a:arm2_test_inner, a wrapper's inner), a test the
+        # selection puts in a part is built by its leg (//a:arm_test, //x:x86_test), and a reached
+        # test the route leaves out (external, long, or a reader of the listener image) is built
+        # and run by the merge group: a pull request builds no expensive test's inputs. The other
+        # rules of their packages stay (//t:long_lib).
         fixture = {**GRAPH, "//a:fixture.json": {"kind": "source file"},
-                   "//t:long_test": {"kind": "go_test", "timeout": "long"}}
+                   "//t:long_test": {"kind": "go_test", "timeout": "long"}, "//t:long_lib": {"kind": "go_library"}}
+        left_out = ["//a:external_test", "//t:long_test", "//packages/envoy/internal/smoke:smoke_test"]
         impacted = ["//a:arm_test", "//a:lib", "//a:arm2_test_inner", "//a:fixture.json", "@@rules_go+//go:def",
-                    "@//x:x86_test", "//a:external_test", "//t:long_test", "//packages/envoy/internal/smoke:smoke_test"]
+                    "@//x:x86_test", "//t:long_lib", *left_out]
         graph = Graph(fixture)
         self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
         self.assertEqual(graph.labels("test-arm64"), ["//a:arm_test"])
         self.assertEqual(graph.labels("test-x86_64"), ["//x:x86_test"])
-        self.assertEqual(graph.build(), ["//a:external_test", "//a:lib", "//packages/envoy/internal/smoke:smoke_test",
-                                         "//t:long_test"])
+        self.assertEqual(sorted(graph.pr_left_out()), sorted(left_out))
+        self.assertEqual(graph.build(), ["//a:lib", "//t:long_lib"])
         built = [query for query in graph.queries() if query.startswith("let r = kind(rule, ")]
         self.assertEqual(len(built), 1, graph.queries())
         self.assertNotIn("@@rules_go", built[0])
-        # Every other route writes an empty build.txt and asks Bazel for no rule to build, an
-        # impacted file given or not.
+        # Every other route writes the one empty build-parts/1.txt, names the one leg [1], and asks
+        # Bazel for no rule to build, an impacted file given or not.
         for route, kwargs in (("group", {"impacted": impacted, "event": "merge_group"}),
                               ("full", {"event": "schedule", "ref": "refs/heads/main"}),
                               ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}),
@@ -1858,7 +1879,7 @@ class PullRequestSelection(unittest.TestCase):
             with self.subTest(route=route):
                 other = Graph(fixture)
                 self.assertEqual(other.select(route, **kwargs).returncode, 0, other.stderr)
-                self.assertEqual((other.out / "build.txt").read_text(), "")
+                self.assertEqual(other.build_parts(), [[]])
                 self.assertFalse([query for query in other.queries() if query.startswith("let r = kind(rule, ")])
         # A failed query of the rules refuses the selection, as every other failed query does.
         broken = Graph({**GRAPH, "//a:lib": {"kind": "go_library", "silent_failure": True}})
@@ -1866,7 +1887,61 @@ class PullRequestSelection(unittest.TestCase):
                          broken.stderr)
         self.assertIn("::error::cannot read the rules the change reaches: bazel query exited 3 on let r = kind(rule, ",
                       broken.stderr)
-        self.assertFalse((broken.out / "build.txt").exists())
+        self.assertFalse((broken.out / "build-parts").exists())
+
+
+class BuildLegs(unittest.TestCase):
+    """A pull request's build job's legs: one for each 1000 labels, at least one, at most six and at
+    most one for each package; each package's labels on one leg, where their dependencies overlap,
+    the packages dealt largest first onto the leg with the fewest labels, the lower leg on a tie."""
+
+    def widened(self, packages):
+        """A widened pull request over a graph of go_library rules, packages[name] of them in each."""
+        fixture = {f"//{name}:r{n:04d}": {"kind": "go_library"} for name, count in packages.items()
+                   for n in range(count)}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("pull_request", impacted=["//..."]).returncode, 0, graph.stderr)
+        return graph, fixture
+
+    def whole_packages(self, graph, fixture):
+        """The build parts, after checking they hold every rule once, each sorted, each package on one."""
+        parts = graph.build_parts()
+        self.assertEqual(sorted(label for part in parts for label in part), sorted(fixture))
+        for part in parts:
+            self.assertEqual(part, sorted(part))
+        legs = {}
+        for number, part in enumerate(parts, start=1):
+            for label in part:
+                legs.setdefault(label.split(":", 1)[0], set()).add(number)
+        self.assertEqual({package: numbers for package, numbers in legs.items() if len(numbers) != 1}, {})
+        return parts
+
+    def test_one_leg_for_each_thousand_labels_at_most_six_and_one_a_package(self):
+        for name, packages, count in (
+                ("1,000 labels: one leg", {f"p{n:02d}": 100 for n in range(10)}, 1),
+                ("1,001 labels: two legs", {**{f"p{n:02d}": 100 for n in range(10)}, "q": 1}, 2),
+                ("2,500 labels: three legs", {f"p{n:02d}": 50 for n in range(50)}, 3),
+                ("7,000 labels: at most six legs", {f"p{n:02d}": 100 for n in range(70)}, 6),
+                ("2,500 labels of one package: one leg", {"one": 2500}, 1)):
+            with self.subTest(case=name):
+                graph, fixture = self.widened(packages)
+                self.assertEqual(graph.outputs("build-legs"), list(range(1, count + 1)))
+                parts = self.whole_packages(graph, fixture)
+                self.assertTrue(all(parts), [len(part) for part in parts])
+                if count == 3:
+                    self.assertIn("build: 2500 label(s) over 3 leg(s) of at most 6 (leg 1: 850, leg 2: 850, leg 3: 800)",
+                                  graph.stderr)
+
+    def test_packages_stay_whole_dealt_largest_first_onto_the_leg_with_the_fewest(self):
+        # 2,700 labels: three legs. Each package, the largest first, onto the leg with the fewest
+        # labels, the lower on a tie: e (900) to leg 1, d (600) to 2, c (500) to 3, b (400) to 3,
+        # which holds 500 against 600 and 900, and a (300) to 2, which holds 600 against 900 twice.
+        # Each leg's labels are sorted, though a reaches leg 2 after d.
+        graph, fixture = self.widened({"q/e": 900, "q/d": 600, "q/c": 500, "q/b": 400, "q/a": 300})
+        parts = self.whole_packages(graph, fixture)
+        self.assertEqual([sorted({label.split(":", 1)[0] for label in part}) for part in parts],
+                         [["//q/e"], ["//q/a", "//q/d"], ["//q/b", "//q/c"]])
+
 
 
 class Impacted(unittest.TestCase):

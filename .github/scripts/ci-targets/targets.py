@@ -124,20 +124,25 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   refuses the selection); pr-left-out.json, each reached test the pull_request route leaves out
   for its timeout, the external tag or the listener image (step 3), by label, with its reason,
   "timeout long", "timeout eternal", "external" or "listener image" (`{}` on every other route);
-  and build.txt, what ci.yaml's `build` job builds on a pull request (bazel build
-  --target_pattern_file), one label or pattern a line: the rules of this repository among the
-  impacted targets, those tagged manual left out, and each test the selection puts in a part left
-  out too, as its leg builds it and fails on a build failure (a reached test the route leaves out
-  stays, as no leg builds it), sorted; where the universe is all of //... (impacted.sh wrote it,
-  or a widening rule of step 1 holds), the pattern //... and then a `-<label>` line for each test
-  the selection puts in a part, sorted, which Bazel subtracts from it; empty for an empty change,
-  and on every other route. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
-  `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
-  `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads;
-  `ordinary-timeouts=<JSON>`, each leg's test step limit by `<job>-<leg>`, which that step's
-  timeout-minutes reads; and `daily-timeouts=<JSON>`, each leg's daily step limit by
-  `<job>-<leg>` on a run that owes the daily pair (empty on any other run, whose daily step does
-  not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
+  and build-parts/<n>.txt, one for each leg of ci.yaml's `build` job, 1 to its count, what that leg
+  builds on a pull request (bazel build --target_pattern_file), one label a line, sorted. The list
+  is explicit labels, a widened change's too: `kind(rule, <universe>)`, where the universe is the
+  impacted targets or all of //... (impacted.sh wrote it, or a widening rule of step 1 holds),
+  less the rules tagged manual and every test the selection puts in a part, as its leg builds it
+  and fails on a build failure, or leaves out (pr-left-out.json), as the merge group builds and
+  runs it, and a pull request builds no expensive test's inputs either.
+  It takes one leg for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS and at
+  most one for each package; each package's labels go to one leg, where their dependencies
+  overlap, the packages dealt largest first onto the leg with the fewest labels (the lower on a
+  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. It appends
+  to $GITHUB_OUTPUT the five outputs ci.yaml reads: `legs=<JSON>`, each test job's leg numbers,
+  from which the job builds its matrix; `timeouts=<JSON>`, each leg's time limit by
+  `<job>-<leg>`, which its timeout-minutes reads; `ordinary-timeouts=<JSON>`, each leg's test step
+  limit by `<job>-<leg>`, which that step's timeout-minutes reads; `daily-timeouts=<JSON>`, each
+  leg's daily step limit by `<job>-<leg>` on a run that owes the daily pair (empty on any other
+  run, whose daily step does not run), which that step's timeout-minutes reads; and
+  `build-legs=<JSON>`, the build job's leg numbers, from which it builds its matrix ([1] on every
+  route but pull_request). No job's or step's `if:` reads any of them.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
@@ -167,6 +172,13 @@ JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browse
 # small part of it. A class takes one leg for each such share of its work, or of its longest
 # test's where that is longer.
 LEG_SECONDS = 600
+# A pull request's `build` job (ci.yaml) builds its list (build_targets) over legs of its own: one
+# for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS, and at most one for each
+# package, since a package's labels stay on one leg, where their dependencies overlap. One runner's
+# build of a widened change's //... had done 18,859 of its 31,496 actions after 14 minutes (run
+# 50584632908), far past a pull-request job's ten minutes.
+BUILD_LEG_TARGETS = 1000
+BUILD_MAX_LEGS = 6
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -440,24 +452,39 @@ def pull_request_left_out(rule):
     return None
 
 
-def build_targets(universe, selected):
-    """What a pull request's `build` job builds (build.txt): the rules of universe (a list of labels
-    of this repository) that are not tagged manual, as a wildcard builds no manual target either (an
-    impacted source or generated file is no rule), less each test selected into a part, whose leg
-    builds it and fails on a build failure. A reached test the route leaves out stays: no leg builds
-    it. Where universe is the whole graph, //... and a `-<label>` line for each selected test, which
-    Bazel subtracts from it in a pattern file. A failed query, a partial result among them, refuses
-    (query_failure)."""
-    if universe is None:
-        return ["//...", *sorted(f"-{label}" for label in selected)]
-    if not universe:
+def build_targets(universe, tests):
+    """What a pull request's `build` job builds: the rules of universe (a list of labels of this
+    repository, or None for //...) that are not tagged manual, as a wildcard builds no manual target
+    either (an impacted source or generated file is no rule), less tests: each test selected into a
+    part, whose leg builds it and fails on a build failure, and each reached test the route leaves
+    out (pr-left-out.json), which the merge group builds and runs, since a pull request builds no
+    expensive test's inputs either (the Lean cores' builds took the last 16 of a widened build's
+    30 minutes, run 50594792839). The list is explicit labels on a widened change too, so
+    build_legs can split it. A failed query, a partial result among them, refuses (query_failure)."""
+    if universe is not None and not universe:
         return []
-    expression = f'let r = kind(rule, {quoted_set(universe)}) in $r except attr(tags, "\\bmanual\\b", $r)'
+    pattern = "//..." if universe is None else quoted_set(universe)
+    expression = f'let r = kind(rule, {pattern}) in $r except attr(tags, "\\bmanual\\b", $r)'
     result = run_query(expression, output=("--output=label",))
     if result.returncode != 0:
         raise query_failure(result, expression, what="cannot read the rules the change reaches: bazel query")
     rules = {label for label in map(main_repository_label, result.stdout.split()) if label is not None}
-    return sorted(rules - set(selected))
+    return sorted(rules - set(tests))
+
+
+def build_legs(labels):
+    """The build job's legs for labels: one for each BUILD_LEG_TARGETS of them, at least one, at most
+    BUILD_MAX_LEGS and at most one for each package. Each package's labels go to one leg, where their
+    dependencies overlap: the packages dealt largest first (by name on a tie) onto the leg with the
+    fewest labels, the lower leg on a tie. Each leg's labels sorted; one empty leg for no label."""
+    packages = {}
+    for label in labels:
+        packages.setdefault(label.split(":", 1)[0], []).append(label)
+    count = max(1, min(BUILD_MAX_LEGS, len(packages), math.ceil(len(labels) / BUILD_LEG_TARGETS)))
+    legs = [[] for _ in range(count)]
+    for package in sorted(packages, key=lambda name: (-len(packages[name]), name)):
+        min(legs, key=len).extend(packages[package])
+    return [sorted(leg) for leg in legs]
 
 
 def read_impacted(path):
@@ -808,8 +835,9 @@ def select(args):
               f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
 
     selected = [label for labels in chosen.values() for label in labels]
-    # What the pull request's `build` job builds; no other route's run has that job.
-    build = build_targets(universe, selected) if args.route == "pull_request" else []
+    # What the pull request's `build` job builds, over its legs; no other route's run has that job,
+    # so its one leg is empty there.
+    build = build_legs(build_targets(universe, [*selected, *pr_left_out]) if args.route == "pull_request" else [])
     reach, inherited = data_reach(selected, tests)
     pair = daily_pair == "true"
 
@@ -924,7 +952,9 @@ def select(args):
     (out / "selection.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
     (out / "browser-expected.json").write_text(json.dumps({"targets": expected}, indent=2) + "\n")
     (out / "pr-left-out.json").write_text(json.dumps(pr_left_out, indent=2, sort_keys=True) + "\n")
-    (out / "build.txt").write_text("".join(f"{label}\n" for label in build))
+    (out / "build-parts").mkdir(exist_ok=True)
+    for number, part in enumerate(build, start=1):
+        (out / "build-parts" / f"{number}.txt").write_text("".join(f"{label}\n" for label in part))
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         numbers = {job: [int(number) for number in legs[job]] for job in JOBS}
@@ -933,12 +963,17 @@ def select(args):
             handle.write(f"timeouts={json.dumps(timeouts, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"ordinary-timeouts={json.dumps(ordinary, sort_keys=True, separators=(',', ':'))}\n")
             handle.write(f"daily-timeouts={json.dumps(daily_steps, sort_keys=True, separators=(',', ':'))}\n")
+            handle.write(f"build-legs={json.dumps(list(range(1, len(build) + 1)), separators=(',', ':'))}\n")
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
               file=sys.stderr)
     print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
           file=sys.stderr)
+    if args.route == "pull_request":
+        sizes = ", ".join(f"leg {number}: {len(part)}" for number, part in enumerate(build, start=1))
+        print(f"build: {sum(map(len, build))} label(s) over {len(build)} leg(s) of at most {BUILD_MAX_LEGS} ({sizes})",
+              file=sys.stderr)
 
 
 def is_seconds(value):

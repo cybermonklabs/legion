@@ -9,9 +9,12 @@
 # older head or a hold over a pass); the head's standing pass read from the newest attempt's
 # verdicts, leaving out the ones the gate failed itself, so an attempt 1 that passed and an
 # attempt 2 that failed is no pass; a run an earlier version of the gate decided counted as one
-# whose pass could still come; and a planted fault in a copy of the program that each row catches.
-# The scripts: two reads on a run with no hold, the head's verdicts and runs under a hold; the
-# cancel of older runs alone.
+# whose pass could still come, and a run with no record whose gate job was cancelled or failed as
+# one whose pass cannot; and a planted fault in a copy of the program that each row catches.
+# The scripts: two reads on a run with no hold, the head's verdicts and runs under a hold, each
+# run's record read from the gate job its attempt carries, gh's two lines for no record told from a
+# failed download, and the gate job's end of a running run with none; the cancel of older runs
+# alone.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -56,9 +59,13 @@ def state(head=EVENT_HEAD, labels=()):
 
 
 def head_runs(verdicts=(), *runs):
-    """The head's verdicts, (run, conclusion) each, and its other runs, (id, status, decision) each."""
+    """The head's verdicts, (run, conclusion) each, and its other runs, (id, status, decision), or
+    with how its gate job ended, which pr-state.sh reads for a run that has not ended with no gate
+    record (else null), and then whether its record and jobs were read."""
     return {"verdicts": [{"run": run, "conclusion": conclusion} for run, conclusion in verdicts],
-            "runs": [{"id": run_id, "status": status, "decision": decision} for run_id, status, decision in runs]}
+            "runs": [{"id": run_id, "status": status, "decision": decision, "gate_job": rest[0] if rest else None,
+                      "read": rest[1] if len(rest) > 1 else True}
+                     for run_id, status, decision, *rest in runs]}
 
 
 UNREAD = {"unread": True, "why": "GitHub did not answer"}
@@ -102,6 +109,19 @@ class Decide(unittest.TestCase):
          head_runs((), (8, "in_progress", "held")), "held", NOT_TESTED["held"], None),
         ("a hold over a head whose run has not decided", event("labeled", HELD), state(labels=[HELD]),
          head_runs((), (8, "in_progress", None)), "held", "ci-ok", 8),
+        # A run with no record whose gate job was cancelled (#10405: a re-run of the draft's run
+        # cancelled the ready run while its gate waited for a runner) or failed posts no plain pass:
+        # ci-ok judges the gate among its needs.
+        ("a hold over a head whose run was cancelled before its gate decided", event("labeled", HELD),
+         state(labels=[HELD]), head_runs((), (8, "in_progress", None, "cancelled")), "held", NOT_TESTED["held"], None),
+        ("a hold over a head whose run's gate failed before its record", event("labeled", HELD), state(labels=[HELD]),
+         head_runs((), (8, "in_progress", None, "failure")), "held", NOT_TESTED["held"], None),
+        # A gate job that succeeded wrote a record the read has not found yet, so its pass may come.
+        ("a hold over a head whose run's gate succeeded and whose record is not found", event("labeled", HELD),
+         state(labels=[HELD]), head_runs((), (8, "in_progress", None, "success")), "held", "ci-ok", 8),
+        # A run whose record or jobs could not be read may pass, whatever gate job end it carries.
+        ("a hold over a head whose cancelled run could not be read", event("labeled", HELD), state(labels=[HELD]),
+         head_runs((), (8, "in_progress", None, "cancelled", False)), "held", "ci-ok", 8),
         ("a hold the event's copy does not show", event(), state(labels=[HELD]), head_runs([(7, "success")]), "held",
          "ci-ok", 7),
         ("a hold after its own failed ci-ok over a pass", event(), state(labels=[HELD]),
@@ -231,7 +251,13 @@ class Decide(unittest.TestCase):
                 ("a state of no known shape", event(), {"head": "nope"}, None),
                 ("a hold whose head runs are missing", event(), state(labels=[HELD]), None),
                 ("head runs of the old shape", event(), state(labels=[HELD]), {"passed": [7], "runs": []}),
-                ("a run whose decision is no string", event(), state(labels=[HELD]), head_runs((), (8, "queued", 7)))):
+                ("a run whose decision is no string", event(), state(labels=[HELD]), head_runs((), (8, "queued", 7))),
+                ("a run with no gate job field", event(), state(labels=[HELD]),
+                 {"verdicts": [], "runs": [{"id": 8, "status": "queued", "decision": None, "read": True}]}),
+                ("a run whose gate job end is no string", event(), state(labels=[HELD]),
+                 head_runs((), (8, "queued", None, 1))),
+                ("a run whose read flag is no boolean", event(), state(labels=[HELD]),
+                 head_runs((), (8, "queued", None, None, "yes")))):
             with self.subTest(why=why):
                 result, _, _ = self.run_decide(payload, read, runs)
                 self.assertEqual(result.returncode, 1, result.stderr)
@@ -250,14 +276,27 @@ class Decide(unittest.TestCase):
                  "a hold whose head's verdicts could not be read"),
                 ("        going = could_pass(head_runs)\n", "        going = []\n",
                  "a hold over a head whose check run has not ended"),
-                # Every unfinished run counted, whatever it decided.
-                ('            and run["decision"] not in NO_PLAIN_PASS]', "            ]",
-                 "a hold over a head whose draft run has not ended"),
+                # Every unfinished run counted, whatever it decided and however its gate job ended.
+                ('            and run["decision"] not in NO_PLAIN_PASS and not gate_job_ended_with_no_pass(run)]',
+                 "            ]", "a hold over a head whose draft run has not ended"),
+                ('            and run["decision"] not in NO_PLAIN_PASS and not gate_job_ended_with_no_pass(run)]',
+                 "            ]", "a hold over a head whose run was cancelled before its gate decided"),
                 # Only the decisions this gate writes counted, so an earlier gate's run is missed.
-                ('            and run["decision"] not in NO_PLAIN_PASS]', '            and run["decision"] in ("check", None)]',
+                ('run["decision"] not in NO_PLAIN_PASS and not', 'run["decision"] in ("check", None) and not',
                  "a hold over a head whose run of an earlier gate has not ended"),
-                ('            and run["decision"] not in NO_PLAIN_PASS]', '            and run["decision"] == "check"]',
+                ('run["decision"] not in NO_PLAIN_PASS and not', 'run["decision"] == "check" and not',
                  "a hold over a head whose run has not decided"),
+                # Before this rule: a run with no record counted whatever its gate job's end.
+                ('and not gate_job_ended_with_no_pass(run)]', "]",
+                 "a hold over a head whose run's gate failed before its record"),
+                ('GATE_JOB_NO_PASS = ("cancelled", "failure")', 'GATE_JOB_NO_PASS = ("cancelled",)',
+                 "a hold over a head whose run's gate failed before its record"),
+                # A gate job that ended in any way read as one with no pass.
+                ('run["gate_job"] in GATE_JOB_NO_PASS', 'run["gate_job"] is not None',
+                 "a hold over a head whose run's gate succeeded and whose record is not found"),
+                # A gate job's end trusted where the run could not be read.
+                ('run["decision"] is None and run["read"] and', 'run["decision"] is None and',
+                 "a hold over a head whose cancelled run could not be read"),
                 ('NO_PLAIN_PASS = ("draft", "stale", "held")', 'NO_PLAIN_PASS = ("draft", "stale")',
                  "a hold over a head whose older hold run has not ended"),
                 ('if verdict["run"] not in failed)', "if True)", "a hold after its own failed ci-ok over a pass"),
@@ -356,32 +395,68 @@ class Scripts(unittest.TestCase):
                 self.assertIn("branch=feature%2Fx", self.made()[1])
                 self.assertFalse((self.out / "head-runs.json").exists())
 
+    def jobs(self, run, attempt, gate, *others):
+        """An attempt's jobs as GitHub lists them: its gate job, ended as gate (None while it waits
+        or runs; no gate job listed where gate is ...), and others, (name, conclusion) each."""
+        listed = ([] if gate is ... else [("gate", gate)]) + [("targets", None), *others]
+        (self.fake / f"jobs-{run}-{attempt}.json").write_text(json.dumps({"total_count": len(listed), "jobs": [
+            {"name": name, "status": "queued" if conclusion is None else "completed", "conclusion": conclusion}
+            for name, conclusion in listed]}))
+
+    def planted_script(self, name, old, new, *args):
+        """A copy of the scripts beside this file whose <name> has old replaced by new, found
+        once, run as script() runs the real one."""
+        copy_dir = Path(tempfile.mkdtemp(prefix="gate-scripts-planted-"))
+        self.addCleanup(shutil.rmtree, copy_dir, ignore_errors=True)
+        shutil.copytree(HERE, copy_dir / "ci-targets")
+        shutil.copy(HERE.parent / "gh-read.sh", copy_dir / "gh-read.sh")
+        text = (HERE / name).read_text()
+        self.assertEqual(text.count(old), 1, old)
+        (copy_dir / "ci-targets" / name).write_text(text.replace(old, new))
+        if self.calls.exists():
+            self.calls.unlink()
+        return subprocess.run(["bash", str(copy_dir / "ci-targets" / name), *args], env=self.env(),
+                              capture_output=True, text=True)
+
+    def head_runs_read(self):
+        return json.loads((self.out / "head-runs.json").read_text())["runs"]
+
     def test_a_hold_reads_the_heads_verdicts_and_runs(self):
         self.answers(labels=(HELD,))
         self.gate_artifact(7, 1, "check")
         self.gate_artifact(8, 1, "check")  # an earlier attempt's record: run 8 runs attempt 2
+        self.jobs(8, 2, None)
         result = self.script("pr-state.sh", str(self.out))
         self.assertEqual(result.returncode, 0, result.stderr)
         # The newest attempt's plain ci-ok verdicts of this pull request's runs, by the Actions App
         # and completed: run 7's; not run 6 (not this pull request's) nor run 8's.
         self.assertEqual(json.loads((self.out / "head-runs.json").read_text()), {
             "verdicts": [{"run": 7, "conclusion": "success"}],
-            "runs": [{"id": 7, "status": "completed", "decision": "check"},
-                     {"id": 8, "status": "in_progress", "decision": None}]})
+            "runs": [{"id": 7, "status": "completed", "decision": "check", "gate_job": None, "read": True},
+                     {"id": 8, "status": "in_progress", "decision": None, "gate_job": None, "read": True}]})
         checks = [call for call in self.made() if "check-runs" in call]
         self.assertEqual(len(checks), 1)
         self.assertIn("filter=latest", checks[0])
         self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["7", "8"])
+        # Run 8 has not ended and holds no record of its attempt: one read of that attempt's jobs.
+        self.assertEqual([call for call in self.made() if "/jobs?" in call],
+                         ["api repos/o/r/actions/runs/8/attempts/2/jobs?per_page=100"])
         # A completed run's decision is kept: a second read downloads only the running one's.
         self.script("pr-state.sh", str(self.out))
         self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["8"])
 
-    def test_a_re_run_reads_its_current_attempts_record(self):
-        # A re-run is a second attempt of the same run, whose gate uploads ci-gate-2: the head's
-        # runs read the current attempt's record alone, never attempt 1's.
-        for status, records, want in (("completed", [(1, "draft"), (2, "check")], "check"),
-                                      ("in_progress", [(1, "draft")], None)):
-            with self.subTest(status=status):
+    def test_a_run_reads_the_record_of_the_gate_its_attempt_carries(self):
+        # A re-run is a second attempt of the same run, whose gate uploads ci-gate-2; GitHub deletes a
+        # re-run job's artifacts of the attempt before, so the newest ci-gate-<n> a run that ended
+        # holds is its current attempt's gate's. An attempt that re-ran only failed jobs keeps the
+        # earlier attempt's gate job and its ci-gate-<n> (#10525: run 50378409354's attempt 2 re-ran
+        # only ci-ok and kept attempt 1's gate). A run that has not ended reads its current attempt's
+        # record alone: its gate may upload it yet.
+        cases = (("a re-run whose gate decided", "completed", [(1, "draft"), (2, "check")], "check", None),
+                 ("a re-run of failed jobs that kept the gate", "completed", [(1, "held")], "held", None),
+                 ("a re-run that has not ended", "in_progress", [(1, "held")], None, "success"))
+        for name, status, records, want, gate_job in cases:
+            with self.subTest(case=name):
                 shutil.rmtree(self.out, ignore_errors=True)
                 shutil.rmtree(self.fake / "artifacts", ignore_errors=True)
                 self.answers(labels=(HELD,), checks=[], runs=[
@@ -389,12 +464,106 @@ class Scripts(unittest.TestCase):
                     {"id": 7, "head_sha": EVENT_HEAD, "status": status, "run_attempt": 2}])
                 for attempt, decision in records:
                     self.gate_artifact(7, attempt, decision)
+                self.jobs(7, 2, "success")
                 result = self.script("pr-state.sh", str(self.out))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads((self.out / "head-runs.json").read_text())["runs"],
-                                 [{"id": 7, "status": status, "decision": want}])
-                self.assertEqual([call.split()[call.split().index("--name") + 1] for call in self.made()
-                                  if call.startswith("run download")], ["ci-gate-2"])
+                self.assertEqual(self.head_runs_read(),
+                                 [{"id": 7, "status": status, "decision": want, "gate_job": gate_job, "read": True}])
+                self.assertEqual([call.split()[call.split().index("--pattern") + 1] for call in self.made()
+                                  if call.startswith("run download")], ["ci-gate-*"])
+        # The control: a reader of the current attempt's record alone reads the kept gate's as none.
+        shutil.rmtree(self.out, ignore_errors=True)
+        shutil.rmtree(self.fake / "artifacts", ignore_errors=True)
+        self.answers(labels=(HELD,), checks=[], runs=[
+            {"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+            {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "run_attempt": 2}])
+        self.gate_artifact(7, 1, "held")
+        result = self.planted_script("pr-state.sh", '[ "$3" = completed ] && [ "$n" -gt 1 ]', "false", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.head_runs_read()[0]["decision"], None)
+
+    def test_no_record_is_told_from_a_failed_download(self):
+        # gh says a run holds no ci-gate-* record in one of two lines: "no valid artifacts found to
+        # download" for a run with no artifact (run 9), and "no artifact matches any of the names or
+        # patterns provided" for a run with others, such as ci-targets (run 7, whose gate failed or
+        # was cut before its upload). Both are no record, never unread.
+        runs = [{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+                {"id": 7, "head_sha": EVENT_HEAD, "status": "completed", "run_attempt": 1},
+                {"id": 9, "head_sha": EVENT_HEAD, "status": "completed", "run_attempt": 1}]
+        self.answers(labels=(HELD,), checks=[], runs=runs)
+        (self.fake / "artifacts/7/ci-targets").mkdir(parents=True)
+        none = [{"id": 7, "status": "completed", "decision": None, "gate_job": None, "read": True},
+                {"id": 9, "status": "completed", "decision": None, "gate_job": None, "read": True}]
+        result = self.script("pr-state.sh", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.head_runs_read(), none)
+        self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["7", "9"])
+        # The stand-in answers gh's own line for each (read from gh 2.106.0 on runs 50404337824 and
+        # 50396545481).
+        for run, line in (("7", "no artifact matches any of the names or patterns provided\n"),
+                          ("9", "no valid artifacts found to download\n")):
+            made = subprocess.run([str(self.dir / "bin/gh"), "run", "download", run, "--repo", "o/r", "--pattern",
+                                   "ci-gate-*", "--dir", str(self.dir / "probe")], env=self.env(), capture_output=True,
+                                  text=True)
+            self.assertEqual((made.returncode, made.stderr), (1, line))
+        # The control: a reader that knows the first line alone reads run 7 as unread.
+        shutil.rmtree(self.out)
+        result = self.planted_script("pr-state.sh", " -e 'no artifact matches any of the names or patterns provided'", "",
+                                     str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([run["read"] for run in self.head_runs_read()], [False, True])
+        # A download that fails for any other reason is tried three times, then marks that run
+        # alone unread, never a run with no record; the head's other runs stay read.
+        shutil.rmtree(self.out)
+        (self.fake / "fail-download-7").write_text("gh: HTTP 502: Bad Gateway\n")
+        result = self.script("pr-state.sh", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.head_runs_read(), [{**none[0], "read": False}, none[1]])
+        self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["7", "7", "7", "9"])
+        self.assertIn("::warning::pr-state.sh: head-runs.json: GitHub did not answer the download of run 7's gate record",
+                      result.stderr)
+
+    def test_a_running_run_with_no_record_reads_how_its_gate_job_ended(self):
+        # Run 7 has not ended and holds no record: one read of its current attempt's jobs gives how
+        # its gate job ended. Run 8, which holds its record, and run 9, which ended, read none.
+        runs = [{"id": int(RUN_ID), "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+                {"id": 7, "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 2},
+                {"id": 8, "head_sha": EVENT_HEAD, "status": "in_progress", "run_attempt": 1},
+                {"id": 9, "head_sha": EVENT_HEAD, "status": "completed", "run_attempt": 1}]
+        others = [{"id": 8, "status": "in_progress", "decision": "check", "gate_job": None, "read": True},
+                  {"id": 9, "status": "completed", "decision": None, "gate_job": None, "read": True}]
+        for name, gate, want in (("cancelled before its gate decided", "cancelled", "cancelled"),
+                                 ("its gate failed", "failure", "failure"),
+                                 ("its gate waits for a runner", None, None),
+                                 ("no gate job listed yet", ..., None)):
+            with self.subTest(case=name):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.answers(labels=(HELD,), checks=[], runs=runs)
+                self.gate_artifact(8, 1, "check")
+                self.jobs(7, 2, gate, ("test-arm64 (1)", None))
+                result = self.script("pr-state.sh", str(self.out))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.head_runs_read(),
+                                 [{"id": 7, "status": "in_progress", "decision": None, "gate_job": want, "read": True},
+                                  *others])
+                self.assertEqual([call for call in self.made() if "/jobs?" in call],
+                                 ["api repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100"])
+        # A jobs read that fails marks that run alone unread, so it still counts as one that could pass.
+        shutil.rmtree(self.out)
+        (self.fake / "fail-jobs-7-2.json").write_text("gh: HTTP 502: Bad Gateway\n")
+        result = self.script("pr-state.sh", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.head_runs_read(),
+                         [{"id": 7, "status": "in_progress", "decision": None, "gate_job": None, "read": False}, *others])
+        self.assertIn("::warning::pr-state.sh: head-runs.json: GitHub did not answer the read of run 7's jobs",
+                      result.stderr)
+        # The control: a reader that also reads the jobs of a run that ended reads run 9's.
+        (self.fake / "fail-jobs-7-2.json").unlink()
+        self.jobs(9, 1, "cancelled")
+        shutil.rmtree(self.out)
+        result = self.planted_script("pr-state.sh", '[ "$status" != completed ] && ', "", str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.head_runs_read()[2]["gate_job"], "cancelled")
 
     def test_a_read_that_fails_or_answers_less_is_unread(self):
         self.answers(labels=(HELD,))
@@ -482,12 +651,16 @@ class Scripts(unittest.TestCase):
     def gate_step(self, run_id, event_head, current, runs, *, labels=(), action="synchronize", label=None, checks=()):
         """One run's gate.sh over the stand-in gh: the pull request's head is `current` now, the
         event carries `event_head`, and runs (id, head, status) are this pull request's runs of
-        ci.yaml. Returns the decision, the record and the runs it cancelled."""
+        ci.yaml; a run that has not ended lists its gate job as still waiting, unless a test gave it
+        jobs of its own (jobs). Returns the decision, the record and the runs it cancelled."""
         pull = {"headRefOid": current, "labels": {"totalCount": len(labels), "nodes": [{"name": name} for name in labels]}}
         (self.fake / "state.json").write_text(json.dumps({"data": {"repository": {"pullRequest": pull}}}))
         mine = {"head_repository": {"full_name": "o/r"}, "pull_requests": [{"number": 42}], "run_attempt": 1}
         (self.fake / "runs.json").write_text(json.dumps({"workflow_runs": [
             {"id": run, "head_sha": head, "status": status, **mine} for run, head, status in runs]}))
+        for run, _, status in runs:
+            if status != "completed" and not (self.fake / f"jobs-{run}-1.json").exists():
+                self.jobs(run, 1, None)
         (self.fake / "checks.json").write_text(json.dumps({"check_runs": [
             {"app": {"id": 15368}, "status": "completed", "conclusion": conclusion,
              "details_url": f"https://github.com/o/r/actions/runs/{run}/job/1"} for run, conclusion in checks]}))
@@ -534,6 +707,22 @@ class Scripts(unittest.TestCase):
         decision, record, cancelled = self.gate_step(307, H2, H2, runs + [(307, H2, "in_progress")], labels=[HELD],
                                                      action="labeled", label=HELD, checks=[(305, "success")])
         self.assertEqual((decision, record["check"], record["run"], cancelled), ("held", "ci-ok", 305, [306]))
+
+    def test_a_hold_over_a_run_cancelled_before_its_gate_decided_fails_no_ci_ok(self):
+        # #10405's ready run: run 301 of the head reads in_progress, holds no gate record, and its
+        # gate job was cancelled before it decided, so it posts no plain pass. The hold's run 302
+        # posts the hold's own passing name, fails no ci-ok, and cancels run 301.
+        runs = [(301, EVENT_HEAD, "in_progress"), (302, EVENT_HEAD, "in_progress")]
+        self.jobs(301, 1, "cancelled", ("test-arm64", "cancelled"))
+        decision, record, cancelled = self.gate_step(302, EVENT_HEAD, EVENT_HEAD, runs, labels=[HELD], action="labeled",
+                                                     label=HELD)
+        self.assertEqual((decision, record["check"], record["run"], cancelled), ("held", NOT_TESTED["held"], None, [301]))
+        # The control: while run 301's gate job waits for a runner, its pass could still come, so the
+        # hold fails the plain ci-ok, naming it.
+        self.jobs(301, 1, None)
+        decision, record, cancelled = self.gate_step(302, EVENT_HEAD, EVENT_HEAD, runs, labels=[HELD], action="labeled",
+                                                     label=HELD)
+        self.assertEqual((decision, record["check"], record["run"], cancelled), ("held", "ci-ok", 301, [301]))
 
     def test_a_graphql_failure_checks_as_with_no_gate_and_cancels_nothing(self):
         runs = [(101, self.H1, "in_progress"), (102, EVENT_HEAD, "in_progress")]

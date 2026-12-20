@@ -66,11 +66,12 @@ on:
     - cron: "37 16 * * *"
 
 # A pull request's runs group by head (gate cancels older heads' runs), and a newer event of a head
-# cancels its older run; a newer dispatch of the same ref, job and release cancels the one before;
-# groups, the bot's staging push, schedule and main never cancel.
+# cancels its older run; a draft's run, which tests nothing, has a group of its own, so neither it
+# nor a re-run of it cancels the head's ready run (#10405); a newer dispatch of the same ref, job
+# and release cancels the one before; groups, the bot's staging push, schedule and main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -132,6 +133,8 @@ jobs:
       timeouts: ${{ steps.select.outputs.timeouts }}
       ordinary-timeouts: ${{ steps.select.outputs.ordinary-timeouts }}
       daily-timeouts: ${{ steps.select.outputs.daily-timeouts }}
+      # The build job's legs (targets.py); [1] off a pull request.
+      build-legs: ${{ steps.select.outputs.build-legs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -342,12 +345,8 @@ jobs:
         continue-on-error: true
         run: bun install --frozen-lockfile --ignore-scripts
 
-      # Lint that decides on a ready pull request, beside the Bazel lint targets its change reaches
-      # in the test legs (Gazelle, gofmt and the like): Biome over the whole tree and ShellCheck
-      # over the changed shell files. Their Bazel targets run outside the sandbox, so they are
-      # external, and a pull request's legs leave them out; each step here fails the job, after the
-      # dependencies and the base above, which a failed step there leaves missing. The merge group
-      # and the train run the targets too.
+      # Lint that decides on a ready pull request: Biome and ShellCheck, whose Bazel targets are
+      # external, so a pull request's legs leave them out.
       # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
@@ -430,16 +429,18 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # A pull request's build of the targets its change reaches (targets.py's build.txt), under the
-  # shared remote cache, where the gate decided check: no build while merge-window:held stands, for
-  # an older head, or for a draft. A reached test is built by its leg too; this builds the rules no
-  # reached fast test holds. Other routes build what their legs test.
+  # A pull request's build of the reached targets no test leg builds, in packed legs, where the
+  # gate decided check.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
   build:
     needs: [gate, targets]
     if: ${{ !cancelled() && needs.targets.result == 'success' && github.event_name == 'pull_request' && needs.gate.outputs.decision == 'check' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.targets.outputs.build-legs) }}
     permissions:
       contents: read
     steps:
@@ -460,12 +461,12 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # --keep_going names every target that fails, not only the first; a target incompatible with
       # this runner's platform (an x86_64-only image) is skipped, not failed.
-      - name: Build the targets the change reaches
+      - name: Build this leg's part of the targets the change reaches
         run: |
-          list=$RUNNER_TEMP/ci-targets/build.txt
-          [ -f "$list" ] || { echo "::error::the selection holds no build.txt, so what the change reaches is unknown"; exit 1; }
-          if [ ! -s "$list" ]; then echo "build: the change reaches no target to build"; exit 0; fi
-          echo "build: $(wc -l < "$list") target pattern(s) from the selection"
+          list=$RUNNER_TEMP/ci-targets/build-parts/${{ matrix.leg }}.txt
+          [ -f "$list" ] || { echo "::error::the selection holds no $list, so what the change reaches is unknown"; exit 1; }
+          if [ ! -s "$list" ]; then echo "build: leg ${{ matrix.leg }} holds no target to build"; exit 0; fi
+          echo "build: leg ${{ matrix.leg }}, $(wc -l < "$list") target(s) from the selection"
           bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="$list"
 
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection

@@ -22,14 +22,16 @@
 # prove exactly one graph-check invocation per admitted route with a test job or a release:
 # test-arm64 leg 1 on a checked pull request, group, full and named test-arm64, and targets on
 # release and other named jobs. Drafts, held and stale pull requests' runs and refused routes
-# invoke none. Each test job's matrix is the legs targets writes
-# (its `legs` output, read by strategy.matrix alone), and the jobs each route starts with every test
-# job at its most legs (ci-targets/targets.py's JOBS) are held to recorded numbers, so a change that
-# starts more jobs is seen. A leg that ci-leg.sh restores marks empty=true (an empty part whose
-# entry says no docker) runs only the leg's own steps, and leg 1 of test-arm64 the graph checks'
-# setup and the checks too, whatever restores' docker says; a leg with empty=false runs its setup,
-# and the check of the test Docker's contract exactly where docker is true, in test-arm64 and
-# test-x86_64 alone. The merge bot's staging push, a push of its automation/merge-bot/ branch,
+# invoke none. Each test job's matrix is the legs targets writes (its `legs` output), and the
+# build job's its build legs (`build-legs`), each read by strategy.matrix alone; each build leg
+# builds the part targets packed for it. The jobs each route starts with every test job and build
+# at its most legs (ci-targets/targets.py's JOBS and BUILD_MAX_LEGS) are held to recorded numbers,
+# so a change that starts more jobs is seen. A leg that ci-leg.sh restores marks empty=true (an
+# empty part whose entry says no docker) runs only the leg's own steps, and leg 1 of test-arm64 the
+# graph checks' setup and the checks too, whatever restores' docker says; a leg with empty=false
+# runs its setup, and the check of the test Docker's contract exactly where docker is true, in
+# test-arm64 and test-x86_64 alone. The merge bot's staging push, a push of its
+# automation/merge-bot/ branch,
 # takes the group route, posts private-names on its first attempt, and is never cancelled; a push
 # of any other branch is refused. On every route that writes a manifest, the test jobs the
 # conditions start are exactly the jobs the readers of a run's evidence owe artifacts by: the
@@ -93,8 +95,10 @@ GATE = gate_module()
 from leg_selection import GATE_TESTED  # noqa: E402
 
 
-# Each test job's most legs, read from targets.py, the one place they are written.
-MOST = {job: most for job, (_, most) in targets_module().JOBS.items()}
+# Each matrix job's most legs, read from targets.py, the one place they are written: each test
+# job's (JOBS) and the build job's (BUILD_MAX_LEGS).
+TARGETS = targets_module()
+MOST = {**{job: most for job, (_, most) in TARGETS.JOBS.items()}, "build": TARGETS.BUILD_MAX_LEGS}
 MERGE_BOT_PREFIX = "refs/heads/automation/merge-bot/"
 STAGING_REF = f"{MERGE_BOT_PREFIX}0193b6c4-1111-7000-8000-000000000001/1"
 RUN_ID = "46000000001"
@@ -118,9 +122,12 @@ def job_head(job):
 
 
 def legs_needs(counts):
-    """The needs context of a test job: targets succeeded and wrote each job's legs, 1 to its count."""
-    legs = {job: list(range(1, count + 1)) for job, count in counts.items()}
-    return {"targets": {"result": "success", "outputs": {"legs": json.dumps(legs)}}}
+    """The needs context of a job after targets: targets succeeded and wrote each test job's legs
+    (`legs`) and the build job's (`build-legs`), each 1 to its count in counts; one build leg where
+    counts names none, as for a change that reaches few targets."""
+    legs = {job: list(range(1, count + 1)) for job, count in counts.items() if job != "build"}
+    build = list(range(1, counts.get("build", 1) + 1))
+    return {"targets": {"result": "success", "outputs": {"legs": json.dumps(legs), "build-legs": json.dumps(build)}}}
 
 
 def load(text):
@@ -1245,10 +1252,11 @@ class Shape(unittest.TestCase):
         self.assertEqual(readers["targets"], {(job, key) for job in TEST_JOBS for key in
                                               ("timeout-minutes", "strategy", "steps",
                                                "step Run this leg's ordinary bazel test",
-                                               "step Run the daily pair from nothing and compare it")})
+                                               "step Run the daily pair from nothing and compare it")}
+                         | {("build", "strategy")})
         self.assertEqual(readers["gate"], {(job, "if") for job in (*TEST_JOBS, "build")} | {("ci-ok", "name"), ("ci-ok", "steps")})
         self.assertEqual(set(document["jobs"]["targets"]["outputs"]),
-                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts"})
+                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts", "build-legs"})
 
     def test_each_test_step_reads_its_own_legs_limit(self):
         # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, and
@@ -1310,13 +1318,13 @@ class Shape(unittest.TestCase):
             {"run": "bazel test --config=ci --nocache_test_results //packages/envoy:smoke_image"})
         self.assertEqual(self.image_faults(document), {"a step of test-arm64 builds or ships the listener image"})
 
-    # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
-    # so that a change that starts more jobs on a route is seen.
+    # The jobs each route starts with every test job and build at its most legs (targets.py's JOBS
+    # and BUILD_MAX_LEGS), held here so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 39, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
-        "pull request opened": 39, "pull request ready for review": 39,
-        f"pull request labeled {HELD}": 4, f"pull request unlabeled {HELD}": 39,
-        "pull request labeled another label": 39, "pull request unlabeled another label": 39,
+        "pull request": 44, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
+        "pull request opened": 44, "pull request ready for review": 44,
+        f"pull request labeled {HELD}": 4, f"pull request unlabeled {HELD}": 44,
+        "pull request labeled another label": 44, "pull request unlabeled another label": 44,
         "draft pull request labeled another label": 3, "pull request of an older head": 4,
         "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
         "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
@@ -1334,17 +1342,20 @@ class Shape(unittest.TestCase):
         for case in admitted:
             with self.subTest(case=case.name):
                 self.assertEqual(started_jobs(document, case, MOST), self.STARTED[case.name])
-        # The controls: a job added beside pr-title, and a test job's maximum raised by one, each
-        # start one more job on a pull request.
+        # The controls: a job added beside pr-title, a test job's maximum raised by one, and the
+        # build legs' maximum raised by one, each start one more job on a pull request; the build
+        # legs' start none on a merge group, which runs no build.
         case = next(case for case in CASES if case.name == "pull request")
+        group = next(case for case in CASES if case.name == "merge group")
         added = load(CI_TEXT)
         added["jobs"]["extra"] = {"runs-on": "ubuntu-24.04-arm", "steps": [{"run": "true"}]}
         self.assertEqual(started_jobs(added, case, MOST), self.STARTED["pull request"] + 1)
-        self.assertEqual(started_jobs(document, case, {**MOST, "test-x86_64": MOST["test-x86_64"] + 1}),
-                         self.STARTED["pull request"] + 1)
-        # A tiny pull request: build and one leg a class, two of them empty; a tiny merge group one
-        # leg a class and no build; a held head four jobs whatever its selection.
-        group = next(case for case in CASES if case.name == "merge group")
+        for job in ("test-x86_64", "build"):
+            with self.subTest(raised=job):
+                self.assertEqual(started_jobs(document, case, {**MOST, job: MOST[job] + 1}), self.STARTED["pull request"] + 1)
+        self.assertEqual(started_jobs(document, group, {**MOST, "build": MOST["build"] + 1}), self.STARTED["merge group"])
+        # A tiny pull request: one build leg and one leg a class, two of them empty; a tiny merge
+        # group one leg a class and no build; a held head four jobs whatever its selection.
         held = next(case for case in CASES if case.name == f"pull request labeled {HELD}")
         self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 8)
         self.assertEqual(started_jobs(document, group, {job: 1 for job in TEST_JOBS}), 7)
@@ -1376,12 +1387,61 @@ class Shape(unittest.TestCase):
         self.assertNotEqual(unrelated, CI_TEXT)
         self.assertEqual(browser_inputs(unrelated)[:2], (image, options))
 
-    def test_each_test_job_builds_its_matrix_from_the_selection(self):
+    def test_each_matrix_job_builds_its_matrix_from_the_selection(self):
+        # Each test job's legs and the build job's are the numbers targets writes, `legs` and
+        # `build-legs`, which strategy.matrix alone reads; no leg cancels another.
         document = load(CI_TEXT)
-        self.assertEqual(set(MOST), set(TEST_JOBS))
+        self.assertEqual(set(MOST), {*TEST_JOBS, "build"})
         for job in TEST_JOBS:
             self.assertEqual(document["jobs"][job]["strategy"]["matrix"],
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
+        self.assertEqual(document["jobs"]["build"]["strategy"],
+                         {"fail-fast": False, "matrix": {"leg": "${{ fromJSON(needs.targets.outputs.build-legs) }}"}})
+
+    @staticmethod
+    def build_calls(document, legs, parts):
+        """Each build leg's run of the build job's last step, over the matrix rows the build-legs
+        output `legs` gives, where targets wrote the build-parts files `parts` ({leg: labels}):
+        (leg, exit status, Bazel's arguments with $RUNNER_TEMP for its directory or None where the
+        step ran no Bazel, the step's output)."""
+        job = document["jobs"]["build"]
+        step = next(step for step in job["steps"] if "--target_pattern_file" in str(step.get("run", "")))
+        context = {"needs": {"targets": {"result": "success", "outputs": {"build-legs": json.dumps(legs)}}}}
+        calls = []
+        for row in job_rows(job, context, "build"):
+            with tempfile.TemporaryDirectory(prefix="ci-route-build-") as directory:
+                root = Path(directory)
+                (root / "ci-targets/build-parts").mkdir(parents=True)
+                for leg, labels in parts.items():
+                    (root / f"ci-targets/build-parts/{leg}.txt").write_text("".join(f"{label}\n" for label in labels))
+                (root / "bin").mkdir()
+                (root / "bin/bazel").write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$CALLS"\n')
+                (root / "bin/bazel").chmod(0o755)
+                ran = subprocess.run(["bash", "-eo", "pipefail", "-c", interpolate(step["run"], Evaluator({"matrix": row}))],
+                                     env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": str(root),
+                                          "CALLS": str(root / "calls")}, capture_output=True, text=True)
+                bazel = (root / "calls").read_text().strip().replace(str(root), "$RUNNER_TEMP") if (root / "calls").exists() else None
+                calls.append((row["leg"], ran.returncode, bazel, ran.stdout + ran.stderr))
+        return calls
+
+    def test_each_build_leg_builds_its_own_part(self):
+        # Leg n of a pull request's build job builds build-parts/n.txt alone, the part targets
+        # packed for it; a leg whose part is empty builds nothing and passes; a leg whose part is
+        # missing fails, since what the change reaches is then unknown.
+        document = load(CI_TEXT)
+        parts = {1: ["//a:a", "//a:b"], 2: ["//b:b"], 3: []}
+        flags = "build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="
+        built = self.build_calls(document, [1, 2, 3, 4], parts)
+        self.assertEqual([(leg, status, bazel) for leg, status, bazel, _ in built], [
+            (1, 0, f"{flags}$RUNNER_TEMP/ci-targets/build-parts/1.txt"),
+            (2, 0, f"{flags}$RUNNER_TEMP/ci-targets/build-parts/2.txt"),
+            (3, 0, None), (4, 1, None)])
+        self.assertIn("::error::the selection holds no", built[3][3])
+        # The control: a step that reads one part for every leg builds leg 1's part on each.
+        broken = mutate(("list=$RUNNER_TEMP/ci-targets/build-parts/${{ matrix.leg }}.txt",
+                         "list=$RUNNER_TEMP/ci-targets/build-parts/1.txt"))
+        self.assertEqual({bazel for _, _, bazel, _ in self.build_calls(broken, [1, 2], parts)},
+                         {f"{flags}$RUNNER_TEMP/ci-targets/build-parts/1.txt"})
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
         document = load(CI_TEXT)
@@ -2269,24 +2329,34 @@ class Gate(unittest.TestCase):
         cases = {case.name: case for case in CASES}
         return {name: self.concurrency(document, cases[name]) for name in (
             "pull request", "pull request opened", "pull request ready for review", f"pull request labeled {HELD}",
-            f"pull request unlabeled {HELD}", "pull request labeled another label", "merge group")}
+            f"pull request unlabeled {HELD}", "pull request labeled another label", "draft pull request",
+            "draft pull request labeled another label", "merge group")}
 
     def test_each_pull_request_run_is_grouped_by_its_head(self):
-        # Every event of a head, a label's too, joins one group and cancels its older run there.
+        # Every event of a ready head, a label's too, joins one group and cancels its older run
+        # there. A draft's run, which tests nothing, has a group of its own, so neither it nor a
+        # re-run of it, which reads the same draft event, cancels the head's ready run (#10405: a
+        # re-run of the draft's run cancelled the ready run before its gate decided).
         push = (f"ci-42-{HEAD_SHA}", True)
+        draft = (f"ci-42-{HEAD_SHA}-draft", True)
         self.assertEqual(self.groups(load(CI_TEXT)), {
             "pull request": push, "pull request opened": push, "pull request ready for review": push,
             f"pull request labeled {HELD}": push, f"pull request unlabeled {HELD}": push,
-            "pull request labeled another label": push, "merge group": ("ci-" + "c" * 40, False)})
-        # The closed pull request's workflow joins its head's push group, which it cancels.
+            "pull request labeled another label": push, "draft pull request": draft,
+            "draft pull request labeled another label": draft, "merge group": ("ci-" + "c" * 40, False)})
+        # The closed pull request's workflow joins its head's ready group, which it cancels.
         closed = load((REPO / ".github/workflows/tests-closed.yaml").read_text())
         evaluator = Evaluator(next(case for case in CASES if case.name == "pull request").context(load(CI_TEXT)))
         self.assertEqual(interpolate(closed["concurrency"]["group"], evaluator), push[0])
-        # The control: the group of the pull request's number alone puts every head in one group,
-        # where a late run of an older head cancels the newer head's run.
-        broken = mutate(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
+        # The controls: the group of the pull request's number alone puts every head in one group,
+        # where a late run of an older head cancels the newer head's run; and a draft's run keyed by
+        # its head alone joins the ready run's group, where its re-run cancels the ready run.
+        broken = mutate(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && "
+                         "format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha)",
                          "github.event.pull_request.number"))
         self.assertEqual(self.groups(broken)["pull request"], ("ci-42", True))
+        draftless = mutate(("github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || ", ""))
+        self.assertEqual(self.groups(draftless)["draft pull request"], push)
 
     @staticmethod
     def judged_run(document, case, outputs):
@@ -2354,6 +2424,24 @@ class Gate(unittest.TestCase):
         self.assertEqual([decision for decision, _ in self.admitting(ignoring)], ["draft", "held"])
         judge = Verdict().broken('    if [ "${CHECK:-ci-ok}" = ci-ok ]; then', "    if false; then")
         self.assertEqual([decision for decision, _ in self.admitting(document, judge)], ["stale", "held"])
+
+    def test_a_gate_job_that_was_cancelled_or_failed_leaves_no_passing_plain_ci_ok(self):
+        # gate.py's could_pass counts no run with no record whose gate job ended in GATE_JOB_NO_PASS
+        # (gate_job_ended_with_no_pass), since ci-ok judges the gate among its needs: whatever the
+        # gate wrote before it ended, and whatever ran after it, such a run posts no passing ci-ok.
+        self.assertEqual(GATE.GATE_JOB_NO_PASS, ("cancelled", "failure"))
+        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        for end in GATE.GATE_JOB_NO_PASS:
+            for decision, check in (("check", "ci-ok"), ("", "")):
+                with self.subTest(gate=end, decision=decision):
+                    judged = Verdict().verdict({**every, "gate": end}, decision=decision, check=check)
+                    self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
+                    self.assertIn("gate did not succeed", judged.stdout)
+        # The controls: the same run with a gate that succeeded passes, and a judge that leaves the
+        # gate out passes a run whose gate was cancelled.
+        self.assertEqual(Verdict().verdict(every, decision="check", check="ci-ok").returncode, 0)
+        judge = Verdict().broken('select(.key != "private-names")', 'select(.key != "private-names" and .key != "gate")')
+        self.assertEqual(Verdict().verdict({**every, "gate": "cancelled"}, judge, decision="check", check="ci-ok").returncode, 0)
 
     def test_a_hold_fails_ci_ok_only_over_a_standing_pass(self):
         # A hold over a head whose ci-ok passed fails the plain ci-ok, so that pass does not admit
@@ -2425,10 +2513,10 @@ class Gate(unittest.TestCase):
                 self.assertEqual(outcome != "skipped", case.event == "pull_request")
 
     def test_each_pull_request_run_starts_the_jobs_its_decision_owes(self):
-        # check: gate, targets, pr-title, build, each test job's legs and ci-ok; held and stale:
-        # gate, targets, pr-title and ci-ok, whatever the selection; a draft: gate, pr-title and
-        # ci-ok.
-        owed = {"check": 5 + sum(MOST.values()), "held": 4, "stale": 4, "draft": 3}
+        # check: gate, targets, pr-title, each build leg, each test job's legs and ci-ok; held and
+        # stale: gate, targets, pr-title and ci-ok, whatever the selection; a draft: gate, pr-title
+        # and ci-ok.
+        owed = {"check": 4 + sum(MOST.values()), "held": 4, "stale": 4, "draft": 3}
         for case in CASES:
             if case.event == "pull_request":
                 with self.subTest(case=case.name):

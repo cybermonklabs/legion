@@ -268,6 +268,7 @@ def ci_run_targets():
             "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
+            "leg_selection.py",
             "workflow_expressions.py",
             "//.github/actions:tree",
             "//:github_workflows",

@@ -11,9 +11,10 @@ name: CI (closed pull request)
 # its conclusion. GitHub may also create terminal records for jobs after the cancel, and such a
 # record is not an execution. A job an `if:` holds back on a run that is not cancelled is
 # `skipped`, and a skipped check run is a pass.
-# No `paths:` trigger, because ci.yaml has none. Every run of the head, a label's too, is in that
-# group, so the close cancels whichever of them is still running. A run of an older head is
-# cancelled by the run of the newer head (ci.yaml's gate) already.
+# No `paths:` trigger, because ci.yaml has none. Every ready run of the head, a label's too, is in
+# that group, so the close cancels whichever of them is still running. A draft's run has a group of
+# its own (ci-<number>-<head>-draft) and runs on after the close; it tests nothing and posts no plain
+# ci-ok. A run of an older head is cancelled by the run of the newer head (ci.yaml's gate) already.
 #
 # The group is set at workflow level, and this workflow's one job is always skipped. A run whose
 # jobs all skip still enters its workflow's group when GitHub creates it, and cancels the older

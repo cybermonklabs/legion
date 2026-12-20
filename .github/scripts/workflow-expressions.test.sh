@@ -305,7 +305,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
         # A group of the pull request's number alone would put every head in one group.
-        number_only = mutate_ci(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
+        number_only = mutate_ci(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && "
+                                 "format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha)",
                                  "github.event.pull_request.number"))
         self.assertEqual(eval_concurrency(number_only, "pull_request", pr_number=42, head_sha=NEW_SHA)[0], "ci-42")
         # A pull request's run that did not cancel the older run of its head would leave two runs
