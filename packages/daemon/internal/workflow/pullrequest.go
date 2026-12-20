@@ -919,8 +919,8 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // the merge is taken once the issue reaches merging
 // (transition, through startMove). So is a merge while a parent is held from merging for its
 // children, which awaits no merge (it stands at its retro): the release of that hold moves it into
-// merging, which takes the merge (StartHeldRetro, through startMove). A merge into the branch of
-// another issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull
+// merging, which takes the merge (StartHeldRetro, through startMove). A merge into another Legion
+// issue's branch (OtherIssueBase) is no merge of the issue: it records the pull
 // request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
@@ -1227,15 +1227,30 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	return &recorded[0], nil
 }
 
-// OtherIssueBase returns the recorded pull request whose head is pr's non-default base and
-// whose issue differs from pr's in the same repository, regardless of pull request state and of
-// how the branch is spelled: the first recorded pull request of another issue on that branch in
-// every state, so a merged or closed one counts as an open one does. It returns nil if either
-// branch name is unknown or no such pull request is recorded. It is the one judge of whether a
-// merge went into another issue's branch: merged records its answer on the merged pull request
+// IssueBase is another Legion issue's branch that a pull request merged into (OtherIssueBase): the
+// issue whose branch it is, and the first pull request the record holds of another issue on it in
+// every state, nil where it holds none, as for a parent that has opened no pull request yet.
+type IssueBase struct {
+	Issue       string
+	PullRequest *record.PullRequest
+}
+
+// OtherIssueBase judges whether pr's base is another Legion issue's branch, which a merge into is
+// no merge of pr's issue. The issue's own base is defaultBranch, the issue's default branch
+// (record.Issue.DefaultBranch), where Legion creates every issue's branch (record.IssueBranch),
+// and a merge into it is the issue's. Any other base is another issue's branch where the record
+// holds a pull request of another issue on it in the same repository, regardless of state and of
+// how the branch is spelled, so a merged or closed one counts as an open one does (the first in
+// every state, IssueBase.PullRequest); or, with no such pull request, where its name is a Legion
+// issue's branch (claim.BranchIssue) that names an issue other than pr's, whether or not that
+// issue has a pull request yet and whether or not the record holds it: not closing keeps the work
+// of the other tasks and tells the architect, where closing would lose it. A base of any other
+// name, a branch of pr's own issue or no Legion branch, is no other issue's. It returns nil where
+// either branch name is unknown. It is the one judge of whether a merge went into another issue's
+// branch: merged records its answer on the merged pull request
 // (record.PullRequest.MergedIntoIssueBase), which every later reader of that row reads, and the
 // daemon's merge read asks it of each merged candidate GitHub answers.
-func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*record.PullRequest, error) {
+func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest) (*IssueBase, error) {
 	if pr.Base == "" || defaultBranch == "" || pr.Base == defaultBranch {
 		return nil, nil
 	}
@@ -1245,8 +1260,11 @@ func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch st
 	}
 	for at := range recorded {
 		if recorded[at].Issue != pr.Issue {
-			return &recorded[at], nil
+			return &IssueBase{Issue: recorded[at].Issue, PullRequest: &recorded[at]}, nil
 		}
+	}
+	if key, named := claim.BranchIssue(pr.Base); named && key != pr.Issue {
+		return &IssueBase{Issue: key}, nil
 	}
 	return nil, nil
 }
@@ -1441,9 +1459,9 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 	case path.carrier != nil:
 		return fmt.Sprintf(" The production check uses pull request #%d's merge into `%s`.", path.carrier.Number, path.carrier.Base)
 	case path.older || path.unordered:
-		return fmt.Sprintf(" The production check waits for a later merge of `%s` that reaches `%s` or a branch not recorded for another issue's pull request, directly or through later base merges.", path.waitFor, defaultBranch)
+		return fmt.Sprintf(" The production check waits for a later merge of `%s` that reaches `%s` or a branch that is not another issue's, directly or through later base merges.", path.waitFor, defaultBranch)
 	case path.waitFor != "":
-		return fmt.Sprintf(" The production check waits for `%s` to merge into `%s` or a branch not recorded for another issue's pull request, directly or through later base merges.", path.waitFor, defaultBranch)
+		return fmt.Sprintf(" The production check waits for `%s` to merge into `%s` or a branch that is not another issue's, directly or through later base merges.", path.waitFor, defaultBranch)
 	default:
 		return ""
 	}

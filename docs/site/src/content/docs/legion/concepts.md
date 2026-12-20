@@ -861,8 +861,8 @@ the daemon records the merge and tells the architect that owns the issue (the ar
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
 and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
 a root, without waiting for the base to merge; the production check, where the project runs one,
-waits for the merge that carries the change to the default branch or to a branch not recorded for
-another issue's pull request.
+waits for the merge that carries the change to the default branch or to a branch that is not
+another issue's.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1244,7 +1244,7 @@ The daemon closes each open check as not run when it starts a next change.
 After re-entry or re-admission, the earlier run's checks close as not run when the new run's merge opens a check that replaces them.
 Leaving the workflow without such a merge also closes them as not run.
 If the bound of one of them comes due during the re-entered or re-admitted run and no look of it is open, the daemon closes it as not run instead of starting its last look.
-A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch or a branch not recorded for another issue's pull request.
+A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch or a branch that is not another issue's.
 Checks of different merges in the same run stay open together; the close waits for each one.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
