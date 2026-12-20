@@ -286,6 +286,11 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -814,6 +819,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

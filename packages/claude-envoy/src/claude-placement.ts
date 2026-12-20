@@ -124,6 +124,12 @@ export class ClaudePlacement {
   #stepAnchor: StepAnchor | undefined
   /** The byte after the last line the follower read before it went live, once it has. */
   #caughtUpThrough: number | undefined
+  /** The place the first step this stream drew went out at: its snapshot's time, or a millisecond
+   *  past the newest place given before it, whichever is later. Every response of this process
+   *  stands at or above it, its report here or not: a step's rows are stamped after its first
+   *  snapshot, on the clock the snapshot's `at` comes from, and a read places each row after the
+   *  rows before it in the file, which hold every row placed before that snapshot. */
+  #firstStepPlace: number | undefined
   readonly #reportOrder = new Map<string, number>()
   #reports = 0
 
@@ -155,6 +161,7 @@ export class ClaudePlacement {
       if (key !== null) {
         this.#newest = conversationPlace(this.#newest, source.at)
         this.#stepAnchor = { key, placed: false, position: { at: this.#newest } }
+        this.#firstStepPlace ??= this.#newest
         rememberBoundedEntry(this.#unplacedSteps, key, this.#stepAnchor, AGENT_STREAM_SEEN_ROWS_MAX)
       }
     }
@@ -295,9 +302,15 @@ export class ClaudePlacement {
   /** The place below which a restore of `read` draws the rows: the rows the follower read before
    *  it went live are the conversation so far, and every later row is this process's, which the
    *  mod reports live. Before the follower has caught up, every row the read holds is among those
-   *  it reads first. */
+   *  it reads first. A follower that goes live late reads this process's first rows as well, and a
+   *  response among them that the read holds before its report arrives here has no identity to
+   *  draw it as its step (`ClaudeRowIdentity`'s `stepId`): the cut is never above the first step
+   *  this stream drew, which every response of this process stands at or above. */
   restoreCut(read: Pick<ClaudeTranscriptRead, "liveFrom">): number {
-    return read.liveFrom(this.#caughtUpThrough ?? Number.POSITIVE_INFINITY)
+    return Math.min(
+      read.liveFrom(this.#caughtUpThrough ?? Number.POSITIVE_INFINITY),
+      this.#firstStepPlace ?? Number.POSITIVE_INFINITY,
+    )
   }
 
   /** Publishes every held row at the publisher's own place: no follower will place it. */
@@ -321,6 +334,7 @@ export class ClaudePlacement {
     this.#newest = undefined
     this.#stepAnchor = undefined
     this.#caughtUpThrough = undefined
+    this.#firstStepPlace = undefined
   }
 
   /**

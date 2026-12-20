@@ -28,10 +28,11 @@
 -- release names the table nowhere.
 --
 -- Locks: the two alter table statements come first, so no statement takes ACCESS EXCLUSIVE on a
--- table after a build took SHARE on it. Each index reads its table once under that lock, and
--- the census reports both tables with their sizes. The release before this migration names
+-- table after a build took SHARE on it. Each index reads its table once under that lock.
+-- The release before this migration names
 -- neither column, so it serves beside this one unchanged. Rolling back past this migration is an
 -- image rollback alone.
+-- replaces: 20261130131130_pull_request_reads_owed_refusal.up.sql sha256:a39e371fedfb6609daa6ed8a9d15a64c2f5ee1b25332ed6e8c4ed932295f497b
 alter table pull_request_reads_owed add column refused_as text;
 alter table pull_request_reads_owed add column refused_since timestamptz;
 
