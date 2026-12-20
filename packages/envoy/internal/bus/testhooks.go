@@ -64,6 +64,26 @@ func (c *Client) AnswerStreamReadsForTest(answer StreamReadAnswer) (restore func
 	return func() { c.streamReads.Store(previous) }
 }
 
+// ReaderRead is one Reader.Next as a ReaderReadAnswer sees it: the stream, the reader's filter, the
+// sequence it reads from and the most messages it asks for.
+type ReaderRead struct {
+	Stream, Filter string
+	Start          uint64
+	Max            int
+}
+
+// ReaderReadAnswer answers read in the place of the reader's consumer: with the consumer's answer,
+// which it gets by calling consumer, or with one of its own. A consumer on a peer that is behind
+// answers fewer messages than the stream holds, and a pending count of 0 below the stream's tail.
+type ReaderReadAnswer func(read ReaderRead, consumer func() ([]SubjectMessage, uint64, error)) ([]SubjectMessage, uint64, error)
+
+// AnswerReaderReadsForTest makes answer answer each Reader.Next of a reader c opened from here on,
+// until the function it returns puts back the answer it found. It is for tests alone.
+func (c *Client) AnswerReaderReadsForTest(answer ReaderReadAnswer) (restore func()) {
+	previous := c.readerReads.Swap(&answer)
+	return func() { c.readerReads.Store(previous) }
+}
+
 type streamReadStep uint8
 
 const (

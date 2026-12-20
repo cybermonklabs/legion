@@ -602,8 +602,6 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 	if before > 0 {
 		first, err := s.store.NextBySubject(ctx, r.stream, ">", state.first)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-			gapKind = native.GapKindRetention
 		case err != nil:
 			return 0, "", err
 		case !r.start.since.After(first.Time):
@@ -614,15 +612,10 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 	return cursor, gapKind, err
 }
 
-// cursorSince is the cursor of r's since start: the sequence before the first message of r's
-// subject stored at or after since, or the stream's last sequence when the subject holds none yet.
-// It halves the subject's sequences, one leader read for each step, since a stream stores its
-// messages in the order of their stored times.
+// cursorSince halves the subject's sequences, since the stream stores messages in stored-time
+// order. A missing answer proves neither the first matching item nor a safe cursor.
 func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
 	newest, err := s.store.LastBySubject(ctx, r.stream, r.subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return state.last, nil
-	}
 	if err != nil {
 		return 0, err
 	}

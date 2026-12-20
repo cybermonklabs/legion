@@ -146,6 +146,16 @@ func AnswerStoreReadsForTest(s *Service, answer bus.StreamReadAnswer) (restore f
 	return store.AnswerStreamReadsForTest(answer)
 }
 
+// AnswerReaderReadsForTest makes answer answer each pull of a reader s opens on its storage
+// connection (bus.Client.AnswerReaderReadsForTest), until the function it returns puts back the
+// answer it found.
+func AnswerReaderReadsForTest(s *Service, answer bus.ReaderReadAnswer) (restore func()) {
+	s.mu.Lock()
+	store := s.store
+	s.mu.Unlock()
+	return store.AnswerReaderReadsForTest(answer)
+}
+
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of
 // originProject on originSubject, whose project's visibility is originVisibility, for a context
 // whose scope is scope, readOnly, approveOnly and projects: the one call the merged view, the stored

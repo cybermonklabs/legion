@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -24,8 +26,9 @@ type readerOption func(*readerOpts)
 func (o readerOption) applyReader(opts *readerOpts) { o(opts) }
 
 type readerOpts struct {
-	idle   time.Duration
-	prefix string
+	idle     time.Duration
+	prefix   string
+	subjects []string
 }
 
 // defaultReaderIdle is how long the server keeps a reader that no pull reaches, for a reader opened
@@ -49,11 +52,21 @@ func WithReaderName(prefix string) ReaderOption {
 	return readerOption(func(o *readerOpts) { o.prefix = prefix })
 }
 
+// WithReaderSubjects adds literal subjects to the reader's filter: the reader then answers the
+// messages under filter or any of subjects, each once, in stream order. A subject that filter
+// already matches, or that comes twice, adds nothing, so no two of the consumer's filters overlap.
+// A wildcard subject is ErrInvalidSubject, refused before anything is sent, since one could widen
+// the read past what its caller weighs.
+func WithReaderSubjects(subjects ...string) ReaderOption {
+	return readerOption(func(o *readerOpts) { o.subjects = append(o.subjects, subjects...) })
+}
+
 // Reader is an ordered read OpenReader opened, until Close.
 type Reader struct {
 	client         *Client
 	stream, filter string
 	opts           readerOpts
+	filters        []string
 	js             jetstream.JetStream
 	// consumer is the reader's consumer now, name its name, delivered the delivery sequence of the
 	// last message Next answered from it (0 before the first), and next the stream sequence the
@@ -65,12 +78,12 @@ type Reader struct {
 }
 
 // OpenReader opens an ordered read of stream from sequence start on (0 or 1 for the stream's first
-// message), under filter (wildcards allowed): a consumer of the stream with no acknowledgement,
-// memory storage, one replica and an inactivity limit (WithReaderIdle), named with a prefix
-// (WithReaderName) and a unique suffix. It sends nothing but the consumer's create, which ctx
-// bounds; one carrying no deadline is bounded by the client's request wait (jetStreamWait). A
-// stream that does not exist is ErrNoStream. A filter a read cannot filter on is ErrInvalidSubject,
-// refused before anything is sent.
+// message), under filter (wildcards allowed) and the literal subjects WithReaderSubjects adds: a
+// consumer of the stream with no acknowledgement, memory storage, one replica and an inactivity
+// limit (WithReaderIdle), named with a prefix (WithReaderName) and a unique suffix. It sends nothing
+// but the consumer's create, which ctx bounds; one carrying no deadline is bounded by the client's
+// request wait (jetStreamWait). A stream that does not exist is ErrNoStream. A filter a read cannot
+// filter on is ErrInvalidSubject, refused before anything is sent.
 func (c *Client) OpenReader(ctx context.Context, stream, filter string, start uint64, options ...ReaderOption) (*Reader, error) {
 	opts := readerOpts{idle: defaultReaderIdle, prefix: defaultReaderPrefix}
 	for _, option := range options {
@@ -85,6 +98,23 @@ func (c *Client) OpenReader(ctx context.Context, stream, filter string, start ui
 	if err := CheckFilterSubject(filter); err != nil {
 		return nil, named(err)
 	}
+	var filters []string
+	for _, subject := range opts.subjects {
+		if err := CheckFilterSubject(subject); err != nil {
+			return nil, named(err)
+		}
+		if strings.ContainsAny(subject, "*>") {
+			return nil, named(fmt.Errorf("%w: additional subject %q is not literal", ErrInvalidSubject, subject))
+		}
+		if SubjectContains(filter, subject) || slices.Contains(filters, subject) {
+			continue
+		}
+		if filters == nil {
+			filters = make([]string, 1, 1+len(opts.subjects))
+			filters[0] = filter
+		}
+		filters = append(filters, subject)
+	}
 	conn, err := c.liveConnection()
 	if err != nil {
 		return nil, named(err)
@@ -93,7 +123,7 @@ func (c *Client) OpenReader(ctx context.Context, stream, filter string, start ui
 	if err != nil {
 		return nil, named(err)
 	}
-	r := &Reader{client: c, stream: stream, filter: filter, opts: opts, js: js, next: start}
+	r := &Reader{client: c, stream: stream, filter: filter, filters: filters, opts: opts, js: js, next: start}
 	if err := r.open(ctx); err != nil {
 		return nil, named(err)
 	}
@@ -110,6 +140,10 @@ func (r *Reader) open(ctx context.Context) error {
 		MemoryStorage:     true,
 		Replicas:          1,
 		InactiveThreshold: r.opts.idle,
+	}
+	if len(r.filters) > 0 {
+		config.FilterSubject = ""
+		config.FilterSubjects = r.filters
 	}
 	if r.next > 1 {
 		config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
@@ -139,6 +173,15 @@ func (r *Reader) open(ctx context.Context) error {
 // or failed pull that already took a delivery, is retried. ctx bounds the whole call; one carrying
 // no deadline is bounded by the client's request wait (jetStreamWait).
 func (r *Reader) Next(ctx context.Context, max int) ([]SubjectMessage, uint64, error) {
+	if answer := r.client.readerReads.Load(); answer != nil {
+		return (*answer)(ReaderRead{Stream: r.stream, Filter: r.filter, Start: r.next, Max: max}, func() ([]SubjectMessage, uint64, error) {
+			return r.nextBatch(ctx, max)
+		})
+	}
+	return r.nextBatch(ctx, max)
+}
+
+func (r *Reader) nextBatch(ctx context.Context, max int) ([]SubjectMessage, uint64, error) {
 	named := func(err error) error {
 		return fmt.Errorf("bus: read stream %s under %s from %d: %w", r.stream, r.filter, r.next, err)
 	}
