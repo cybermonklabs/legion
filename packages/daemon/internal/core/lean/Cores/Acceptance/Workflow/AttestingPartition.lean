@@ -8,31 +8,16 @@ that every report falls under one of the hypotheses of the clauses of `ValidRepo
 plan: `PassingStep` (split by `GateLets` and its negation `GateHoldsAny`), `HeldImplementation`, `StillAttest`, a stuck
 round at reviewing, `FailedAttest` (split by `NormalReturnAttest` and `EmptyFailedAttest`, `fail_split`),
 `ReviewAttestRefused`, `ReviewRejectRefused`, and, since INFRA-3570 spec v129 R7, the failure every task of which is on
-main (`MergedFailed`), the failure of a task whose own work is on main (`OwnMainFailed`), and the round rejected for such
-a task (`RejectedOnMain`, which on a valid report on an attesting plan is `MergedRejected`,
-`rejectedOnMain_mergedRejected`). Each case but the last three holds work not on main whose failure does not go on
-(`mergedOf` false and, at a review, `ownReturns` false). With `LateReviewed` this covers every valid report on an
-attesting plan. What each clause pins is the frame question of `StuckForgesApproval.lean`,
-`StillDropsMergerOwed.lean` and `StuckForgetsHeldStart.lean`.
+main (`MergedFailed`), the failure of a task whose own work is on main (`OwnMainFailed`), and, since spec v135 ("A review
+round"), the review of such a task whose failure names no task, decided by its report alone (`ReviewOnMain`). Each case
+but the last three holds work not on main whose failure does not go on (`mergedOf` false and, at a review, the task's
+own work not on main). With `LateReviewed` this covers every valid report on an attesting plan. What each clause pins
+is the frame question of `StuckForgesApproval.lean`, `StillDropsMergerOwed.lean` and `StuckForgetsHeldStart.lean`.
 -/
 
 namespace AccWf.AttestingPartition
 
 open Workflow
-
-/-- A review round the reviewer rejects, of a task whose own work is on main, whose failure neither goes on
-(`mergedOf`) nor takes `report`'s second branch (`ownReturns`), read on the stepping the attesting clauses read. -/
-def RejectedOnMain (s : State) (t : Core.Time) (r : Report) : Prop :=
-  Case.stands s r = Reviewing ∧
-    (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMain (Case.task s r) = true ∧ mergedOf s t r = false ∧ ownReturns s t r = false
-
-/-- On a valid report on an attesting plan, `RejectedOnMain` is the hypothesis of the clause of `MergedRejected`: the
-rule's round reads alike after the attestation keeping (`roundRule_taken`). -/
-theorem rejectedOnMain_mergedRejected {s : State} {t : Core.Time} {r : Report} (hv : Valid s r)
-    (ha : s.attests = true) (h : RejectedOnMain s t r) : MergedRejected s t r := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  exact ⟨h1, by rw [← roundRule_taken hv ha]; exact h2, h3, h4, h5⟩
 
 theorem onMain_of_ownReturns {s : State} {t : Core.Time} {r : Report} (h : ownReturns s t r = true) :
     onMain (Case.task s r) = true := by
@@ -43,9 +28,9 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     PassingStep s t r ∨ HeldImplementation s r ∨ StillAttest s t r ∨
     (Case.stands s r = Reviewing ∧
       (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck ∧
-      mergedOf s t r = false ∧ ownReturns s t r = false) ∨
+      mergedOf s t r = false ∧ onMain (Case.task s r) = false) ∨
     FailedAttest s t r ∨ ReviewAttestRefused s t r ∨ ReviewRejectRefused s t r ∨
-    MergedFailed s t r ∨ OwnMainFailed s t r ∨ RejectedOnMain s t r := by
+    MergedFailed s t r ∨ OwnMainFailed s t r ∨ ReviewOnMain s t r := by
   by_cases hP : Case.stands s r = Planning ∨ Case.stands s r = Retro
   · rcases hP with h | h
     · exact Or.inl (Or.inl h)
@@ -73,18 +58,18 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     cases hw : ownReturns s t r
     case true => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
       ⟨onMain_of_ownReturns hw, hm, Or.inr ⟨hR, hw⟩⟩))))))))
+    cases hon : onMain (Case.task s r)
+    case true => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨hR, hon, hm, hw⟩))))))))
     cases ho : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome
-    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, hm, hw⟩)))))
+    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, hm, hon⟩)))))
     · cases ha : (reviewApproves s t r).1
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, ha, hm, hw⟩)))))
-      · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, ha, hm, hw⟩))))
-    · cases hon : onMain (Case.task s r)
-      · cases hj : (reviewRejects s t r).1
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
-            ⟨hR, RoundRules.rule_outcome ho, hj, hm, hw⟩))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨Or.inr ⟨hR, RoundRules.rule_outcome ho, hj, hon⟩, hm⟩))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-          ⟨hR, RoundRules.rule_outcome ho, hon, hm, hw⟩))))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, ha, hm, hon⟩)))))
+      · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, ha, hm, hon⟩))))
+    · cases hj : (reviewRejects s t r).1
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+          ⟨hR, RoundRules.rule_outcome ho, hj, hm, hon⟩))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨Or.inr ⟨hR, RoundRules.rule_outcome ho, hj, hon⟩, hm⟩))))
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, rfl, rfl, rfl⟩)))
   · refine Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr ?_)))))
     exact ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h), hI, fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR⟩
