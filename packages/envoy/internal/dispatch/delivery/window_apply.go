@@ -614,14 +614,22 @@ func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err er
 			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries, "error", err)
 		return true
 	}
+	in.parkPastCap(ctx, msg.Subject, err)
+	return false
+}
+
+// parkPastCap parks the event on subject whose window write failed with cause in every delivery
+// allowed, on a context of its own bounded by windowParkWait: the message's may have ended with
+// the write that failed. A park that fails too is logged at ERROR, and the caller acknowledges the
+// event all the same (windowNotRecorded).
+func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) {
 	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
 	defer cancel()
-	repo, number, _ := windowSubjectOf(in.windowRepos, msg.Subject)
-	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, err); parkErr != nil {
-		in.tuning.log.Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
-			"subject", msg.Subject, "error", parkErr)
+	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
+	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil {
+		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
+			"subject", subject, "error", parkErr)
 	}
-	return false
 }
 
 // windowUndecodable answers whether deliver hands back a message on subject whose envelope or

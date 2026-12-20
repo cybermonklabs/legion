@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -210,29 +208,28 @@ func TestAMalformedBodyIsParkedAsAGapOfItsRepository(t *testing.T) {
 	}
 }
 
-// An event whose window write failed in every delivery allowed is parked on a context of its own,
-// so a write that failed because the message's context ended, as one whose handler used the whole
-// deadline does, still has its pull request owe one read; the envelope is acknowledged, not handed
-// back to hold one of the durable's few in-flight places again.
+// An event whose window write failed in every delivery allowed is parked on a context of its own
+// (parkPastCap), so a write that failed because the message's context ended, as one whose handler
+// used the whole deadline does, still has its pull request owe one read, with the delivery's claim;
+// deliver then acknowledges the envelope rather than hand it back to hold one of the durable's few
+// in-flight places again (windowNotRecorded).
 //
-// Fails where the park runs on the message's ended context: no debt, and the envelope handed back.
+// Fails where the park runs on the message's ended context: no debt and no claim.
 func TestAnEventPastItsDeliveriesIsParkedOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	tuning := tuningFor(t)
-	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuning}}
-	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7",
-		Reply: fmt.Sprintf("$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.%d.10.10.1700000000000000000.0", tuning.headWriteMaxDeliveries)}
+	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	ended, cancel := context.WithCancel(withDeliveryID(ctx, "delivery-slow"))
 	cancel()
-	if handBack := in.windowNotRecorded(ended, msg, errWindowNotRecorded); handBack {
-		t.Errorf("an event past its deliveries was handed back, want it acknowledged")
-	}
+	in.parkPastCap(ended, contracts.GithubTopicPrefix+"acme.widgets.pr.7", errWindowNotRecorded)
 	var owed string
 	if err := pool.QueryRow(ctx, `select coalesce(string_agg(number || ' ' || reason, ', '), '') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
 		t.Fatal(err)
 	}
 	if owed != "7 not_applied" {
 		t.Errorf("repairs owed after the park = %q, want one read of #7", owed)
+	}
+	if effects := appliedEffects(t, ctx, pool, "delivery-slow"); effects["merge_window"] != 1 {
+		t.Errorf("the parked event's delivery claimed %v, want the window's effect once", effects)
 	}
 }
