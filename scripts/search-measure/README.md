@@ -271,8 +271,18 @@ If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the tot
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
-The class minimum is 20 held-out agent queries in the set version, even if fewer have a paired nDCG@10.
+The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
+With `--leave-out-set-version N` (repeatable) and `--leave-out-cases ISSUE/FILE@VERSION` (repeatable), the gate leaves out of its scoring each query whose id, or whose folded text, matches a query of that set version or a scored wording of that ruling-search cases file (every case that is not a control, its queries numbered `<case id>.1`, `.2`, ...).
+Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
+It computes the list when it runs; the set's rows carry no mark.
+A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
+Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
+The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
+The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
+The held-out ids themselves are not printed.
+
+From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 
 `gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
 Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
