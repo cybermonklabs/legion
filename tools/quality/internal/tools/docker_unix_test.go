@@ -304,8 +304,8 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 	// TestDockerCommandCancellationBoundsFailedRemoval holds the product's budget from below, and
 	// the check below holds that budget above the hold.
 	const removalWait = time.Minute
-	// The hold is longer than a second, so a product that gave its removal one second fails it, and
-	// the product's budget must exceed it.
+	// The hold is longer than a second, so a product that gave its removal one second fails this
+	// row, and the product's budget must exceed it.
 	const removalHold = 2 * time.Second
 	if dockerCleanupWait <= removalHold {
 		t.Fatalf("dockerCleanupWait is %v, not more than the %v removal this row holds", dockerCleanupWait, removalHold)
@@ -323,14 +323,15 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 	cancelled := time.Now()
 	cancel()
 	removalEnds := cancelled.Add(removalWait)
-	// The product returns by its own removal deadline whether or not the rm started, so only a
-	// product that does neither outlasts that deadline and run's 10s allowance after it.
+	// After its removal deadline the product kills the rm and returns within its session cleanup and
+	// pipe waits, so only a product that neither started the rm nor returned is still running 10s
+	// after that deadline.
 	select {
 	case <-rmStarted:
 	case err := <-done:
 		t.Fatalf("the Docker call returned (%v) before its rm started", err)
 	case <-time.After(time.Until(removalEnds.Add(10 * time.Second))):
-		t.Fatalf("the Docker call neither started its rm nor returned within run's 10s allowance after its %v removal wait", removalWait)
+		t.Fatalf("the Docker call neither started its rm nor returned within 10s of its %v removal deadline", removalWait)
 	}
 	// Hold removal after the rm started, so its start is not part of the hold.
 	phase := time.NewTimer(removalHold)
@@ -388,6 +389,8 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 			if rmStarted != nil {
 				select {
 				case <-rmStarted:
+				case err := <-done:
+					t.Fatalf("the Docker call returned (%v) before its stalled rm started", err)
 				case <-time.After(10 * time.Second):
 					t.Fatal("the stalled rm did not open its hold FIFO")
 				}
