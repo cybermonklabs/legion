@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/session"
@@ -22,22 +23,46 @@ func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int6
 	}
 }
 
+// admissionToken is the admission token of sessionID's entry as the session bucket holds it.
+func admissionToken(t *testing.T, entries sessionStore, sessionID string) string {
+	t.Helper()
+	entry, err := session.DecodeEntry(sessionID, entries.entry(t, sessionID).value)
+	if err != nil {
+		t.Fatalf("decode the entry of %s: %v", sessionID, err)
+	}
+	return entry.AdmissionToken
+}
+
+// requireNewAdmissionToken fails the row unless after, the admission token sessionID's entry holds
+// after what, is one id.New writes, 128 random bits in lower hex, and is not before, the one it held
+// before what. Every admitted registration writes a new token, an unchanged heartbeat
+// (registerUnchanged) as well as a full registration, since the absence census reads a session
+// whose token stops changing as absent (internal/census, population.reconcile).
+func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
+	t.Helper()
+	if len(after) != 32 || strings.Trim(after, "0123456789abcdef") != "" || after == before {
+		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token, since the absence census reads a session whose token stops changing as absent", what, sessionID, after, before)
+	}
+}
+
 // TestAHeartbeatWithAMovedResumePointIsUnchanged sends heartbeats of a kept session whose resume
 // point (delivery.resume, the stream and sequence the plugin last received) moves at each: its
 // sequence moves on, then it is left out, then it names another stream. The unchanged path reads
 // no stream, so a point of the stream the kept answer names, at any sequence, and a point left
 // out are no change: each such heartbeat takes the unchanged path by registerBody's two oracles,
-// writes the session bucket once and the interest and known-session buckets not at all, as the
-// publishes on their $KV subjects show (observeTermBucketWrites), and is answered what the
-// heartbeat that found the session kept was. A point that names another stream is answered a gap
-// by the full path whatever consumer it finds (sessionDelivery.resumeGap), and the kept answer
-// holds the stream to compare it with (keptRegistration.resumesAnotherStream): that heartbeat
-// takes the full path and is answered gap true, and the one after it, whose point is left out
-// again, takes the unchanged path once more and is answered gap false.
+// writes the session bucket once, the entry holding a new admission token, and the interest and
+// known-session buckets not at all, as the publishes on their $KV subjects show
+// (observeTermBucketWrites), and is answered what the heartbeat that found the session kept was.
+// A point that names another stream is answered a gap by the full path whatever consumer it finds
+// (sessionDelivery.resumeGap), and the kept answer holds the stream to compare it with
+// (keptRegistration.resumesAnotherStream): that heartbeat takes the full path and is answered gap
+// true, and the one after it, whose point is left out again, takes the unchanged path once more
+// and is answered gap false.
 func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	t.Parallel()
 	c := newCauseCase(t, causeRigConfig{})
 	writes := observeTermBucketWrites(t, c.a.harness.client.Conn)
+	entries := openSessionStore(t, c.url)
 	s := newCauseSession(t, "resume", "notifications.team.resume")
 	first := c.register(t, s, "the first registration", wantFullPath)
 	if first.Delivery == nil || first.Delivery.StreamID == "" {
@@ -65,9 +90,10 @@ func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 		{"a heartbeat whose resume point is left out again", nil},
 	} {
 		s.body = s.body.with("delivery", delivery(move.resume))
-		before := writes.snapshot(t)
+		before, token := writes.snapshot(t), admissionToken(t, entries, s.id)
 		answer := c.register(t, s, move.what, wantUnchangedPath)
 		requireOneEntryWrite(t, writes, before, move.what)
+		requireNewAdmissionToken(t, s.id, token, admissionToken(t, entries, s.id), move.what)
 		if answer.raw != kept.raw {
 			t.Errorf("%s of %s was answered %s, want what the kept heartbeat was answered, %s", move.what, s.id, answer.raw, kept.raw)
 		}
@@ -80,9 +106,10 @@ func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	}
 	what = "the heartbeat after it, whose resume point is left out again"
 	s.body = s.body.with("delivery", delivery(nil))
-	before := writes.snapshot(t)
+	before, token := writes.snapshot(t), admissionToken(t, entries, s.id)
 	answer := c.register(t, s, what, wantUnchangedPath)
 	requireOneEntryWrite(t, writes, before, what)
+	requireNewAdmissionToken(t, s.id, token, admissionToken(t, entries, s.id), what)
 	if gapOf(answer) {
 		t.Errorf("%s of %s was answered %s, want gap false", what, s.id, answer.raw)
 	}
@@ -92,11 +119,12 @@ func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 // registration only the session's entry holds (subscribeFieldClasses: fieldRidesEntryWrite, and
 // fieldRidesEntryWriteWhileConsumer while delivery.consumer is true). Each such heartbeat takes the
 // unchanged path by registerBody's two oracles and writes the session bucket once, the entry
-// holding the new value, and the interest and known-session buckets not at all, as the publishes on
-// their $KV subjects show. While delivery.consumer is false a change of plugin or plugin_version
-// runs the full path and is answered as the full path answers it: 200 for a build that still reads
-// a relay frame it did not ask for, 409 not_requested for another plugin and for a build below
-// that reader's minimum (consumerFor, readsUnaskedRelay), after which nothing is kept.
+// holding the new value and a new admission token, and the interest and known-session buckets not
+// at all, as the publishes on their $KV subjects show. While delivery.consumer is false a change
+// of plugin or plugin_version runs the full path and is answered as the full path answers it: 200
+// for a build that still reads a relay frame it did not ask for, 409 not_requested for another
+// plugin and for a build below that reader's minimum (consumerFor, readsUnaskedRelay), after which
+// nothing is kept.
 func TestAChangeOfAFieldOnlyTheEntryHoldsMakesOneWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("with delivery.consumer true", func(t *testing.T) {
@@ -148,7 +176,7 @@ func fieldsRowConsumer(t *testing.T) {
 		}
 		what := "a heartbeat whose " + field + " alone changed"
 		s.body = s.body.with(field, change.value)
-		before := writes.snapshot(t)
+		before, token := writes.snapshot(t), admissionToken(t, entries, s.id)
 		c.register(t, s, what, wantUnchangedPath)
 		requireOneEntryWrite(t, writes, before, what)
 		stored := entries.entry(t, s.id)
@@ -156,6 +184,7 @@ func fieldsRowConsumer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode the entry of %s: %v", s.id, err)
 		}
+		requireNewAdmissionToken(t, s.id, token, entry.AdmissionToken, what)
 		if !change.stored(entry) {
 			t.Errorf("after %s the entry of %s is %s, want it to hold %s %v", what, s.id, stored.value, field, change.value)
 		}

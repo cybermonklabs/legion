@@ -66,8 +66,10 @@ type SessionEntry struct {
 	Capabilities   []string `json:"capabilities"`
 	UpdatedAt      int64    `json:"updated_at"`
 	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
-	// AdmissionToken changes only when registerPass admits a registration, unlike UpdatedAt,
-	// which a role claim or a refused edge heartbeat can renew.
+	// AdmissionToken is new at each admitted registration, on the full path (cmd/listener's
+	// registerPass) and on the unchanged path (registerUnchanged) alike, and at no other write,
+	// unlike UpdatedAt, which a role claim or a refused edge heartbeat can renew: the absence census
+	// (internal/census) reads a session whose token stops changing as absent.
 	AdmissionToken string `json:"admission_token,omitempty"`
 	// WrittenAt distinguishes this build's timestamp changes from an older build's writes.
 	// writeEntryAt stamps a changed UpdatedAt and otherwise keeps the prior stamp, so a gap-only
