@@ -625,7 +625,16 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	next := func(what string, want func(uuid.UUID) bool) {
 		t.Helper()
 		for {
-			id := testwait.Receive(t, what, woken)
+			var id uuid.UUID
+			select {
+			case got, open := <-woken:
+				if !open {
+					t.Fatalf("Wake's channel closed while waiting for %s", what)
+				}
+				id = got
+			case <-ctx.Done():
+				t.Fatalf("gave up waiting for %s: %v", what, ctx.Err())
+			}
 			if id == uuid.Nil && !want(id) {
 				t.Fatalf("Wake yielded uuid.Nil while waiting for %s", what)
 			}
