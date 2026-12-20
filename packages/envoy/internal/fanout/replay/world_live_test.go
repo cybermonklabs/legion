@@ -101,13 +101,11 @@ func mailboxOf(t testing.TB, c string) string {
 type world struct {
 	t   *testing.T
 	rig *fanouttest.Rig
-	// operatorConn and operator may ask anything of JetStream; leader makes reads at each stream's
-	// leader on the operator's connection.
-	operatorConn *natsgo.Conn
-	operator     jetstream.JetStream
-	leader       *bus.Client
-	writer       jetstream.JetStream
-	heads        *fanouttest.Heads
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream and make the reads at each stream's leader.
+	ops    fanouttest.Operators
+	writer jetstream.JetStream
+	heads  *fanouttest.Heads
 	// contexts are the catch-up stand-in's writers of each model context's head, made at its first
 	// registration.
 	contexts map[string]*fanouttest.HeadContext
@@ -121,15 +119,14 @@ type world struct {
 func startWorld(t *testing.T, durable jetstream.ConsumerConfig) *world {
 	t.Helper()
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{durable.Durable}})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, fanouttest.Options{})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
 	w := &world{
-		t: t, rig: rig, operatorConn: operatorConn, operator: jetStream(t, operatorConn),
-		leader: &bus.Client{Conn: operatorConn}, writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
-		heads: fanouttest.ContextHeads(t, operatorConn), contexts: map[string]*fanouttest.HeadContext{},
+		t: t, rig: rig, ops: ops, writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		heads: fanouttest.ContextHeads(t, ops), contexts: map[string]*fanouttest.HeadContext{},
 		cipher: startCipher(t), durable: durable,
 	}
-	if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, durable); err != nil {
+	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, durable); err != nil {
 		t.Fatalf("create the arm's durable %s: %v", durable.Durable, err)
 	}
 	return w
@@ -181,7 +178,7 @@ func (w *world) messagesOn(stream, subject string) []bus.SubjectMessage {
 	w.t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(w.t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(w.t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -196,7 +193,7 @@ func (w *world) messagesOn(stream, subject string) []bus.SubjectMessage {
 // last is the newest message stream holds on subject, read at the stream's leader; false with none.
 func (w *world) last(stream, subject string) (bus.SubjectMessage, bool) {
 	w.t.Helper()
-	msg, err := w.leader.LastBySubject(testnats.Context(w.t), stream, subject)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(w.t), stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return bus.SubjectMessage{}, false
 	}
@@ -222,7 +219,7 @@ func (w *world) stateKey(key string) ([]byte, uint64, bool) {
 // streamInfo is stream's information, read at its leader.
 func (w *world) streamInfo(stream string) *jetstream.StreamInfo {
 	w.t.Helper()
-	s, err := w.operator.Stream(testnats.Context(w.t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(w.t), stream)
 	if err != nil {
 		w.t.Fatalf("read %s: %v", stream, err)
 	}
@@ -237,7 +234,7 @@ func (w *world) identity(stream string) string {
 // ackFloor is the stream sequence of the arm's durable's acknowledgement floor.
 func (w *world) ackFloor() uint64 {
 	w.t.Helper()
-	c, err := w.operator.Consumer(testnats.Context(w.t), bus.Stream, w.durable.Durable)
+	c, err := w.ops.JetStream(bus.Stream).Consumer(testnats.Context(w.t), bus.Stream, w.durable.Durable)
 	if err != nil {
 		w.t.Fatalf("read the arm's durable %s: %v", w.durable.Durable, err)
 	}
@@ -251,7 +248,7 @@ func (w *world) ackFloor() uint64 {
 // expire deletes the mailbox message at seq, as its Nats-TTL expires it.
 func (w *world) expire(seq uint64) {
 	w.t.Helper()
-	s, err := w.operator.Stream(testnats.Context(w.t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(w.t), native.MailboxStream)
 	if err != nil {
 		w.t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}
@@ -266,7 +263,7 @@ func (w *world) expire(seq uint64) {
 // the head key moved.
 func (w *world) commitRetirement(seq uint64, c string) (uint64, bool) {
 	w.t.Helper()
-	msg, err := w.leader.MessageAt(testnats.Context(w.t), bus.Stream, seq)
+	msg, err := w.ops.Leader(bus.Stream).MessageAt(testnats.Context(w.t), bus.Stream, seq)
 	if err != nil {
 		w.t.Fatalf("read the retirement request at %d: %v", seq, err)
 	}
@@ -288,7 +285,7 @@ func (w *world) commitRetirement(seq uint64, c string) (uint64, bool) {
 // snapshot is a snapshot of stream, taken as the operator.
 func (w *world) snapshot(stream string) testnats.StreamSnapshot {
 	w.t.Helper()
-	snap, err := testnats.SnapshotStream(testnats.Context(w.t), w.operatorConn, stream)
+	snap, err := testnats.SnapshotStream(testnats.Context(w.t), w.ops.Conn(stream), stream)
 	if err != nil {
 		w.t.Fatalf("snapshot %s: %v", stream, err)
 	}
@@ -310,13 +307,13 @@ func (w *world) restore(stream string, snap testnats.StreamSnapshot, recoveryID 
 func (w *world) restoreWith(stream string, snap testnats.StreamSnapshot, recoveryID string, trim func()) listenerwire.RecoveryLink {
 	w.t.Helper()
 	ctx := testnats.Context(w.t)
-	if err := w.operator.DeleteStream(ctx, stream); err != nil {
+	if err := w.ops.JetStream(stream).DeleteStream(ctx, stream); err != nil {
 		w.t.Fatalf("delete %s before its restore: %v", stream, err)
 	}
-	if err := testnats.RestoreStream(ctx, w.operatorConn, stream, snap); err != nil {
+	if err := testnats.RestoreStream(ctx, w.ops.Conn(stream), stream, snap); err != nil {
 		w.t.Fatalf("restore %s: %v", stream, err)
 	}
-	legacy, err := w.operatorConn.JetStream(testnats.MaxWait(w.t))
+	legacy, err := w.ops.Conn(stream).JetStream(testnats.MaxWait(w.t))
 	if err != nil {
 		w.t.Fatalf("open JetStream: %v", err)
 	}
@@ -341,14 +338,14 @@ func (w *world) restoreWith(stream string, snap testnats.StreamSnapshot, recover
 	metadata[bus.StreamIDMetadataKey] = link.To
 	metadata[listenerwire.CatchupRecoveryMetadataPrefix+link.To] = string(record)
 	cfg.Metadata = metadata
-	if _, err := w.operator.UpdateStream(ctx, cfg); err != nil {
+	if _, err := w.ops.JetStream(cfg.Name).UpdateStream(ctx, cfg); err != nil {
 		w.t.Fatalf("write the recovery record into %s's configuration: %v", stream, err)
 	}
 	if _, err := listenerwire.DecodeRecoveryChain(stream, link.To, metadata); err != nil {
 		w.t.Fatalf("the restored %s's recovery records do not read as a chain: %v", stream, err)
 	}
 	if stream == bus.Stream {
-		if _, err := w.operator.CreateConsumer(ctx, bus.Stream, w.durable); err != nil {
+		if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(ctx, bus.Stream, w.durable); err != nil {
 			w.t.Fatalf("make the arm's durable again after the restore: %v", err)
 		}
 	}
@@ -468,7 +465,7 @@ func waitPast(at time.Time, window time.Duration) {
 // storedAt is the stored time of the message of ENVOY_NOTIFICATIONS at seq.
 func (w *world) storedAt(seq uint64) time.Time {
 	w.t.Helper()
-	msg, err := w.leader.MessageAt(testnats.Context(w.t), bus.Stream, seq)
+	msg, err := w.ops.Leader(bus.Stream).MessageAt(testnats.Context(w.t), bus.Stream, seq)
 	if err != nil {
 		w.t.Fatalf("read the source at %d: %v", seq, err)
 	}

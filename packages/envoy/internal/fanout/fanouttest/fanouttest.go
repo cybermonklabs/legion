@@ -1,29 +1,31 @@
 //go:build unix
 
-// Package fanouttest is the rig every fan-out test starts from: fan-out's stores, made on a
-// cluster through the applier production's provisioning uses (Stores); a cluster of the native
-// path's two accounts that holds fan-out's storage user beside catch-up's users, a role-service
-// stand-in, the daemons, the operator and the test writer (StartRig); a connection as fan-out's
-// storage user through a proxy that records every subject it publishes (Rig.ConnectFanout); and,
-// under the natslive tag, the three-server cluster a fence-proof test runs on (Cluster).
+// Package fanouttest is the rig every fan-out test starts from: fan-out's stores, each made in its
+// store account through the applier production's provisioning uses (Stores); a cluster of the
+// account layout nativeaccounts renders, whose users are fan-out's storage user, alone in a
+// JetStream-disabled serving account, a role-service stand-in, the test writer and an operator in
+// each store account (StartRig); a connection as fan-out's storage user through a proxy that
+// records every subject it publishes (Rig.ConnectFanout); a writer hold of a store account
+// (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same layout a
+// fence-proof test runs on (Cluster).
 package fanouttest
 
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -38,40 +40,24 @@ type Options struct {
 	NotificationsMaxBytes, MailboxesMaxBytes int64
 }
 
-// privateWakeLane is the private wake lane of every project,
-// private.<project>.notifications.legion.<token>.wake (listenerwire.ProjectWakeSubject), which the
-// provisioning table's row of ENVOY_NOTIFICATIONS captures and fan-out publishes a private
-// project's wake on.
-var privateWakeLane = "private.*." + contracts.LegionWakeSubject("*")
-
 // declared are the stores Stores makes, in the order it makes them, with options applied:
 //
-//   - ENVOY_NOTIFICATIONS: internal/bus's stream, its subjects (bus.StreamCarriedSubjects), its
-//     72-hour age and duplicate window, discard new and three file copies, with the native control
-//     families the provisioning table's row adds (the copy fences, the context heads, the
-//     retirement requests, the authority and dead-letter records and the agent-input cut) and the
-//     private wake lane, and a stream identity of its own.
+//   - ENVOY_NOTIFICATIONS: its subjects as the provisioning table's row declares them
+//     (nativeaccounts.NotificationsSubjects), its 72-hour age and duplicate window, discard new and
+//     three file copies, and a stream identity of its own.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
 //     topology.FanoutLivenessFixedSettings declare them.
-//   - envoy_presence, envoy_session_positions and envoy_transfers, as their owners' fixed settings
-//     declare them (topology.PresenceFixedSettings, SessionPositionsFixedSettings and
-//     TransfersFixedSettings).
+//   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
+//     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
+//     its bucket row declares with a stream identity of its own, which a bucket row cannot state.
+//   - envoy_transfers, as topology.TransfersFixedSettings declares it.
 func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
 	notifications := topology.Store{
 		Stream: &natsgo.StreamConfig{
-			Name: bus.Stream,
-			Subjects: append(bus.StreamCarriedSubjects(),
-				native.CopyFencePrefix+">",
-				native.ContextPrefix+">",
-				native.RetirePrefix+">",
-				native.AuthorityRecordPrefix+">",
-				native.AuthorityPassSubject,
-				native.DeadLetterPrefix+">",
-				native.AgentInputCutSubject,
-				privateWakeLane,
-			),
+			Name:       bus.Stream,
+			Subjects:   nativeaccounts.NotificationsSubjects(),
 			Retention:  natsgo.LimitsPolicy,
 			MaxAge:     age,
 			Duplicates: age,
@@ -87,59 +73,187 @@ func declared(options Options) []topology.Store {
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.MaxBytes = options.MailboxesMaxBytes
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
+	for _, row := range []*topology.Store{&presence, &positions} {
+		config := row.Config()
+		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+		row.Stream, row.Bucket = &config, nil
+	}
 	return []topology.Store{
 		notifications,
 		mailboxes,
 		topology.FanoutStateFixedSettings(),
 		topology.FanoutLivenessFixedSettings(),
-		topology.PresenceFixedSettings(),
-		topology.SessionPositionsFixedSettings(),
+		presence,
+		positions,
 		topology.TransfersFixedSettings(),
 	}
 }
 
-// Stores makes fan-out's stores (declared, with options) on the cluster conn reaches, which holds
-// none of them, through internal/topology's Apply, the applier production's provisioning makes
-// every store with, so no store of a fan-out test is made another way, and returns their rows once
-// each holds its three copies settled. conn's user may ask anything of JetStream's API: the
-// operator, the writer, or an anonymous client of a cluster with no users. Apply makes a store
-// whose row declares atomic batch publishes with them allowed, envoy_fanout's and ENVOY_MAILBOXES'.
-// A store the cluster held already would be updated rather than made, which is no part of a rig,
-// so it fails the test.
-func Stores(t testing.TB, conn *natsgo.Conn, options Options) []topology.Store {
+// Stores makes fan-out's stores (declared, with options) on the cluster ops reach, which holds
+// none of them, each in its store account (nativeaccounts.AccountOf) on that account's operator
+// connection, through internal/topology's Apply, the applier production's provisioning makes every
+// store with, so no store of a fan-out test is made another way, and returns their rows once each
+// holds its three copies settled. Apply makes a store whose row declares atomic batch publishes with
+// them allowed, envoy_fanout's and ENVOY_MAILBOXES'. A store the cluster held already would be
+// updated rather than made, which is no part of a rig, so it fails the test.
+func Stores(t testing.TB, ops Operators, options Options) []topology.Store {
 	t.Helper()
 	stores := declared(options)
-	changes, err := reconcile.Apply(testnats.Context(t), conn, stores, reconcile.FixedNames)
-	if err != nil {
-		t.Fatalf("make fan-out's stores through the applier: %v", err)
-	}
-	for _, store := range stores {
-		if !slices.Contains(changes, reconcile.Change{Stream: store.Name()}) {
-			t.Fatalf("the applier did not make %s, which the cluster held already: its changes are %v", store.Name(), changes)
+	for _, account := range nativeaccounts.StoreAccounts {
+		var rows []topology.Store
+		for _, store := range stores {
+			if nativeaccounts.AccountOf(store.Name()) == account {
+				rows = append(rows, store)
+			}
 		}
-	}
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	for _, store := range stores {
-		testnats.AwaitStreamCopies(t, js, store.Name(), store.Config().Replicas)
+		if len(rows) == 0 {
+			continue
+		}
+		conn := ops.conns[account]
+		changes, err := reconcile.Apply(testnats.Context(t), conn, rows, reconcile.FixedNames)
+		if err != nil {
+			t.Fatalf("make fan-out's stores of %s through the applier: %v", account, err)
+		}
+		for _, row := range rows {
+			if !slices.Contains(changes, reconcile.Change{Stream: row.Name()}) {
+				t.Fatalf("the applier did not make %s, which %s held already: its changes are %v", row.Name(), account, changes)
+			}
+		}
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open %s's JetStream: %v", account, err)
+		}
+		for _, row := range rows {
+			testnats.AwaitStreamCopies(t, js, row.Name(), row.Config().Replicas)
+		}
 	}
 	return stores
 }
 
-// Rig is a three-server cluster in this process with the native path's two accounts
-// (testnats.StartCatchupCluster) that holds, beside catch-up's users, the daemons, the operator and
-// the test writer, fan-out's storage user and a role-service stand-in.
-type Rig struct {
-	*testnats.CatchupCluster
-	// Fanout is fan-out's storage user, held to exactly the grant fanoutGrant gives it, whose
-	// connections take fanoutInboxPrefix.
+// Users are the users of a rig's accounts, each held to the grant nativeaccounts.Accounts gives
+// it.
+type Users struct {
+	// Fanout is fan-out's storage user, alone in nativeaccounts.FanoutAccount, whose connections
+	// take nativeaccounts.FanoutInboxPrefix.
 	Fanout testnats.CatchupUser
-	// RoleService stands in for the role service: it publishes role mailbox copies and sender
-	// notices, the role service's writes fan-out reads or must leave alone, and asks JetStream's
-	// API, and takes its answers on nats.go's own inbox.
+	// RoleService stands in for the role service, in nativeaccounts.RoleAccount.
 	RoleService testnats.CatchupUser
+	// Writer is the test writer, in nativeaccounts.ServingAccount: it stores the test sources and
+	// the keys of the buckets it stands in for.
+	Writer testnats.CatchupUser
+	// operators are the operator users, one in each store account, by account.
+	operators map[string]testnats.CatchupUser
+	// ready is the public key of the no_auth_user a check of every member's JetStream connects as.
+	ready string
+	// durables are fan-out's durables on ENVOY_NOTIFICATIONS, which its grant names.
+	durables []string
+}
+
+// newUsers are fresh users of a layout whose fan-out reads through durables.
+func newUsers(t testing.TB, durables []string) Users {
+	t.Helper()
+	user := func(inboxPrefix string) testnats.CatchupUser {
+		seed, public := testnats.User(t)
+		return testnats.CatchupUser{Seed: seed, Public: public, InboxPrefix: inboxPrefix}
+	}
+	u := Users{
+		Fanout:      user(nativeaccounts.FanoutInboxPrefix),
+		RoleService: user(""),
+		Writer:      user(""),
+		operators:   map[string]testnats.CatchupUser{},
+		durables:    durables,
+	}
+	for _, account := range nativeaccounts.StoreAccounts {
+		u.operators[account] = user("")
+	}
+	_, u.ready = testnats.User(t)
+	return u
+}
+
+// Operator is the operator user of the store account that holds stream.
+func (u Users) Operator(stream string) testnats.CatchupUser {
+	return u.operators[nativeaccounts.AccountOf(stream)]
+}
+
+// authorization is the accounts block of u (nativeaccounts.Accounts) and its no_auth_user, which
+// every member of a rig takes. A layout the renderer refuses, fan-out's users in an account with
+// JetStream among them, fails the test before any server starts.
+func (u Users) authorization(t testing.TB) string {
+	t.Helper()
+	operators := map[string]string{}
+	for account, user := range u.operators {
+		operators[account] = user.Public
+	}
+	accounts, err := nativeaccounts.Accounts(nativeaccounts.Layout{
+		FanoutAccount: nativeaccounts.FanoutAccount,
+		Durables:      u.durables,
+		Fanout:        []string{u.Fanout.Public},
+		RoleService:   u.RoleService.Public,
+		Writer:        u.Writer.Public,
+		Operators:     operators,
+		Ready:         u.ready,
+	})
+	if err != nil {
+		t.Fatalf("the rig refuses to start: %v", err)
+	}
+	return accounts + "no_auth_user: " + strconv.Quote(u.ready) + "\n"
+}
+
+// Operators are the operator's connection to each store account, as the operator's tool opens one
+// per account and picks the account by stream: each may ask anything of its account's JetStream.
+type Operators struct {
+	conns   map[string]*natsgo.Conn
+	js      map[string]jetstream.JetStream
+	leaders map[string]*bus.Client
+}
+
+// Conn is the operator's connection to the store account that holds stream.
+func (o Operators) Conn(stream string) *natsgo.Conn {
+	return o.conns[nativeaccounts.AccountOf(stream)]
+}
+
+// AccountConn is the operator's connection to account, one of nativeaccounts.StoreAccounts.
+func (o Operators) AccountConn(account string) *natsgo.Conn {
+	return o.conns[account]
+}
+
+// JetStream is the JetStream of the operator's connection to the store account that holds stream.
+func (o Operators) JetStream(stream string) jetstream.JetStream {
+	return o.js[nativeaccounts.AccountOf(stream)]
+}
+
+// Leader makes the operator's reads at the leader of a stream of the store account that holds
+// stream.
+func (o Operators) Leader(stream string) *bus.Client {
+	return o.leaders[nativeaccounts.AccountOf(stream)]
+}
+
+// connectOperators is a connection to url as each store account's operator, each closed when the
+// test ends.
+func (u Users) connectOperators(t testing.TB, url string) Operators {
+	t.Helper()
+	ops := Operators{conns: map[string]*natsgo.Conn{}, js: map[string]jetstream.JetStream{}, leaders: map[string]*bus.Client{}}
+	for account, user := range u.operators {
+		conn, err := testnats.AwaitConnectSeed(t, url, "", user.Options(t)...)
+		if err != nil {
+			t.Fatalf("connect to %s as %s's operator: %v", url, account, err)
+		}
+		t.Cleanup(conn.Close)
+		js, err := jetstream.New(conn)
+		if err != nil {
+			t.Fatalf("open %s's JetStream: %v", account, err)
+		}
+		ops.conns[account], ops.js[account], ops.leaders[account] = conn, js, &bus.Client{Conn: conn}
+	}
+	return ops
+}
+
+// Rig is a three-server cluster in this process with the account layout nativeaccounts renders
+// for its users.
+type Rig struct {
+	*testnats.Cluster
+	Users
 }
 
 // RigConfig is what a rig holds beyond its fixed users.
@@ -148,49 +262,31 @@ type RigConfig struct {
 	// names, that the storage user reads through: a scan arm's one for each partition, or the
 	// router's one.
 	Durables []string
-	// DaemonTokens and SessionIDs are testnats.CatchupClusterConfig's: a daemon user for each
-	// project token, and a session user for each session id.
-	DaemonTokens, SessionIDs []string
 }
 
-// fanoutInboxPrefix is the inbox prefix of fan-out's storage connections (router.InboxPrefix):
-// every answer to one, JetStream's and a route request's, comes under it, the one reply family its
-// grant lets it take.
-const fanoutInboxPrefix = router.InboxPrefix
-
-// fanoutRoutes are the router arm's route requests (router.RouteFamily), which a router publishes
-// and a partition owner subscribes to, and a new owner's tail request, which an owner publishes
-// and the router subscribes to, all as the storage user.
-const fanoutRoutes = router.RouteFamily
-
-// jetStreamAPI is the prefix of every subject of JetStream's API.
-const jetStreamAPI = "$JS.API."
-
-// StartRig starts a rig of config, whose catch-up exports take the response threshold catch-up
-// deploys with (listenerwire.CatchupResponseThresholdDefaultMs), and returns once it is ready.
+// StartRig starts a rig of config and returns once it is ready.
 func StartRig(t testing.TB, config RigConfig) *Rig {
 	t.Helper()
-	fanoutSeed, fanoutPublic := testnats.User(t)
-	roleSeed, rolePublic := testnats.User(t)
-	rig := &Rig{
-		Fanout:      testnats.CatchupUser{Seed: fanoutSeed, Public: fanoutPublic, InboxPrefix: fanoutInboxPrefix},
-		RoleService: testnats.CatchupUser{Seed: roleSeed, Public: rolePublic},
+	users := newUsers(t, config.Durables)
+	return &Rig{Cluster: testnats.StartClusterConfig(t, 3, users.authorization(t)), Users: users}
+}
+
+// Connect is a connection to member's client URL as user, with opts after the user's own options,
+// closed when the test ends. It fails the test on a refusal.
+func (r *Rig) Connect(t testing.TB, member int, user testnats.CatchupUser, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	conn, err := testnats.AwaitConnectSeed(t, r.Servers[member].URL(), "", append(user.Options(t), opts...)...)
+	if err != nil {
+		t.Fatalf("connect to member %s as %s: %v", r.Name(member), user.Public, err)
 	}
-	publish, subscribe := fanoutGrant(config.Durables)
-	rig.CatchupCluster = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
-		ResponseThreshold: listenerwire.CatchupResponseThresholdDefaultMs * time.Millisecond,
-		DaemonTokens:      config.DaemonTokens,
-		SessionIDs:        config.SessionIDs,
-		StoreUsers: []testnats.StoreUser{
-			{User: rig.Fanout, Publish: publish, Subscribe: subscribe},
-			{
-				User:      rig.RoleService,
-				Publish:   []string{native.RoleMailboxPrefix + ">", bus.KeptTopicPrefix + "session.>", jetStreamAPI + ">"},
-				Subscribe: []string{"_INBOX.>"},
-			},
-		},
-	})
-	return rig
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// ConnectOperators is a connection to member as each store account's operator.
+func (r *Rig) ConnectOperators(t testing.TB, member int) Operators {
+	t.Helper()
+	return r.connectOperators(t, r.Servers[member].URL())
 }
 
 // ConnectFanout is a connection as fan-out's storage user to member, with opts after the user's own
@@ -207,96 +303,22 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 	return conn, proxy
 }
 
-// fanoutGrant is fan-out's storage user's grant, the permissions a deployment gives fan-out's
-// store-account identity, each the least its writes and reads need, with the durables of
-// ENVOY_NOTIFICATIONS it reads through by their canonical names. It publishes:
-//
-//   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
-//     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
-//   - the stored-message reads of envoy_context_records' stream at its leader, by which the
-//     head-record adapter reads a context's authority parts and topic texts, the stream's
-//     information, and the conditional writes of its head keys, which fan-out makes for a
-//     registration's confirmation alone;
-//   - its readiness report on the shared wake lane (bus.LegionWakeTopic), and a project's wake on
-//     its public lane, notifications.legion.<token>.wake, and its private one, privateWakeLane;
-//   - deletes of single messages of both streams, by sequence, for the fence versions it replaces,
-//     and their information and the stored-message reads a stream's leader answers;
-//   - the information and next-message requests of each of its durables, and their
-//     acknowledgements, in both of nats-server's acknowledgement subject forms;
-//   - the ordered consumers it reads envoy_presence and envoy_session_positions through;
-//   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
-//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
-//     information, and the direct gets and information of envoy_private_projects;
-//   - the router arm's route requests and their answers, under fanoutInboxPrefix.
-//
-// It subscribes to its own inbox prefix and to the route requests.
-func fanoutGrant(durables []string) (publish, subscribe []string) {
-	notifications, mailboxes := bus.Stream, native.MailboxStream
-	state := "KV_" + topology.FanoutStateBucket
-	liveness := "KV_" + topology.FanoutLivenessBucket
-	privateProjects := "KV_" + bus.PrivateProjectsBucket
-	publish = []string{
-		native.SessionMailboxPrefix + ">",
-		native.MailboxFencePrefix + ">",
-		native.CopyFencePrefix + ">",
-		native.RetirePrefix + ">",
-		native.AuthorityRecordPrefix + ">",
-		native.AuthorityPassSubject,
-		bus.LegionWakeTopic,
-		contracts.LegionWakeSubject("*"),
-		privateWakeLane,
-		jetStreamAPI + "STREAM.MSG.DELETE." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.DELETE." + notifications,
-		jetStreamAPI + "STREAM.INFO." + notifications,
-		jetStreamAPI + "STREAM.INFO." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.GET." + notifications,
-		jetStreamAPI + "STREAM.MSG.GET." + mailboxes,
-		jetStreamAPI + "STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
-		jetStreamAPI + "STREAM.INFO.KV_" + native.ContextRecordsBucket,
-		"$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".>",
+// HoldWriters stands in for the writer hold, whose own operation runs through the auth service's
+// hold row and its callout, which this rig's servers do not run: on every running member it ends
+// every connection of every account the layout declares but the operators', whose held operations
+// a restore under the hold is, fan-out's serving-account connections among them. A connection that
+// reconnects comes back at once, which a test holding a restore takes as the hold's release,
+// writing nothing between the hold and the restore's end. It returns the server's id of each
+// connection it ended, by member.
+func (r *Rig) HoldWriters(t testing.TB) map[int][]uint64 {
+	t.Helper()
+	operators := map[string]bool{}
+	for _, operator := range r.operators {
+		operators[operator.Public] = true
 	}
-	for _, durable := range durables {
-		publish = append(publish,
-			jetStreamAPI+"CONSUMER.INFO."+notifications+"."+durable,
-			jetStreamAPI+"CONSUMER.MSG.NEXT."+notifications+"."+durable,
-			// nats-server's acknowledgement subject, $JS.ACK.<stream>.<consumer>.…, and the form its
-			// ack format v2 feature flag turns on, which puts the domain and the account's hash first.
-			"$JS.ACK."+notifications+"."+durable+".>",
-			"$JS.ACK.*.*."+notifications+"."+durable+".>",
-		)
+	ended := map[int][]uint64{}
+	for member, server := range r.Servers {
+		ended[member] = server.EndConnections(t, func(_, user string) bool { return !operators[user] })
 	}
-	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
-		publish = append(publish, orderedReads(bucket)...)
-	}
-	publish = append(publish,
-		"$KV."+topology.FanoutStateBucket+".>",
-		jetStreamAPI+"DIRECT.GET."+state,
-		jetStreamAPI+"DIRECT.GET."+state+".>",
-		jetStreamAPI+"STREAM.INFO."+state,
-		jetStreamAPI+"STREAM.MSG.GET."+state,
-		"$KV."+topology.FanoutLivenessBucket+".>",
-		jetStreamAPI+"DIRECT.GET."+liveness,
-		jetStreamAPI+"DIRECT.GET."+liveness+".>",
-		jetStreamAPI+"STREAM.INFO."+liveness,
-		jetStreamAPI+"DIRECT.GET."+privateProjects,
-		jetStreamAPI+"DIRECT.GET."+privateProjects+".>",
-		jetStreamAPI+"STREAM.INFO."+privateProjects,
-		fanoutRoutes,
-		fanoutInboxPrefix+".>",
-	)
-	return publish, []string{fanoutInboxPrefix + ".>", fanoutRoutes}
-}
-
-// orderedReads are the publishes an ordered consumer of stream sends: the stream's information,
-// the consumer's create, and its delete when it starts over, its pulls, and the answers to the
-// server's flow control of a pushed one.
-func orderedReads(stream string) []string {
-	return []string{
-		jetStreamAPI + "STREAM.INFO." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.DELETE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.MSG.NEXT." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
+	return ended
 }

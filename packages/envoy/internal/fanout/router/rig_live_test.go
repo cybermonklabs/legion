@@ -69,11 +69,11 @@ const hardLimit = 1 << 20
 type world struct {
 	rig        *fanouttest.Rig
 	partitions uint32
-	// operator may ask anything of JetStream: the reads at each stream's leader, the durable
-	// fan-out never creates, and filler's removal; writer stores the test sources and filler.
-	operator, writer jetstream.JetStream
-	// leader makes the operator's reads at each stream's leader, on the operator's connection.
-	leader *bus.Client
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream: the reads at each stream's leader, the durable fan-out never creates, and filler's
+	// removal; writer stores the test sources and filler.
+	ops    fanouttest.Operators
+	writer jetstream.JetStream
 	// heads writes contexts' heads into envoy_context_records as the catch-up service writes them,
 	// which the bucket's source stores in ENVOY_NOTIFICATIONS.
 	heads *fanouttest.Heads
@@ -89,22 +89,21 @@ type world struct {
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, options)
-	heads := fanouttest.ContextHeads(t, operatorConn)
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, options)
+	heads := fanouttest.ContextHeads(t, ops)
 	w := &world{
 		rig:        rig,
 		partitions: partitions,
-		operator:   jetStream(t, operatorConn),
-		leader:     &bus.Client{Conn: operatorConn},
+		ops:        ops,
 		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		heads:      heads,
 		cipher:     startCipher(t),
 	}
-	if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, router.ConsumerConfig()); err != nil {
+	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, router.ConsumerConfig()); err != nil {
 		t.Fatalf("create the router's durable: %v", err)
 	}
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
@@ -383,7 +382,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -460,7 +459,7 @@ func (w *world) awaitMarker(t *testing.T, sid, ctx string) {
 func (w *world) checkpointOf(t *testing.T, partition uint32) uint64 {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}
@@ -488,7 +487,7 @@ func (w *world) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {
 // every delivery acknowledged.
 func (w *world) ackFloor(t *testing.T) uint64 {
 	t.Helper()
-	c, err := w.operator.Consumer(testnats.Context(t), bus.Stream, router.Durable())
+	c, err := w.ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, router.Durable())
 	if err != nil {
 		t.Fatalf("read the router's durable: %v", err)
 	}
@@ -511,7 +510,7 @@ func (w *world) awaitAckFloor(t *testing.T, seq uint64) {
 // consumers is the name of each consumer stream holds, in ascending order.
 func (w *world) consumers(t *testing.T, stream string) []string {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -571,7 +570,7 @@ func (w *world) fill(t *testing.T, bytes int) {
 // sequence, since the stream refuses a purge: capacity returns.
 func (w *world) purgeFiller(t *testing.T) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}

@@ -120,7 +120,7 @@ func TestUnderFloorUnknownTheFirstRetainedSourceIsCopied(t *testing.T) {
 	first := w.publish(t, backfillTopic, bus.Stream)
 	second := w.publish(t, backfillTopic, bus.Stream)
 	// Retention passed every source before first: the stream's first sequence is first's.
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}

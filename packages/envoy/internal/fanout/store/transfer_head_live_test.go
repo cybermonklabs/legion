@@ -25,7 +25,7 @@ func TestASourcedTransferHeadBackfillsItsAcceptedTopics(t *testing.T) {
 	for _, floorUnknown := range []bool{false, true} {
 		t.Run(fmt.Sprintf("floor_unknown=%t", floorUnknown), func(t *testing.T) {
 			w := startWorld(t)
-			heads := fanouttest.ContextHeads(t, w.operatorConn)
+			heads := fanouttest.ContextHeads(t, w.ops)
 			owner, _, _ := w.acquire(t, 0, config(0, holderA))
 			cw := writerOf(t, owner, 0)
 			notifications := w.streamID(t, bus.Stream)
@@ -37,7 +37,7 @@ func TestASourcedTransferHeadBackfillsItsAcceptedTopics(t *testing.T) {
 			transfer := listenerwire.CatchupHeadTransfer{ID: "0123456789abcdef0123456789abcdef", Start: start, FloorUnknown: floorUnknown}
 			context := heads.Context(sid(0), testScope.Scope, testScope.ReadOnly, testScope.Projects...)
 			activation := w.storedSource(t, context.RegisterTransfer(transfer, backfillTopic, otherTopic))
-			adapter := store.NewHeadRecords(store.LeaderBucket{Client: w.leader}, 1)
+			adapter := store.NewHeadRecords(store.LeaderBucket{Client: w.ops.Leader(store.ContextRecordsStream)}, 1)
 			record, err := adapter.Record(testnats.Context(t), activation, nil)
 			if err != nil || record == nil || record.Head == nil {
 				t.Fatalf("decode the sourced activation head at %d: %+v, %v", activation.Seq, record, err)
@@ -92,7 +92,7 @@ func TestASourcedTransferHeadBackfillsItsAcceptedTopics(t *testing.T) {
 // the same activation source copy both topics in order, with nothing stored before the retry.
 func TestASourcedTransferHeadWaitsForEveryAcceptedTopicText(t *testing.T) {
 	w := startWorld(t)
-	heads := fanouttest.ContextHeads(t, w.operatorConn)
+	heads := fanouttest.ContextHeads(t, w.ops)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	notifications := w.streamID(t, bus.Stream)
@@ -115,7 +115,7 @@ func TestASourcedTransferHeadWaitsForEveryAcceptedTopicText(t *testing.T) {
 	if err := bucket.Delete(testnats.Context(t), key); err != nil {
 		t.Fatalf("remove the accepted topic's text: %v", err)
 	}
-	adapter := store.NewHeadRecords(store.LeaderBucket{Client: w.leader}, 1)
+	adapter := store.NewHeadRecords(store.LeaderBucket{Client: w.ops.Leader(store.ContextRecordsStream)}, 1)
 	for _, source := range []protocol.Source{activation, unfollow} {
 		record, err := adapter.Record(testnats.Context(t), source, nil)
 		if err == nil || errors.Is(err, store.ErrHeadRefused) || record != nil || !strings.Contains(err.Error(), topicDigest(otherTopic)) {

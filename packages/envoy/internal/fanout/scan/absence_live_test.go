@@ -59,7 +59,7 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
+	head, err := w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
 	if err != nil {
 		t.Fatalf("read the context's head key at the leader: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 	if got != want {
 		t.Fatalf("the owner requested %+v, want %+v", got, want)
 	}
-	fence, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, native.CopyFenceSubject(0))
+	fence, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, native.CopyFenceSubject(0))
 	if err != nil {
 		t.Fatalf("read the copy fence at the leader: %v", err)
 	}
@@ -138,7 +138,7 @@ func refusedRetirementRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
+	head, err := w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
 	if err != nil {
 		t.Fatalf("read the context's head key at the leader: %v", err)
 	}

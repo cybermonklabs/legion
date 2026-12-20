@@ -1,0 +1,18 @@
+Control fanout-with-jetstream of fanout-v-engine, the rig rule: the renderer of the account layout
+lets fan-out's account be one with JetStream, so a layout that puts fan-out's users in a store
+account is refused only, if at all, for the other identities it holds, never for its JetStream.
+It must fail TestALayoutThatPutsFanoutInAJetStreamAccountIsRefused:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestALayoutThatPutsFanoutInAJetStreamAccountIsRefused$' ./internal/nativeaccounts/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -430,8 +430,7 @@
+ 	switch {
+ 	case !ok:
+ 		fanout = add(layout.FanoutAccount, false)
+-	case fanout.jetStream:
+-		return "", fmt.Errorf("%w: %s has JetStream; fan-out sits alone in a serving account with JetStream disabled", ErrFanoutWithJetStream, layout.FanoutAccount)
++		// Control fanout-with-jetstream: fan-out's account may hold JetStream.
+ 	}
+ 	publish, subscribe := FanoutGrant(layout.Durables)
+ 	for _, nkey := range layout.Fanout {

@@ -47,11 +47,11 @@ const AnsweredDeleteLate = 600 * time.Millisecond
 // store.DeleteTimeout, so the takeover counts each as lost though the stream answers it.
 const SlowDeleteAnswer = 750 * time.Millisecond
 
-// AwaitRenewal waits, reading through js, for partition's owner to renew its liveness key next,
-// and answers the time the bucket stored the renewal.
-func AwaitRenewal(t testing.TB, js jetstream.JetStream, partition uint32) time.Time {
+// AwaitRenewal waits, reading as the operator of the liveness bucket's account, for partition's
+// owner to renew its liveness key next, and answers the time the bucket stored the renewal.
+func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
 	t.Helper()
-	liveness, err := js.KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
+	liveness, err := ops.JetStream("KV_"+topology.FanoutLivenessBucket).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
 	}

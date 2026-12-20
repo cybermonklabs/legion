@@ -1,0 +1,18 @@
+Control next-answers-once of fanout-v-engine, case (x2): the Notifications account exports the
+next-message requests of fan-out's durables with response_type singleton, so a pull's batch
+crosses back into fan-out's account as its first message alone.
+It must fail TestAPullCarriesEveryMessageOfItsBatchAcrossTheImport:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestAPullCarriesEveryMessageOfItsBatchAcrossTheImport$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -262,7 +262,8 @@
+ 	for _, durable := range durables {
+ 		crossings = slices.Concat(crossings,
+ 			from(notifications, OneAnswer, jetStreamAPI+"CONSUMER.INFO."+notifications+"."+durable),
+-			from(notifications, Streamed, jetStreamAPI+"CONSUMER.MSG.NEXT."+notifications+"."+durable),
++			// Control next-answers-once: a durable's next-message request is answered once.
++			from(notifications, OneAnswer, jetStreamAPI+"CONSUMER.MSG.NEXT."+notifications+"."+durable),
+ 			// nats-server's acknowledgement subject, $JS.ACK.<stream>.<consumer>.…, and the form its
+ 			// ack format v2 feature flag turns on, which puts the domain and the account's hash first.
+ 			from(notifications, OneAnswer,

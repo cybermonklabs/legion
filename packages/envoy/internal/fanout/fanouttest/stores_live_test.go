@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -25,42 +26,48 @@ import (
 const errAtomicPublishDisabled = 10174
 
 // On the cluster Cluster starts, three HubImage containers in CI's natslive step, Stores makes
-// through the applier every store a fan-out test reads, and the cluster then holds exactly those:
-// ENVOY_NOTIFICATIONS with the options' age and byte limit, the native control families and the
-// private wake lane; ENVOY_MAILBOXES with the options' byte limit, its republish of the session
-// copies to their live subjects and per-message TTLs; envoy_fanout, its liveness bucket,
-// envoy_presence, envoy_session_positions and envoy_transfers; each with three copies. The two
-// stores whose rows declare atomic batch publishes, envoy_fanout and ENVOY_MAILBOXES, hold
-// allow_atomic, which only the applier's create sends, and the others do not: an atomic batch
-// commits on envoy_fanout, and the liveness bucket refuses one as disabled.
+// through the applier every store a fan-out test reads, each in its store account, and each store
+// account then holds exactly its own: ENVOY_NOTIFICATIONS, with the options' age and byte limit,
+// the native control families and the private wake lane, in the Notifications account;
+// ENVOY_MAILBOXES, with the options' byte limit, its republish of the session copies to their live
+// subjects and per-message TTLs, in the Mailboxes account; envoy_presence in the Presence account;
+// and envoy_fanout, its liveness bucket, envoy_session_positions and envoy_transfers in the Store
+// account; each with three copies. The two stores whose rows declare atomic batch publishes,
+// envoy_fanout and ENVOY_MAILBOXES, hold allow_atomic, which only the applier's create sends, and
+// the others do not: an atomic batch commits on envoy_fanout, and the liveness bucket refuses one
+// as disabled.
 func TestStoresMakesEveryFanoutStoreThroughTheApplier(t *testing.T) {
-	hub := fanouttest.Cluster(t)
-	conn := testnats.Connect(t, hub.URL())
-	defer conn.Close()
+	hub := fanouttest.Cluster(t, fanouttest.RigConfig{})
+	ops := hub.ConnectOperators(t)
 	options := fanouttest.Options{NotificationsAge: time.Hour, NotificationsMaxBytes: 64 << 20, MailboxesMaxBytes: 32 << 20}
-	fanouttest.Stores(t, conn, options)
+	fanouttest.Stores(t, ops, options)
 
 	state, liveness := "KV_"+topology.FanoutStateBucket, "KV_"+topology.FanoutLivenessBucket
-	want := []string{
-		bus.Stream, native.MailboxStream, state, liveness,
-		"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket, "KV_" + native.TransfersBucket,
+	want := map[string][]string{
+		nativeaccounts.MailboxesAccount:     {native.MailboxStream},
+		nativeaccounts.NotificationsAccount: {bus.Stream},
+		nativeaccounts.PresenceAccount:      {"KV_" + native.PresenceBucket},
+		nativeaccounts.StoreAccount:         {state, liveness, "KV_" + native.PositionsBucket, "KV_" + native.TransfersBucket},
 	}
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	var held []string
-	for name := range js.StreamNames(natsgo.Context(testnats.Context(t))) {
-		held = append(held, name)
-	}
-	if !slices.Equal(slices.Sorted(slices.Values(held)), slices.Sorted(slices.Values(want))) {
-		t.Fatalf("the cluster holds %v, want exactly fan-out's stores %v", held, want)
+	configs := map[string]map[string]json.RawMessage{}
+	for account, streams := range want {
+		js, err := ops.AccountConn(account).JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open %s's JetStream: %v", account, err)
+		}
+		var held []string
+		for name := range js.StreamNames(natsgo.Context(testnats.Context(t))) {
+			held = append(held, name)
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(held)), slices.Sorted(slices.Values(streams))) {
+			t.Fatalf("%s holds %v, want exactly its fan-out stores %v", account, held, streams)
+		}
+		for _, name := range streams {
+			configs[name] = streamConfig(t, ops.AccountConn(account), name)
+		}
 	}
 
-	configs := map[string]map[string]json.RawMessage{}
-	for _, name := range want {
-		config := streamConfig(t, conn, name)
-		configs[name] = config
+	for name, config := range configs {
 		atomic := name == state || name == native.MailboxStream
 		if replicas := string(config["num_replicas"]); replicas != "3" {
 			t.Errorf("%s holds %s copies, want 3", name, replicas)
@@ -69,6 +76,7 @@ func TestStoresMakesEveryFanoutStoreThroughTheApplier(t *testing.T) {
 			t.Errorf("%s allows atomic batch publishes: %t, want %t", name, held, atomic)
 		}
 	}
+
 	var subjects []string
 	if err := json.Unmarshal(configs[bus.Stream]["subjects"], &subjects); err != nil {
 		t.Fatalf("decode %s's subjects: %v", bus.Stream, err)
@@ -92,10 +100,11 @@ func TestStoresMakesEveryFanoutStoreThroughTheApplier(t *testing.T) {
 		}
 	}
 
-	if answer := commitBatch(t, conn, "$KV."+topology.FanoutStateBucket+".owner.0"); answer.Error != nil || answer.Stream != state {
+	store := ops.AccountConn(nativeaccounts.StoreAccount)
+	if answer := commitBatch(t, store, "$KV."+topology.FanoutStateBucket+".owner.0"); answer.Error != nil || answer.Stream != state {
 		t.Errorf("an atomic batch on %s was answered %+v, want it stored", state, answer)
 	}
-	if answer := commitBatch(t, conn, "$KV."+topology.FanoutLivenessBucket+".0"); answer.Error == nil || answer.Error.ErrCode != errAtomicPublishDisabled {
+	if answer := commitBatch(t, store, "$KV."+topology.FanoutLivenessBucket+".0"); answer.Error == nil || answer.Error.ErrCode != errAtomicPublishDisabled {
 		t.Errorf("an atomic batch on %s was answered %+v, want it refused as disabled (%d)", liveness, answer, errAtomicPublishDisabled)
 	}
 }
