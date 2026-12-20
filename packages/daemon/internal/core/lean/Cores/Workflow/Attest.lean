@@ -474,6 +474,14 @@ def reportFails (s : State) (t : Task) (inputs : List String) (role verdict : St
   verdictOf t role verdict == VerdictFail || role == Reviewer && (failed.length > 0 ||
     decision.state == DecisionChangesRequested && githubDecides s t inputs)
 
+/-- Go's `settleAttestations` reading of a rejection from `row`, the completion of `t`'s step at its place, before its
+guard for a failure of work on main (`mergedFailure`): its verdict is a fail where the report decides (`verdictOf`), or
+its row holds a request for changes on GitHub where GitHub decides the step for the inputs it attests
+(`githubDecides`). -/
+def rowRejects (s : State) (t : Task) (row : Row) : Bool :=
+  verdictOf t row.role row.verdict == VerdictFail ||
+    row.decision.state == DecisionChangesRequested && githubDecides s t (attestedInputs s t t.«at»)
+
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval
 of a task whose own work is not on main, else `pass`. -/
@@ -570,12 +578,22 @@ def mainHead (t : Task) (pr : PullRequest) : String :=
 def ownPullName (task : String) : String :=
   s!"task {task}'s pull request"
 
-/-- Go's `tellOnce`: tell `claim`, the worker of `role` in `t`'s step, `body` once: the told record of `kind` is keyed on
-the issue, its generation, `t`, `entry`, `t`'s join attempt, the pull request `pull` and the head, and a second tell with
-the same key tells nothing. The role message goes only to a claim, and only where the issue's key is an issue key. -/
+/-- The key of `tellOnce`'s told record: the issue of `s`, its generation, `t`, `role` where it is not the reviewer,
+`entry`, `t`'s join attempt, the pull request `pull` and the head. Each role numbers its runs' entries apart, so a
+tester's run and a reviewer's run of `t` can both be entry 1: the role keeps the tell of one step's agent from standing
+for another's at the same head. The reviewer's key names no role, since the engine's tell of a request for changes
+shares it. -/
+def toldKey (s : State) (t : Task) (entry : Int64) (pull head role : String) : String :=
+  let run := if role != Reviewer then s!"{role}:{entry}" else s!"{entry}"
+  s!"{s.issue}:{s.generation}:{t.id}:{run}:{t.joinAttempt}:{pull}:{head}"
+
+/-- Go's `tellOnce`: tell `claim`, the worker of `role` in `t`'s step, `body` once: the told record of `kind` is keyed
+(`toldKey`) on the issue, its generation, `t`, `role` where it is not the reviewer, `entry`, `t`'s join attempt, the
+pull request `pull` and the head, and a second tell with the same key tells nothing. The role message goes only to a
+claim, and only where the issue's key is an issue key. -/
 def tellOnce (st : Stepping) (t : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
     Stepping := Id.run do
-  let told : Told := { kind, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{entry}:{t.joinAttempt}:{pull}:{head}" }
+  let told : Told := { kind, key := toldKey st.s t entry pull head role }
   if st.s.told.contains told then
     return st
   let mut st := { st with s.told := putTold st.s.told told }
