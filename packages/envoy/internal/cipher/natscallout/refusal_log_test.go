@@ -49,6 +49,17 @@ func (g *writeGate) awaitHeld(t *testing.T, what string) {
 	testwait.Receive(t, what, g.entered)
 }
 
+// requireNotReleased fails the test once the gate has released its writes: the caller has just
+// seen what happen, and it must have happened while the gate still held them.
+func (g *writeGate) requireNotReleased(t *testing.T, what string) {
+	t.Helper()
+	select {
+	case <-g.released:
+		t.Fatalf("%s only after the stalled write was released", what)
+	default:
+	}
+}
+
 // stalledLog is a log sink whose writes the gate holds once stalled is set.
 type stalledLog struct {
 	*writeGate
@@ -98,25 +109,25 @@ func startWithStalledLogger(t *testing.T, url string, keys testnats.CalloutKeys,
 func stallWithALine(t *testing.T, server *testnats.Server, url string, log *stalledLog, reason string) {
 	t.Helper()
 	log.stalled.Store(true)
-	requireRefusedAtOnce(t, server, url, "first", reason)
+	requireRefusedAtOnce(t, server, url, log.writeGate, "first", reason)
 	log.awaitStuck(t)
 }
 
-// requireRefusedAtOnce connects once with no credential. The client's error and elapsed time
-// show it heard a refusal promptly; the debug hub's log since the connect shows who refused it.
-// The log is read from where it stood before the connect, since the hub only appends whole lines
-// to it, so a test that refuses many clients reads each line once.
-func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, reason string) {
+// requireRefusedAtOnce connects once with no credential and requires the replica's refusal to
+// reach the hub before stall releases its writes. The hub reads a refusal only inside its
+// authorization timeout (testnats.CalloutAuthTimeout) and then gives up, refusing the client
+// itself, and stall's writes are released only at the test's cleanup: a refusal that waited on a
+// stalled write would reach the hub only after that, and the hub's log since the connect would show
+// it gave up. The log is read from where it stood before the connect, since the hub only appends
+// whole lines to it, so a test that refuses many clients reads each line once.
+func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url string, stall *writeGate, which, reason string) {
 	t.Helper()
 	before := len(server.Log())
-	began := time.Now()
 	nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second))
-	took := time.Since(began)
 	if err == nil {
 		nc.Close()
 	}
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the %s connection holding no credential was not refused (after %s)", which, took)
-	require.Less(t, took, 500*time.Millisecond, "the %s refusal was heard after %s, not within half a second", which, took)
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the %s connection holding no credential was not refused", which)
 	read := testwait.Until(t, "the hub to read the "+which+" refusal or give up", func() (int, bool) {
 		since := server.Log()[before:]
 		n := hubReadRefusalsIn(since, reason)
@@ -124,27 +135,28 @@ func requireRefusedAtOnce(t *testing.T, server *testnats.Server, url, which, rea
 	})
 	require.Equal(t, 1, read, "the hub did not read exactly one %s refusal with reason %q", which, reason)
 	require.Zero(t, hubGaveUpsIn(server.Log()[before:]), "the hub gave up on the %s refusal", which)
+	stall.requireNotReleased(t, "the hub read the "+which+" refusal")
 }
 
-// requireHoldsNothing requires that, within half a second, the replica holds no request: none
-// waiting for a decision slot, none counted against the refusing bound and no slot taken. The
-// heartbeat takes a slot for an instant each tick, so the slots are read until they read empty. A
-// refusal whose goroutine waits on the log holds one of these for as long as the log stalls.
-func requireHoldsNothing(t *testing.T, service *Service) {
+// requireHoldsNothing requires that the replica comes to hold no request before stall releases its
+// writes: none waiting for a decision slot, none counted against the refusing bound and no slot
+// taken. The heartbeat takes a slot for an instant each tick, so the slots are read until they
+// read empty. A refusal whose goroutine waits on the log holds one of these until the stalled
+// write is released, which only the test's cleanup does, so the wait would give up first.
+func requireHoldsNothing(t *testing.T, service *Service, stall *writeGate) {
 	t.Helper()
-	began := time.Now()
 	testwait.Until(t, "the replica's waiting, refusing and occupied slot counts to reach zero", func() ([3]int64, bool) {
 		held := [3]int64{service.waiting.Load(), service.refusing.Load(), int64(len(service.slots))}
 		return held, held == [3]int64{}
 	})
-	require.Less(t, time.Since(began), 500*time.Millisecond, "the replica still held a request after half a second")
+	stall.requireNotReleased(t, "the replica's counts reached zero")
 }
 
 // A refused client must hear the replica's answer while the broker's log cannot be written.
 // A refusing bound of one would run out of room if even one refusal kept its place while
 // waiting on the log.
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
+	// Not parallel: the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
@@ -164,8 +176,8 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 				reason = waitingRefusal(0).Reason
 			}
 			stallWithALine(t, server, url, log, reason)
-			requireRefusedAtOnce(t, server, url, "second", reason)
-			requireHoldsNothing(t, service)
+			requireRefusedAtOnce(t, server, url, log.writeGate, "second", reason)
+			requireHoldsNothing(t, service, log.writeGate)
 		})
 	}
 }
@@ -174,25 +186,25 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 // A live session admitted through the only slot proves refusals did not keep it while the
 // reporter's write was stalled.
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce).
+	// Not parallel: the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
 	log, _ := startWithStalledLog(t, url, keys, Deps{Introspect: introspector(live)}, replicaSlots(1))
 	stallWithALine(t, server, url, log, noCredentialReason)
 
-	requireRefusedAtOnce(t, server, url, "second", noCredentialReason)
-	requireLiveAdmittedAtOnce(t, url, live, "a refusal stuck on the log")
+	requireRefusedAtOnce(t, server, url, log.writeGate, "second", noCredentialReason)
+	requireLiveAdmittedAtOnce(t, url, live, log.writeGate, "a refusal stuck on the log")
 }
 
-// requireLiveAdmittedAtOnce requires live's connection admitted inside half a second; behind
-// names what would hold the slot it needs, for the failure's message.
-func requireLiveAdmittedAtOnce(t *testing.T, url string, live *session, behind string) {
+// requireLiveAdmittedAtOnce requires live's connection admitted before stall releases its writes;
+// behind names what would hold the slot it needs, for the failure's message. The hub reads the
+// admission only inside its authorization timeout (testnats.CalloutAuthTimeout), so a live request
+// that waited for a slot a stalled write holds until the test's cleanup would not be admitted.
+func requireLiveAdmittedAtOnce(t *testing.T, url string, live *session, stall *writeGate, behind string) {
 	t.Helper()
-	began := time.Now()
 	nc, err := connectSession(t, url, live, nil)
-	took := time.Since(began)
-	require.NoError(t, err, "the live session was not admitted (after %s): the slot it needed was held by %s", took, behind)
+	require.NoError(t, err, "the live session was not admitted: the slot it needed was held by %s", behind)
 	nc.Close()
-	require.Less(t, took, 500*time.Millisecond, "the live session was admitted after %s, behind %s", took, behind)
+	stall.requireNotReleased(t, "the live session was admitted")
 }
