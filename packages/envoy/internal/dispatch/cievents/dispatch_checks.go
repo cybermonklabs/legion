@@ -35,5 +35,5 @@ func (d DispatchChecks) Written(r cievidence.CheckRun) bool {
 	if contracts.ReviewerVerdictDecision(r.Name, strconv.FormatInt(r.AppID, 10), d.VerdictAppID) == contracts.VerdictAppsOwnRun {
 		return true
 	}
-	return d.Approval.Name != "" && d.Approval.AppID > 0 && r.Name == d.Approval.Name && r.AppID == d.Approval.AppID
+	return d.Approval.Name != "" && d.Approval.AppID > 0 && r.Name == "Legion verification" && r.AppID == d.Approval.AppID
 }
