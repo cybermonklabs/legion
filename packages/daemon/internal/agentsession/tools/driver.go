@@ -81,11 +81,15 @@ const (
 	historyChunks    = 1
 )
 
-// RunDriver runs a driver-side call. A refusal the model should read is a result with isError; an
-// error is the session's failure, such as a lost lease, which ends the turn rather than answer it.
-func RunDriver(ctx context.Context, s Session, env Env, name string, args json.RawMessage) (event.CallToolResult, error) {
+// RunDriver runs a driver-side call: a log tool here, a compiled-in tool through its Run. A refusal
+// the model should read is a result with isError; an error is the session's failure, such as a
+// lost lease, which ends the turn rather than answer it.
+func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, name string, args json.RawMessage) (event.CallToolResult, error) {
 	refuse := func(err error) (event.CallToolResult, error) {
 		return event.TextResult(fmt.Sprintf("%s: %v", name, err), true), nil
+	}
+	if t, ok := r.Lookup(name); ok && t.Run != nil {
+		return t.Run(ctx, args)
 	}
 	switch name {
 	case Task:

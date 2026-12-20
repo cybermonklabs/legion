@@ -1,11 +1,13 @@
-// Package tools holds the harness's built-in tools. The workspace tools (bash, read, write, edit
-// and apply_patch) run in the executor beside the workspace, each as a process under toolwrap:
-// bash as `bash -c`, the file tools as `legion harness tool <name>`, so they act as the tool user.
-// The log tools (task, notes and history) run in the driver, which holds the session's log.
+// Package tools holds the harness's tools: the built-in ones and any compiled-in Go tool a driver
+// adds, in one Registry. The workspace tools (bash, read, write, edit and apply_patch) run in the
+// executor beside the workspace, each as a process under toolwrap: bash as `bash -c`, the file
+// tools as `legion harness tool <name>`, so they act as the tool user. The log tools (task, notes
+// and history) and every compiled-in tool run in the driver, which holds the session's log.
 package tools
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -16,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// Tool is one built-in tool as the model is offered it, and where it runs.
+// Tool is one tool as the model is offered it, and where it runs.
 type Tool struct {
 	Name, Description string
 	Schema            json.RawMessage
@@ -24,6 +26,11 @@ type Tool struct {
 	// Deadline is how long a call may run before the executor kills it, when its arguments name
 	// none.
 	Deadline time.Duration
+	// EndsTurn marks a tool whose result ends the turn once every result of its step is in.
+	EndsTurn bool
+	// Run does a compiled-in tool's work in the driver; a built-in tool has none. A refusal the
+	// model should read is a result with isError, and an error is the session's failure.
+	Run func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
 }
 
 // The built-in tools' names.
@@ -88,12 +95,36 @@ func schema(properties string, required ...string) json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":` + properties + `,"required":` + string(req) + `,"additionalProperties":false}`)
 }
 
-// Builtin is every built-in tool.
-func Builtin() []Tool { return slices.Clone(builtin) }
+// Registry is a driver's tools: the built-in ones, then the compiled-in tools it adds, in that
+// order, which is the order a request offers them in.
+type Registry struct {
+	tools []Tool
+}
 
-// Lookup finds a built-in tool by name.
-func Lookup(name string) (Tool, bool) {
-	for _, t := range builtin {
+// NewRegistry is the built-in tools and extra. An extra tool runs in the driver through its Run,
+// and its name is no other tool's.
+func NewRegistry(extra ...Tool) (*Registry, error) {
+	r := &Registry{tools: slices.Clone(builtin)}
+	for _, t := range extra {
+		switch {
+		case t.Name == "":
+			return nil, fmt.Errorf("a compiled-in tool has no name")
+		case t.Run == nil || t.Placement != event.PlacementDriver:
+			return nil, fmt.Errorf("compiled-in tool %q: it runs in the driver, through its Run", t.Name)
+		case !json.Valid(t.Schema):
+			return nil, fmt.Errorf("compiled-in tool %q: its schema is no JSON", t.Name)
+		}
+		if _, taken := r.Lookup(t.Name); taken {
+			return nil, fmt.Errorf("compiled-in tool %q: another tool has that name", t.Name)
+		}
+		r.tools = append(r.tools, t)
+	}
+	return r, nil
+}
+
+// Lookup finds a tool by name.
+func (r *Registry) Lookup(name string) (Tool, bool) {
+	for _, t := range r.tools {
 		if t.Name == name {
 			return t, true
 		}
@@ -101,12 +132,12 @@ func Lookup(name string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// Allowed is the built-in tools a session may call: those its definition lists (every one when the
+// Allowed is the tools a session may call: those its definition lists (every one when the
 // definition sets no list), within each bound a configuration overlay sets (nil bounds nothing).
 // Holding edit brings apply_patch, the same change in another format.
-func Allowed(defined []string, bounds ...[]string) []string {
-	var out []string
-	for _, t := range builtin {
+func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
+	out := []string{}
+	for _, t := range r.tools {
 		name := t.Name
 		listed := func(names []string) bool {
 			return names == nil || slices.Contains(names, name) || (name == ApplyPatch && slices.Contains(names, Edit))
@@ -121,9 +152,6 @@ func Allowed(defined []string, bounds ...[]string) []string {
 		if bounded {
 			out = append(out, name)
 		}
-	}
-	if out == nil {
-		out = []string{}
 	}
 	return out
 }
@@ -146,10 +174,10 @@ func Narrow(parent, requested []string) ([]string, error) {
 	return out, nil
 }
 
-// Specs is the named tools as a request offers them, in the built-in order.
-func Specs(names []string) []agentloop.ToolSpec {
+// Specs is the named tools as a request offers them, in the registry's order.
+func (r *Registry) Specs(names []string) []agentloop.ToolSpec {
 	var out []agentloop.ToolSpec
-	for _, t := range builtin {
+	for _, t := range r.tools {
 		if slices.Contains(names, t.Name) {
 			out = append(out, agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
 		}
@@ -161,7 +189,7 @@ func Specs(names []string) []agentloop.ToolSpec {
 // that keeps it from running: a tool the session does not hold, or arguments the tool refuses. A
 // call with a problem is placed in the driver, which answers it with the problem as an error
 // result rather than run it. Arguments that are no JSON are recorded as one JSON string.
-func Plan(callID, name string, args json.RawMessage, allowed []string) (event.ToolPlanned, error) {
+func (r *Registry) Plan(callID, name string, args json.RawMessage, allowed []string) (event.ToolPlanned, error) {
 	planned := event.ToolPlanned{CallID: callID, Name: name, Args: args, Placement: event.PlacementDriver}
 	switch {
 	case len(bytes.TrimSpace(args)) == 0:
@@ -171,7 +199,7 @@ func Plan(callID, name string, args json.RawMessage, allowed []string) (event.To
 		planned.Args = quoted
 		return planned, fmt.Errorf("%s: the arguments are no JSON", name)
 	}
-	t, ok := Lookup(name)
+	t, ok := r.Lookup(name)
 	if !ok || !slices.Contains(allowed, name) {
 		return planned, fmt.Errorf("this session has no tool %q", name)
 	}
@@ -181,12 +209,21 @@ func Plan(callID, name string, args json.RawMessage, allowed []string) (event.To
 	}
 	planned.Placement = t.Placement
 	planned.DeadlineMS = deadline.Milliseconds()
+	planned.EndsTurn = t.EndsTurn
 	return planned, nil
 }
 
-// check decodes args into the tool's argument type, refusing a key the tool does not take or a
-// required one missing, and returns the call's deadline.
+// check decodes args into a built-in tool's argument type, refusing a key the tool does not take
+// or a required one missing, and returns the call's deadline. A compiled-in tool's arguments need
+// only be a JSON object: its Run reads them.
 func check(t Tool, args json.RawMessage) (time.Duration, error) {
+	if t.Run != nil {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(args, &object); err != nil {
+			return 0, fmt.Errorf("the arguments are no JSON object: %w", err)
+		}
+		return t.Deadline, nil
+	}
 	switch t.Name {
 	case Bash:
 		a, err := decode[bashArgs](args)

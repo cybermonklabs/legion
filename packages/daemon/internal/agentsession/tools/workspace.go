@@ -80,9 +80,9 @@ func when(missing bool, name string) string {
 // Resolver is how the executor starts a workspace tool's call: bash as `bash -c`, the file tools as
 // legion's `harness tool <name>` with the arguments on standard input. legion is the path of the
 // legion binary the tool processes run.
-func Resolver(legion string) executor.Resolver {
+func (r *Registry) Resolver(legion string) executor.Resolver {
 	return func(name string, args json.RawMessage) (executor.Program, error) {
-		t, ok := Lookup(name)
+		t, ok := r.Lookup(name)
 		if !ok || t.Placement != event.PlacementExecutor {
 			return executor.Program{}, fmt.Errorf("no workspace tool %q", name)
 		}
