@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -25,7 +26,8 @@ const (
 	DeadLetteredSeries = "envoy_messages_dead_lettered_total"
 	// OldestOwedSeries is the age in seconds of the oldest data item a live context still owes: the
 	// largest age over the contexts the replica's tail checks read in the last heartbeat period
-	// (observeOwed, owedAges).
+	// (observeOwed, owedAges). The query takes the largest of this gauge and of fan-out's
+	// envoy_fanout_hold_oldest_age_seconds over replicas.
 	OldestOwedSeries = "envoy_messages_oldest_owed_age_seconds"
 )
 
@@ -75,17 +77,17 @@ func (o *owedAges) oldest(now time.Time) int64 {
 	return int64(oldest / time.Second)
 }
 
-// observeOwed records, for the oldest-owed gauge, what context cid of session sid owes at the tail
-// check request requestID made, whose context state is state and whose capture is taken
-// (oldestOwed). A read that fails records nothing and is logged: the check's answer does not depend
-// on it.
-func (s *Service) observeOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) {
-	age, err := s.oldestOwed(ctx, sid, cid, requestID, state, taken)
+// observeOwed records, for the oldest-owed gauge, what the context of c, a registered class of its
+// tail check, owes at the check request requestID made, whose capture is taken (oldestOwed), read
+// on conn. A read that fails records nothing and is logged: the check's answer does not depend on
+// it.
+func (s *Service) observeOwed(ctx context.Context, conn *bus.Client, requestID string, c classification, taken capture) {
+	age, err := s.oldestOwed(ctx, conn, requestID, c.head, c.class.Pair, taken)
 	if err != nil {
-		s.logger.Warn("catch-up could not read the oldest item a context owes at its tail check", "session", sid, "context", cid, "request_id", requestID, "error", err)
+		s.logger.Warn("catch-up could not read the oldest item a context owes at its tail check", "session", c.head.sid, "context", c.head.cid, "request_id", requestID, "error", err)
 		return
 	}
-	s.owed.record(sid+"."+cid, owedCheck{age: age, checked: taken.at})
+	s.owed.record(c.head.sid+"."+c.head.cid, owedCheck{age: age, checked: taken.at})
 }
 
 // owedReading is what one tail check reads the stream under: the identity and the tail it
@@ -95,48 +97,53 @@ type owedReading struct {
 	tail                uint64
 }
 
-// oldestOwed is the age of the oldest data item context cid of session sid owes at a tail check:
-// the check's time, taken.at, less the stored time of the first outstanding data item, and 0 when
-// there is none. Before the context's activation point (activated) that item is the first data
-// item of its merged view after read_seq, by the view's own rule (viewOf, admits: each other
-// mailbox's floor under the captured identity, the context's scope with each origin project's
-// visibility read once for the check, and direct mail, a topic of the registration in force before
-// its cut, or the stamp); after it, the first data copy of the context's own mailbox after
-// mailbox_seq. A registration, rebuild or gap marker, of the context's own mailbox or another's, is
-// never that item. A position under another identity than the captured one names no cursor of this
-// stream, so the stream counts from its first item. Each item is found by leader-routed reads of
-// ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed over and none past the
-// captured tail, never by a reader, so a tail check still makes none.
-func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) (time.Duration, error) {
-	position, held, err := s.position(ctx, s.store, sid, cid)
+// oldestOwed is the age of the oldest data item the context of h, whose registration in force
+// resolved to pair, owes at a tail check: the check's time, taken.at, less the stored time of the
+// first outstanding data item, and 0 when there is none. Before the context's activation point
+// (activated) that item is the first data item of its merged view after read_seq, by the view's own
+// rule (viewOf, admits: each other mailbox's floor under the captured identity, the context's scope
+// with each origin project's visibility read once for the check, and direct mail, a topic of the
+// registration in force before its cut, or the stamp); after it, the first data copy of the
+// context's own mailbox after mailbox_seq. A registration, rebuild or gap marker, of the context's
+// own mailbox or another's, is never that item. A position under another identity than the captured
+// one names no cursor of this stream, so the stream counts from its first item; a position under
+// another pair than the resolved one names no cursor of this registration, so its read_seq counts as
+// 0 and it has not passed the activation point. Each item is found by leader-routed reads of
+// ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and none past
+// the captured tail, never by a reader, so a tail check still makes none.
+func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair listenerwire.CatchupHeadPair, taken capture) (time.Duration, error) {
+	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
 		return 0, fmt.Errorf("read the context's position: %w", err)
 	}
 	if held && position.MailboxStreamID != taken.identity {
 		position = native.NativePosition{}
 	}
-	reg, err := s.registrationOf(ctx, state)
+	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
+		position.ReadSeq = 0
+	}
+	reg, err := s.registrationOf(ctx, conn, h, pair)
 	if err != nil {
 		return 0, err
 	}
-	mailbox, err := native.SessionMailboxSubject(sid, cid)
+	mailbox, err := native.SessionMailboxSubject(h.sid, h.cid)
 	if err != nil {
 		return 0, err
 	}
 	r := owedReading{identity: taken.identity, requestID: requestID, tail: taken.tail}
-	activated, err := s.activated(ctx, r, mailbox, *reg.descriptor.Seq, position)
+	activated, err := s.activated(ctx, conn, r, mailbox, pair, position)
 	if err != nil {
 		return 0, err
 	}
 	var first *bus.SubjectMessage
 	if activated {
-		first, err = s.firstOwed(ctx, r, mailbox, position.MailboxSeq, nil)
+		first, err = s.firstOwed(ctx, conn, r, mailbox, position.MailboxSeq, nil)
 	} else {
 		var view *mergedView
-		if view, err = viewOf(sid, cid, taken.identity, reg); err != nil {
+		if view, err = viewOf(h.sid, h.cid, taken.identity, reg, conn); err != nil {
 			return 0, err
 		}
-		first, err = s.firstOwed(ctx, r, native.SessionMailboxPrefix+sid+".*", position.ReadSeq, view)
+		first, err = s.firstOwed(ctx, conn, r, native.SessionMailboxPrefix+h.sid+".*", position.ReadSeq, view)
 	}
 	if err != nil || first == nil {
 		return 0, err
@@ -146,20 +153,19 @@ func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, st
 
 // activated reports whether a context at position has passed its activation point: the
 // registration marker fan-out stores in the context's own mailbox for its registration in force,
-// whose position is cut, whose Envoy-Source-Seq is cut and whose Envoy-Source-Stream-Id is
-// ENVOY_NOTIFICATIONS' identity, so a sequence of another stream history does not match. It has
-// once the position's read_seq, valid for that registration (registration_seq is cut), is at or
-// above the marker. The own mailbox is read forward at the stream's leader from its first item
-// until the marker or past read_seq: the head keeps no mailbox identity beside its pair, so its
-// tail is no place to start from.
-func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, cut uint64, position native.NativePosition) (bool, error) {
-	if position.RegistrationSeq != cut {
+// whose resolved pair is pair, whose Envoy-Source-Seq is the pair's sequence and whose
+// Envoy-Source-Stream-Id is an identity whose native.RegistrationStream digest is the pair's
+// stream, so a sequence of another stream history does not match. It has once the position's
+// read_seq, valid for that registration (its registration_seq and registration_stream are the
+// pair), is at or above the marker. The own mailbox is read forward on conn at the stream's leader
+// from its first item until the marker or past read_seq: the head keeps no mailbox identity beside
+// its pair, so its tail is no place to start from.
+func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair listenerwire.CatchupHeadPair, position native.NativePosition) (bool, error) {
+	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
 		return false, nil
 	}
-	next := uint64(1)
-	notifications := ""
-	for next <= position.ReadSeq {
-		msg, err := s.store.NextBySubject(ctx, native.MailboxStream, mailbox, next)
+	for next := uint64(1); next <= position.ReadSeq; {
+		msg, err := conn.NextBySubject(ctx, native.MailboxStream, mailbox, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return false, nil
 		}
@@ -172,15 +178,10 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 		next = msg.Sequence + 1
 		frame, err := storedFrame(msg, r.identity, r.requestID)
 		if err != nil || frame.Item.Type != native.ItemTypeMarker || frame.Item.Marker != native.MarkerRegistration ||
-			frame.Item.MarkerSource == nil || frame.Item.MarkerSource.Seq != cut {
+			frame.Item.MarkerSource == nil || frame.Item.MarkerSource.Seq != pair.Seq {
 			continue
 		}
-		if notifications == "" {
-			if notifications, err = s.notificationsIdentity(ctx, s.store); err != nil {
-				return false, err
-			}
-		}
-		if frame.Item.MarkerSource.StreamID == notifications {
+		if stream, err := native.RegistrationStream(frame.Item.MarkerSource.StreamID); err == nil && stream == pair.Stream {
 			return true, nil
 		}
 	}
@@ -188,12 +189,12 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 }
 
 // firstOwed is the first data copy on filter after sequence after and at or below the reading's
-// tail that view admits (admits), every data copy where view is nil, read forward at the leader of
-// ENVOY_MAILBOXES one item at a time, and nil when there is none. An item the frame builder refuses
-// is no data copy any frame carries, and is passed over with every marker and gap.
-func (s *Service) firstOwed(ctx context.Context, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
+// tail that view admits (admits), every data copy where view is nil, read forward on conn at the
+// leader of ENVOY_MAILBOXES one item at a time, and nil when there is none. An item the frame
+// builder refuses is no data copy any frame carries, and is passed over with every marker and gap.
+func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
 	for next := after + 1; next <= r.tail; {
-		msg, err := s.store.NextBySubject(ctx, native.MailboxStream, filter, next)
+		msg, err := conn.NextBySubject(ctx, native.MailboxStream, filter, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return nil, nil
 		}

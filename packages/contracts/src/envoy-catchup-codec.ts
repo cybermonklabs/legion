@@ -156,7 +156,7 @@ export interface CatchupCapture {
 export interface CatchupTailResult extends CatchupCapture {
   readonly predecessor_mail: PredecessorMail;
   readonly restored_through?: number;
-  readonly registration?: CatchupTailRegistration;
+  readonly registration: CatchupTailRegistration;
 }
 
 /** A tail check's answer: its result, the native challenge answer, or one refusal. */

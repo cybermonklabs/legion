@@ -284,6 +284,9 @@ function nativeFixture<T>(name: string): T {
   ) as T;
 }
 
+// The registration member every tail result carries, beside the piece a test sets in a result.
+const TAIL_REGISTRATION = `,"registration":{"change":"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5","seq":4210,"stream":"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab","watermark":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","seq":1186,"at":"2026-12-12T09:30:00.5Z"},"accounted_seq":0}`;
+
 // The tail answer holds restored_through to the native rule against its own identity and tail: each
 // of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
 // same value or is refused as that rule says.
@@ -293,7 +296,7 @@ test("the tail answer keeps the native restored_through vectors", () => {
   for (const row of rows) {
     const restored =
       row.restored_through === undefined ? "" : `,"restored_through":${row.restored_through}`;
-    const text = `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":${JSON.stringify(row.mailbox_stream_id)},"tail_seq":${row.tail},"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false${restored}}}`;
+    const text = `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":${JSON.stringify(row.mailbox_stream_id)},"tail_seq":${row.tail},"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false${restored}${TAIL_REGISTRATION}}}`;
     if (row.refused) {
       expect(() => decodeCatchup("CatchupTailAnswer", text), row.name).toThrow();
       continue;
@@ -342,7 +345,7 @@ test("each container carries the native pieces' own bytes", () => {
     }));
   const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
   const tailResult = (mail: string) =>
-    `{"request_id":"${requestId}","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":${mail}}}`;
+    `{"request_id":"${requestId}","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":${mail}${TAIL_REGISTRATION}}}`;
   const carried: [
     readonly EncodedRow[],
     readonly EncodedRow[],
@@ -620,9 +623,13 @@ test("the largest legal context values encode within v62's sizes, and one past a
     accounted_seq: JSON_SEQUENCE_MAX,
     accounted_at: head.registration.watermark.at,
   };
-  const added =
-    encodeCatchup("CatchupTailAnswer", { request_id: id, result: { ...tail, registration } })
-      .length - encodeCatchup("CatchupTailAnswer", { request_id: id, result: tail }).length;
+  // The registration member is the result's last, so it runs from its key to the two braces that
+  // close the result and the answer.
+  const answer = encodeCatchup("CatchupTailAnswer", {
+    request_id: id,
+    result: { ...tail, registration },
+  });
+  const added = answer.length - "}}".length - answer.indexOf(',"registration":');
   expect(added).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_MAX_BYTES);
   const binding = largestBinding();
   expect(encodeEnvoyContextBinding(binding).length).toBeLessThanOrEqual(

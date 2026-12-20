@@ -426,10 +426,13 @@ func TestCollectionRunsAgainWithoutAPartitionOwner(t *testing.T) {
 	}
 }
 
-func TestCollectionRetiredSourceExpiredRunsBeforeTheTailAnswersUnknown(t *testing.T) {
+// A tail check of a retirement whose record aged out collects nothing: past the deletion age, with
+// every record of the retired context's subject gone, the tail check answers the unknown challenge
+// and leaves the head key and its topic's text; the next collection pass deletes both.
+func TestATailCheckOfARetirementWhoseRecordAgedOutCollectsNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	r.start("a", 0, replicaConfig{now: clock.now})
+	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered("notifications.test.collect.expired.retirement")
 	c.retired()
@@ -443,13 +446,14 @@ func TestCollectionRetiredSourceExpiredRunsBeforeTheTailAnswersUnknown(t *testin
 		}
 	}
 	clock.advance(73 * time.Hour)
-	answer := c.tailCheck()
-	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnknown || answer.Refusal.RetirementSeq != nil {
-		t.Fatalf("expired retirement tail = %+v; want unknown with no position", answer)
-	}
 	head, _ := native.ContextHeadKey(rigSession, c.ctx)
+	text := collectionTopic(t, c.ctx, "notifications.test.collect.expired.retirement")
+	tailChallenge(t, "the tail check of the retirement whose record aged out", native.ContextChallengeUnknown, c.tailCheck())
+	collectionPresent(t, r, head)
+	collectionPresent(t, r, text)
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
 	collectionDeleted(t, r, head, "72h")
-	collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.expired.retirement"), "72h")
+	collectionDeleted(t, r, text, "72h")
 }
 
 func TestCollectionPurgeMarkerIsNotAContextRecord(t *testing.T) {
@@ -1467,17 +1471,20 @@ func TestCollectionAfterStoppedReplicasOutliveRetirementRetention(t *testing.T) 
 				expired := len(r.writer.Records(c.sid, c.ctx)) == 0
 				return expired, expired
 			})
-			r.start("b", 2, replicaConfig{now: clock.now})
+			b := r.start("b", 2, replicaConfig{now: clock.now})
 			clock.advance(73 * time.Hour)
+			head, _ := native.ContextHeadKey(c.sid, c.ctx)
 			if admission {
 				r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
 			} else {
-				answer := c.tailCheck()
-				if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnknown || answer.Refusal.RetirementSeq != nil {
-					t.Fatalf("tail after stopped replicas outlived retirement retention = %+v", answer)
+				waits := landingWaitsOf(t, b, "tail_check")
+				tailChallenge(t, "the tail check after stopped replicas outlived retirement retention", native.ContextChallengeUnknown, c.tailCheck())
+				collectionPresent(t, r, head)
+				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
+				if got := landingWaitsOf(t, b, "tail_check") - waits; got != 1 {
+					t.Errorf("the tail check and the pass after it counted %d landing waits under tail_check, want the tail check's one", got)
 				}
 			}
-			head, _ := native.ContextHeadKey(c.sid, c.ctx)
 			collectionDeleted(t, r, head, "72h")
 			collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.stopped.retirement"), "72h")
 		})
@@ -1912,10 +1919,15 @@ func headerValueOf(header map[string][]string, name string) string {
 	return ""
 }
 
-// collectionWaits is how many landing waits replica a has counted, its collector's among them.
-func collectionWaits(t *testing.T, a *replica) float64 {
+// collectionWaits is how many landing waits replica a has counted under every path, its
+// collector's among them.
+func collectionWaits(t *testing.T, a *replica) int64 {
 	t.Helper()
-	return landingSample(t, a.service, catchup.LandingWaitsSeries)
+	var waits int64
+	for _, path := range []string{"step2", "tail_check", "retirement", "collector"} {
+		waits += landingWaitsOf(t, a, path)
+	}
+	return waits
 }
 
 // passCollector is replica a's collection at R7's ages.
@@ -2969,10 +2981,14 @@ func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) 
 	stopReplica(t, a)
 	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
 	s := startScaledCollection(t, r, "b", 2)
-	c.retired()
+	retirement := c.retired()
 	retiredAt := recordStoredAt(t, r, c)
-	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
-		t.Errorf("the tail check of the retired context answered %+v, want retired", tail)
+	// retiredTail binds a history with no restore, so the step checks the challenge's parts itself.
+	what := "the tail check of the retired context"
+	challenge := tailChallenge(t, what, native.ContextChallengeRetired, c.tailCheck())
+	bindsHead(t, r, c, what, challenge)
+	if want := (native.ContextRetirementPair{Seq: retirement, Stream: r.writer.RegistrationStream()}); challenge.Challenge.Retirement == nil || *challenge.Challenge.Retirement != want {
+		t.Errorf("%s names the retirement %+v, want %+v", what, challenge.Challenge.Retirement, want)
 	}
 	scaledAt(t, registeredAt, 73.5)
 	s.pass()

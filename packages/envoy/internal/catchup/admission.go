@@ -92,7 +92,8 @@ func (s *Service) records() (*contextRecords, error) {
 var contextRecordsMu sync.Mutex
 
 // newContextRecords is a replica's admission of ENVOY_NOTIFICATIONS under its settings, reading the
-// stream's stored bytes at its leader through the storage client, and its landing series.
+// stream's stored bytes at its leader through the storage client, and its landing series, the waits
+// declared under each landing path, so each path's series reads 0 before its first wait.
 func newContextRecords(s *Service) (*contextRecords, error) {
 	admission, err := softlimit.New(bus.Stream, softlimit.Settings{
 		SoftLimit:   s.settings.NotificationsSoftLimit,
@@ -108,9 +109,13 @@ func newContextRecords(s *Service) (*contextRecords, error) {
 	if err != nil {
 		return nil, err
 	}
+	waits := s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS, by the path that waits.")
+	for _, path := range landingPaths {
+		waits.Declare([2]string{"path", string(path)})
+	}
 	return &contextRecords{
 		admission:              admission,
-		landingWaits:           s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS."),
+		landingWaits:           waits,
 		landingSeconds:         s.registry.NewHistogram(LandingSecondsSeries, "Seconds each wait of catch-up for a head value's record to land lasted.", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}),
 		undecodableRetirements: s.registry.NewCounter(UndecodableRetirementsSeries, "Owner retirement requests catch-up terminated because their body did not decode."),
 	}, nil

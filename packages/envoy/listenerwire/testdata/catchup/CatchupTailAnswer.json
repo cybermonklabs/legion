@@ -1,26 +1,26 @@
 {
-  "description": "A tail check's answer: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context (predecessor_mail), for an identity a restore of ENVOY_MAILBOXES created, that restore's restored_through, never above the tail, and for a registered context its registration (the registration in force's change id, its resolved pair, its captured triple and the first watermark); or the native challenge answer with its binding, retired with the retirement record's pair or unknown, each with or without generation_seen; or a refusal: retired with the retirement record's sequence, unknown for a context subject with no record, unavailable with its retry interval, or bad_request. It holds exactly one of result, challenge and refusal.",
+  "description": "A tail check's answer: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context (predecessor_mail), for an identity a restore of ENVOY_MAILBOXES created, that restore's restored_through, never above the tail, and the registration the result answers for, which every result carries (the registration in force's change id, its resolved pair, its captured triple and the first watermark); or the native challenge answer with its binding, retired with the retirement record's pair or unknown, each with or without generation_seen; or a refusal: retired with the retirement record's sequence, unknown for a context subject with no record, unavailable with its retry interval, or bad_request. It holds exactly one of result, challenge and refusal.",
   "type": "CatchupTailAnswer",
   "valid": [
     {
       "name": "the identity, tail and time",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a predecessor holds a copy that can reach the context",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":true}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":true,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "an identity a restore created, with restored_through below the tail",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":40}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":40,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "restored_through at the tail",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":55}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":55,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "an empty stream",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":0,\"tail_at\":\"2026-12-12T10:00:00Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":0,\"tail_at\":\"2026-12-12T10:00:00Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":0,\"at\":\"2026-12-12T10:00:00Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "retired",
@@ -40,8 +40,8 @@
     },
     {
       "name": "fields the decoder does not know, in the answer, the result and the refusal",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"later\":1},\"later\":[]}",
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"later\":1,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}},\"later\":[]}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "white space between the tokens",
@@ -89,31 +89,31 @@
     },
     {
       "name": "two JSON values",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}} {}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}} {}"
     },
     {
       "name": "no request id",
-      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a request id of 31 characters",
-      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a request id in upper case",
-      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a request id that is a number",
-      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a request id of null",
-      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a request id with an escaped lone surrogate",
-      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "neither result nor refusal",
@@ -121,7 +121,7 @@
     },
     {
       "name": "both result and refusal",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false},\"refusal\":{\"code\":\"unknown\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}},\"refusal\":{\"code\":\"unknown\"}}"
     },
     {
       "name": "a refusal of an unlisted code",
@@ -165,59 +165,59 @@
     },
     {
       "name": "a result with no tail",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a tail of -1",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":-1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":-1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a tail of 1e3",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1e3,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1e3,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a tail past the largest JSON sequence",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":9007199254740992,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":9007199254740992,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a stream identity holding a space",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd 2pQ\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd 2pQ\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a time with an offset",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5+00:00\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5+00:00\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a time with a trailing zero in its fraction",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.50Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.50Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "Go's zero time",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"0001-01-01T00:00:00Z\",\"predecessor_mail\":false}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"0001-01-01T00:00:00Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a result with no predecessor_mail",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"restored_through\":40}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"restored_through\":40,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "predecessor_mail of null",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":null}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":null,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "predecessor_mail written as text",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":\"true\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":\"true\",\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "restored_through above the tail",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":56}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":56,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "restored_through of null",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":null}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"restored_through\":null,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}}}"
     },
     {
       "name": "a result and a challenge",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false},\"challenge\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"accounted_seq\":0}},\"challenge\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"challenge\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}}}"
     },
     {
       "name": "a challenge and a refusal",
@@ -246,6 +246,10 @@
     {
       "name": "a registration with no watermark",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false,\"registration\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"accounted_seq\":0}}}"
+    },
+    {
+      "name": "a result with no registration",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     }
   ]
 }

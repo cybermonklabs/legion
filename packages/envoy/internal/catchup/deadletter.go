@@ -181,7 +181,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		if err != nil {
 			return refusedCopy{}, err
 		}
-		in := &inheritance{sid: sid, cid: cid, identity: pair.identity, tail: pair.tail, requestID: requestID, scope: scope}
+		in := &inheritance{sid: sid, cid: cid, identity: pair.identity, tail: pair.tail, requestID: requestID, scope: scope, conn: s.store}
 		p, err := s.predecessorOf(ctx, in, chain[index])
 		if err != nil {
 			return refusedCopy{}, err

@@ -27,6 +27,20 @@ const (
 	fallbackSkipWindow = time.Hour
 )
 
+// landingPath is the path that waits for a landing, the label path of the landing waits' counter:
+// a change's step 2, the tail check, an owner's retirement or the collection pass.
+type landingPath string
+
+const (
+	landingStep2      landingPath = "step2"
+	landingTailCheck  landingPath = "tail_check"
+	landingRetirement landingPath = "retirement"
+	landingCollector  landingPath = "collector"
+)
+
+// landingPaths are the four paths, whose series the service declares at its start.
+var landingPaths = []landingPath{landingStep2, landingTailCheck, landingRetirement, landingCollector}
+
 // errLandingWait is a landing wait that passed landing_wait: the caller answers unavailable with
 // the one-second retry, and a commit already written stays committed for its retry to find.
 var errLandingWait = errors.New("a head value's record did not land within landing_wait")
@@ -51,23 +65,24 @@ type landing struct {
 	origin string
 }
 
-// awaitLanding waits until h's value has landed in ENVOY_NOTIFICATIONS, at most landing_wait. It
-// reads the head subject's newest record at the stream's leader until that names h's revision, a
-// later one (stale) or, past landingGrace, syncs: once the sync record has landed every write before
-// it has, so a head subject that still names an older revision lost h's record to the stream's
-// limits. A value that has nothing to land, a key with no message, has landed.
-func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head) (landing, error) {
-	return s.landingWait(ctx, conn, h, s.currentHeadEpoch)
+// awaitLanding waits until h's value has landed in ENVOY_NOTIFICATIONS, at most landing_wait, and
+// counts the wait under path. It reads the head subject's newest record at the stream's leader
+// until that names h's revision, a later one (stale) or, past landingGrace, syncs: once the sync
+// record has landed every write before it has, so a head subject that still names an older revision
+// lost h's record to the stream's limits. A value that has nothing to land, a key with no message,
+// has landed.
+func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head, path landingPath) (landing, error) {
+	return s.landingWait(ctx, conn, h, path, s.currentHeadEpoch)
 }
 
 // awaitLandingIn is awaitLanding under epoch, the bucket's source as its caller read it with both
 // streams' state, so a classification reads that state once for all its reads of the head subject.
-func (s *Service) awaitLandingIn(ctx context.Context, conn *bus.Client, h head, epoch headEpoch) (landing, error) {
-	return s.landingWait(ctx, conn, h, func(context.Context, *bus.Client) (headEpoch, error) { return epoch, nil })
+func (s *Service) awaitLandingIn(ctx context.Context, conn *bus.Client, h head, epoch headEpoch, path landingPath) (landing, error) {
+	return s.landingWait(ctx, conn, h, path, func(context.Context, *bus.Client) (headEpoch, error) { return epoch, nil })
 }
 
 // landingWait is awaitLanding under the epoch epochOf reads within the wait.
-func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, epochOf func(context.Context, *bus.Client) (headEpoch, error)) (landing, error) {
+func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, path landingPath, epochOf func(context.Context, *bus.Client) (headEpoch, error)) (landing, error) {
 	if h.revision == 0 || h.marker {
 		return landing{}, nil
 	}
@@ -81,7 +96,7 @@ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, epo
 	}
 	started := time.Now()
 	defer func() {
-		records.landingWaits.Inc()
+		records.landingWaits.Inc([2]string{"path", string(path)})
 		records.landingSeconds.Observe(time.Since(started).Seconds())
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
@@ -280,7 +295,7 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 }
 
 // awaitLanded is one landing wait of a collection pass: it asks landed every landingPoll until it
-// answers true, at most landing_wait, and counts the wait among the landing waits. done is false
+// answers true, at most landing_wait, and counts the wait under the collector's path. done is false
 // once landing_wait passed while ctx lasts.
 func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) (bool, error)) (done bool, err error) {
 	records, err := s.records()
@@ -289,7 +304,7 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 	}
 	started := time.Now()
 	defer func() {
-		records.landingWaits.Inc()
+		records.landingWaits.Inc([2]string{"path", string(landingCollector)})
 		records.landingSeconds.Observe(time.Since(started).Seconds())
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)

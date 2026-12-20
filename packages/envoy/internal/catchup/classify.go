@@ -112,9 +112,10 @@ type classification struct {
 	failure    error
 }
 
-// classify reads a context's classification evidence on conn. A failed read is a class, not an
-// error, so its caller answers unavailable; only an ended ctx or an invalid id is an error.
-func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
+// classify reads a context's classification evidence on conn, its landing wait counted under path.
+// A failed read is a class, not an error, so its caller answers unavailable; only an ended ctx or an
+// invalid id is an error.
+func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid string, path landingPath) (classification, error) {
 	_, subject, err := headSubjects(sid, cid)
 	if err != nil {
 		return classification{}, err
@@ -128,7 +129,7 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 			}
 			return classification{at: at, class: Classify(ClassInput{Failed: true}), failure: err}, nil
 		}
-		read := s.resolutionEvidence(ctx, conn, h, subject, true, func(ev contextstate.Evidence, records contextstate.Records) {
+		read := s.resolutionEvidence(ctx, conn, h, subject, path, func(ev contextstate.Evidence, records contextstate.Records) {
 			Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
 		})
 		if ctx.Err() != nil {
@@ -211,7 +212,7 @@ func (s *Service) resolve(ctx context.Context, conn *bus.Client, h head, reg lis
 	if err != nil {
 		return contextstate.Resolution{}, err
 	}
-	read := s.resolutionEvidence(ctx, conn, h, subject, false, func(ev contextstate.Evidence, records contextstate.Records) {
+	read := s.resolutionEvidence(ctx, conn, h, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
 		contextstate.ResolveRegistrationFrom(reg, identity, ev, records)
 	})
 	if ctx.Err() != nil {
@@ -246,9 +247,10 @@ type evidenceRead struct {
 // reach is the caller's decision, run on the evidence as the reads again will find it unchanged: the
 // head subject's records it reads are those the caller's decision from read.records, after the
 // reads again, reaches, so they are read before the reads again and only once. A classification
-// (wait) waits for the value's landing and reads the generation key of the generation those reads
-// name before the reads again; a resolve proves landing by reads alone.
-func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, subject string, wait bool, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
+// waits for the value's landing, counted under wait, and reads the generation key of the generation
+// those reads name before the reads again; a resolve, whose wait is "", proves landing by reads
+// alone.
+func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, subject string, wait landingPath, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
 	read.ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision}
 	read.records = contextstate.RecordsOf(contextstate.Evidence{})
 	failed := func(err error) evidenceRead {
@@ -279,8 +281,8 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 		if epochErr != nil {
 			return failed(epochErr)
 		}
-		if wait {
-			read.landed, err = s.awaitLandingIn(ctx, conn, h, epoch)
+		if wait != "" {
+			read.landed, err = s.awaitLandingIn(ctx, conn, h, epoch, wait)
 			if read.landed.stale {
 				read.stale = true
 				return read
@@ -303,7 +305,7 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 	if records.failure != nil {
 		return failed(records.failure)
 	}
-	if wait {
+	if wait != "" {
 		if read.seen, err = s.generationSeen(ctx, conn, read.ev.Generation); err != nil {
 			return failed(err)
 		}

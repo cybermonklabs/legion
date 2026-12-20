@@ -675,7 +675,7 @@ func TestTailReportsOnlyTheCurrentMailboxRestoresBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked := a.proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, floorSubject)
+	blocked := a.pinned.Withhold("$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, floorSubject)
 	defer blocked.Release()
 	got := make(chan listenerwire.CatchupTailAnswer, 1)
 	go func() { got <- c.tailProgress(nil) }()

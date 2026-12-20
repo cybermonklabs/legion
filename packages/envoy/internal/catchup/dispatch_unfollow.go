@@ -188,7 +188,7 @@ func (s *Service) foundUnfollow(ctx context.Context, c dispatchContext) (uint64,
 	}
 	var landed landing
 	if c.h.change() == c.derived {
-		if landed, err = s.awaitLanding(ctx, conn, c.h); err != nil {
+		if landed, err = s.awaitLanding(ctx, conn, c.h, landingStep2); err != nil {
 			return 0, false, err
 		}
 		if landed.stale {

@@ -11,7 +11,7 @@ func ConfirmHeadForTest(ctx context.Context, s *Service, sid, cid string) (liste
 	if err != nil {
 		return listenerwire.CatchupContextHead{}, err
 	}
-	landed, err := s.awaitLanding(ctx, s.store, h)
+	landed, err := s.awaitLanding(ctx, s.store, h, landingStep2)
 	if err != nil {
 		return listenerwire.CatchupContextHead{}, err
 	}

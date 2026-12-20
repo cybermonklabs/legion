@@ -221,6 +221,13 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 		{"row 6: fallback (12)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
 			e.FirstSeq, e.FirstSeqAgain = 50, 52
 		}, 6, listenerwire.CatchupResolutionPair, 52, current},
+		{"row 7: a retained retirement record carries the registration (12, fourth run)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
+			e.Head.Status, e.Head.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
+			e.Head.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("b", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+			retirement := *e.Head
+			e.Records = []listenerwire.CatchupResolutionRecord{{Seq: 52, Revision: 14, Head: &retirement}}
+			e.FirstSeq, e.FirstSeqAgain = 50, 50
+		}, 7, listenerwire.CatchupResolutionUnavailable, 0, ""},
 		{"row 7: not landed (24d before the re-landed record)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
 			e.Landed = false
 		}, 7, listenerwire.CatchupResolutionUnavailable, 0, ""},

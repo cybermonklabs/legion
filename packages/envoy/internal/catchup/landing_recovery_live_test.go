@@ -559,7 +559,7 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	pauseHeadSource(t, r, 1)
-	waits := counter(t, a.service, catchup.LandingWaitsSeries)
+	waits := landingWaitsOf(t, a, "step2")
 	seconds := landingSample(t, a.service, catchup.LandingSecondsSeries+"_sum")
 	observations := counter(t, a.service, catchup.LandingSecondsSeries+"_count")
 	first, second := newChangeID(), newChangeID()
@@ -581,7 +581,7 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 			t.Fatalf("a paused source landed a pending change: %+v", record)
 		}
 	}
-	if got := counter(t, a.service, catchup.LandingWaitsSeries) - waits; got < 2 {
+	if got := landingWaitsOf(t, a, "step2") - waits; got < 2 {
 		t.Fatalf("landing waits increased by %d, want both blocked waits counted", got)
 	}
 	if got := counter(t, a.service, catchup.LandingSecondsSeries+"_count") - observations; got < 2 {
@@ -609,6 +609,76 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	}
 	if counts[first] != 1 || counts[second] != 1 || len(r.writer.Head(c.sid, c.ctx).Value.Follows) != 0 {
 		t.Fatalf("resumed changes = %v, want each once and the unfollow in force", counts)
+	}
+}
+
+// landingWaitsOf is replica a's count of landing waits under path.
+func landingWaitsOf(t *testing.T, a *replica, path string) int64 {
+	t.Helper()
+	return counter(t, a.service, catchup.LandingWaitsSeries+`{path="`+path+`"}`)
+}
+
+// Each landing wait counts under the path that waits: with the head source paused and landing_wait
+// 250 ms, a follow counts under step2, a tail check over a head value a test identity wrote under
+// tail_check, a catchup-retirements request under retirement, and a collection pass that waits for
+// its record under collector. Each row raises its own label alone.
+func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
+	paths := []string{"step2", "tail_check", "retirement", "collector"}
+	for _, row := range []struct {
+		path    string
+		prepare func(t *testing.T, r *rig, c *contextClient, clock *collectionClock)
+		run     func(t *testing.T, r *rig, a *replica, c *contextClient)
+	}{
+		{path: "step2", run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
+			result, refusal := c.followAs(newChangeID(), betaTopic)
+			contextRefusedAs(t, "the follow while the source is paused", native.ContextRefusalUnavailable, result, refusal)
+		}},
+		{path: "tail_check", run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
+			h := r.writer.Head(c.sid, c.ctx)
+			v := h.Value
+			v.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
+			r.writer.WriteHead(c.sid, c.ctx, *v, h.Revision)
+			tailUnavailable(t, "the tail check over the head value the paused source holds back", c.tailCheck())
+		}},
+		{path: "retirement", run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
+			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 1, Revision: r.writer.Head(c.sid, c.ctx).Revision}
+			r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+			testwait.Until(t, "the retirement's landing wait to count", func() (int64, bool) {
+				n := landingWaitsOf(t, a, "retirement")
+				return n, n > 0
+			})
+		}},
+		{path: "collector", prepare: func(t *testing.T, r *rig, c *contextClient, clock *collectionClock) {
+			c.retired()
+			clock.advance(73 * time.Hour)
+		}, run: func(t *testing.T, r *rig, a *replica, c *contextClient) {
+			// A pass whose wait for its record passes landing_wait ends with that wait's error; the
+			// row reads the wait's count.
+			_ = catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Pass(testnats.Context(t))
+		}},
+	} {
+		t.Run(row.path, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{catchup.LandingWaitSetting + "=250ms", catchup.ClockSkewSetting + "=0s"}})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			if row.prepare != nil {
+				row.prepare(t, r, c, clock)
+			}
+			pauseHeadSource(t, r, 1)
+			before := map[string]int64{}
+			for _, path := range paths {
+				before[path] = landingWaitsOf(t, a, path)
+			}
+			row.run(t, r, a, c)
+			for _, path := range paths {
+				got := landingWaitsOf(t, a, path) - before[path]
+				if path == row.path && got < 1 || path != row.path && got != 0 {
+					t.Errorf("the %s row counted %d landing waits under %s, want its waits under %s alone", row.path, got, path, row.path)
+				}
+			}
+		})
 	}
 }
 

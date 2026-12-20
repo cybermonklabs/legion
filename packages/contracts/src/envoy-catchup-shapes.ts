@@ -456,7 +456,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, and the restored_through of the restore that made the identity.",
+    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
       ...tailFields,
       {
@@ -476,8 +476,7 @@ export const CATCHUP_SHAPES = {
         name: "registration",
         go: "Registration",
         type: { of: "object", shape: "CatchupTailRegistration" },
-        optional: true,
-        doc: "When present, the registration in force, with its resolved pair, its captured triple and its first watermark.",
+        doc: "The registration in force, with its resolved pair, its captured triple and its first watermark.",
       },
     ],
   },

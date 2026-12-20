@@ -456,11 +456,12 @@ type CatchupTailRequest struct {
 	Progress *CatchupProgressReport `json:"progress,omitempty"`
 }
 
-// CatchupTailResult is what a tail check answers: the identity, tail and time captured together,
-// whether a predecessor holds a copy that can reach the context, and the restored_through of the
-// restore that made the identity. Compatibility: a field added later is optional, and a decoder
-// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
-// client already deployed reads a later service's body.
+// CatchupTailResult is what a tail check answers for a registered context: the identity, tail and
+// time captured together, whether a predecessor holds a copy that can reach the context, the
+// restored_through of the restore that made the identity, and the registration it answers for.
+// Compatibility: a field added later is optional, and a decoder ignores a field it does not know,
+// as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a
+// later service's body.
 type CatchupTailResult struct {
 	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
 	MailboxStreamID string `json:"mailbox_stream_id"`
@@ -475,9 +476,8 @@ type CatchupTailResult struct {
 	// restored_through from its recovery record, held to the native rule against tail_seq
 	// (decodeRestoredThrough).
 	RestoredThrough *uint64 `json:"restored_through,omitempty"`
-	// When present, the registration in force, with its resolved pair, its captured triple and its
-	// first watermark.
-	Registration *CatchupTailRegistration `json:"registration,omitempty"`
+	// The registration in force, with its resolved pair, its captured triple and its first watermark.
+	Registration CatchupTailRegistration `json:"registration"`
 }
 
 // CatchupTailAnswer is the answer to a tail request: the request id of the attempt it answers, then
@@ -1660,7 +1660,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "tail_at", goName: "TailAt", kind: catchupTime},
 		{json: "predecessor_mail", goName: "PredecessorMail", kind: catchupObject, shape: "CatchupPredecessorMail"},
 		{json: "restored_through", goName: "RestoredThrough", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
-		{json: "registration", goName: "Registration", kind: catchupObject, shape: "CatchupTailRegistration", optional: true},
+		{json: "registration", goName: "Registration", kind: catchupObject, shape: "CatchupTailRegistration"},
 	}},
 	"CatchupTailAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},

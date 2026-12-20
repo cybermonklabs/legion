@@ -461,7 +461,7 @@ func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
 		if err != nil {
 			return err
 		}
-		read := s.resolutionEvidence(ctx, conn, h, subject, false, func(ev contextstate.Evidence, records contextstate.Records) {
+		read := s.resolutionEvidence(ctx, conn, h, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
 			Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
 		})
 		if read.failure != nil {

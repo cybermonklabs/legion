@@ -223,10 +223,6 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 			through = 36
 		}
 		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-later-restore", PreviousStreamID: previous, StreamID: "resolution-later", RestoredThrough: through})
-		if mode == "24e2 rt36" {
-			state.want = resolutionWant(2, listenerwire.CatchupResolutionPair, 35, old)
-			break
-		}
 		catchuptest.AttachHeadSource(t, r.cluster, 3, revision)
 		state.expireThrough = testwait.Until(t, "the later restore's head record", func() (uint64, bool) {
 			for _, record := range r.writer.Records(c.sid, c.ctx) {
@@ -236,6 +232,10 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 			}
 			return 0, false
 		})
+		if mode == "24e2 rt36" {
+			state.want = resolutionWant(2, listenerwire.CatchupResolutionPair, 35, old)
+			break
+		}
 		state.want = resolutionWant(4, listenerwire.CatchupResolutionPair, state.expireThrough, r.writer.RegistrationStream())
 	case "12 fallback":
 		state.expireRecords(t, r)

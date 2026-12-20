@@ -348,7 +348,8 @@ func (c *contextClient) retired() uint64 {
 	return stored(c.t, "the retirement of "+c.ctx, result, refusal)
 }
 
-// tailCheck sends the context's tail check and returns its answer.
+// tailCheck sends the context's tail check and returns its answer. The answer's decoder refuses a
+// result that names no registration, so a registered answer without one fails the test.
 func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 	c.t.Helper()
 	requestID := newRequestID()
@@ -357,6 +358,26 @@ func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 		c.t.Fatalf("the tail check %s was answered for request %s", requestID, answer.RequestID)
 	}
 	return answer
+}
+
+// registeredTail fails t unless answer is a tail check's result, and returns it.
+func registeredTail(t *testing.T, what string, answer listenerwire.CatchupTailAnswer) listenerwire.CatchupTailResult {
+	t.Helper()
+	if answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s answered %s, want a registered result", what, raw)
+	}
+	return *answer.Result
+}
+
+// tailChallenge fails t unless answer is a tail check's challenge of reason, and returns it.
+func tailChallenge(t *testing.T, what, reason string, answer listenerwire.CatchupTailAnswer) native.ContextChallenge {
+	t.Helper()
+	if answer.Challenge == nil || answer.Challenge.Challenge.Reason != reason {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s answered %s, want the %s challenge", what, raw, reason)
+	}
+	return *answer.Challenge
 }
 
 type storedRecord struct {
@@ -849,9 +870,7 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 	if tail := wider.tailCheck(); tail.Result == nil {
 		t.Errorf("the wider context's tail check answered %+v, want it still registered", tail)
 	}
-	if tail := narrower.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
-		t.Errorf("the narrower context's tail check answered %+v, want retired", tail)
-	}
+	retiredTail(t, r, narrower, "the narrower context's tail check", seq)
 }
 
 // The service recomputes the context id from the scope, read_only and projects a registration
@@ -999,14 +1018,12 @@ func TestAFollowOfARefusedSubjectIsRefusedWithItsCause(t *testing.T) {
 	retirement := c.retired()
 	result, refusal = c.followAs(newChangeID(), betaTopic)
 	contextRefusedAs(t, "a follow of a retired context", native.ContextRefusalRetired, result, refusal)
-	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != retirement {
-		t.Errorf("the tail after retired answered %+v, want retirement position %d", tail, retirement)
-	}
+	retiredTail(t, r, c, "the tail check after the retirement", retirement)
 }
 
 // An owner's retirement that names the record just before it takes effect: the tail check answers
-// retired naming it, and its context leaves admission's count, so a registration past the cap
-// before it is admitted after it.
+// the retired challenge naming its record, and its context leaves admission's count, so a
+// registration past the cap before it is admitted after it.
 func TestAnEffectiveOwnerRetirementAnswersRetiredAndFreesItsSlot(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -1022,9 +1039,7 @@ func TestAnEffectiveOwnerRetirementAnswersRetiredAndFreesItsSlot(t *testing.T) {
 		t.Fatalf("the registration past the cap was answered %+v, want too_many_contexts", answer)
 	}
 	owner := contexts[0].testOwnerRetirement(registrations[0])
-	if tail := contexts[0].tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != owner {
-		t.Errorf("the tail check of the context its owner retired answered %+v, want retired naming %d", tail, owner)
-	}
+	retiredTail(t, r, contexts[0], "the tail check of the context its owner retired", owner)
 	past.registered(alphaTopic)
 }
 
@@ -1054,34 +1069,45 @@ func TestAVoidOwnerRetirementNeitherAnswersRetiredNorLeavesTheCount(t *testing.T
 	past.noRecords("the registration past the cap")
 }
 
-// A context retired by its owner's record of fan-out's format answers retired at the tail check,
-// naming that record's position, and so does a context the service retired, naming its own
-// retirement.
+// A context retired by its owner's record of fan-out's format answers the retired challenge at the
+// tail check, naming that record's seq and stream and binding the retirement head, and so does a
+// context the service retired, naming its own retirement's record.
 func TestAContextRetiredByAnOwnerRecordAnswersRetiredWithItsPosition(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	owned := r.contextOf(1, rigSession, 0)
 	registration := owned.registered(alphaTopic).Commit.Seq
 	owner := owned.testOwnerRetirement(registration)
-	if tail := owned.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != owner {
-		t.Errorf("the tail check of the context its owner retired answered %+v, want retired naming %d", tail, owner)
-	}
+	retiredTail(t, r, owned, "the tail check of the context its owner retired", owner)
 	self := r.contextOf(1, rigSession, 1)
 	self.registered(alphaTopic)
 	retirement := self.retired()
-	if tail := self.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != retirement {
-		t.Errorf("the tail check of the retired context answered %+v, want retired naming %d", tail, retirement)
-	}
+	retiredTail(t, r, self, "the tail check of the retired context", retirement)
 }
 
-// A context subject with no record answers unknown at the tail check, and its retirement unknown
-// too; neither stores a record.
+// retiredTail fails t unless c's tail check answers the retired challenge of the retirement whose
+// record landed at seq under ENVOY_NOTIFICATIONS' identity now, binding the head c's key holds.
+func retiredTail(t *testing.T, r *rig, c *contextClient, what string, seq uint64) {
+	t.Helper()
+	from := time.Now()
+	answer := c.tailCheck()
+	challenge := tailChallenge(t, what, native.ContextChallengeRetired, answer)
+	boundBy(t, r, c, answer.RequestID, challenge, bindingWant{reason: native.ContextChallengeRetired, retirement: &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}}, from, time.Now())
+}
+
+// A context subject with no record answers the unknown challenge at the tail check, which binds the
+// key's absence and carries no generation_seen while the generation's key does not exist, and its
+// retirement is refused unknown; neither stores a record.
 func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
-	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalUnknown {
-		t.Errorf("the tail check of a context with no record answered %+v, want unknown", tail)
+	from := time.Now()
+	answer := c.tailCheck()
+	challenge := tailChallenge(t, "the tail check of a context with no record", native.ContextChallengeUnknown, answer)
+	boundBy(t, r, c, answer.RequestID, challenge, bindingWant{reason: native.ContextChallengeUnknown}, from, time.Now())
+	if !challenge.GenerationSeen.IsZero() {
+		t.Errorf("the tail check's challenge carries generation_seen %s, want none while the generation key does not exist", challenge.GenerationSeen)
 	}
 	result, refusal := c.retireAs(newChangeID())
 	contextRefusedAs(t, "the retirement of a context with no record", native.ContextRefusalUnknown, result, refusal)
@@ -1538,12 +1564,12 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 // context then takes, each in a run of its own, a follow, an unfollow, a tail check, a collection
 // record, a session's own retirement, an owner's retirement, a confirmation and a witness record
 // asked of it directly, and the registration again. After each run but the registration again the
-// tail check answers unknown, each write keeps the lost member, and no record confirms the
-// registration or names its witness: the follow, the unfollow and the session's own retirement are
-// refused unknown and, with the tail check and the confirmation and witness record asked directly,
-// write nothing; the collection record and the owner's retirement keep lost. Only the acknowledged
-// registration writes a head with no lost member, and after it the context answers registered. A
-// confirmation and a witness record asked of a retirement write nothing either.
+// tail check answers the unknown challenge, each write keeps the lost member, and no record
+// confirms the registration or names its witness: the follow, the unfollow and the session's own
+// retirement are refused unknown and, with the tail check and the confirmation and witness record
+// asked directly, write nothing; the collection record and the owner's retirement keep lost. Only
+// the acknowledged registration writes a head with no lost member, and after it the context answers
+// registered. A confirmation and a witness record asked of a retirement write nothing either.
 func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T) {
 	type run func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string
 	for _, row := range []struct {
@@ -1647,11 +1673,10 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			}
 			keptLost(t, r, c, lost, marked, replacement)
 			answer := c.tailCheck()
-			switch {
-			case replacement != "" && answer.Result == nil:
-				t.Errorf("after the acknowledged registration the tail check answered %+v, want registered", answer)
-			case replacement == "" && (answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnknown):
-				t.Errorf("after %s the tail check answered %+v, want unknown", row.name, answer)
+			if replacement != "" {
+				registeredTail(t, "the tail check after the acknowledged registration", answer)
+			} else {
+				tailChallenge(t, "the tail check after "+row.name, native.ContextChallengeUnknown, answer)
 			}
 		})
 	}

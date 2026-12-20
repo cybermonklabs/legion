@@ -936,6 +936,10 @@ func readNativeCatchupVectors(t *testing.T, name string, v any) {
 	}
 }
 
+// tailRegistration is the registration member a tail result carries, which a piece the tests set in
+// a result keeps beside it.
+const tailRegistration = `,"registration":{"change":"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5","seq":4210,"stream":"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab","watermark":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","seq":1186,"at":"2026-12-12T09:30:00.5Z"},"accounted_seq":0}`
+
 // The tail answer holds restored_through to the native rule against its own identity and tail: each
 // of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
 // same value or is refused as that rule says.
@@ -962,7 +966,7 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		}
 		identity, _ := json.Marshal(row.MailboxStreamID)
 		text := `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":` + string(identity) + `,"tail_seq":` + row.Tail +
-			`,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false` + restored + `}}`
+			`,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false` + restored + tailRegistration + `}}`
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer]([]byte(text))
 		if row.Refused {
 			if err == nil {
@@ -1062,7 +1066,7 @@ func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 			return `{"request_id":"` + requestID + `","progress":` + piece + `}`
 		}, catchupRoundTrip[listenerwire.CatchupTailRequest]},
 		{inherited.PredecessorMail, inherited.PredecessorMailRefusals, func(piece string) string {
-			return `{"request_id":"` + requestID + `","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":` + piece + `}}`
+			return `{"request_id":"` + requestID + `","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":` + piece + tailRegistration + `}}`
 		}, catchupRoundTrip[listenerwire.CatchupTailAnswer]},
 		{inherited.Requests, inherited.RequestRefusals, func(piece string) string { return piece }, catchupRoundTrip[listenerwire.CatchupInheritedRequest]},
 		{inherited.Answers, inherited.AnswerRefusals, func(piece string) string {
@@ -1451,13 +1455,17 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	if request > listenerwire.CatchupOwnerRetirementRequestMaxBytes {
 		t.Errorf("the largest owner's retirement request encodes to %d bytes, past CatchupOwnerRetirementRequestMaxBytes = %d", request, listenerwire.CatchupOwnerRetirementRequestMaxBytes)
 	}
-	result := listenerwire.CatchupTailResult{MailboxStreamID: maximalStreamID, TailSeq: maximalSeq, TailAt: maximalTime}
-	bare := encodedSize(t, listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Result: &result})
-	result.Registration = &listenerwire.CatchupTailRegistration{
+	result := listenerwire.CatchupTailResult{MailboxStreamID: maximalStreamID, TailSeq: maximalSeq, TailAt: maximalTime, Registration: listenerwire.CatchupTailRegistration{
 		Change: maximalChangeID, Seq: maximalSeq, Stream: strings.Repeat("f", 64),
 		Watermark: head.Registration.Watermark, AccountedSeq: maximalSeq, AccountedAt: maximalTime,
+	}}
+	answer, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Result: &result})
+	if err != nil {
+		t.Fatalf("encode the largest tail answer: %v", err)
 	}
-	registration := encodedSize(t, listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Result: &result}) - bare
+	// The registration member is the result's last, so it runs from its key to the two braces that
+	// close the result and the answer.
+	registration := len(answer) - len(`}}`) - strings.Index(string(answer), `,"registration":`)
 	binding, bindingErr := native.EncodeContextBinding(maximalBinding())
 	challenge, challengeErr := native.EncodeContextChallenge(native.ContextChallenge{Change: maximalChangeID, Challenge: maximalBinding(), GenerationSeen: maximalTime})
 	t.Logf("the largest tail registration adds %d bytes with its member key; the largest native binding and challenge answer encode to %d and %d", registration, len(binding), len(challenge))
