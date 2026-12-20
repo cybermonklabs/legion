@@ -620,9 +620,11 @@
 // stands at the next place, which is entered. Either way, notice (phase-finished) tells Owner that
 // T's step it left finished: its role, the phase T stood in, and row's Summary and Verdict.
 // To record a pass, where Attests and T is at a step place that does not wait for attestation and
-// is T's last implementing place or its last step: the head is the row's Commit, or the approved
-// head where the step reviews and its row approved, or else, where that leaves none, the head of
-// T's own pull request; it becomes T's JoinedHead, and its PassedHead where that place implements
+// is T's last implementing place or its last step: the head is the row's Commit, or, where the step
+// reviews, passedReviewHead's head (the approved head where GitHub decides and the row approved; the
+// row's Commit where T's own work is on main; T's own pull request's head where every input the step
+// attests is on main), or else, where that leaves none, the head of T's own pull request; it becomes
+// T's JoinedHead, and its PassedHead where that place implements
 // or T implements nothing. Where T's line merges and the place is its last step, the merge's gate
 // is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
