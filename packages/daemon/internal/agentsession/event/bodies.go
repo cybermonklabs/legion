@@ -245,6 +245,12 @@ const (
 	CodeClosed TurnCode = "closed"
 )
 
+// TurnCodes are the codes a turn_ended may carry; the log refuses any other.
+var TurnCodes = []TurnCode{
+	CodeDone, CodeCancelled, CodeBusy, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
+	CodeRefusedLoop,
+}
+
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
 // State at CoversToSeq, WindowItems are the items that open the next context window, and
 // WindowHead is the system prompt and tools that window's requests start with, fixed for the
