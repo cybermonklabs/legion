@@ -1218,7 +1218,8 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Run("the retro's return, then the owner's stop and a version that restarts its task", func(t *testing.T) {
 		t.Parallel()
 		rig, id, returned := returnedFromRetro(t)
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b"), block("b", ""), block("x", "", "a"))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b"), block("b", ""),
+			keyed(t, "x", "", []string{"implementer:x", "tester:x"}, "a"))))
 
 		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		if len(starts) != 1 || starts[0].Entry <= returned || starts[0].Generation != waitGeneration || starts[0].Phase != phase.Implementing {
@@ -1244,7 +1245,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Run("the retro's return, then a version that removes its task and keeps another", func(t *testing.T) {
 		t.Parallel()
 		rig, id, _ := returnedFromRetro(t)
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), block("c", "", "b"))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after version 2 = %+v, want defect %d open and uncarried before the merge: no start of the version names it", rows, id)
@@ -1257,6 +1258,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 		own := ownPullRequest(t, rig, "c", 44)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 		rig.stands(waitRoot, phase.Merging, "retro")
 		merged := rig.now
 		rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: own.Number, MergeSHA: waitRootMerge, HeadSHA: own.HeadSHA, MergedAt: merged})
@@ -1297,7 +1299,8 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		}
 		first := report(text)
 		mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
-		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b", "s"), block("b", ""), block("s", ""))))
+		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("a", " Fix the retry.", "b", "s"), block("b", ""),
+			keyed(t, "s", "", []string{"implementer:s", "tester:s"}))))
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != waitGeneration || rows[0].merged {
 			t.Fatalf("the defects after the restart = %+v, want defect %d carried by generation %d", rows, first, waitGeneration)
 		}
@@ -1309,6 +1312,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 		ownPullRequest(t, rig, "s", 44)
 		taskMoves(t, rig.pool, rig.engine, waitRoot, "s", TriggerImplementationReady, "")
+		taskMoves(t, rig.pool, rig.engine, waitRoot, "s", TriggerTesterPassed, "")
 		starts := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		if len(starts) != 1 || !strings.Contains(starts[0].Task, named(first, text)) {
 			t.Fatalf("a's implementer starts once s is done = %+v, want one that names defect %d", starts, first)

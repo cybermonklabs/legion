@@ -277,8 +277,9 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							fixing := func(text string) plan.Task {
 								return keyed(t, selection.task, text, []string{"implementer:" + selection.task, "tester:" + selection.task}, "need")
 							}
-							need := keyed(t, "need", "", []string{"implementer:need"})
-							sibling := keyed(t, "sibling", "", []string{"implementer:sibling"}, "need")
+							// Every task's own tester attests its implementation, so each is done at its tester's pass.
+							need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
+							sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
 							// The internal fact exercises needs without changing register_plan's public gate.
 							given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling)
 							mustTake(t, "version 2", apply("version-2", given))
@@ -399,10 +400,16 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								}
 								return *pr
 							}
+							// passes moves task through its implementer's step and then its tester's.
+							passes := func(task string) {
+								t.Helper()
+								taskMoves(t, pool, engine, root.Key, task, TriggerImplementationReady, "")
+								taskMoves(t, pool, engine, root.Key, task, TriggerTesterPassed, "")
+							}
 							merges := func(task string) {
 								t.Helper()
 								pr := taskPull(task)
-								taskMoves(t, pool, engine, root.Key, task, TriggerImplementationReady, "")
+								passes(task)
 								merging := tasksOf(t, pool, engine, root.Key)
 								if merging[task].Place.Kind == record.PlaceRetro {
 									taskMoves(t, pool, engine, root.Key, task, TriggerRetroCompleted, "")
@@ -431,21 +438,21 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								mustTake(t, "the person's todo", apply("todo", personsTodo(root.Key)))
 							case removedBesideAnother:
 								mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, need, sibling,
-									keyed(t, "c", "", []string{"implementer:c"}, "sibling"))))
+									keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "sibling"))))
 								assertTask(t, identity("c", "need", "sibling"), "c", record.TaskWaiting, record.TaskPlace{})
 								defectStands("after a version removed the task a return carried it for", 0, false)
 								if held {
 									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 								}
 								taskPull("need")
-								taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
+								passes("need")
 								if held {
 									noChildHold()
 									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
 								}
 								lacks(t, "sibling implementer", onlyStart("sibling").Task, text, earlier, request)
 								taskPull("sibling")
-								taskMoves(t, pool, engine, root.Key, "sibling", TriggerImplementationReady, "")
+								passes("sibling")
 								lacks(t, "added task's implementer", onlyStart("c").Task, text, earlier, request)
 								defectStands("before the merge", 0, false)
 								merges("c")
@@ -477,8 +484,8 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								if held {
 									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 								}
-								replacing := laterVersion(t, root.Key, root.Generation, 3, keyed(t, "d", " Fix the retry.", []string{"implementer:d"}),
-									keyed(t, "e", "", []string{"implementer:e"}, "d"))
+								replacing := laterVersion(t, root.Key, root.Generation, 3, keyed(t, "d", " Fix the retry.", []string{"implementer:d", "tester:d"}),
+									keyed(t, "e", "", []string{"implementer:e", "tester:e"}, "d"))
 								mustTake(t, "version 3", apply("version-3", replacing))
 								tasks = identity("d", "e")
 								assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
@@ -490,7 +497,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								}
 								discloses("first new task's implementer", onlyStart("d").Task, replacing.Plan.Tasks[0].Text)
 								taskPull("d")
-								taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
+								passes("d")
 								lacks(t, "second new task's implementer", onlyStart("e").Task, text, earlier, request)
 								merges("e")
 								defectStands("after the merge", root.Generation, true)
@@ -510,10 +517,10 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							}
 
 							taskPull("need")
-							taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
+							passes("need")
 
 							tasks = identity(selection.task, "need", "sibling")
-							assertTask(t, tasks, "need", record.TaskDone, stepPlace(1))
+							assertTask(t, tasks, "need", record.TaskDone, stepPlace(2))
 							assertTask(t, tasks, selection.task, record.TaskRunning, stepPlace(1))
 							for _, start := range startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need") {
 								lacks(t, "need implementer", start.Task, text, earlier, request)

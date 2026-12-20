@@ -136,7 +136,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		records := &bindingAtTaskDeletion{Store: record.NewStore(), key: work, task: binding.Task}
 		admission.engine = workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
-		applyOwnersCall(t, pool, admission, "replace-stopped-task", version(t, 2, "b", plan.Step{Role: "implementer"}))
+		applyOwnersCall(t, pool, admission, "replace-stopped-task", version(t, 2, "b", plan.Step{Role: "implementer"}, plan.Step{Role: "reviewer"}))
 		if !records.deleted {
 			t.Fatalf("the replacement did not delete task %s", binding.Task)
 		}

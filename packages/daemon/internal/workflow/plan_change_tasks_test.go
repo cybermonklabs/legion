@@ -240,15 +240,15 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // A later version adds, changes and removes tasks by the state of each. Of tasks a (`implementer
 // reviewer`, running at its implementer's step), g (`implementer`, needing a), k (`tester`,
 // needing a) and z (`implementer`, needing g and k, the task that merges), each step its own
-// agent's, version 2 adds f (`implementer`, needing nothing, which z now needs in place of k),
-// changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
-// takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
-// started. Version 3 changes the steps of the running a and is refused with the one reason that
-// names a, and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
-// the issue's branch, which a holds, and its review approved, a is done at step 2, its last. g,
-// whose need is done, starts on a branch of its own and runs its changed steps, its implementation,
-// on g's own pull request, moving it to its new review under its own reviewer; no tester ever
-// starts.
+// agent's, version 2 adds f (`implementer tester`, needing nothing, which z now needs in place of
+// k), changes g's steps to `implementer reviewer` and removes k, neither of which has started:
+// Legion takes it, f runs in the same transaction, g waits with its two steps, and k is gone,
+// never started. Version 3 changes the steps of the running a and is refused with the one reason
+// that names a, and a keeps the steps it started with: its implementation passes, on stepRoot's
+// #42 on the issue's branch, which a holds, and its review approved, a is done at step 2, its
+// last. g, whose need is done, starts on a branch of its own and runs its changed steps, its
+// implementation, on g's own pull request, moving it to its new review under its own reviewer; no
+// tester ever starts.
 //
 // The fault it catches is a version that changes what runs, or that loses a task it adds or
 // changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
@@ -265,7 +265,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-c"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f"})
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"})
 	gChanged := keyed(t, "g", "", []string{"implementer:g", "reviewer:gr"}, "a")
 	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f", "g")
 
@@ -433,7 +433,8 @@ func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
 }
 
 // Removing the only task that needs c makes c the merging task. Its base
-// moves from its join branch to main, even though its own block is unchanged.
+// moves from its join branch to main, even though its own block is unchanged. c's own tester
+// attests its work, so removing d, whose tester attested it too, leaves it attested.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -446,7 +447,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
+		planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
 	if state.RunningOrHeld() {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -457,7 +458,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"reviewer:a"}),
 		keyed(t, "b", "", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c"}, "a", "b")))
+		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b")))
 	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
 	if state == record.TaskWaiting {
 		mustTake(t, "new base of the waiting task", result)
@@ -570,7 +571,7 @@ func TestAVersionChangingTaskCountKeepsARunningStepsStoredClaim(t *testing.T) {
 
 		mustTake(t, "the version that adds c", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "a", "", []string{"implementer", "reviewer:k"}, "b"), keyed(t, "b", "", []string{"implementer", "tester:k"}),
-			keyed(t, "c", "", []string{"implementer"}, "a"))))
+			keyed(t, "c", "", []string{"implementer", "tester"}, "a"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))

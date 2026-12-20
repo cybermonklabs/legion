@@ -366,13 +366,13 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
 // (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
-// task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
-// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
-// Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
-// changes the steps of the running a and is refused with the one reason that names a, and a keeps
-// the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
-// done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts.
+// task that merges), version 2 adds f (`implementer:f tester:f`, needing g, which z now needs in
+// place of g and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has
+// started: Legion takes it, f and g wait, g with its two steps, and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a, and
+// a keeps the steps it started with: its review approved, a is done at step 2, its last. g, whose
+// need is done, starts and runs its changed steps, its tester's pass moving it to its new review; no
+// tester of k ever starts.
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
@@ -389,7 +389,7 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"}, "g")
 	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
 	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
 

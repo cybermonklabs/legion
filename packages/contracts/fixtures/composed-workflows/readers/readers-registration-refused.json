@@ -1,14 +1,10 @@
 {
   "body": {
     "code": "PLAN_REFUSED",
-    "error": "Legion refused this plan and recorded nothing: task child binds workflow dispatch://ACME-2. This release of Legion does not carry it out yet. task child has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, implementer at step 1, or a task that needs child with a tester or reviewer step and no step of the type implementation.",
+    "error": "Legion refused this plan and recorded nothing: task child binds workflow dispatch://ACME-2. This release of Legion does not carry it out yet.",
     "reasons": [
       {
         "reason": "task child binds workflow dispatch://ACME-2. This release of Legion does not carry it out yet.",
-        "task": "child"
-      },
-      {
-        "reason": "task child has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, implementer at step 1, or a task that needs child with a tester or reviewer step and no step of the type implementation.",
         "task": "child"
       }
     ]
