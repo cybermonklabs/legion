@@ -474,15 +474,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			js, err := r.conn.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			logger := logging.New("overflow-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
-			if err != nil {
-				t.Fatal(err)
-			}
+			writer := r.writer("overflow-writer")
 			var runs []contracts.CIObservation
 			longName := strings.Repeat("<", 2044)
 			for i := range 60 {
@@ -557,14 +549,42 @@ func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	}
 }
 
+// writer is a writer of the rig's CI record, as another process of the listener opens one, logging
+// as name.
+func (r *recordWatchRig) writer(name string) *cistore.Writer {
+	r.t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	logger := logging.New(name)
+	writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return writer
+}
+
+// list writes what the CI reconcile's listing of the workflow runs of acme/tools#70 at watchH1 writes
+// of suite where the listing gives no run of it (cistore.Writer.RecordWorkflowRuns): the suite held
+// as listed, with no facts and no attempt.
+func (r *recordWatchRig) list(suite string) {
+	r.t.Helper()
+	writer := r.writer("reconcile-writer")
+	head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
+	if changed, err := writer.RecordWorkflowRuns(r.ctx, head, nil, []string{suite}); err != nil || !changed {
+		r.t.Fatalf("list suite %s of acme/tools#%d with no run of it: changed %t, %v", suite, watchedPull, changed, err)
+	}
+}
+
 // TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun: a workflow_run delivery often lands
 // after the check runs of its suite, and a check_run delivery of a run older than the one Checks
 // holds after the newer one, each on a record the listener settles as it stands, so the record
-// watch marks the issues holding the pull request at a write that adds a suite, an attempt or an
-// attempt's start to what it saw of the record, or a run to the record's other runs (Runs), and at
-// no other write of a settlement-ready record. What it saw it reads again from the bucket at each
-// attach, before it marks every open head, so a write after an attach that adds nothing marks
-// nothing.
+// watch marks the issues holding the pull request at a write that adds a suite, also one the CI
+// reconcile's listing holds as listed with no facts and no attempt, an attempt or an attempt's
+// start to what it saw of the record, or a run to the record's other runs (Runs), and at no other
+// write of a settlement-ready record. What it saw it reads again from the bucket at each attach,
+// before it marks every open head, so a write after an attach that adds nothing marks nothing.
 func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -579,6 +599,7 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
 	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
 	r.row("a late run older than the one Checks holds", true, func() { r.record(watchedPull, watchH1, "job-a", 900, "completed", "success") })
+	r.row("a listing that adds a suite held as listed, with no facts and no attempt", true, func() { r.list("200") })
 
 	client.Connection().Close()
 	r.awaitAttaches(2)
@@ -590,8 +611,11 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 // it was, for the CI reconcile to find and read the head whole; a put before the expiry moves it
 // later, and a head's first put sets it: #70's row held an expiry a minute past, #77's one half an
 // hour on, which the put's expiry, an hour on, replaces, and #79's, the barrier's, none before its
-// first put. The control is a watch that moves the expiry at every put, under which #70's moves an
-// hour on.
+// first put. #70's row then holds -infinity and no stamp, as the CI reconcile leaves a head it
+// left unread with its record gone (cireconcile's clearExpiry), and a put of a running job keeps
+// both and still marks the issues that hold #70. The controls are a watch that moves the expiry
+// at every put, under which #70's moves an hour on, and a guard that takes -infinity as one with
+// no expiry, under which the last put moves #70's an hour on.
 func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -625,6 +649,22 @@ func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 		if at, kept := r.expiresAt(number); !kept || !at.Equal(want) {
 			t.Errorf("#%d's expiry is %s (kept %t), want its latest put plus the bucket's hour, %s", number, at, kept, want)
 		}
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set ci_record_expires_at = '-infinity', ci_read_sha = null where repo = $1 and number = $2`,
+		marksRepo, watchedPull); err != nil {
+		t.Fatalf("leave acme/tools#%d unread at -infinity: %v", watchedPull, err)
+	}
+	r.row("a put of a running job at #70, unread at -infinity", true, func() {
+		r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
+	})
+	var passed, unread bool
+	if err := r.pool.QueryRow(r.ctx, `select ci_record_expires_at = '-infinity', ci_read_sha is null from pull_request_heads where repo = $1 and number = $2`,
+		marksRepo, watchedPull).Scan(&passed, &unread); err != nil {
+		t.Fatalf("read the expiry of acme/tools#%d: %v", watchedPull, err)
+	}
+	if !passed || !unread {
+		t.Errorf("#70 after the put holds -infinity %t and no stamp %t, want both: a put leaves the -infinity the CI reconcile left", passed, unread)
 	}
 }
 

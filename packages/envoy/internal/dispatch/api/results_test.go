@@ -3794,9 +3794,16 @@ func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRun
 // mounts, for a test that holds that server's reads of GitHub (holdCIReadBounds).
 func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *checkRunsFake, *server) {
 	t.Helper()
+	return resultsGitHubCheckRunsOf(t, map[string]bool{"acme/widgets": true})
+}
+
+// resultsGitHubCheckRunsOf is resultsGitHubCheckRunsServed with the App installed on each
+// repository repos holds, each spelled as GitHub is asked for it.
+func resultsGitHubCheckRunsOf(t *testing.T, repos map[string]bool) (http.Handler, *store.Store, *checkRunsFake, *server) {
+	t.Helper()
 	fake := newCheckRunsFake()
 	fake.record = newCIRecordRig(t)
-	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+	options := resultsGitHubOptions(t, repos, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
 	options.ciRecords = fake.record.reader
 	handler, database, _, served := newRegisteredTestServer(t, options)

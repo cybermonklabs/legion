@@ -107,13 +107,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"started_at, counts for nothing, and a check with no earlier run of ci-ok's reads case absent: from " +
 			"then a pull request's run of ci.yaml runs no test job. Within one suite, a " +
 			"run whose start, end and conclusion equal those of a run of its name with a lower id (GitHub's copy " +
-			"of a job that a partial re-run did not run) counts for nothing; runs that all concluded alike decide; " +
-			"else, where the suite holds one job of the name, its newest recorded attempt decides. Where the " +
-			"counting runs stand in suites of one workflow file, the suite of the name's latest counting run " +
+			"of a job that a partial re-run did not run) counts for nothing, where the suite's recorded attempts " +
+			"allow it: c such runs, the first in attempt s, are one job's run and its copies only where no other " +
+			"run of the name, skipped or not, starts in attempts s+1 to s+c-1, else they are two jobs and none " +
+			"is dropped; runs that all concluded alike decide; " +
+			"else, where the suite holds one job of the name, its newest recorded attempt decides. Runs of an " +
+			"App other than GitHub Actions have no workflow run, so the name's latest counting run across " +
+			"its suites decides them. Where the " +
+			"counting runs stand in suites of one workflow file, the newest suite by id and the suite of the name's " +
+			"latest run that did not conclude skipped, a copy included, are read, and one outcome of the two " +
 			"decides. Else ci reads no_result for the case ambiguous, and its detail names each run and the " +
 			"recovery: for runs of two or more workflow files, a workflows entry for the name in a pull request of " +
 			"that repository; for two or more runs of the name in one attempt of one suite, distinct job names or " +
-			"a new head; where earlier attempts of the suite are not recorded, a new head. Where the record lacks " +
+			"a new head; where earlier attempts of the suite are not recorded, a new head; for two suites of one " +
+			"workflow file that give two outcomes, a re-run of the job in the newest workflow run or a new head. " +
+			"Where the record lacks " +
 			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed. " +
 			"At an open pull request's current head where GitHub lists a GitHub Actions run whose " +
 			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +

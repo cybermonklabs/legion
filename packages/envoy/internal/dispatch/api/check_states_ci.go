@@ -96,8 +96,8 @@ type ciWholeReads struct {
 // it asks of the CI reconcile (ciWholeReads) and the read's error. A check CI proves is one
 // validCICheck takes (it carries `ci_check`, keeps the rules of such a check and holds no recorded
 // result); every other check is an ordinary one, whatever its `ci_check` says, and has no entry.
-// Its name is the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock), under the key
-// the listener writes that name under (contracts.CheckNameKey).
+// Its name is the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock); the record's
+// runs are matched to it by the key the listener writes that name under (ciSelectRecorded).
 //
 // It reads each pull request's record of head once (delivery.CIRecords.Head), in head's own
 // repository, and writes nothing. The records of every pull request at the commit are folded into
@@ -135,14 +135,14 @@ type ciWholeReads struct {
 // answered before or after it.
 func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
 	type provedCheck struct {
-		check     displaymodel.CheckBlock
-		name, key string
+		check displaymodel.CheckBlock
+		name  string
 	}
 	var proved []provedCheck
 	for _, check := range head.checks {
 		if validCICheck(check, len(check.Results) > 0) {
 			name := docs.CheckAttributesOfBlock(check).CICheck
-			proved = append(proved, provedCheck{check: check, name: name, key: contracts.CheckNameKey(name)})
+			proved = append(proved, provedCheck{check: check, name: name})
 		}
 	}
 	if len(proved) == 0 {
@@ -219,7 +219,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 
 	names := make([]string, 0, len(proved))
 	for _, p := range proved {
-		names = append(names, p.key)
+		names = append(names, p.name)
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -227,7 +227,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	answers := make(map[string]checkStateCI, len(proved))
 	needsRead := !recorded.RunsWhole
 	for _, p := range proved {
-		answer := selected[p.key]
+		answer := selected[p.name]
 		needsRead = needsRead || len(answer.Missing) > 0
 		ci, result := ciAnswerOfSelection(p.check, p.name, at, answer, byID, words, ciCaseReadFailed)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {

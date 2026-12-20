@@ -216,6 +216,24 @@ func pullRequestHook(action string, pull statesPull, before string) map[string]a
 	return body
 }
 
+// workflowRunHook is the workflow_run delivery of action for the workflow run that made run at pull's
+// head (statesWorkflowRunObject), as GitHub Actions sends it before that run's jobs start: it lists
+// the pull request, which keys the record, and gives the facts of run's check suite.
+func workflowRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
+	object := statesWorkflowRunObject(head, run)
+	object["pull_requests"] = []any{map[string]any{
+		"number": pull.number,
+		"head":   map[string]any{"ref": pull.branch, "sha": head},
+		"base":   map[string]any{"ref": "main"},
+	}}
+	return map[string]any{
+		"action":       action,
+		"workflow_run": object,
+		"repository":   statesRepositoryHook(),
+		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
+	}
+}
+
 // checkRunHook is the check_run delivery of action for run at pull's head, as GitHub Actions'
 // check run of a pull request's job is sent: it lists the pull request, which keys the record.
 func checkRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
