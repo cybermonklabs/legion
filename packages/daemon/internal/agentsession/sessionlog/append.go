@@ -175,7 +175,7 @@ func admit(through door, ev event.Event) error {
 		case gatewayKind(ev.Kind) || ev.Kind == event.KindOutputChunk:
 			return ErrWriter
 		case ev.Kind == event.KindToolStarted:
-			if ev.Author == event.AuthorExecutor {
+			if ev.Author == event.AuthorExecutor || ev.Author == event.AuthorDriver {
 				return nil
 			}
 		case ev.Author == event.AuthorDriver:
@@ -303,6 +303,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts App
 			h.checkpointSeq, h.compactPending = seq, false
 		}
 		return seq, false, err
+	case event.KindCancelApplied:
+		b, err := event.Decode[event.CancelApplied](ev.Body)
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		}
+		switch b.Code {
+		case event.CodeCancelled, event.CodeCostLimit, event.CodeContextOverflow:
+		default:
+			return 0, false, fmt.Errorf("%w: a turn is not stopped for %q", ErrWriter, b.Code)
+		}
+		seq, err := h.insert(ctx, tx, ev)
+		return seq, false, err
 	case event.KindCompactionFailed:
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
@@ -346,6 +358,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 	first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
 	if err != nil || found {
 		return first, found, err
+	}
+	if h.state == StateEnded {
+		return 0, false, ErrEnded
 	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {
@@ -446,6 +461,8 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrStarted)
 		case call.result > 0:
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrResultExists)
+		case (ev.Author == event.AuthorDriver) != (call.placement == event.PlacementDriver):
+			return 0, false, fmt.Errorf("%w: %s starts call %s placed on the %s", ErrWriter, ev.Author, b.CallID, call.placement)
 		}
 		var cancelled bool
 		if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from events
@@ -534,6 +551,7 @@ func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (int64
 type callFacts struct {
 	planned, started bool
 	turn             int
+	placement        event.Placement
 	result           int64
 }
 
@@ -542,7 +560,8 @@ type callFacts struct {
 func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callFacts, error) {
 	var facts callFacts
 	rows, err := tx.Query(ctx, pg.Read(`select kind, seq,
-			case when kind = 'tool_planned' then (body ->> 'turn')::integer else 0 end
+			case when kind = 'tool_planned' then (body ->> 'turn')::integer else 0 end,
+			case when kind = 'tool_planned' then coalesce(body ->> 'placement', '') else '' end
 		from events where session_id = $1 and call_id = $2`, sid, call))
 	if err != nil {
 		return facts, err
@@ -552,12 +571,13 @@ func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callF
 		var kind string
 		var seq int64
 		var turn int
-		if err := rows.Scan(&kind, &seq, &turn); err != nil {
+		var placement string
+		if err := rows.Scan(&kind, &seq, &turn, &placement); err != nil {
 			return facts, err
 		}
 		switch event.Kind(kind) {
 		case event.KindToolPlanned:
-			facts.planned, facts.turn = true, turn
+			facts.planned, facts.turn, facts.placement = true, turn, event.Placement(placement)
 		case event.KindToolStarted:
 			facts.started = true
 		case event.KindToolResult:

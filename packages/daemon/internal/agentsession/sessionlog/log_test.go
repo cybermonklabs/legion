@@ -634,7 +634,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 		Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor,
 		Args: json.RawMessage("{\"nul\":\"\\u0000\",\"lone\":\"\\ud800\",\"byte\":\"\xff\",\"ok\":\"\\ud83d\\ude00\"}"),
 	})
-	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, Model: "m", RequestSeq: 41, Fault: &event.Fault{Detail: "cut", Status: 502},
+	})
 	reply.Raw = odd
 	if _, err := l.Write(ctx, sid, epoch, planned, reply); err != nil {
 		t.Fatal(err)
@@ -666,6 +668,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 	if !bytes.Equal(evs[1].Raw, odd) {
 		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
+	}
+	if back, err := event.Decode[event.ModelReply](evs[1].Body); err != nil || back.RequestSeq != 41 || back.Fault == nil || back.Fault.Status != 502 {
+		t.Fatalf("the faulted reply read back %+v, %v; want request_seq 41 and its fault", back, err)
 	}
 	stored, err := event.Decode[event.Input](evs[2].Body)
 	if err != nil {
@@ -849,8 +854,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
 	}
-	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
-		t.Fatal(err)
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
 	}
 	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)

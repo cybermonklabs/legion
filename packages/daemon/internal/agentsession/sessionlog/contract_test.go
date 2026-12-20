@@ -461,3 +461,98 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 			answered, asked, failed, unfinished(t, l, closing))
 	}
 }
+
+// The driver starts the calls it places, writing their tool_started fenced by its epoch, and the
+// executor starts the calls placed on it; neither starts the other's.
+func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	plan := func(call string, placement event.Placement) event.Event {
+		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: call, Name: "task", Placement: placement})
+	}
+	start := func(call string, author event.Author) event.Event {
+		return mustEvent(t, event.KindToolStarted, author, event.ToolStarted{CallID: call})
+	}
+	mustWrite(t, l, sid, epoch, plan("in-driver", event.PlacementDriver), plan("in-executor", event.PlacementExecutor))
+	if _, err := l.Write(ctx, sid, epoch, start("in-executor", event.AuthorDriver)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("the driver starting an executor's call: %v, want ErrWriter", err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, start("in-driver", event.AuthorExecutor)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("the executor starting a driver's call: %v, want ErrWriter", err)
+	}
+	mustWrite(t, l, sid, epoch, start("in-driver", event.AuthorDriver), start("in-executor", event.AuthorExecutor))
+	if _, err := l.Write(ctx, sid, epoch-1, start("in-driver", event.AuthorDriver)); !errors.Is(err, ErrFenced) {
+		t.Fatalf("a driver start at a stale epoch: %v, want ErrFenced", err)
+	}
+}
+
+// A cancel_applied keeps why the turn stopped: a cost limit reads back as cost_limit, an old body
+// with no code reads back as cancelled, and a code no stop has is refused. Every stop refuses a
+// later start of its turn's calls.
+func TestACancelAppliedKeepsItsCode(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	for turn, call := range map[int]string{1: "c1", 2: "c2"} {
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+			event.ToolPlanned{Turn: turn, CallID: call, Name: "bash", Placement: event.PlacementExecutor}))
+	}
+	limit := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))[0]
+	old := event.Event{Kind: event.KindCancelApplied, Author: event.AuthorDriver, Body: []byte(`{"turn":2,"killed":[]}`)}
+	oldSeq := mustWrite(t, l, sid, epoch, old)[0]
+	evs, err := l.Range(ctx, sid, limit, oldSeq)
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("range: %d events, %v", len(evs), err)
+	}
+	var codes []event.TurnCode
+	for _, ev := range evs {
+		b, err := event.Decode[event.CancelApplied](ev.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes = append(codes, b.Code)
+	}
+	if !slices.Equal(codes, []event.TurnCode{event.CodeCostLimit, event.CodeCancelled}) {
+		t.Fatalf("the stops read back with codes %v, want [cost_limit cancelled]", codes)
+	}
+	for _, call := range []string{"c1", "c2"} {
+		start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: call})
+		if _, err := l.Write(ctx, sid, epoch, start); !errors.Is(err, ErrCancelled) {
+			t.Fatalf("a start of %s after its turn stopped: %v, want ErrCancelled", call, err)
+		}
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: 3, Code: event.CodeDone})); !errors.Is(err, ErrWriter) {
+		t.Fatalf("a stop for done: %v, want ErrWriter", err)
+	}
+}
+
+// An ended session takes no gateway input of any kind, under the row's lock, while a repeat of a
+// delivery committed before the end is still answered with its first entry.
+func TestAnEndedSessionTakesNoInput(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	before, _ := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{})
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	for _, in := range []event.Event{
+		input(t, "after", true, "x"),
+		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-after"}),
+		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-after"}),
+	} {
+		if _, _, err := l.AppendInput(ctx, sid, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
+			t.Fatalf("a %s after the end: %v, want ErrEnded", in.Kind, err)
+		}
+	}
+	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
+		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	}
+}
