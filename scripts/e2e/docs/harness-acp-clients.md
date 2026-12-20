@@ -20,6 +20,10 @@ It needs tmux, jq, go, curl and npm.
 Toad needs uv, which fetches Python 3.14, and acp-tui needs Bun 1.3.14 or later.
 It reaches PyPI, npm, GitHub releases and Go's module proxy to install the clients and the agents.
 
+Run one invocation at a time, as the loop above does, and nothing else of the kit beside it.
+One invocation runs its pairs one after another.
+Pairs run in parallel load the machine, and the load decides items: Nori drops an agent that has not answered `initialize` within 15 s, and Oh My Pi took 7 to 30 s to answer it on a loaded Legion pod.
+
 ## Clients
 
 Each client is one adapter, `lib/acp-clients/<name>.sh`, which the kit sources.
