@@ -429,6 +429,8 @@ exports_files(
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
+        # The merge bot runner's checks_inventory_test holds RequiredChecks to ci.yaml's group-route steps.
+        "//packages/envoy/internal/dispatch/mergebot/runner:__pkg__",
         "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
@@ -1040,6 +1042,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/runner:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
