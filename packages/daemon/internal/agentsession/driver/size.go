@@ -28,6 +28,12 @@ const unknownImageTokens = 1600
 // send. With no such reply in the window, the request is estimated whole the same way. The size
 // trigger and the routes' context windows both read this number.
 func (s *session) requestTokens() int {
+	if old := 0; true { // CONTROL
+		for _, ev := range s.window.Events {
+			old += len(ev.Body)
+		}
+		return old / 4
+	}
 	kind := s.apiKind()
 	evs := s.window.Events
 	n, from := -1, 0

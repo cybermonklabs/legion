@@ -702,6 +702,16 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeDone || smallAsked.Load() != 1 {
 		t.Fatalf("turn 2 ended %s with small asked %d times; want done by small, asked once", b.Code, smallAsked.Load())
 	}
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen:
+			t.Fatalf("the session compacted at seq %d: small was skipped first, though the request fits its window", ev.Seq)
+		case ev.Kind == event.KindModelReply:
+			if f := decode[event.ModelReply](t, ev).Fault; f != nil && strings.Contains(f.Detail, "larger than this model's context window") {
+				t.Fatalf("seq %d skipped a route as too small: %s", ev.Seq, f.Detail)
+			}
+		}
+	}
 }
 
 // A session whose next request passes 85% of its model's context window compacts before the model
