@@ -55,6 +55,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -834,7 +835,11 @@ type cliShell struct {
 // answers both streams and the exit code.
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
 	s.t.Helper()
-	return s.run(extra, "bun", append([]string{program}, args...)...)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		s.t.Fatalf("the shell runs %s under bun: %v", program, err)
+	}
+	return s.run(extra, bun, append([]string{program}, args...)...)
 }
 
 // run runs `name args...` in the shell, with extra after the shell's own variables, where a
