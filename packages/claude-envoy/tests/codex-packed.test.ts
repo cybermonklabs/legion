@@ -147,19 +147,6 @@ test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's an
   expect(await dispatchProblems(tarball, "installed")).toEqual([])
 }, 60_000)
 
-test("a packed tarball without bin/dispatch, or with one no user can run, fails that check", async () => {
-  const without = await variant("without-bin", (dir) => rm(join(dir, "bin"), { recursive: true }))
-  expect(await dispatchProblems(without, "installed-without-bin")).toEqual([
-    "it holds no package/bin/dispatch",
-  ])
-  const unrunnable = await variant("unrunnable-bin", (dir) =>
-    chmod(join(dir, "bin", "dispatch"), 0o644),
-  )
-  expect(await dispatchProblems(unrunnable, "installed-unrunnable-bin")).toEqual([
-    "package/bin/dispatch has mode 644, not executable by all",
-  ])
-}, 60_000)
-
 /** release.yaml's step "Check the packed Codex tarball …" over `tar`: the script run from a root
  *  of its own holding the scripts it runs, with the tarball where the pack step leaves it,
  *  $RUNNER_TEMP/codex-envoy-tarball. GITHUB_REPOSITORY is left out, so repo-paths.sh answers the

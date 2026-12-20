@@ -5,7 +5,7 @@ import { readdir, readFile, readlink } from "node:fs/promises"
 import { endianness } from "node:os"
 import { join } from "node:path"
 
-export interface SocketRow {
+interface SocketRow {
   readonly row: string
   /** The socket's inode, which each fd that holds it links to as `socket:[<inode>]`. */
   readonly inode: string
@@ -23,7 +23,7 @@ const LISTED_STATES: Readonly<Record<string, true>> = {
   "0B": true,
 }
 
-export interface Endpoint {
+interface Endpoint {
   readonly host: string
   readonly port: number
 }
@@ -57,7 +57,7 @@ function portOf(address: string): number {
  * place of the connection's. `ss -tn '( sport = :<port> )'` had that gap too. The address counts
  * as well as the port: a listener on another loopback address can have the same port.
  */
-export function connectionRows(table: string, localPort: number, remote: Endpoint): SocketRow[] {
+function connectionRows(table: string, localPort: number, remote: Endpoint): SocketRow[] {
   const addresses = tableAddresses(remote.host)
   if (addresses === undefined) return []
   const rows: SocketRow[] = []
@@ -86,11 +86,8 @@ export function connectionRows(table: string, localPort: number, remote: Endpoin
   return rows
 }
 
-export interface OwnerOptions {
-  /** The procfs root: a stand-in's for a test. */
-  readonly proc?: string
+interface OwnerOptions {
   readonly expected?: number
-  readonly batchSize?: number
 }
 
 /**
@@ -106,8 +103,10 @@ export interface OwnerOptions {
 export async function socketOwner(
   localPort: number,
   remote: Endpoint,
-  { proc = "/proc", expected, batchSize = SCAN_BATCH }: OwnerOptions = {},
+  { expected }: OwnerOptions = {},
 ): Promise<string> {
+  const proc = "/proc"
+  const batchSize = SCAN_BATCH
   if (tableAddresses(remote.host) === undefined) {
     return `unknown (${remote.host} is not an IPv4 address)`
   }

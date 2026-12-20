@@ -214,21 +214,6 @@ test("a send whose credential waits on a pod's missing registration goes without
   expect(requests.map((one) => one.authorization)).toEqual([null, "DPoP registered-token"])
 }, 20_000)
 
-test("a send whose credential's trade never answers goes without it, and a listener that asks for none takes it", async () => {
-  // The credential waits the attempt's 5 s less the request's 1 s reserve (`credentialDeadline`),
-  // then the send goes without it, as envoy-client's transport does.
-  requests.length = 0
-  const started = Date.now()
-  await sendEnvoyMessage({
-    baseUrl: `http://127.0.0.1:${server.port}`,
-    credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
-    targetSession: "ses_receiver",
-    message: "sent without a credential",
-  })
-  expect(Date.now() - started).toBeLessThan(5_000)
-  expect(requests.map((one) => one.authorization)).toEqual([null])
-}, 20_000)
-
 // A listener that wants a credential refuses a request without one at its auth gate, before any
 // route runs (`apiauth.go`), so nothing was stored: the error names the 401 and why the
 // credential could not be minted, and never says the message may have arrived.

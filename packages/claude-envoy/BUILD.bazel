@@ -119,10 +119,8 @@ _ALONE = [
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
 # the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
 # refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
+# runs them. Both targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test
+# on a leg's four-CPU runner.
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
 # store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
 # daemon is outside the sandbox's mounts, so the target runs outside it.
@@ -137,7 +135,7 @@ bun_test(
         exclude = _ALONE,
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE + _PACKS,
+    data = _TEST_DATA + _PACKS,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
