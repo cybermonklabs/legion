@@ -315,14 +315,17 @@ func answerCommittedRecord(t *testing.T, ctx context.Context, r *WindowReconcile
 // conclusion, on the CI lane to Dispatch's CI record in r's database, and records the window's view
 // of the head as the CI intake does after the batch (applyWindowLane, approvalCheckWindow). The
 // batch holds GitHub Actions' passed runs of ci-ok and CodeQL at head too, as windowGreenRecord has
-// them, under ids of number's own (number*1000+1 and +2), so no two heads hold one run. r's reader
-// then answers the committed record (answerCommittedRecord).
+// them, under ids of number's own (number*1000+1 and +2), so no two heads hold one run, each with
+// its suite completed and its workflow run, so the record holds every run of those suites and the
+// two required checks read passed. r's reader then answers the committed record
+// (answerCommittedRecord).
 func deliverApprovalRun(t *testing.T, r *WindowReconcile, number int, head string, run, app int64, conclusion string) {
 	t.Helper()
 	ctx := t.Context()
 	after := windowLanePosition(t, ctx, r.pool)
 	var messages []contracts.Envelope
-	for i, lane := range []windowLaneRun{
+	delivery := func() string { return fmt.Sprintf("delivery-%d", after+1+uint64(len(messages))) }
+	for _, lane := range []windowLaneRun{
 		{name: "ci-ok", id: int64(number)*1000 + 1, app: 15368, conclusion: "success"},
 		{name: "CodeQL", id: int64(number)*1000 + 2, app: 15368, conclusion: "success"},
 		{name: windowTestApprovalCheck.Name, id: run, app: app, conclusion: conclusion},
@@ -331,7 +334,20 @@ func deliverApprovalRun(t *testing.T, r *WindowReconcile, number int, head strin
 		if lane.conclusion == "" {
 			lane.status = "in_progress"
 		}
-		messages = append(messages, windowLaneEnvelope(t, lane, fmt.Sprintf("delivery-%d", after+1+uint64(i))))
+		messages = append(messages, windowLaneEnvelope(t, lane, delivery()))
+		if lane.app != 15368 {
+			continue
+		}
+		suite := lane.id + 100000
+		messages = append(messages, ciEnvelope(contracts.GithubCheckSuite, delivery(), fmt.Sprintf(`{"action":"completed","check_suite":{"id":%d,`+
+			`"head_sha":%q,"head_branch":"feature-%d","status":"completed","conclusion":"success","latest_check_runs_count":1,`+
+			`"updated_at":"2026-01-01T00:20:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":%d}]},`+
+			`"repository":{"id":%d,"full_name":"acme/widgets"}}`, suite, head, number, number, windowLaneRepoIDs["acme/widgets"])))
+		messages = append(messages, ciEnvelope(contracts.GithubWorkflowRun, delivery(), fmt.Sprintf(`{"action":"completed","workflow_run":{"id":%d,`+
+			`"run_attempt":1,"check_suite_id":%d,"head_sha":%q,"path":".github/workflows/%s.yaml","event":"pull_request",`+
+			`"head_branch":"feature-%d","status":"completed","conclusion":"success","run_started_at":"2026-01-01T00:10:00Z",`+
+			`"updated_at":"2026-01-01T00:20:00Z"},"repository":{"id":%d,"full_name":"acme/widgets","default_branch":"main"}}`,
+			lane.id+900000, suite, head, strings.ToLower(lane.name), number, windowLaneRepoIDs["acme/widgets"])))
 	}
 	applyWindowLane(t, ctx, r.pool, approvalCheckWindow, "acme/widgets", head, after, messages...)
 	answerCommittedRecord(t, ctx, r, head)
