@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -37,9 +38,14 @@ var _ = declareRow(func(s *server) routeRow {
 			routeDescriptionNumbers.Sprintf("Combined insertion and replacement Markdown above %d weighted elements is refused. ",
 				pmdoc.MaxDocumentElements) +
 			fmt.Sprintf("An edit is also refused if it increases stored Markdown past %d MiB, or increases rendered "+
-				"Markdown weight past %s weighted elements. A live state ygo cannot decode as one update is refused. "+
-				"Each such refusal is 413 CAP_EXCEEDED, with the reason in error and nothing written.",
-				pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)),
+				"Markdown weight past %s weighted elements. "+
+				"Each such refusal is 413 CAP_EXCEEDED, with the reason in error and nothing written. ",
+				pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
+			routeDescriptionNumbers.Sprintf("A live document keeps the items its earlier versions deleted, so an edit can leave a "+
+				"live state past the %d items ygo decodes in one update even with small text. When no process may hold the "+
+				"document's room, Dispatch then replaces the stored history with a single update, keeps saved versions, block "+
+				"IDs, anchors and margin records, and applies the edit. When a process may hold it, the edit is 413 "+
+				"REQUEST_TOO_LARGE with the cause and the next step, and writes nothing.", docs.MaxUpdateItems()),
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},

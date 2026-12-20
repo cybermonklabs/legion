@@ -27,9 +27,12 @@ type handoffBodies struct {
 }
 
 // handoffBody is one id the answer answered: the handoff's body, the text as stored, or null
-// for an id that is no handoff of the issue the path names. For a caller that asked for the
-// trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
-// and nil where they would take the answer past its limit (serveHandoffBodies).
+// for an id that is no handoff of the issue the path names. FieldTrees is the tree of each text
+// the body's card draws, as handoffRead carries them, for a caller that sent `Dispatch-Trees: 1`;
+// it is nil for a caller that did not, and for an entry whose body draws no text at all, a null
+// body among them. An entry whose trees would take the answer past its limit is not answered: it
+// and the ids after it are left for a later request (answerHandoffBodies), so no entry here
+// carries a body with its trees missing.
 type handoffBody struct {
 	ID         string                              `json:"id"`
 	Body       *string                             `json:"body"`
@@ -53,14 +56,15 @@ func handoffBodiesReadText(version apiVersion) string {
 		"each entry's size as sent to a count - its body as a JSON string, each <, > and & written as six bytes, and its "+
 		"field_trees where it carries them - and stops before the first entry that would take the count past %[2]d bytes: "+
 		"that id and each id after it are left, in the order asked, for a later request. The first id asked is always "+
-		"answered, whatever its size. With Dispatch-Trees: 1 each entry also carries field_trees, the tree of each text its "+
-		"card draws, as GET %[3]s/handoffs/{id} carries them, counted beside its body; a first entry whose body and trees "+
-		"together pass the limit is sent with its body and no trees. Refusals, in this order: %[4]s. A closed issue's read "+
-		"too. The route writes nothing, and reads the issue and the bodies in one read-only transaction."+
+		"answered whole, whatever its size. With Dispatch-Trees: 1 each entry also carries field_trees, the tree of each text "+
+		"its card draws, as GET %[3]s/handoffs/{id} carries them, counted beside its body; the first entry carries its trees "+
+		"whatever their size, and a later entry whose body and trees together would pass the limit is left, with each id "+
+		"after it. Refusals, in this order: %[4]s. A closed issue's read too. The route writes nothing, and reads the issue "+
+		"and the bodies in one read-only transaction."+
 		"\n\n"+
-		"With Dispatch-Trees: 1, entries can include field_trees as a single handoff read does. The trees "+
-		"count toward the response limit. If the first entry's body and trees exceed it, Dispatch sends the "+
-		"body without trees for the client to parse.",
+		"With Dispatch-Trees: 1, each entry includes field_trees as a single handoff read does. The trees "+
+		"count toward the response limit. The first entry always comes with its trees; a later entry that "+
+		"would pass the limit is left for a later request.",
 		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, versionPrefix(version), refusals)
 }
 
@@ -99,9 +103,9 @@ func (s *server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
 // The answer adds each entry's size as it is sent to a count: its body as a JSON string as
 // WriteJSON's encoder writes it, HTML escaping included, and its trees where it carries them. It
 // stops before the first entry that would take the count past contracts.HandoffBodiesMaxBytes,
-// and names that id and every id after it in Left. The first id asked is always answered, so the
-// page always moves on; a first entry whose body and trees together pass the limit is sent with
-// its body and no trees, and the page reads that one text itself.
+// and names that id and every id after it in Left. The first id asked is always answered whole,
+// with its body and its trees, whatever their size, so the page always moves on and never reads a
+// text of its own; the entry after it is the first the limit can leave.
 //
 // The ids are held to their rules before anything is read (parseHandoffBodyIDs), and a key that
 // names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it. The route writes
@@ -201,7 +205,9 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 // answerHandoffBodies is the answer for ids, each answered from stored, the bodies of those that
 // are handoffs of the issue. It counts the bodies first, so the trees are read only for the
 // entries whose bodies alone fit; then, for a caller that asked for the trees, it counts each of
-// those entries' trees beside its body and stops again where the two pass the limit.
+// those entries' trees beside its body and stops again at the first entry past the first whose
+// body and trees together pass the limit. The first entry is answered whole whatever its size,
+// bodies and trees alike, so one oversized handoff never stops the page.
 func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
 	entries := make([]handoffBody, 0, len(ids))
 	sizes := make([]int, 0, len(ids))
@@ -241,14 +247,11 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 					return handoffBodies{}, err
 				}
 			}
-			switch {
-			case count+sizes[index]+treesSize <= contracts.HandoffBodiesMaxBytes:
-				entries[index].FieldTrees = reads[index].FieldTrees
-				count += treesSize
-			case index > 0:
+			if index > 0 && count+sizes[index]+treesSize > contracts.HandoffBodiesMaxBytes {
 				return handoffBodies{Bodies: entries[:index], Left: ids[index:]}, nil
 			}
-			count += sizes[index]
+			entries[index].FieldTrees = reads[index].FieldTrees
+			count += sizes[index] + treesSize
 		}
 	}
 	return handoffBodies{Bodies: entries, Left: ids[len(entries):]}, nil
