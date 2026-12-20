@@ -526,8 +526,8 @@ theorem opensAfter_set (l : List Effect) (a : Nat) (x : Effect) (h : OpensAfter 
 
 /-- Writing why the last start of a task failed changes neither the kind, the id nor the `open` of an
 effect, so it keeps `OpensAfter`. -/
-theorem opensAfter_oweFailedFrom (l : List Effect) (fr : Nat) (id : String) (why : FailedInput)
-    (h : OpensAfter l) : OpensAfter (oweFailedFrom l fr id why) := by
+theorem opensAfter_oweFailedFrom (l : List Effect) (fr : Nat) (id : String) {place : Int64} (why : FailedInput)
+    (h : OpensAfter l) : OpensAfter (oweFailedFrom l fr id place why) := by
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split

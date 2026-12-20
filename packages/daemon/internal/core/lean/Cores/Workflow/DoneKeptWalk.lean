@@ -230,14 +230,14 @@ theorem KeepsPast.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectID}
   · rw [he]; exact h
   · rw [he]; exact KeepsPast.mk h rfl rfl
 
-theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : KeepsPast a q) : KeepsPast a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id why
+theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsPast a q) : KeepsPast a (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [hws]
   exact KeepsPast.mk h rfl rfl
 
-theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
-    (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id why } :=
+theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsPast.mk h rfl rfl
 
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators (`DoneOnlyWalk.lean`), for `KeepsPast` -/

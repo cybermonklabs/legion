@@ -285,9 +285,9 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     exact ⟨rfl, fun _ _ => rfl, fun h => absurd h hok, fun _ => rfl⟩
 
 /-- `markAgentWait` writes the held starts alone. -/
-theorem rows_markAgentWait (q : Stepping) (n : Nat) (id : String) (why : FailedInput) :
-    (markAgentWait q n id why).s.rows = q.s.rows := by
-  obtain ⟨ws, h⟩ := markAgentWait_eq q n id why
+theorem rows_markAgentWait (q : Stepping) (n : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    (markAgentWait q n id place why).s.rows = q.s.rows := by
+  obtain ⟨ws, h⟩ := markAgentWait_eq q n id (place := place) why
   rw [h]
 
 /-- `returnInput`'s tail writes the rows of the input it enters alone. -/

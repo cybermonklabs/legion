@@ -576,8 +576,8 @@ theorem Keeps.drop {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P s
 
 /-! ## `oweFailedFrom` and `setAgentWaitFailure` -/
 
-theorem oweFailedFrom_ids (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
-    (oweFailedFrom effects from_ id why).map (·.id) = effects.map (·.id) := by
+theorem oweFailedFrom_ids (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    (oweFailedFrom effects from_ id place why).map (·.id) = effects.map (·.id) := by
   unfold oweFailedFrom
   simp only [Id.run_bind, Id.run_pure]
   split
@@ -588,8 +588,8 @@ theorem oweFailedFrom_ids (effects : List Effect) (from_ : Nat) (id : String) (w
     conv => rhs; rw [← SettleFrame.set_getD_self effects k, List.map_set]
 
 /-- Marking an owed start failed keeps every field the invariant reads and the effects' ids. -/
-theorem fr_oweFailed (st : Stepping) (from_ : Nat) (id : String) (why : FailedInput) :
-    Fr st { st with effects := oweFailedFrom st.effects from_ id why } :=
+theorem fr_oweFailed (st : Stepping) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    Fr st { st with effects := oweFailedFrom st.effects from_ id place why } :=
   ⟨Same.refl _, ⟨[], by rw [oweFailedFrom_ids]; simp, Or.inl rfl⟩⟩
 
 /-- A loop that may leave early, read at its place in the list (`C5Starts.forIn_pos_early`). -/
@@ -702,7 +702,7 @@ theorem grows_setAgentWaitFailure (st : Stepping) (ep : Core.EffectID) (f : Fail
 
 /-- The return's search for the start it owed (`markAgentWait`) keeps the invariant. -/
 theorem markAgentWait_keeps {P : List (String × Int64)} {q : Stepping} (h : Keeps P q) (from_ : Nat) (id : String)
-    (why : FailedInput) : Keeps P (markAgentWait q from_ id why) := by
+    {place : Int64} (why : FailedInput) : Keeps P (markAgentWait q from_ id place why) := by
   unfold markAgentWait
   refine forIn_invariant _ _ _ (Keeps P) h ?_
   intro e r hr
@@ -713,9 +713,9 @@ theorem markAgentWait_keeps {P : List (String × Int64)} {q : Stepping} (h : Kee
     · exact hr
   · exact hr
 
-theorem grows_markAgentWait (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) :
-    Grows q (markAgentWait q from_ id why) := by
-  obtain ⟨ws, he⟩ := markAgentWait_eq q from_ id why
+theorem grows_markAgentWait (q : Stepping) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    Grows q (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, he⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [he]
   exact grows_of_eq rfl rfl
 
@@ -729,8 +729,8 @@ theorem inputTail_loop (st : Stepping) (id : String) (input : Task) (why : Faile
         { (enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input } input true carried ""
             default) with
           effects := oweFailedFrom (enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input }
-            input true carried "" default).effects st.effects.length id why }
-        st.effects.length id why := by
+            input true carried "" default).effects st.effects.length id input.«at» why }
+        st.effects.length id input.«at» why := by
   unfold Rows.inputTail markAgentWait
   simp only [Id.run_bind, Id.run_pure]
 

@@ -518,13 +518,14 @@ theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (j
 
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
 rewritten effect is of the same kind and owes the same run. -/
-theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
-    (hn : a.effects.length ≤ n) : AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id why } := by
+theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : AddsOwes a x) (hn : a.effects.length ≤ n) :
+    AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id place why } := by
   obtain ⟨l, el, nl, ol⟩ := h
-  rcases oweFailedFrom_shape x.effects n id why with he | ⟨i, hi, he⟩
-  · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id why = _; rw [he, el], nl, ol⟩
+  rcases oweFailedFrom_shape x.effects n id (place := place) why with he | ⟨i, hi, he⟩
+  · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id place why = _; rw [he, el], nl, ol⟩
   have hai : a.effects.length ≤ i := Nat.le_trans hn hi
-  have hset : Workflow.oweFailedFrom x.effects n id why =
+  have hset : Workflow.oweFailedFrom x.effects n id place why =
       a.effects ++ l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why } := by
     rw [he, el, List.set_append_right _ _ hai]
   have hget : ∀ hk : i - a.effects.length < l.length, x.effects.getD i default = l[i - a.effects.length] := by
@@ -558,9 +559,9 @@ theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : F
         rw [List.getElem_set_ne (Ne.symm hji)]
 
 /-- The return's search for the start it owed changes only the held starts. -/
-theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id why
+theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [hw]
   exact AddsOwes.mk h rfl rfl
 

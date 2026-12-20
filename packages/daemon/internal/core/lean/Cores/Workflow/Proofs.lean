@@ -1290,7 +1290,7 @@ theorem refused_spent (s : State) (t : Core.Time) (r : Report) (code words : Str
 
 theorem clause0 {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
     (h : InvalidReturnTo r) : Refused s 400 "INVALID_RETURN_TO" (report s t r) := by
-  rw [report_invalidReturnTo hG h]
+  rw [report_invalidReturnTo h]
   exact refused_refuse s t _ _ _
 
 /-- A refusal ends its effects. -/
@@ -1315,12 +1315,12 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hG : grouped (C
     (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
     ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo hG h]; exact refuse_last _ _ _ _
+  · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
   · rw [report_noRun hG h]
     obtain ⟨code, w, h1⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [h1]; exact refuse_last _ _ _ _
-  · obtain ⟨w, hw⟩ := report_stale (t := t) hG h
+  · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hG h
     rw [hw]; exact refuse_last _ _ _ _
@@ -1368,7 +1368,7 @@ theorem clause3_noRun {s : State} {t : Core.Time} {r : Report} (hG : grouped (Ca
 
 theorem clause3_stale {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false)
     (h : StaleAttempt s r) : RefusedSpent s r "HANDOFF_STALE_GENERATION" (report s t r) := by
-  obtain ⟨w, hw⟩ := report_stale (t := t) hG h
+  obtain ⟨w, hw⟩ := report_stale (t := t) h
   rw [hw]
   exact refused_spent s t r _ _
 
@@ -5888,10 +5888,10 @@ theorem optAl_none : OptAl L none := by
 
 theorem al_emit' {st : Stepping} {f : Effect} (h : Al L st) : Al L (emit st f).2 := al_emit h
 
-theorem al_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Al L x) :
-    Al L { x with effects := oweFailedFrom x.effects «from» id why } := by
-  have hm := oweFailedFrom_strip x.effects «from» id why
-  have hi : (oweFailedFrom x.effects «from» id why).map (·.id) = x.effects.map (·.id) := by
+theorem al_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : Al L x) : Al L { x with effects := oweFailedFrom x.effects «from» id place why } := by
+  have hm := oweFailedFrom_strip x.effects «from» id (place := place) why
+  have hi : (oweFailedFrom x.effects «from» id place why).map (·.id) = x.effects.map (·.id) := by
     have := congrArg (List.map (·.id)) hm
     simpa [List.map_map, Function.comp_def, strip] using this
   unfold Al at h ⊢
@@ -6260,7 +6260,7 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) (hG : grouped (
     Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo hG h]; exact numbered_refuse h0
+  · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun hG h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
@@ -6269,7 +6269,7 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) (hG : grouped (
     · split
       · exact numbered_refuse h0
       · exact numbered_refuse h0
-  · obtain ⟨w, hw⟩ := report_stale (t := t) hG h
+  · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]; exact numbered_refuse h0
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hG h
     rw [hw]; exact numbered_refuse h0
@@ -7309,7 +7309,7 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
   (revocable input = true → lastImplementation input ≠ 0 →
     ∃ s1 entered,
       Entry L k moved true carried "" default [] s1 (L.effects ++ entered) ∧
-      FailureMark (L.effects ++ entered) effs L.effects.length id why ∧
+      FailureMark (L.effects ++ entered) effs L.effects.length id (lastImplementation input) why ∧
       ∃ last ws, s' = { s1 with lastEffect := last, agentWaiters := ws })
 
 /-- The returns of the failed inputs `ids` in turn, from `B` to `R`, at `B`'s time. -/
@@ -7474,7 +7474,10 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (id
         (returnedInput p.s id) true c "" default = E at hat ⊢
       generalize returnWhy p.s t row id = w
       generalize Lq.effects.length = n
-      obtain ⟨ws, hws⟩ := markAgentWait_eq { E with effects := oweFailedFrom E.effects n id w } n id w
+      obtain ⟨ws, hws⟩ := markAgentWait_eq
+        { E with effects := oweFailedFrom E.effects n id
+          (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) w } n id
+        (place := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) w
       rw [hws]
       exact ⟨E.s.lastEffect, ws, rfl, hat.trans hLa⟩
     obtain ⟨L, ws, hs, ha⟩ := hstate

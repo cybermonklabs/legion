@@ -462,8 +462,10 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
     (returnedInput q.s a) true c "" default = E at hEn hS hO hOw hids' ⊢
   obtain ⟨ws, hws⟩ := markAgentWait_eq
-    { E with effects := (oweFailedFrom E.effects L.effects.length a (returnWhy q.s T row a)) }
-    L.effects.length a (returnWhy q.s T row a)
+    { E with effects := (oweFailedFrom E.effects L.effects.length a
+      (lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default)) (returnWhy q.s T row a)) }
+    L.effects.length a (place := lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks a).1 default))
+    (returnWhy q.s T row a)
   rw [hws] at hids' ⊢
   have hmid : (returnedInput q.s a).id = (q.s.tasks.getD (taskIndex q.s.tasks a).1 default).id := rfl
   have hYk : Started (W.s.tasks.getD (taskIndex q.s.tasks a).1 default) { E.s with agentWaiters := ws }

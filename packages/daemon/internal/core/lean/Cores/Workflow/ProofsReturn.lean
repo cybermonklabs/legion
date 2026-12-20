@@ -10,8 +10,9 @@ other task changes.
 
 Of the effects, `returnInputStep_effects` accounts for each returned input: `enter`'s effects for it,
 with the failure details written by `oweFailedFrom` from where `enter`'s effects start.
-`LastReturnedOwe` says what that search must do: the input's last `owe_task` there, and no other
-effect, carries them.
+`LastReturnedOwe` says what that search must do: the input's last `owe_task` or `await_agent` there at the place it
+returns to, and no other effect, carries them (Go's 977ea3c3: where that place is a member of a group of joined steps,
+the entry starts each member, and the failure goes on the start at that place).
 
 The loop finds each input with `taskIndex`, which answers index 0 on a miss, and `enter` writes at
 `taskIndex` of the task it enters. So the proof first shows that every id `failedInputs` names under
@@ -747,16 +748,16 @@ theorem ReturnStep.of_left {q r : Stepping} {k : Nat} {id : String} {ow : List O
   exact ⟨h1, h2, ⟨m ++ m', by rw [h3, List.append_assoc]⟩, h4⟩
 
 theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks.map (·.id)) (input : Task)
-    (c : Handoff) (why : FailedInput)
+    (c : Handoff) (why : FailedInput) {place : Int64}
     (hid : input.id = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).id)
     (hat : input.«at» = lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default))
     (hl : input.line = (q.s.tasks.getD (taskIndex q.s.tasks id).1 default).line) :
     let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input } input true c "" default
-    let X : Stepping := { p with effects := oweFailedFrom p.effects q.effects.length id why }
-    ReturnStep q (markAgentWait X q.effects.length id why) (taskIndex q.s.tasks id).1 id := by
+    let X : Stepping := { p with effects := oweFailedFrom p.effects q.effects.length id place why }
+    ReturnStep q (markAgentWait X q.effects.length id place why) (taskIndex q.s.tasks id).1 id := by
   intro p X
   obtain ⟨-, hlt, hgid⟩ := taskIndex_found hfound
-  obtain ⟨wsm, hwm⟩ := markAgentWait_eq X q.effects.length id why
+  obtain ⟨wsm, hwm⟩ := markAgentWait_eq X q.effects.length id (place := place) why
   rw [hwm]
   have hidx : (taskIndex (putTask q.s.tasks (taskIndex q.s.tasks id).1 input) input.id).1 =
       (taskIndex q.s.tasks id).1 := by
@@ -774,9 +775,9 @@ theorem returnStep_shape {q : Stepping} {id : String} (hfound : id ∈ q.s.tasks
     input true c "" default hput
   obtain ⟨m, hm'⟩ := oweFailedFrom_prefix
     (enter { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks id).1 input } input true c "" default).effects
-    q.effects.length id why
+    q.effects.length id (place := place) why
   refine ⟨ha, hm, ⟨m, ?_⟩, ?_⟩
-  · show oweFailedFrom _ _ _ _ = _
+  · show oweFailedFrom _ _ _ _ _ = _
     rw [hm', he]
     simp
   · rcases ht with ht | ⟨u, ht, hu, hua, hul⟩
@@ -903,8 +904,8 @@ def returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (
     let moved := returnedInput st.s id
     let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
       carried "" default
-    markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
-      q.effects.length id (returnWhy st.s t row id)
+    markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (lastImplementation input)
+      (returnWhy st.s t row id) } q.effects.length id (lastImplementation input) (returnWhy st.s t row id)
 
 def returnInputTrace (st : Stepping) (t : Task) (row : Row) (carried : Handoff) :
     List String → List (String × List Effect × List Effect) × Stepping
@@ -953,8 +954,10 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
       let moved := returnedInput st.s id
       let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
         carried "" default
-      markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
-        q.effects.length id (returnWhy st.s t row id) := by
+      markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id
+        (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) (returnWhy st.s t row id) }
+        q.effects.length id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
+        (returnWhy st.s t row id) := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
 
 theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
@@ -982,7 +985,9 @@ def returnMoved (st : Stepping) (id : String) (why : FailedInput) : Stepping :=
   let moved := returnedInput st.s id
   let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true default ""
     default
-  markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id why } q.effects.length id why
+  markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id
+    (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why } q.effects.length id
+    (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why
 
 theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
@@ -1432,19 +1437,21 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     exact hq
   · exact returnShape_step hq hid hfstart (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
 
-theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
-    oweFailedFrom effects from_ id why = effects ∨
-      ∃ i, from_ ≤ i ∧ oweFailedFrom effects from_ id why =
+theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    oweFailedFrom effects from_ id place why = effects ∨
+      ∃ i, from_ ≤ i ∧ oweFailedFrom effects from_ id place why =
         effects.set i { effects.getD i default with owe.failed := why } := by
   unfold oweFailedFrom
   simp only [Id.run_bind]
   have key : ∀ p : Option Nat × Nat, (p.1 = none ∨ ∃ i, p.1 = some i ∧ from_ ≤ i) →
       ((Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+              e.owe.place == place) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = none ∨
         ∃ i, (Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+              e.owe.place == place) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = some i ∧ from_ ≤ i) := by
     intro p hp
@@ -1453,7 +1460,7 @@ theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) 
     split
     · rename_i hc
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-      exact Or.inr ⟨q.2, rfl, hc.1.1⟩
+      exact Or.inr ⟨q.2, rfl, hc.1.1.1⟩
     · exact hq
   have hk := key (none, 0) (Or.inl rfl)
   split
@@ -1466,15 +1473,16 @@ theorem oweFailedFrom_shape (effects : List Effect) (from_ : Nat) (id : String) 
       cases hi
       exact Or.inr ⟨at_, hge, rfl⟩
 
-theorem oweFailedFrom_account (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
-    oweFailedFrom effects from_ id why = effects ∨
+theorem oweFailedFrom_account (effects : List Effect) (from_ : Nat) (id : String) {place : Int64}
+    (why : FailedInput) :
+    oweFailedFrom effects from_ id place why = effects ∨
       ∃ i, from_ ≤ i ∧
         (∀ j, j ≠ i →
-          (oweFailedFrom effects from_ id why).getD j default = effects.getD j default) ∧
+          (oweFailedFrom effects from_ id place why).getD j default = effects.getD j default) ∧
         (i < effects.length →
-          (oweFailedFrom effects from_ id why).getD i default =
+          (oweFailedFrom effects from_ id place why).getD i default =
             { effects.getD i default with owe.failed := why }) := by
-  rcases oweFailedFrom_shape effects from_ id why with h | ⟨i, hi, h⟩
+  rcases oweFailedFrom_shape effects from_ id (place := place) why with h | ⟨i, hi, h⟩
   · exact Or.inl h
   · refine Or.inr ⟨i, hi, ?_, ?_⟩
     · intro j hj
@@ -1486,49 +1494,53 @@ theorem oweFailedFrom_account (effects : List Effect) (from_ : Nat) (id : String
 def returnedOwe (id : String) : Effect :=
   { (default : Effect) with kind := EffectOweTask, owe := { (default : Owe) with task := id } }
 
-/-- The effect at `i`, at or after `from_`, owes `id`'s start: an `owe_task`, or an `await_agent` that keeps it
-until its agent is free. -/
-def OweAt (effects : List Effect) (from_ : Nat) (id : String) (i : Nat) : Prop :=
-  from_ ≤ i ∧ ∃ e, effects[i]? = some e ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = id
+/-- The effect at `i`, at or after `from_`, owes `id`'s start at `place`: an `owe_task`, or an `await_agent` that
+keeps it until its agent is free. -/
+def OweAt (effects : List Effect) (from_ : Nat) (id : String) (place : Int64) (i : Nat) : Prop :=
+  from_ ≤ i ∧ ∃ e, effects[i]? = some e ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = id ∧
+    e.owe.place = place
 
-/-- Only the last start of `id` owed at or after `from_` receives the failure; if there is none,
-the effects are unchanged. -/
-def FailureMark (before after : List Effect) (from_ : Nat) (id : String) (why : FailedInput) : Prop :=
-  ((∀ i, ¬ OweAt before from_ id i) → after = before) ∧
+/-- Only the last start of `id` at `place` owed at or after `from_` receives the failure; if there is none, the
+effects are unchanged (Go's 977ea3c3: where `place` is a member of a group of joined steps, the entry starts each
+member, and the failure goes on the start at `place`). -/
+def FailureMark (before after : List Effect) (from_ : Nat) (id : String) (place : Int64) (why : FailedInput) :
+    Prop :=
+  ((∀ i, ¬ OweAt before from_ id place i) → after = before) ∧
   (∀ i e, from_ ≤ i → before[i]? = some e → (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) →
-    e.owe.task = id →
-    (∀ j, i < j → ¬ OweAt before from_ id j) →
+    e.owe.task = id → e.owe.place = place →
+    (∀ j, i < j → ¬ OweAt before from_ id place j) →
     after = before.set i { e with owe.failed := why })
 
-def LastReturnedOwe (f : List Effect → Nat → String → FailedInput → List Effect) : Prop :=
-  ∀ effects from_ id why, FailureMark effects (f effects from_ id why) from_ id why
+def LastReturnedOwe (f : List Effect → Nat → String → Int64 → FailedInput → List Effect) : Prop :=
+  ∀ effects from_ id place why, FailureMark effects (f effects from_ id place why) from_ id place why
 
-theorem OweAt.lt {effects : List Effect} {from_ : Nat} {id : String} {i : Nat}
-    (h : OweAt effects from_ id i) : i < effects.length := by
+theorem OweAt.lt {effects : List Effect} {from_ : Nat} {id : String} {place : Int64} {i : Nat}
+    (h : OweAt effects from_ id place i) : i < effects.length := by
   obtain ⟨_, e, he, _⟩ := h
   exact (List.getElem?_eq_some_iff.mp he).1
 
-theorem oweAt_append_lt {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {i : Nat}
-    (hi : i < done.length) : OweAt (done ++ [e]) from_ id i ↔ OweAt done from_ id i := by
+theorem oweAt_append_lt {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {place : Int64} {i : Nat}
+    (hi : i < done.length) : OweAt (done ++ [e]) from_ id place i ↔ OweAt done from_ id place i := by
   unfold OweAt
   rw [List.getElem?_append_left hi]
 
-theorem oweAt_append_self {done : List Effect} {e : Effect} {from_ : Nat} {id : String} :
-    OweAt (done ++ [e]) from_ id done.length ↔
-      from_ ≤ done.length ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = id := by
+theorem oweAt_append_self {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {place : Int64} :
+    OweAt (done ++ [e]) from_ id place done.length ↔
+      from_ ≤ done.length ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = id ∧
+        e.owe.place = place := by
   constructor
-  · rintro ⟨hf, e', he, hk, ht⟩
+  · rintro ⟨hf, e', he, hk, ht, hp⟩
     rw [List.getElem?_concat_length, Option.some.injEq] at he
     subst he
-    exact ⟨hf, hk, ht⟩
-  · rintro ⟨hf, hk, ht⟩
-    exact ⟨hf, e, List.getElem?_concat_length, hk, ht⟩
+    exact ⟨hf, hk, ht, hp⟩
+  · rintro ⟨hf, hk, ht, hp⟩
+    exact ⟨hf, e, List.getElem?_concat_length, hk, ht, hp⟩
 
-theorem oweAt_append_cases {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {i : Nat}
-    (h : OweAt (done ++ [e]) from_ id i) :
-    (i < done.length ∧ OweAt done from_ id i) ∨
+theorem oweAt_append_cases {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {place : Int64} {i : Nat}
+    (h : OweAt (done ++ [e]) from_ id place i) :
+    (i < done.length ∧ OweAt done from_ id place i) ∨
       (i = done.length ∧ from_ ≤ done.length ∧ (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧
-        e.owe.task = id) := by
+        e.owe.task = id ∧ e.owe.place = place) := by
   have hlt := h.lt
   simp only [List.length_append, List.length_singleton] at hlt
   by_cases hi : i < done.length
@@ -1538,41 +1550,41 @@ theorem oweAt_append_cases {done : List Effect} {e : Effect} {from_ : Nat} {id :
     exact Or.inr ⟨rfl, oweAt_append_self.mp h⟩
 
 /-- What the loop of `oweFailedFrom` holds after the effects `done`: its index counts them, and what it
-found is the last start of `id` owed at or after `from_` among them, if there is one. -/
-def OweSearch (done : List Effect) (from_ : Nat) (id : String) (q : Option Nat × Nat) : Prop :=
-  q.2 = done.length ∧ (q.1 = none → ∀ i, ¬ OweAt done from_ id i) ∧
-    ∀ a, q.1 = some a → OweAt done from_ id a ∧ ∀ j, a < j → ¬ OweAt done from_ id j
+found is the last start of `id` at `place` owed at or after `from_` among them, if there is one. -/
+def OweSearch (done : List Effect) (from_ : Nat) (id : String) (place : Int64) (q : Option Nat × Nat) : Prop :=
+  q.2 = done.length ∧ (q.1 = none → ∀ i, ¬ OweAt done from_ id place i) ∧
+    ∀ a, q.1 = some a → OweAt done from_ id place a ∧ ∀ j, a < j → ¬ OweAt done from_ id place j
 
-theorem oweSearch_hit {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {q : Option Nat × Nat}
-    (hq : OweSearch done from_ id q)
-    (hc : (decide (q.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
-      true) :
-    OweSearch (done ++ [e]) from_ id (some q.2, q.2 + 1) := by
+theorem oweSearch_hit {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {place : Int64}
+    {q : Option Nat × Nat} (hq : OweSearch done from_ id place q)
+    (hc : (decide (q.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+      e.owe.place == place) = true) :
+    OweSearch (done ++ [e]) from_ id place (some q.2, q.2 + 1) := by
   obtain ⟨hlen, -, -⟩ := hq
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
-  obtain ⟨⟨hge, hk⟩, ht⟩ := hc
+  obtain ⟨⟨⟨hge, hk⟩, ht⟩, hp⟩ := hc
   refine ⟨by simp [hlen], fun h => absurd h (by simp), fun a ha => ?_⟩
   have ha' : q.2 = a := by simpa using ha
   subst ha'
   refine ⟨?_, fun j hj hoj => ?_⟩
   · rw [hlen]
-    exact oweAt_append_self.mpr ⟨by omega, hk, ht⟩
+    exact oweAt_append_self.mpr ⟨by omega, hk, ht, hp⟩
   · have hlt := hoj.lt
     simp only [List.length_append, List.length_singleton] at hlt
     omega
 
-theorem oweSearch_miss {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {q : Option Nat × Nat}
-    (hq : OweSearch done from_ id q)
-    (hc : ¬ (decide (q.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
-      true) :
-    OweSearch (done ++ [e]) from_ id (q.1, q.2 + 1) := by
+theorem oweSearch_miss {done : List Effect} {e : Effect} {from_ : Nat} {id : String} {place : Int64}
+    {q : Option Nat × Nat} (hq : OweSearch done from_ id place q)
+    (hc : ¬ (decide (q.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+      e.owe.place == place) = true) :
+    OweSearch (done ++ [e]) from_ id place (q.1, q.2 + 1) := by
   obtain ⟨hlen, hnone, hsome⟩ := hq
-  have hnew : ¬ OweAt (done ++ [e]) from_ id done.length := by
+  have hnew : ¬ OweAt (done ++ [e]) from_ id place done.length := by
     intro h
-    obtain ⟨hf, hk, ht⟩ := oweAt_append_self.mp h
+    obtain ⟨hf, hk, ht, hp⟩ := oweAt_append_self.mp h
     apply hc
     simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
-    exact ⟨⟨by omega, hk⟩, ht⟩
+    exact ⟨⟨⟨by omega, hk⟩, ht⟩, hp⟩
   refine ⟨by simp [hlen], fun h i hi => ?_, fun a ha => ?_⟩
   · rcases oweAt_append_cases hi with ⟨_, hi'⟩ | ⟨rfl, -⟩
     · exact hnone h i hi'
@@ -1583,13 +1595,13 @@ theorem oweSearch_miss {done : List Effect} {e : Effect} {from_ : Nat} {id : Str
     · exact hafter j hj hj'
     · exact hnew hoj
 
-theorem oweFailedFrom_search (effects : List Effect) (from_ : Nat) (id : String) :
-    OweSearch effects from_ id (Id.run (forIn effects ((none : Option Nat), 0) fun e __s =>
-      if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
-          true then
+theorem oweFailedFrom_search (effects : List Effect) (from_ : Nat) (id : String) (place : Int64) :
+    OweSearch effects from_ id place (Id.run (forIn effects ((none : Option Nat), 0) fun e __s =>
+      if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+          e.owe.place == place) = true then
         pure (ForInStep.yield (some __s.2, __s.2 + 1))
       else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat) := by
-  refine forIn_yield_induct effects _ _ (fun done q => OweSearch done from_ id q)
+  refine forIn_yield_induct effects _ _ (fun done q => OweSearch done from_ id place q)
     ⟨rfl, fun _ i h => absurd h.lt (by simp), fun a h => absurd h (by simp)⟩ ?_
   intro done e q hq
   split
@@ -1598,9 +1610,9 @@ theorem oweFailedFrom_search (effects : List Effect) (from_ : Nat) (id : String)
   · rename_i hc
     exact ⟨_, rfl, oweSearch_miss hq hc⟩
 
-theorem oweFailedFrom_none (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput)
-    (hno : ∀ i, ¬ OweAt effects from_ id i) : oweFailedFrom effects from_ id why = effects := by
-  obtain ⟨-, -, hsome⟩ := oweFailedFrom_search effects from_ id
+theorem oweFailedFrom_none (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput)
+    (hno : ∀ i, ¬ OweAt effects from_ id place i) : oweFailedFrom effects from_ id place why = effects := by
+  obtain ⟨-, -, hsome⟩ := oweFailedFrom_search effects from_ id place
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split
@@ -1608,10 +1620,10 @@ theorem oweFailedFrom_none (effects : List Effect) (from_ : Nat) (id : String) (
   · rename_i a heq
     exact absurd (hsome a heq).1 (hno a)
 
-theorem oweFailedFrom_last (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) {i : Nat}
-    (hi : OweAt effects from_ id i) (hlast : ∀ j, i < j → ¬ OweAt effects from_ id j) :
-    oweFailedFrom effects from_ id why = effects.set i { effects.getD i default with owe.failed := why } := by
-  obtain ⟨-, hnone, hsome⟩ := oweFailedFrom_search effects from_ id
+theorem oweFailedFrom_last (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput)
+    {i : Nat} (hi : OweAt effects from_ id place i) (hlast : ∀ j, i < j → ¬ OweAt effects from_ id place j) :
+    oweFailedFrom effects from_ id place why = effects.set i { effects.getD i default with owe.failed := why } := by
+  obtain ⟨-, hnone, hsome⟩ := oweFailedFrom_search effects from_ id place
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split
@@ -1628,9 +1640,9 @@ theorem oweFailedFrom_last (effects : List Effect) (from_ : Nat) (id : String) (
     rfl
 
 theorem oweFailedFrom_last_returned_owe : LastReturnedOwe oweFailedFrom := by
-  intro effects from_ id why
-  refine ⟨oweFailedFrom_none effects from_ id why, fun i e hf he hk ht hlast => ?_⟩
-  rw [oweFailedFrom_last effects from_ id why ⟨hf, e, he, hk, ht⟩ hlast]
+  intro effects from_ id place why
+  refine ⟨oweFailedFrom_none effects from_ id why, fun i e hf he hk ht hp hlast => ?_⟩
+  rw [oweFailedFrom_last effects from_ id why ⟨hf, e, he, hk, ht, hp⟩ hlast]
   have hd : effects.getD i default = e := by
     simp [List.getD_eq_getElem?_getD, he]
   rw [hd]
@@ -1656,7 +1668,8 @@ theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried :
     ∃ entered marked,
       (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
         (returnedInput p.s id) true carried "" default).effects = q.effects ++ entered ∧
-      FailureMark (q.effects ++ entered) marked q.effects.length id (returnWhy p.s t row id) ∧
+      FailureMark (q.effects ++ entered) marked q.effects.length id
+        (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) (returnWhy p.s t row id) ∧
       (returnInputStep p t row carried id).effects = marked := by
   intro q
   obtain ⟨-, -, entered, he⟩ := enter_append
@@ -1668,14 +1681,18 @@ theorem returnInputStep_effects (p : Stepping) (t : Task) (row : Row) (carried :
       effects := oweFailedFrom
         (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
           (returnedInput p.s id) true carried "" default).effects
-        q.effects.length id (returnWhy p.s t row id) }
-  obtain ⟨ws, hw⟩ := markAgentWait_eq X q.effects.length id (returnWhy p.s t row id)
-  refine ⟨entered, oweFailedFrom (q.effects ++ entered) q.effects.length id (returnWhy p.s t row id),
-    he, oweFailedFrom_last_returned_owe _ _ _ _, ?_⟩
+        q.effects.length id (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+        (returnWhy p.s t row id) }
+  obtain ⟨ws, hw⟩ := markAgentWait_eq X q.effects.length id
+    (place := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) (returnWhy p.s t row id)
+  refine ⟨entered, oweFailedFrom (q.effects ++ entered) q.effects.length id
+    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) (returnWhy p.s t row id),
+    he, oweFailedFrom_last_returned_owe _ _ _ _ _, ?_⟩
   rw [returnInputStep_moved p t row carried id hmove]
-  show (markAgentWait X q.effects.length id (returnWhy p.s t row id)).effects = _
+  show (markAgentWait X q.effects.length id (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+    (returnWhy p.s t row id)).effects = _
   rw [hw]
-  show oweFailedFrom _ _ _ _ = _
+  show oweFailedFrom _ _ _ _ _ = _
   rw [he]
 
 theorem tellInputHead_no_waiters (st : Stepping) (input source verdict head : String)

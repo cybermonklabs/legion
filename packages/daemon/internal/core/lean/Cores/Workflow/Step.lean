@@ -536,13 +536,16 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
-of `id`, which then carries `why`. -/
-def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : FailedInput) : List Effect := Id.run do
+/-- Go's backward search, in `returnInput`, of the effects from `from` on for the last `owe_task` or `await_agent`
+of `id` at `place`, which then carries `why` (Go's 977ea3c3: where `place` is a member of a group of joined steps, the
+entry starts each member, and `why` goes on the start at `place`, the implementation's). -/
+def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (place : Int64) (why : FailedInput) :
+    List Effect := Id.run do
   let mut found : Option Nat := none
   let mut i := 0
   for e in effects do
-    if i >= «from» && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+    if i >= «from» && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+        e.owe.place == place then
       found := some i
     i := i + 1
   match found with
@@ -550,8 +553,10 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
-Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
+Pass raised, and that place entered moved back, the start its entry owes or holds there carrying `why`: where `place`
+is a member of a group of joined steps, the start at `place`, whichever member's start the entry makes last (Go's
+977ea3c3). An input that leaves its place for it leaves no start owed there: each is mooted, no longer wanted
+(`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
@@ -562,9 +567,9 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
-  st := { st with effects := oweFailedFrom st.effects owed id why }
+  st := { st with effects := oweFailedFrom st.effects owed id place why }
   for e in (st.effects.drop owed).reverse do
-    if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+    if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == place then
       if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
       break
   return st

@@ -437,14 +437,14 @@ theorem KeepsMerged.mootAgentWait {a x : Stepping} {i : Nat} {by_ : Core.Withdra
   unfold Workflow.mootAgentWait
   exact KeepsMerged.removeAgentWait (KeepsMerged.emit h)
 
-theorem KeepsMerged.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : KeepsMerged a q) : KeepsMerged a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id why
+theorem KeepsMerged.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsMerged a q) : KeepsMerged a (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [hws]
   exact KeepsMerged.mk h rfl
 
-theorem KeepsMerged.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
-    (h : KeepsMerged a x) : KeepsMerged a { x with effects := oweFailedFrom x.effects «from» id why } :=
+theorem KeepsMerged.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsMerged a x) : KeepsMerged a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsMerged.mk h rfl
 
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators, for `KeepsMerged` -/

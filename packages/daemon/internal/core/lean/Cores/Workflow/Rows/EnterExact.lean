@@ -2145,15 +2145,16 @@ theorem forIn_yield_foldl {α β : Type} (l : List α) (init : β) (g : β → �
   | nil => rfl
   | cons a l ih => rw [List.forIn_cons]; exact ih (g init a)
 
-/-- The last start of `id` that `oweFailedFrom` marks, after an entry's withdrawals: its `owe_task` or
+/-- The last start of `id` at `place` that `oweFailedFrom` marks, after an entry's withdrawals: its `owe_task` or
 `await_agent`, followed by its open. -/
-theorem oweFailedFrom_last (pre ms : List Effect) (s0 op : Effect) (id : String) (why : FailedInput)
+theorem oweFailedFrom_last (pre ms : List Effect) (s0 op : Effect) (id : String) {place : Int64} (why : FailedInput)
     (hs0 : (s0.kind == EffectOweTask || s0.kind == EffectAwaitAgent) = true) (ht : s0.owe.task = id)
-    (hop : op.kind = EffectOpen) :
-    oweFailedFrom (pre ++ ms ++ [s0, op]) pre.length id why = pre ++ ms ++ [{ s0 with owe.failed := why }, op] := by
+    (hp : s0.owe.place = place) (hop : op.kind = EffectOpen) :
+    oweFailedFrom (pre ++ ms ++ [s0, op]) pre.length id place why =
+      pre ++ ms ++ [{ s0 with owe.failed := why }, op] := by
   let g : Option Nat × Nat → Effect → Option Nat × Nat := fun r e =>
-    if (decide (r.2 ≥ pre.length) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) =
-        true then (some r.2, r.2 + 1) else (r.1, r.2 + 1)
+    if (decide (r.2 ≥ pre.length) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+        e.owe.place == place) = true then (some r.2, r.2 + 1) else (r.1, r.2 + 1)
   have hcount : ∀ (l : List Effect) (r : Option Nat × Nat), (l.foldl g r).2 = r.2 + l.length := by
     intro l
     induction l with
@@ -2170,7 +2171,7 @@ theorem oweFailedFrom_last (pre ms : List Effect) (s0 op : Effect) (id : String)
     have h2 := hcount (pre ++ ms) (none, 0)
     simp only [List.length_append, Nat.zero_add] at h2
     generalize (pre ++ ms).foldl g (none, 0) = r at h2
-    simp only [List.foldl_cons, List.foldl_nil, g, h2, ge_iff_le, Nat.le_add_right, decide_true, hs0, ht,
+    simp only [List.foldl_cons, List.foldl_nil, g, h2, ge_iff_le, Nat.le_add_right, decide_true, hs0, ht, hp,
       beq_self_eq_true, Bool.and_self, Bool.true_and, ↓reduceIte, hop', Bool.and_false, Bool.false_and,
       Bool.false_eq_true]
   unfold oweFailedFrom
@@ -2308,8 +2309,8 @@ theorem enter_counts (st : Stepping) (t : Task) (c : Handoff) (reason : String) 
       (stepAt t t.«at»).1.claim true c reason ended hm
     exact ⟨g, l, o, Nat.le_trans w (Nat.le_succ _)⟩
 
-theorem oweFailedFrom_length (effects : List Effect) («from» : Nat) (id : String) (why : FailedInput) :
-    (oweFailedFrom effects «from» id why).length = effects.length := by
+theorem oweFailedFrom_length (effects : List Effect) («from» : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    (oweFailedFrom effects «from» id place why).length = effects.length := by
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split <;> simp
@@ -2339,10 +2340,11 @@ theorem inputTail_counts (st : Stepping) (id : String) (Y : Task) (why : FailedI
   obtain ⟨g2, l2, o2, w2⟩ := enter_counts st1 Y carried "" default k hidx hlen1 hget hG ha hr hm
     (not_childrenHold_default st1.s Y)
   let st2 := enter st1 Y true carried "" default
-  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
+  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id Y.«at» why }
   let L := (st3.effects.drop st1.effects.length).reverse
   let f : Effect → Stepping → Id (ForInStep Stepping) := fun e r =>
-    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == Y.«at») =
+        true then
       if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
       else pure (ForInStep.done r)
     else pure (ForInStep.yield r)
@@ -2444,10 +2446,11 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
   have hnc := not_childrenHold_default st1.s Y
   have hbp : Busy st1.s Y ↔ Busy st.s Y := busy_put st.s k Y (by rw [hid, hY])
   let st2 := enter st1 Y true carried "" default
-  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
+  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id Y.«at» why }
   let L := (st3.effects.drop st1.effects.length).reverse
   let f : Effect → Stepping → Id (ForInStep Stepping) := fun e r =>
-    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == Y.«at») =
+        true then
       if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
       else pure (ForInStep.done r)
     else pure (ForInStep.yield r)
@@ -2500,9 +2503,10 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
       exact fresh_after hI hBd hn1
     rw [endedTail_default het, List.append_nil] at he
     have hst3 : st3.effects = st.effects ++ ms ++ [{ aa with owe.failed := why }, op] := by
-      show oweFailedFrom st2.effects st1.effects.length id why = _
+      show oweFailedFrom st2.effects st1.effects.length id Y.«at» why = _
       rw [he, hY1]
-      exact oweFailedFrom_last st.effects ms aa op id why (by rw [hak]; decide) (by rw [haw]; exact hY) hor.1
+      exact oweFailedFrom_last st.effects ms aa op id why (by rw [hak]; decide) (by rw [haw]; exact hY)
+        (by rw [haw]) hor.1
     have hL : L = [op, { aa with owe.failed := why }] ++ ms.reverse := by
       show (st3.effects.drop st1.effects.length).reverse = _
       rw [hst3, hY1, List.append_assoc, List.drop_left' rfl]
@@ -2512,7 +2516,8 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
         have : (op.kind == EffectOweTask || op.kind == EffectAwaitAgent) = false := by rw [hor.1]; decide
         simp only [f, this, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
       have h2 : f { aa with owe.failed := why } st3 = pure (ForInStep.done (setAgentWaitFailure st3 aa.id why)) := by
-        have hc1 : ((aa.kind == EffectOweTask || aa.kind == EffectAwaitAgent) && aa.owe.task == id) = true := by
+        have hc1 : ((aa.kind == EffectOweTask || aa.kind == EffectAwaitAgent) && aa.owe.task == id &&
+            aa.owe.place == Y.«at») = true := by
           rw [hak, haw]
           simp [hY]
         have hc2 : (aa.kind == EffectAwaitAgent) = true := by rw [hak]; decide
@@ -2603,9 +2608,10 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
   · obtain ⟨hT, ms, ot, op, tail, he, hms, hok, how, hor, het, hwf, -⟩ := hR hnc (fun h => hb (hbp.1 h))
     rw [endedTail_default het, List.append_nil] at he
     have hst3 : st3.effects = st.effects ++ ms ++ [{ ot with owe.failed := why }, op] := by
-      show oweFailedFrom st2.effects st1.effects.length id why = _
+      show oweFailedFrom st2.effects st1.effects.length id Y.«at» why = _
       rw [he, hY1]
-      exact oweFailedFrom_last st.effects ms ot op id why (by rw [hok]; decide) (by rw [how]; exact hY) hor.1
+      exact oweFailedFrom_last st.effects ms ot op id why (by rw [hok]; decide) (by rw [how]; exact hY)
+        (by rw [how]) hor.1
     have hL : L = [op, { ot with owe.failed := why }] ++ ms.reverse := by
       show (st3.effects.drop st1.effects.length).reverse = _
       rw [hst3, hY1, List.append_assoc, List.drop_left' rfl]
@@ -2615,7 +2621,8 @@ theorem inputTail_exact (st : Stepping) (id : String) (Y : Task) (why : FailedIn
         have : (op.kind == EffectOweTask || op.kind == EffectAwaitAgent) = false := by rw [hor.1]; decide
         simp only [f, this, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
       have h2 : f { ot with owe.failed := why } st3 = pure (ForInStep.done st3) := by
-        have hc1 : ((ot.kind == EffectOweTask || ot.kind == EffectAwaitAgent) && ot.owe.task == id) = true := by
+        have hc1 : ((ot.kind == EffectOweTask || ot.kind == EffectAwaitAgent) && ot.owe.task == id &&
+            ot.owe.place == Y.«at») = true := by
           rw [hok, how]
           simp [hY]
         have hc2 : (ot.kind == EffectAwaitAgent) = false := by rw [hok]; decide

@@ -254,14 +254,14 @@ theorem KeepsDone.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectID}
   · rw [he]; exact h
   · rw [he]; exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : KeepsDone a q) : KeepsDone a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id why
+theorem KeepsDone.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsDone a q) : KeepsDone a (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [hws]
   exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
-    (h : KeepsDone a x) : KeepsDone a { x with effects := oweFailedFrom x.effects «from» id why } :=
+theorem KeepsDone.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsDone a x) : KeepsDone a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsDone.mk h rfl rfl rfl
 
 /-! ### Through the copy's `do` blocks: the combinators `keeps_step` takes (`C5Starts.lean`), for `KeepsDone` -/

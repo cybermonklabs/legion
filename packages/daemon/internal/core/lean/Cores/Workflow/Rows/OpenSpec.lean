@@ -135,8 +135,8 @@ theorem opensRight_set (issue owner : String) (l : List Effect) (a : Nat) (x : E
 
 /-- Writing why the last start of a task failed changes neither the id, the kind, the open nor the task, place,
 role and entry of an effect, so it keeps `OpensRight`. -/
-theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : Nat) (id : String)
-    (why : FailedInput) (h : OpensRight issue owner l) : OpensRight issue owner (oweFailedFrom l fr id why) := by
+theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : Nat) (id : String) {place : Int64}
+    (why : FailedInput) (h : OpensRight issue owner l) : OpensRight issue owner (oweFailedFrom l fr id place why) := by
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split

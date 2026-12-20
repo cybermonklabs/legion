@@ -2320,8 +2320,8 @@ theorem map_set_getD_idem {α : Type} [Inhabited α] (f : α → α) (hf : ∀ x
     simp only [List.map_cons, List.set_cons_succ, List.getD_cons_succ]
     rw [map_set_getD_idem f hf l i]
 
-theorem oweFailedFrom_strip (effs : List Effect) («from» : Nat) (id : String) (why : FailedInput) :
-    (oweFailedFrom effs «from» id why).map strip = effs.map strip := by
+theorem oweFailedFrom_strip (effs : List Effect) («from» : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    (oweFailedFrom effs «from» id place why).map strip = effs.map strip := by
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split
@@ -2351,9 +2351,9 @@ theorem ok_of_strip {x : Stepping} {l : List Effect} (h : Ok s e A x) (hm : x.ef
     exact (h.owed o ho).imp (fun x => x) (OwedBy.strip hm)
   · exact (h.waiters w hw).imp (fun x => x) fun ho => ho.imp (fun x => x) (HeldIn.strip hm)
 
-theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {why : FailedInput} (h : Ok s e A x) :
-    Ok s e A { x with effects := oweFailedFrom x.effects «from» id why } :=
-  ok_of_strip h (oweFailedFrom_strip x.effects «from» id why).symm
+theorem ok_oweFailedFrom {x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : Ok s e A x) : Ok s e A { x with effects := oweFailedFrom x.effects «from» id place why } :=
+  ok_of_strip h (oweFailedFrom_strip x.effects «from» id (place := place) why).symm
 
 theorem Ok.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (takeMerge st t line claim n) := by
@@ -2548,8 +2548,8 @@ theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.g
   stands_put (hid ▸ hti) hid
 
 /-- The return's search for the start it owed changes only that start's failure. -/
-theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : FailedInput} (h : Ok s e A q) :
-    Ok s e A (markAgentWait q from_ id why) := by
+theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : Ok s e A q) : Ok s e A (markAgentWait q from_ id place why) := by
   unfold Workflow.markAgentWait
   refine forIn_inv (Ok s e A) h fun _ _ b hb => ?_
   simp only [markStep]

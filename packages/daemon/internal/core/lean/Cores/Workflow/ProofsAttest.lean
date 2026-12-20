@@ -191,17 +191,19 @@ theorem take_set_ge {α : Type} [Inhabited α] : ∀ (l : List α) (n i : Nat) (
 
 /-- `oweFailedFrom` rewrites one effect at an index at or after `from`, so it keeps what came before
 and the list's length. -/
-theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
-    ∃ m, oweFailedFrom effects from_ id why = effects.take from_ ++ m := by
+theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    ∃ m, oweFailedFrom effects from_ id place why = effects.take from_ ++ m := by
   unfold oweFailedFrom
   simp only [Id.run_pure, Id.run_bind]
   have key : ∀ p : Option Nat × Nat, (p.1 = none ∨ ∃ i, p.1 = some i ∧ from_ ≤ i) →
       ((Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+              e.owe.place == place) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = none ∨
         ∃ i, (Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
+              e.owe.place == place) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = some i ∧ from_ ≤ i) := by
     intro p hp
@@ -210,7 +212,7 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
     split
     · rename_i hc
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-      exact Or.inr ⟨q.2, rfl, hc.1.1⟩
+      exact Or.inr ⟨q.2, rfl, hc.1.1.1⟩
     · exact hq
   have hk := key (none, 0) (Or.inl rfl)
   split
@@ -582,20 +584,22 @@ theorem setAgentWaitFailure_eq (q : Stepping) (ep : Core.EffectID) (f : FailedIn
     rw [h]
     rfl
 
-/-- One pass of the return's search, newest first, for the start of `id` it owed: a start that waits for
-its agent carries `why` in its wait too, and the search stops at the first match. -/
-abbrev markStep (id : String) (why : FailedInput) (e : Effect) (r : Stepping) : Id (ForInStep Stepping) :=
-  if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+/-- One pass of the return's search, newest first, for the start of `id` at `place` it owed: a start that waits for
+its agent carries `why` in its wait too, and the search stops at the first match (Go's 977ea3c3: where `place` is a
+member of a group of joined steps, the start at `place`, whichever member's start the entry makes last). -/
+abbrev markStep (id : String) (place : Int64) (why : FailedInput) (e : Effect) (r : Stepping) :
+    Id (ForInStep Stepping) :=
+  if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == place) = true then
     if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
     else pure (ForInStep.done r)
   else pure (ForInStep.yield r)
 
 /-- The return's search of the effects after `from_`. -/
-def markAgentWait (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) : Stepping :=
-  Id.run (forIn (q.effects.drop from_).reverse q (markStep id why))
+def markAgentWait (q : Stepping) (from_ : Nat) (id : String) (place : Int64) (why : FailedInput) : Stepping :=
+  Id.run (forIn (q.effects.drop from_).reverse q (markStep id place why))
 
-theorem markAgentWait_eq (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) :
-    ∃ ws, markAgentWait q from_ id why = { q with s.agentWaiters := ws } := by
+theorem markAgentWait_eq (q : Stepping) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    ∃ ws, markAgentWait q from_ id place why = { q with s.agentWaiters := ws } := by
   unfold markAgentWait markStep
   refine forIn_invariant _ _ _ (fun r : Stepping => ∃ ws, r = { q with s.agentWaiters := ws })
     ⟨q.s.agentWaiters, rfl⟩ ?_

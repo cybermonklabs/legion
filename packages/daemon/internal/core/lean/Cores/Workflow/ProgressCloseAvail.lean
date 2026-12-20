@@ -365,9 +365,9 @@ theorem Fields.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (
     Fields a (mootAgentWait st i by_) :=
   Fields.removeAgentWait (fields_emit h)
 
-theorem Fields.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : FailedInput} (h : Fields a q) :
-    Fields a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id why
+theorem Fields.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : Fields a q) : Fields a (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [hw]; exact h
 
 theorem Fields.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}

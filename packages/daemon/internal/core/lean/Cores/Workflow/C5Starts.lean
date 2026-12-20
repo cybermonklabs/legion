@@ -250,9 +250,9 @@ theorem KeepsStarts.rememberHeldRetroAgent {a x : Stepping} {task : String} (h :
   exact KeepsStarts.mk h rfl rfl rfl
 
 /-- The return's rewrite of an emitted owe's failed input keeps every effect up to `strip`. -/
-theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
-    (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id why } := by
-  have hm := (oweFailedFrom_strip x.effects «from» id why).symm
+theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id place why } := by
+  have hm := (oweFailedFrom_strip x.effects «from» id (place := place) why).symm
   exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
     fun ho => ho⟩
 
@@ -502,8 +502,8 @@ theorem KeepsStarts.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectI
 
 /-- The return's search for the start it owed writes only that start's failed input, the start of an `await_agent`
 among the effects it searches. -/
-theorem KeepsStarts.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : KeepsStarts a q) : KeepsStarts a (markAgentWait q from_ id why) := by
+theorem KeepsStarts.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsStarts a q) : KeepsStarts a (markAgentWait q from_ id place why) := by
   unfold Workflow.markAgentWait
   refine (forIn_inv (fun r : Stepping => KeepsStarts a r ∧ r.effects = q.effects) ⟨h, rfl⟩
     fun e he r hr => ?_).1

@@ -788,8 +788,10 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
     generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at h1 ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects q.effects.length id (returnWhy p.s t row id)) }
-      q.effects.length id (returnWhy p.s t row id)
+      { P with effects := (oweFailedFrom P.effects q.effects.length id
+        (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) (returnWhy p.s t row id)) }
+      q.effects.length id (place := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+      (returnWhy p.s t row id)
     rw [hws]
     exact h1
 
@@ -929,8 +931,10 @@ theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) 
     generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at hE ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects q.effects.length id (returnWhy p.s t row id)) }
-      q.effects.length id (returnWhy p.s t row id)
+      { P with effects := (oweFailedFrom P.effects q.effects.length id
+        (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) (returnWhy p.s t row id)) }
+      q.effects.length id (place := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+      (returnWhy p.s t row id)
     rw [hws]
     exact hE.trans h0
 

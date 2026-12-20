@@ -284,9 +284,9 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
     st := { st with s.tasks := putTask st.s.tasks ii input }
     let owed := st.effects.length
     st := enterMovedBack st input true carried "" default
-    st := { st with effects := oweFailedFrom st.effects owed id why }
+    st := { st with effects := oweFailedFrom st.effects owed id place why }
     for e in st.effects.drop owed do
-      if e.kind == EffectAwaitAgent && e.owe.task == id then
+      if e.kind == EffectAwaitAgent && e.owe.task == id && e.owe.place == place then
         st := setAgentWaitFailure st e.id why
   return (true, st)
 

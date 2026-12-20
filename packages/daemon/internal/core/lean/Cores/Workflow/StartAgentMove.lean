@@ -634,8 +634,8 @@ theorem returnInput_unfold (st : Stepping) (id : String) (place : Int64) (why : 
     returnInput st id place why carried =
       let q := leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
       markAgentWait { returnEntered q id place carried with
-        effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
-        q.effects.length id why := by
+        effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id place why }
+        q.effects.length id place why := by
   unfold returnInput returnEntered returnedTask
   simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, C5Reach.leftFrom_tasks]
 
@@ -654,8 +654,8 @@ theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : F
   have hEk : AgentInv (returnEntered q id place carried).s :=
     move_entry_inv q _ (returnedTask q id place) hlt' (by rfl) (hq.but _) true carried "" default
   obtain ⟨ws, hws⟩ := markAgentWait_eq { returnEntered q id place carried with
-    effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
-    q.effects.length id why
+    effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id place why }
+    q.effects.length id (place := place) why
   rw [hws]
   exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hEk
 
