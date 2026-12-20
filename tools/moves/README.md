@@ -678,7 +678,8 @@ It runs one quick control for each prerequisite with that one input taken away: 
 Each control must fail before any build and name its missing prerequisite.
 It then runs `TestNativeClockBuild` alone and requires it to run and pass, with no skipped, failed, extra or absent test result.
 Its nested Bazel commands run local actions two CPUs at a time (`--local_resources=cpu=2`) and keep the runner's `--jobs`, so a run whose actions the remote cache holds looks them up in parallel.
-The target's 1500-second deadline (`bazel/sh/deadline.sh`) bounds the whole run, and the script ends its own work 60 seconds before it, for its receipts, naming the step that overruns.
+The target's 2040-second deadline (`bazel/sh/deadline.sh`) bounds the whole run, and the script ends its own work 60 seconds before it, for its receipts, naming the step that overruns.
+The deadline is the least whole minute of at least 2040 seconds that also leaves 60 seconds plus 1.5 times the slowest measured run of the script, so a runner half again slower still passes.
 `BAZELISK_HOME` is the Bazelisk launcher cache: Bazelisk selects the native Bazel from the frozen fixture's own `.bazelversion`.
 `HOME` must hold the `.bazelrc` whose repository-cache configuration the scenario requires; the target inherits both, and CI's `setup-bazel` sets them.
 The script writes its evidence under `$TEST_UNDECLARED_OUTPUTS_DIR/native-clock/` and its scratch under `TMPDIR`, which it removes on exit once every writer it started, nested Bazel servers among them, has stopped.
