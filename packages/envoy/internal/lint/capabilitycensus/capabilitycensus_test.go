@@ -31,8 +31,8 @@ func held(t *testing.T, census Census, module string) Census {
 // planted is the planted module's census: one stop of each shape.
 var planted = Census{
 	Walk: map[string]WalkStop{
-		"api.visibleProjects":    {Reason: "a viewer filter: its access predicate leaves out what the viewer may not read, and answers no not-found"},
-		"api.server.notifyLater": {Reason: "work after the commit, which no step meets"},
+		"api.visibleProjects":    {Kind: Holds, Reason: "a viewer filter: its access predicate leaves out what the viewer may not read, and answers no not-found"},
+		"api.server.notifyLater": {Kind: Holds, Reason: "work after the commit, which no step meets"},
 	},
 	Sites: map[string]map[string]SiteStop{
 		"api.server.handleA":           {"PARENT_CONTENDED": {Count: 1, Reason: "only another writer's concurrent change decides it"}},
@@ -47,7 +47,7 @@ var planted = Census{
 			"api.refuseAfterAtCall": {Reason: "the handler reaches it only after checkProvedByCI", AtCall: "api.checkProvedByCI"},
 		},
 		"PATCH /api/v2/plant/c": {
-			"plantstore.Store.Mark": {Reason: "no input of the step and no stored row can make it refuse"},
+			"plantstore.Store.Mark": {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
 			"api.refuseLateRule":    {Reason: "the handler reaches it only after refuseNeverNamed", AtCall: "api.refuseNeverNamed"},
 		},
 	},
@@ -172,15 +172,17 @@ func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing
 // A stop that names a function or a route the program does not hold is reported, at the clause of
 // the package it names, so a rename cannot leave one behind: a walk stop, a site stop and a route
 // stop of a function of api, a walk stop of a function of another package, a route stop's route;
-// a literal stop is reported at its function where it names no literal that makes its code; and a
+// a literal stop is reported at its function where it names no literal that makes its code; a
 // site stop, of a function or of a literal, that counts more refusals of its code than it makes,
-// or counts none, is reported at it.
+// or counts none, is reported at it; and so are a walk stop with no kind and a route stop that
+// ends the step at an at-call and has one.
 func TestAStaleStopIsReported(t *testing.T) {
 	t.Parallel()
 	stale := planted
 	stale.Walk = maps.Clone(planted.Walk)
-	stale.Walk["api.renamedAway"] = WalkStop{Reason: "gone"}
-	stale.Walk["plantstore.Store.Renamed"] = WalkStop{Reason: "gone"}
+	stale.Walk["api.renamedAway"] = WalkStop{Kind: Holds, Reason: "gone"}
+	stale.Walk["plantstore.Store.Renamed"] = WalkStop{Kind: Holds, Reason: "gone"}
+	stale.Walk["api.server.notifyLater"] = WalkStop{Reason: "work after the commit, written with no kind"}
 	stale.Sites = maps.Clone(planted.Sites)
 	stale.Sites["api.server.renamedAway"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
 	stale.Sites["api.server.requireDocument"] = map[string]SiteStop{"NOT_FOUND": {Count: 2, Reason: "one of them gone"}}
@@ -191,16 +193,23 @@ func TestAStaleStopIsReported(t *testing.T) {
 	}
 	stale.Routes = maps.Clone(planted.Routes)
 	stale.Routes["POST /api/v2/plant/gone"] = map[string]RouteStop{}
-	stale.Routes[routeA] = withStops(planted.Routes[routeA], map[string]RouteStop{"api.renamedAway": {Reason: "gone"}})
+	stale.Routes[routeA] = withStops(planted.Routes[routeA], map[string]RouteStop{
+		"api.renamedAway": {Kind: Holds, Reason: "gone"},
+		"api.refuseAfterAtCall": {Kind: Holds, Reason: "the handler reaches it only after checkProvedByCI, written with a kind",
+			AtCall: "api.checkProvedByCI"},
+	})
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, stale, "full")), linttest.Unmatched, apiTree),
 		persisting[0], persisting[1],
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its function literal that makes ISSUE_CLOSED names 0 literals, want 1"),
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its refusals of ISSUE_CLOSED counts 0, and it makes 0"),
 		persisting[2],
+		reported(census, 458, "stop", "api.server.notifyLater", "the walk stop of api.server.notifyLater has no kind"),
 		reported(census, 479, "stop", "api.server.requireDocument", "the site stop of its refusals of NOT_FOUND counts 2, and it makes 1"),
 		reported(census, 494, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal at internal/dispatch/api/census.go:494 "+
 			"in api.server.retryWrite counts 2, and it makes 1"),
-		persisting[3], persisting[4], persisting[5], persisting[6],
+		persisting[3], persisting[4],
+		reported(census, 532, "stop", "api.refuseAfterAtCall", routeA+": the route stop of api.refuseAfterAtCall ends the step at an at-call, which takes no kind"),
+		persisting[5], persisting[6],
 		reported(census, 6, "matrix", states, noMatrix),
 		reported(census, 6, "stop", "POST /api/v2/plant/gone", "a route stop names this route, which the census does not cover"),
 		reported(census, 6, "stop", "api.renamedAway", routeA+": the route stop names no function"),
@@ -216,15 +225,23 @@ func TestAStaleStopIsReported(t *testing.T) {
 }
 
 // counted is the census of the module of stops (testdata/stops): a stop of each shape, each beside
-// a refusal or a caller it does not hold.
+// a refusal, a caller or a test of an error it does not hold, and a Drops stop of each signature
+// that fits the type rule or carries an error out.
 var counted = Census{
 	Walk: map[string]WalkStop{
-		"api.decodeBody":         {Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
-		"api.answerWriter.begin": {Reason: "the drain's answer to a body past the route's limit, which decodeBody refuses too"},
-		"api.server.settleKey":   {Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
-		"api.answerLimit":        {Reason: "the limit of a name, whose code its caller gives it"},
-		"api.server.storeTrees":  {Drops: DroppedByCallers, Reason: "a store whose failure each caller logs"},
-		"api.readBlocks":         {Drops: DropsOwn, Reason: "a count of blocks that drops the parse's error, and answers only its context's"},
+		"api.decodeBody":         {Kind: Holds, Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
+		"api.answerWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit, which decodeBody refuses too"},
+		"api.server.settleKey":   {Kind: Holds, Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
+		"api.answerLimit":        {Kind: Holds, Reason: "the limit of a name, whose code its caller gives it"},
+		"api.server.storeTrees":  {Kind: Drops, Reason: "a store that logs its own failure and answers nothing"},
+		"api.readBlocks":         {Kind: Drops, Reason: "a count of blocks that answers its context's error"},
+		"api.treeCode":           {Kind: Drops, Reason: "the code of a tree store, which answers a code"},
+		"api.sweepTrees":         {Kind: Drops, Reason: "a sweep whose results hold an error"},
+		"api.failedTree":         {Kind: Drops, Reason: "a failed tree, an error by its pointer"},
+		"api.eachTree":           {Kind: Drops, Reason: "a store of each tree through a callback whose error it logs"},
+		"api.feedTrees":          {Kind: Drops, Reason: "a feed of each tree's failure to a channel"},
+		"api.countTrees":         {Kind: Drops, Reason: "a count of trees whose hooks hold a callback"},
+		"api.answerTrees":        {Kind: Drops, Reason: "an answer of trees through the writer"},
 	},
 	Sites: map[string]map[string]SiteStop{
 		"api.server.createProject": {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
@@ -232,22 +249,28 @@ var counted = Census{
 	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/stops/b": {
-			"plantstore.Store.Stamp": {Reason: "no input of the step and no stored row can make it refuse"},
+			"plantstore.Store.Stamp": {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
+			"plantstore.Store.Sweep": {Kind: Drops, Reason: "a sweep that drops the lock refusal of each name it meets"},
 		},
 	},
 }
 
-// Each stop holds only what it counts or Census.Held pins for it (testdata/stops), so each refusal
-// or caller planted beside one is reported: a second refusal inside a walk-stopped method, beneath
-// a route-stopped entry, of a site stop's code in its function and of a literal stop's code in its
-// literal; a refusal recoded under a walk stop; a new caller of a walk-stopped function; a refusal
-// inside a code writer; and a 403 beneath an entry a judge names at-call. A rule of a method beside
-// a walk-stopped one, of a function in the walk-stopped decoder's file, of the route layer that
-// runs that decoder, of a caller that passes a stopped function a 403 code, inside work an
-// errgroup runs, and of a 403 written with no code are reported too, and so are a caller that
-// returns the error of a function whose callers drop it, one that hands that error to a helper
-// whose error result may carry it, and a return of a callee's error by a function that drops the
-// errors of what it calls. A refusal in work handed to detached work is not.
+// Each stop holds only what it counts or Census.Held pins for it (testdata/stops), so each refusal,
+// caller or test of an error planted beside one is reported: a second refusal inside a
+// walk-stopped method, beneath a route-stopped entry, of a site stop's code in its function and of
+// a literal stop's code in its literal; a refusal recoded under a walk stop; a new caller of a
+// walk-stopped function; a test of an error, one call above a route-stopped entry, against a type
+// that maps to a code a refusal beneath it carries; a refusal inside a code writer; and a 403
+// beneath an entry a judge names at-call. A rule of a method beside a walk-stopped one, of a
+// function in the walk-stopped decoder's file, of the route layer that runs that decoder, of a
+// caller that passes a stopped function a 403 code, inside work an errgroup runs, and of a 403
+// written with no code are reported too, and so is each way a Drops stop's signature can carry an
+// error out: an error result, an apicode.Code, a slice of structs with an error field, a type
+// whose pointer is an error, a callback whose result is an error, a channel of errors, a struct
+// value with a callback field, an http.ResponseWriter, and a function of another package. A
+// refusal in work handed to detached work is not, nor a test against a type whose code no refusal
+// beneath the stop carries, nor a Drops stop that takes a context, a slice of structs that hold
+// any value and a pointer to a struct with a callback, and answers nothing.
 func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	t.Parallel()
 	const (
@@ -263,6 +286,9 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 		stopsB = "POST /api/v2/stops/b"
 		pinned = ". A stop holds only what Census.Held pins for it"
 	)
+	drops := func(line int, stop, way string) string {
+		return reported(trees, line, "drops", stop, "the walk stop of "+stop+" is Drops, and "+way)
+	}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stops"), newAnalyzer(held(t, counted, "stops")), linttest.Unmatched, apiTree),
 		handler(census, 110, stopsA, "api.server.handleA", "403 (no code)")+"; the handler makes it inline",
 		reported(census, 45, "held", "api.writeErrorAt", "the writer stop of api.writeErrorAt holds none of these; beneath it now api.writeErrorAt 400 INVALID_BODY (1)"+pinned),
@@ -278,14 +304,20 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 		reported(retry, 19, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal at internal/dispatch/api/retry.go:19 "+
 			"in api.server.retryWrite counts 1, and it makes 2"),
 		reported(retry, 8, "stop", "api.server.createProject", "the site stop of its refusals of PROJECT_EXISTS counts 1, and it makes 2"),
-		reported(trees, 26, "drops", "api.server.writeTrees", "api.server.writeTrees calls api.server.storeTrees, whose walk stop says its callers drop its error, and returns it"),
-		reported(trees, 31, "drops", "api.server.wrapTrees", "api.server.wrapTrees calls api.server.storeTrees, whose walk stop says its callers drop its error, "+
-			"and hands it to api.wrapTreeStore, whose error result may carry it"),
-		reported(trees, 47, "drops", "api.readBlocks", "api.readBlocks's walk stop says it drops the errors of what it calls, and this return answers an error other than nil or its context's Err()"),
+		drops(38, "api.readBlocks", "its result 2 (error) can hold an error"),
+		drops(45, "api.treeCode", "its result code (apicode.Code) can hold an error"),
+		drops(54, "api.sweepTrees", "its result 1 ([]treeResult) can hold an error"),
+		drops(66, "api.failedTree", "its result 1 (treeFailure) can hold an error"),
+		drops(70, "api.eachTree", "its parameter store (func(string) error) is a func or a chan that can hold an error"),
+		drops(78, "api.feedTrees", "its parameter failures (chan<- error) is a func or a chan that can hold an error"),
+		drops(84, "api.countTrees", "its parameter hooks (treeHooks) is a struct value with a func or a chan field that can hold an error"),
+		drops(88, "api.answerTrees", "its parameter w (http.ResponseWriter) is the answer's http.ResponseWriter"),
 		reported(writer, 18, "held", "api.answerWriter.begin", "the walk stop of api.answerWriter.begin holds none of these; beneath it now api.answerWriter.begin 409 ISSUE_CLOSED (1)"+pinned),
 		handler(writer, 28, stopsA, "api.answerWriter.refuseClosed", "409 ISSUE_CLOSED"),
-		reported(store, 16, "held", "plantstore.Store.Stamp", stopsB+": the route stop of plantstore.Store.Stamp holds none of these; beneath it now plantstore.locked 409 PRECONDITION_FAILED (1)"+pinned),
+		reported(store, 16, "held", "plantstore.Store.Stamp", stopsB+": the route stop of plantstore.Store.Stamp holds none of these; beneath it now "+
+			"api.server.stampOrSkip tests errors.As plantstore.LockedError (1), plantstore.locked 409 PRECONDITION_FAILED (1)"+pinned),
 		reported(store, 33, "held", "plantstore.Store.Hold", "the at-call of plantstore.Store.Hold holds none of these; beneath it now plantstore.foreign 403 PROJECT_SCOPE (1)"+pinned),
+		reported(store, 49, "drops", "plantstore.Store.Sweep", stopsB+": the route stop of plantstore.Store.Sweep is Drops, and the census keeps no signature of a function of another package"),
 	)
 }
 

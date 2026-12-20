@@ -28,7 +28,9 @@
 // package clause of the package it names, so a rename cannot leave one behind. Each entry holds
 // only the refusals it counts: a walk or a route stop those in and beneath the function it names,
 // a site stop those of its code its function makes; one that holds another number is reported, so
-// a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it.
+// a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it. A walk
+// or a route stop whose reason is that the refusals beneath it never reach the answer (Drops)
+// holds besides only while its function's signature can carry no error out (drops).
 package capabilitycensus
 
 import (

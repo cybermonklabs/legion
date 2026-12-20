@@ -17,6 +17,7 @@ walk api.suggestionKindFound	api.suggestionKindFound 409 DOC_SCHEMA	1
 walk api.suggestionKindFound	caller api.server.handleHolds	1
 walk api.suggestionKindIndirect	api.suggestionKindIndirect 409 ANCHOR_MISSING	1
 walk api.suggestionKindIndirect	caller api.kindIndirect	1
+walk api.suggestionKindRemoved	api.server.applyRemoved tests errors.Is api.errAnchorMissing	1
 walk api.suggestionKindRemoved	api.suggestionKindRemoved 409 ANCHOR_MISSING	1
 walk api.suggestionKindRemoved	caller api.server.applyRemoved	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1

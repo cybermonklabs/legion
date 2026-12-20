@@ -1,8 +1,8 @@
 // Package api stands in for the server's package api: the forms the census reads a refusal by,
-// routeLayers, two routes' handlers and judges, and a stop of each shape with a refusal or a
-// caller planted beside it that the stop does not hold (decode.go, writer.go, retry.go, keyed.go,
-// limits.go, trees.go, group.go and plantstore). writeErrorAt makes a refusal of its own, which
-// its writer stop does not hold, and handleA writes a 403 with no code.
+// routeLayers, two routes' handlers and judges, a stop of each shape with a refusal, a caller or a
+// test of an error planted beside it that the stop does not hold (decode.go, writer.go, retry.go,
+// keyed.go, limits.go, filter.go, group.go and plantstore), and Drops stops (trees.go).
+// writeErrorAt makes a refusal its writer stop does not hold; handleA writes a 403 with no code.
 package api
 
 import (
@@ -134,7 +134,7 @@ func (s *server) handleB(w http.ResponseWriter, r *http.Request) {
 		s.createProject(r.Method),
 		refuseForeignProject(r.Method),
 		s.limitName(r.Method),
-		s.writeTrees(r.Method),
+		s.stampOrSkip(r.Method),
 		s.readBoth([]string{r.Method}),
 	} {
 		if err != nil {

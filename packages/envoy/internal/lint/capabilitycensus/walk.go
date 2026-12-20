@@ -46,12 +46,14 @@ type reach struct {
 }
 
 // run is one reading of the program under one set of stops; walks is the walk from each route's
-// handler, and atCalls each rule a judge or judgeStep names at-call.
+// handler, layers the walk from routeLayers, and atCalls each rule a judge or judgeStep names
+// at-call.
 type run struct {
 	c       *checker
 	stops   stops
 	beneath map[*node][]maker
 	walks   map[string]*walk
+	layers  *walk
 	atCalls []string
 }
 
@@ -61,13 +63,17 @@ type maker struct {
 	codes []code
 }
 
-// walk is the walk from one origin, under one route's stops.
+// walk is the walk from one origin, under one route's stops. callersByName and into index it
+// (index): the functions it ran by the name of each function a call of theirs can run, and the
+// functions that call or declare each function it ran.
 type walk struct {
-	run     *run
-	route   string
-	visited map[*node]bool
-	edges   []edge
-	atCalls []atCall
+	run           *run
+	route         string
+	visited       map[*node]bool
+	edges         []edge
+	atCalls       []atCall
+	callersByName map[string][]*node
+	into          map[*node][]*node
 }
 
 type edge struct {
@@ -524,7 +530,8 @@ func (r rule) String(c *checker) string {
 func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 	var layerRules []rule
 	if layers != nil {
-		layerRules = r.walkFrom("", layers).rules(fromLayers, nil)
+		r.layers = r.walkFrom("", layers)
+		layerRules = r.layers.rules(fromLayers, nil)
 	}
 	inventory := map[string][]rule{}
 	for _, each := range rows {

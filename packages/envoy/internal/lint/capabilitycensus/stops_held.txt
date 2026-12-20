@@ -22,6 +22,7 @@ atcall api.server.recordDeploy	api.deployRepository 400 DEPLOY_INPUT	1
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_COMMIT_UNKNOWN	1
 atcall api.server.recordDeploy	api.server.recordDeploy 400 DEPLOY_INPUT	5
 atcall api.server.recordDeploy	api.server.recordDeploy 409 DEPLOY_NOT_NEWEST	1
+atcall api.suggestionMarkRefusal	api.suggestionMarkRefusal 409 ANCHOR_MISSING	1
 atcall docs.Service.AcceptSuggestion	a function literal in docs.Service.applySuggestion 400 INVALID_MARKDOWN	1
 atcall docs.Service.AcceptSuggestion	a function literal in docs.Service.applySuggestion 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	a function literal in docs.Service.applySuggestion 409 ANCHOR_ORPHANED	1
@@ -1144,7 +1145,6 @@ route DELETE /api/v2/comments/{id} docs.Service.SettleVersion	docs.refuseDropped
 route DELETE /api/v2/comments/{id} docs.Service.SettleVersion	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route DELETE /api/v2/comments/{id} docs.Service.SettleVersion	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route DELETE /api/v2/comments/{id} docs.Service.SuggestionKind	caller api.server.commentProjectionKind	1
-route DELETE /api/v2/comments/{id} docs.Service.SuggestionKind	docs.Service.SuggestionKind 409 ANCHOR_MISSING	1
 route DELETE /api/v2/comments/{id} docs.Service.SuggestionKind	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route DELETE /api/v2/comments/{id} docs.Service.SuggestionKind	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 route DELETE /api/v2/comments/{id} docs.Service.SuggestionKind	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -1223,7 +1223,6 @@ route PATCH /api/v2/comments/{id} docs.Ledger.CommitReading	caller api.server.ed
 route PATCH /api/v2/comments/{id} docs.Ledger.CommitReading	docs.documentSchemaError 409 DOC_SCHEMA	1
 route PATCH /api/v2/comments/{id} docs.Ledger.CommitReading	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route PATCH /api/v2/comments/{id} docs.Service.SuggestionKind	caller api.server.commentProjectionKind	1
-route PATCH /api/v2/comments/{id} docs.Service.SuggestionKind	docs.Service.SuggestionKind 409 ANCHOR_MISSING	1
 route PATCH /api/v2/comments/{id} docs.Service.SuggestionKind	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route PATCH /api/v2/comments/{id} docs.Service.SuggestionKind	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 route PATCH /api/v2/comments/{id} docs.Service.SuggestionKind	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -1253,10 +1252,39 @@ route PATCH /api/v2/issues/{key} api.SpecForm.approvedSpecTexts	caller api.specF
 route PATCH /api/v2/issues/{key} api.outageEndWrite.prepare	api.bindRequestKeyRecovery 409 KEY_IN_FLIGHT	1
 route PATCH /api/v2/issues/{key} api.outageEndWrite.prepare	api.readOutageEffect 422 KEY_REUSED	1
 route PATCH /api/v2/issues/{key} api.outageEndWrite.prepare	caller api.server.writeIssueAttempt	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	caller api.server.writeIssueAttempt	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.Service.flushThrough 409 ISSUE_CLOSED	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.askBlockChildren 400 ASK_BLOCK_TEXT	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.documentSchemaError 409 DOC_SCHEMA	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.editedOptionList 400 ASK_BLOCK_TEXT	3
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.gateAppend 409 ISSUE_CLOSED	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.questionBlocks 400 ASK_BLOCK_TEXT	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.questionMarkdownBlocks 400 ASK_BLOCK_TEXT	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.refuseNonParagraphs 400 ASK_BLOCK_TEXT	2
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.renderTreeError 409 DOC_SCHEMA	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.restoreOptionItems 400 ASK_BLOCK_TEXT	2
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	docs.weigh 413 REQUEST_TOO_LARGE	2
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.notInvokedBefore 400 INVALID_POINTER	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.pointerEnds.acrossProjects 400 INVALID_POINTER	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.pointerEnds.check 400 INVALID_POINTER	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.Unmark 404 TARGET_NOT_FOUND	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.WriteBudget.RefusePlainText 413 REQUEST_TOO_LARGE	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PATCH /api/v2/issues/{key} api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 route PATCH /api/v2/issues/{key} api.specFormMarkdown	caller api.specFormJudge.read	1
-route PATCH /api/v2/issues/{key} api.specFormResult.refusal	api.specFormResult.refusal 409 SPEC_FORM	1
-route PATCH /api/v2/issues/{key} api.specFormResult.refusal	caller api.server.openRestoredRequests	1
+route PATCH /api/v2/issues/{key} api.specFormRestoreReason	api.specFormResult.refusal 409 SPEC_FORM	1
+route PATCH /api/v2/issues/{key} api.specFormRestoreReason	caller api.server.openRestoredRequests	1
 route PATCH /api/v2/issues/{key} api.writeIDTaken	api.writeIDTaken 409 WRITE_ID_TAKEN	1
 route PATCH /api/v2/issues/{key} api.writeIDTaken	caller api.server.writeIssueAttempt	1
 route PATCH /api/v2/issues/{key} asks.Settled.Queue	caller a function literal in docs.answerApprovalAsk	1
@@ -1269,35 +1297,6 @@ route PATCH /api/v2/issues/{key} docs.Ledger.Commit	docs.mergedThrough 409 DOCUM
 route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions	caller api.server.recordRestoredAsksTx	1
 route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	caller api.server.settleIssueBeforeClose	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.Service.flushThrough 409 ISSUE_CLOSED	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.askBlockChildren 400 ASK_BLOCK_TEXT	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.documentSchemaError 409 DOC_SCHEMA	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.editedOptionList 400 ASK_BLOCK_TEXT	3
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.gateAppend 409 ISSUE_CLOSED	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.questionBlocks 400 ASK_BLOCK_TEXT	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.questionMarkdownBlocks 400 ASK_BLOCK_TEXT	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.refuseNonParagraphs 400 ASK_BLOCK_TEXT	2
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.renderTreeError 409 DOC_SCHEMA	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.restoreOptionItems 400 ASK_BLOCK_TEXT	2
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	docs.weigh 413 REQUEST_TOO_LARGE	2
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.notInvokedBefore 400 INVALID_POINTER	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.pointerEnds.acrossProjects 400 INVALID_POINTER	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.pointerEnds.check 400 INVALID_POINTER	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	pmdoc.Unmark 404 TARGET_NOT_FOUND	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	pmdoc.WriteBudget.RefusePlainText 413 REQUEST_TOO_LARGE	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route PATCH /api/v2/issues/{key} docs.Service.SettleIssueDocuments	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PATCH /api/v2/issues/{key} docs.WriteAskResolution	caller api.server.openRestoredRequests	1
 route PATCH /api/v2/issues/{key} docs.WriteRestoredAsks	caller api.server.openRestoredRequests	1
 route PATCH /api/v2/issues/{key} docs.WriteRestoredAsks	caller api.server.prepareRestoration	1
@@ -1341,6 +1340,7 @@ route POST /api/v2/agents/{session_id}/artifacts api.SpecForm.approvedSpecTexts	
 route POST /api/v2/agents/{session_id}/artifacts api.SpecForm.approvedSpecTexts	caller api.specFormJudge.approvedUnder	1
 route POST /api/v2/agents/{session_id}/artifacts api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 route POST /api/v2/agents/{session_id}/artifacts api.specFormMarkdown	caller api.specFormJudge.read	1
+route POST /api/v2/agents/{session_id}/artifacts api.specFormResult.refusal	api.SpecForm.carryBreaksForm tests errors.As api.specFormRefusal	1
 route POST /api/v2/agents/{session_id}/artifacts api.specFormResult.refusal	api.specFormResult.refusal 409 SPEC_FORM	1
 route POST /api/v2/agents/{session_id}/artifacts api.specFormResult.refusal	caller api.SpecForm.refuseSpecForm	1
 route POST /api/v2/agents/{session_id}/artifacts docs.CarryUploadedApproval	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -1434,14 +1434,14 @@ route POST /api/v2/agents/{session_id}/messages graphstore.QueueNodes	graphstore
 route POST /api/v2/agents/{session_id}/messages graphstore.QueueReached	caller a function literal in api.server.completeMessageDelivery	1
 route POST /api/v2/agents/{session_id}/messages graphstore.QueueReached	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/agents/{session_id}/messages graphstore.QueueReached	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	caller api.server.approvalCoverage	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	docs.documentSchemaError 409 DOC_SCHEMA	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route POST /api/v2/artifacts/{id}/approval-requests api.server.issueCoverage	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	caller api.server.approvalCoverage	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.documentSchemaError 409 DOC_SCHEMA	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/artifacts/{id}/approval-requests asks.PlannedFollow.Queue	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 route POST /api/v2/artifacts/{id}/approval-requests asks.PlannedFollow.Queue	caller a function literal in api.server.openApprovalAsk	1
 route POST /api/v2/artifacts/{id}/approval-requests asks.PlannedFollow.Queue	caller a function literal in api.server.renewApprovalAsk	1
@@ -1556,7 +1556,6 @@ route POST /api/v2/artifacts/{id}/comments docs.Service.SnapshotVersion	docs.ref
 route POST /api/v2/artifacts/{id}/comments docs.Service.SnapshotVersion	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/artifacts/{id}/comments docs.Service.SnapshotVersion	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/artifacts/{id}/comments docs.Service.SuggestionKind	caller api.server.commentProjectionKind	1
-route POST /api/v2/artifacts/{id}/comments docs.Service.SuggestionKind	docs.Service.SuggestionKind 409 ANCHOR_MISSING	1
 route POST /api/v2/artifacts/{id}/comments docs.Service.SuggestionKind	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route POST /api/v2/artifacts/{id}/comments docs.Service.SuggestionKind	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/artifacts/{id}/comments docs.Service.SuggestionKind	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -1715,6 +1714,7 @@ route POST /api/v2/issues/{key}/artifacts api.SpecForm.approvedSpecTexts	api.Spe
 route POST /api/v2/issues/{key}/artifacts api.SpecForm.approvedSpecTexts	caller api.specFormJudge.approvedUnder	1
 route POST /api/v2/issues/{key}/artifacts api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 route POST /api/v2/issues/{key}/artifacts api.specFormMarkdown	caller api.specFormJudge.read	1
+route POST /api/v2/issues/{key}/artifacts api.specFormResult.refusal	api.SpecForm.carryBreaksForm tests errors.As api.specFormRefusal	1
 route POST /api/v2/issues/{key}/artifacts api.specFormResult.refusal	api.specFormResult.refusal 409 SPEC_FORM	1
 route POST /api/v2/issues/{key}/artifacts api.specFormResult.refusal	caller api.SpecForm.refuseSpecForm	1
 route POST /api/v2/issues/{key}/artifacts docs.CarryUploadedApproval	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -1871,7 +1871,6 @@ route POST /api/v2/issues/{key}/comments docs.Service.SnapshotVersion	docs.refus
 route POST /api/v2/issues/{key}/comments docs.Service.SnapshotVersion	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/comments docs.Service.SnapshotVersion	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues/{key}/comments docs.Service.SuggestionKind	caller api.server.commentProjectionKind	1
-route POST /api/v2/issues/{key}/comments docs.Service.SuggestionKind	docs.Service.SuggestionKind 409 ANCHOR_MISSING	1
 route POST /api/v2/issues/{key}/comments docs.Service.SuggestionKind	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route POST /api/v2/issues/{key}/comments docs.Service.SuggestionKind	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/comments docs.Service.SuggestionKind	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -1954,14 +1953,17 @@ route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointe
 route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
-route POST /api/v2/projects/{key}/architecture-syncs architecture.Importer.Sync	caller api.server.syncArchitectureV2	1
-route POST /api/v2/projects/{key}/architecture-syncs architecture.Importer.Sync	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-route POST /api/v2/projects/{key}/architecture-syncs architecture.Importer.Sync	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/projects/{key}/architecture-syncs architecture.Importer.SyncProject	caller api.server.syncProjectSources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	caller api.server.syncArchitectureV2	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	caller api.server.syncProjectSources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/artifacts api.SpecForm.approvedSpecTexts	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 route POST /api/v2/projects/{key}/artifacts api.SpecForm.approvedSpecTexts	caller api.specFormJudge.approvedUnder	1
 route POST /api/v2/projects/{key}/artifacts api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 route POST /api/v2/projects/{key}/artifacts api.specFormMarkdown	caller api.specFormJudge.read	1
+route POST /api/v2/projects/{key}/artifacts api.specFormResult.refusal	api.SpecForm.carryBreaksForm tests errors.As api.specFormRefusal	1
 route POST /api/v2/projects/{key}/artifacts api.specFormResult.refusal	api.specFormResult.refusal 409 SPEC_FORM	1
 route POST /api/v2/projects/{key}/artifacts api.specFormResult.refusal	caller api.SpecForm.refuseSpecForm	1
 route POST /api/v2/projects/{key}/artifacts docs.CarryUploadedApproval	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -2103,7 +2105,6 @@ route PUT /api/v2/comments/{id}/state docs.Service.NamedVersion	graphstore.Check
 route PUT /api/v2/comments/{id}/state docs.Service.NamedVersion	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route PUT /api/v2/comments/{id}/state docs.Service.NamedVersion	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PUT /api/v2/comments/{id}/state docs.Service.SuggestionKind	caller api.server.commentProjectionKind	1
-route PUT /api/v2/comments/{id}/state docs.Service.SuggestionKind	docs.Service.SuggestionKind 409 ANCHOR_MISSING	1
 route PUT /api/v2/comments/{id}/state docs.Service.SuggestionKind	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route PUT /api/v2/comments/{id}/state docs.Service.SuggestionKind	docs.Service.coldFork 409 DOCUMENT_UNLOADABLE	1
 route PUT /api/v2/comments/{id}/state docs.Service.SuggestionKind	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -2138,6 +2139,8 @@ walk api.decodeV2Body	caller api.server.judgeStep	2
 walk api.decodeV2Body	caller api.v2Decoder.readJSON	1
 walk api.displayTreeReader.storeOf	caller api.displayTreeReader.resolve	1
 walk api.drainingWriter.begin	api.drainingWriter.begin a code it cannot read	1
+walk api.drainingWriter.begin	api.server.commentActionAs tests errors.Is docs.ErrAnchorOrphaned	1
+walk api.drainingWriter.begin	api.server.deleteCommentAs tests errors.Is docs.ErrAnchorOrphaned	1
 walk api.drainingWriter.begin	caller api.drainingWriter.Flush	1
 walk api.drainingWriter.begin	caller api.drainingWriter.Write	1
 walk api.drainingWriter.begin	caller api.drainingWriter.WriteHeader	1
@@ -2147,11 +2150,9 @@ walk api.judgedDisplayExact	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	
 walk api.readDocumentBlocks	caller api.documentBlocksFor	1
 walk api.readDocumentBlocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.readDocumentBlocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-walk api.scanSearchRows	caller api.server.relatedSearch	1
-walk api.scanSearchRows	caller api.server.runKeywordSearch	1
-walk api.scanSearchRows	caller api.server.runMeaningSearch	1
-walk api.scanSearchRows	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
-walk api.scanSearchRows	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+walk api.searchHitSnippet	caller api.scanSearchRows	1
+walk api.searchHitSnippet	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+walk api.searchHitSnippet	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk api.seenBy	api.seenBy 404 (access.CredentialCovers)	1
 walk api.seenBy	caller api.seenConflictIssues	1
 walk api.seenBy	caller api.seenForeignChildren	1
@@ -2341,9 +2342,10 @@ walk docs.LoggedError	caller a function literal in docs.Service.refuseGuardedLat
 walk docs.LoggedError	caller api.blockContent	1
 walk docs.LoggedError	caller api.calledFootnotes	1
 walk docs.LoggedError	caller api.footnoteParseOf	1
+walk docs.LoggedError	caller api.logUnrecordedImport	1
 walk docs.LoggedError	caller api.readDocumentBlocks	1
 walk docs.LoggedError	caller api.server.anchorBlock	1
-walk docs.LoggedError	caller api.server.approvalCoverage	1
+walk docs.LoggedError	caller api.server.approvalIssueCoverage	1
 walk docs.LoggedError	caller api.server.blockWordingAt	1
 walk docs.LoggedError	caller api.server.logAdviceError	1
 walk docs.LoggedError	caller api.server.repairIssueAsks	1

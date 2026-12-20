@@ -4,6 +4,7 @@ go_library(
     name = "capabilitycensus",
     srcs = [
         "capabilitycensus.go",
+        "drops.go",
         "held.go",
         "matrix.go",
         "read.go",

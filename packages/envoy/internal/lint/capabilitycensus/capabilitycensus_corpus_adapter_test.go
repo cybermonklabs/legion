@@ -10,12 +10,12 @@ func (table corpusTable) census(pins string) Census {
 		Held:   pins,
 	}
 	for name, stop := range table.walk {
-		census.Walk[name] = WalkStop{Reason: stop.reason, Drops: dropToday(stop)}
+		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}
 	}
 	for route, stops := range table.routes {
 		census.Routes[route] = map[string]RouteStop{}
 		for name, stop := range stops {
-			census.Routes[route][name] = RouteStop{Reason: stop.reason, AtCall: stop.atCall, Drops: dropToday(stop)}
+			census.Routes[route][name] = RouteStop{Reason: stop.reason, AtCall: stop.atCall, Kind: kindOf(stop)}
 		}
 	}
 	for name, codes := range table.sites {
@@ -30,12 +30,12 @@ func (table corpusTable) census(pins string) Census {
 	return census
 }
 
-func dropToday(stop corpusStop) Drop {
-	switch stop.dropsToday {
-	case "own":
-		return DropsOwn
-	case "callers":
-		return DroppedByCallers
+func kindOf(stop corpusStop) Kind {
+	switch stop.kind {
+	case corpusHolds:
+		return Holds
+	case corpusDrops:
+		return Drops
 	}
 	return 0
 }

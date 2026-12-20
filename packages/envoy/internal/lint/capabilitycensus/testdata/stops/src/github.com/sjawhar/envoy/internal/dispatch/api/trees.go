@@ -2,56 +2,89 @@ package api
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// storeTrees is a walk stop whose callers drop its error: logTrees logs it, writeTrees returns it,
-// and wrapTrees hands it to a helper that wraps it.
-func (s *server) storeTrees(name string) error {
-	if name == "" {
-		return errors.New("the table refused the trees")
+// Each function here is a Drops walk stop. storeTrees fits the type rule: it logs its failure and
+// answers nothing, and it takes a context, a slice of rows that hold any value and a pointer to
+// hooks that hold a callback. Each other one's signature can carry an error out: readBlocks'
+// error, treeCode's code, sweepTrees' results that hold an error in a field, failedTree's error
+// type, eachTree's callback, feedTrees' channel, countTrees' struct value that holds a callback
+// and answerTrees' writer.
+
+type treeRow struct {
+	Name    string
+	Payload any
+}
+
+type treeHooks struct {
+	Label     string
+	onFailure func(error)
+}
+
+func (s *server) storeTrees(ctx context.Context, rows []treeRow, hooks *treeHooks) {
+	if ctx.Err() != nil || len(rows) == 0 {
+		log.Printf("store no trees")
 	}
-	return nil
 }
 
 func (s *server) logTrees(name string) {
-	if err := s.storeTrees(name); err != nil {
-		log.Printf("store the trees of %s: %v", name, err)
-	}
+	s.storeTrees(context.Background(), []treeRow{{Name: name}}, nil)
 }
 
-func (s *server) writeTrees(name string) error {
-	err := s.storeTrees(name)
-	return err
-}
-
-func (s *server) wrapTrees(name string) error {
-	err := s.storeTrees(name)
-	return wrapTreeStore(err)
-}
-
-func wrapTreeStore(err error) error {
-	return fmt.Errorf("store the trees: %w", err)
-}
-
-// readBlocks is a walk stop that drops the errors of what it calls: it answers its context's
-// error, and at its last return the parse's too.
 func readBlocks(ctx context.Context, text string) (int, error) {
-	count, err := parseBlocks(text)
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	return count, nil
+	return len(text), nil
 }
 
-func parseBlocks(text string) (int, error) {
-	if text == "" {
-		return 0, errors.New("no blocks")
+func treeCode(names []string) (code apicode.Code) {
+	return code
+}
+
+type treeResult struct {
+	Name string
+	Err  error
+}
+
+func sweepTrees(names []string) []treeResult {
+	results := make([]treeResult, 0, len(names))
+	for _, name := range names {
+		results = append(results, treeResult{Name: name})
 	}
-	return len(text), nil
+	return results
+}
+
+type treeFailure struct{ name string }
+
+func (f *treeFailure) Error() string { return f.name }
+
+func failedTree(name string) treeFailure {
+	return treeFailure{name: name}
+}
+
+func eachTree(names []string, store func(string) error) {
+	for _, name := range names {
+		if err := store(name); err != nil {
+			log.Printf("store the tree of %s: %v", name, err)
+		}
+	}
+}
+
+func feedTrees(names []string, failures chan<- error) {
+	for range names {
+		failures <- nil
+	}
+}
+
+func countTrees(hooks treeHooks) int {
+	return len(hooks.Label)
+}
+
+func answerTrees(w http.ResponseWriter, name string) {
+	w.Header().Set("Tree", name)
 }

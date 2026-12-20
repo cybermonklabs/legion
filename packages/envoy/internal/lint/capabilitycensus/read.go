@@ -234,7 +234,9 @@ type reader struct {
 	mappedVars   map[string][]code
 	refusalVars  map[string][]code
 	errorWriters []string
-	problems     []finding
+	// tests are the tests of an error each function's own body makes, as callerTests reads them.
+	tests    map[*node][]callerTest
+	problems []finding
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File) *reader {
@@ -242,7 +244,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File) *r
 		pass: pass, prog: prog, nodes: map[*program.Func]*node{}, byObject: map[*types.Func]*node{},
 		byLit: map[*ast.FuncLit]*node{}, named: map[string][]*node{}, codes: map[string]code{},
 		held: map[*program.Func][]*program.Func{}, declares: map[*program.Func][]*program.Func{},
-		mappedTypes: map[string][]code{}, mappedVars: map[string][]code{}, refusalVars: map[string][]code{},
+		mappedTypes: map[string][]code{}, mappedVars: map[string][]code{}, refusalVars: map[string][]code{}, tests: map[*node][]callerTest{},
 	}
 	for _, fn := range prog.Functions {
 		if fn.Within != nil {
