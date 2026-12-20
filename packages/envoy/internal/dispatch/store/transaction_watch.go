@@ -307,7 +307,11 @@ func (w *transactionWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, 
 	return ctx
 }
 
-func (w *transactionWatch) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (w *transactionWatch) TraceBatchQuery(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchQueryData) {
+	if state, _ := conn.PgConn().CustomData()[transactionWatchKey].(*watchedConn); state != nil && state.active.Load() {
+		state.roundTrips.Add(1)
+	}
+}
 
 func (w *transactionWatch) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	w.untraced(ctx, conn, data.Err)
