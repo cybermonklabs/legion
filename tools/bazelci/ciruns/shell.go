@@ -9,35 +9,85 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-var ghExpr = regexp.MustCompile(`\$\{\{.*?\}\}`)
+// An expression may span lines, as GitHub's reader takes it.
+var ghExpr = regexp.MustCompile(`(?s)\$\{\{.*?\}\}`)
 
-// Text follows the commands of shell text, run in frame f.
-func (w *Walk) Text(t string, f frame) {
+// span is an expression that held lines newlines, put on one line ending at offset at of the
+// text with holes.
+type span struct{ at, lines int }
+
+// stepText follows the `run:` text of a step, run in frame f. GitHub puts each expression's value
+// in that text before the shell reads it, so each expression becomes one word on one line; spans
+// keeps the lines it took, so a line read after it is the file's. A script's text is the shell's
+// as it is: GitHub reads no expression there.
+func (w *Walk) stepText(t string, f frame) {
 	here := f.here()
 	if here == "" {
 		here = "."
 	}
-	t = ghExpr.ReplaceAllStringFunc(t, func(m string) string {
-		inner := strings.TrimSpace(m[3 : len(m)-2])
-		switch inner {
+	var b strings.Builder
+	var spans []span
+	last := 0
+	for _, m := range ghExpr.FindAllStringIndex(t, -1) {
+		b.WriteString(t[last:m[0]])
+		switch strings.TrimSpace(t[m[0]+3 : m[1]-2]) {
 		case "github.workspace":
-			return "."
+			b.WriteString(".")
 		case "github.action_path":
-			return here
+			b.WriteString(here)
+		default:
+			b.WriteString(Hole)
 		}
-		return Hole
-	})
+		if n := strings.Count(t[m[0]:m[1]], "\n"); n > 0 {
+			spans = append(spans, span{at: b.Len(), lines: n})
+		}
+		last = m[1]
+	}
+	b.WriteString(t[last:])
+	w.text(b.String(), spans, f)
+}
+
+// Text follows the commands of shell text, run in frame f.
+func (w *Walk) Text(t string, f frame) {
+	w.text(t, nil, f)
+}
+
+func (w *Walk) text(t string, spans []span, f frame) {
+	s := &shell{w: w, f: f, src: t, spans: spans, funcs: map[string]*syntax.Stmt{}, assigns: map[string][]source{},
+		memo: map[string]*value{}, files: map[string]string{}, vals: map[string]*value{}}
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(t), "")
 	if err != nil {
+		w.unparsed(f, s, err)
 		return
 	}
-	s := &shell{w: w, f: f, src: t, funcs: map[string]*syntax.Stmt{}, assigns: map[string][]source{},
-		memo: map[string]*value{}, files: map[string]string{}, vals: map[string]*value{}}
 	if s.f.env == nil {
 		s.f.env = map[string]string{}
 	}
 	s.prepass(file)
 	s.stmts(file.Stmts)
+}
+
+// unparsed lists shell text that does not parse, which the walk cannot follow, with the file and
+// line of the parser's stop and its reason, so that the text is not passed over unseen.
+func (w *Walk) unparsed(f frame, s *shell, err error) {
+	line := f.line
+	var pos syntax.Pos
+	switch e := err.(type) {
+	case syntax.ParseError:
+		pos = e.Pos
+	case syntax.LangError:
+		pos = e.Pos
+	}
+	if pos.IsValid() {
+		line = s.fileLine(pos)
+	}
+	at := f.file
+	if line > 0 {
+		at += ":" + strconv.Itoa(line)
+	}
+	_, why, _ := strings.Cut(err.Error(), ": ")
+	w.Invocations = append(w.Invocations, Invocation{Runner: "bash", Where: f.where, Cwd: dotted(f.cwd),
+		Args: []string{"bash"}, Files: "shell text not followed: " + at + ": " + why, Why: f.why, Review: true})
 }
 
 // source is one place that sets a variable, at offset pos of the text.
@@ -83,14 +133,31 @@ type shell struct {
 	ctl      string
 	// line is the file line of the simple command being read.
 	line int
+	// spans are the expressions of a step's text that held newlines (stepText).
+	spans []span
 }
 
 // lineOf is the file line of a statement of the text.
 func (s *shell) lineOf(st *syntax.Stmt) int {
-	if st == nil || s.f.nested || s.f.line == 0 {
+	if st == nil {
 		return s.f.line
 	}
-	return s.f.line + int(st.Pos().Line()) - 1
+	return s.fileLine(st.Pos())
+}
+
+// fileLine is the file line of a position of the text: in nested text, the line of the statement
+// that holds it.
+func (s *shell) fileLine(p syntax.Pos) int {
+	if s.f.nested || s.f.line == 0 {
+		return s.f.line
+	}
+	line := s.f.line + int(p.Line()) - 1
+	for _, sp := range s.spans {
+		if uint(sp.at) <= p.Offset() {
+			line += sp.lines
+		}
+	}
+	return line
 }
 
 func (s *shell) prepass(file *syntax.File) {

@@ -14,8 +14,8 @@ import (
 const Hole = "__HOLE__"
 
 // Invocation is one test runner's run, with the files it selects described. NotFollowed marks a
-// run whose selection holds a value the walk cannot read; Review marks inline code that an
-// interpreter other than a shell runs, which the walk does not read.
+// run whose selection holds a value the walk cannot read; Review marks text the walk does not
+// read: inline code that an interpreter other than a shell runs, or shell text that does not parse.
 type Invocation struct {
 	Runner, Where, Cwd  string
 	Env                 map[string]string

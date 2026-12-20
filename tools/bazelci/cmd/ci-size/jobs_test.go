@@ -48,6 +48,22 @@ jobs:
       - run: echo check
 `
 
+const calledWide = `on:
+  workflow_call:
+    inputs:
+      wide:
+        type: boolean
+jobs:
+  check:
+    if: inputs.wide == true
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        copy: [1,2,3,4,5,6,7,8,9,10,11]
+    steps:
+      - run: echo check
+`
+
 const legs11 = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]"
 const legs12 = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"
 const include11 = `[{"leg":1},{"leg":2},{"leg":3},{"leg":4},{"leg":5},{"leg":6},{"leg":7},{"leg":8},{"leg":9},{"leg":10},{"leg":11}]`
@@ -70,6 +86,7 @@ func TestMatrixPositions(t *testing.T) {
 		{name: "axis-literal", matrix: "leg: " + legs11, want: "pull_request\t11"},
 		{name: "axis-resolves", matrix: "leg: ${{ fromJSON(github.event_name == 'pull_request' && '" + legs11 + "' || '[1]') }}", want: "pull_request\t11"},
 		{name: "axis-unresolved", matrix: "leg: ${{ fromJSON(vars.LEGS) }}", want: "pull_request\tUNRESOLVED\tcheck,suite"},
+		{name: "axis-multiline", matrix: "leg: |-\n  ${{ fromJSON(github.event_name == 'pull_request'\n    && '" + legs11 + "' || '[1]') }}", want: "pull_request\t11"},
 
 		{name: "include-literal", matrix: "include: " + strings.ReplaceAll(include11, `"leg":`, "leg: "), want: "pull_request\t11"},
 		{name: "include-resolves", matrix: "include: ${{ fromJSON(github.event_name == 'pull_request' && '" + include11 + "' || '[]') }}", want: "pull_request\t11"},
@@ -87,6 +104,7 @@ func TestMatrixPositions(t *testing.T) {
 		{name: "include-field-literal", matrix: "copy: " + legs11 + "\ninclude: [{leg: 1}]", want: "pull_request\t11"},
 		{name: "include-field-resolves", matrix: "copy: " + legs11 + "\ninclude: [{leg: \"${{ github.event_name == 'pull_request' && 1 || 0 }}\"}]", want: "pull_request\t11"},
 		{name: "include-field-unresolved", matrix: "copy: " + legs11 + "\ninclude: [{leg: \"${{ vars.LEG }}\"}]", want: "pull_request\tUNRESOLVED\tcheck,suite"},
+		{name: "include-field-multiline", matrix: "copy: " + legs11 + "\ninclude:\n  - leg: |-\n      ${{ github.event_name == 'pull_request'\n        && 1 || 0 }}", want: "pull_request\t11"},
 
 		{name: "exclude-field-literal", matrix: "config: [{leg: 1}, {leg: 2}, {leg: 3}, {leg: 4}, {leg: 5}, {leg: 6}, {leg: 7}, {leg: 8}, {leg: 9}, {leg: 10}, {leg: 11}, {leg: 12}]\nexclude: [{config: {leg: 12}}]", with: "leg: ${{ matrix.config.leg }}", want: "pull_request\t11"},
 		{name: "exclude-field-resolves", matrix: "leg: " + legs12 + "\nexclude: [{leg: \"${{ github.event_name == 'pull_request' && 12 || 0 }}\"}]", want: "pull_request\t11"},
@@ -110,22 +128,16 @@ func TestMatrixPositions(t *testing.T) {
 			on:     "workflow_dispatch:\n  inputs:\n    full:\n      type: boolean",
 			matrix: "config:\n  - enabled: ${{ inputs.full }}",
 			with:   "wide: ${{ matrix.config.enabled }}",
-			called: `on:
-  workflow_call:
-    inputs:
-      wide:
-        type: boolean
-jobs:
-  check:
-    if: inputs.wide == true
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        copy: [1,2,3,4,5,6,7,8,9,10,11]
-    steps:
-      - run: echo check
-`,
-			want: "workflow_dispatch\t11",
+			called: calledWide,
+			want:   "workflow_dispatch\t11",
+		},
+		{
+			name:   "axis-field-forwarded-multiline",
+			on:     "workflow_dispatch:\n  inputs:\n    full:\n      type: boolean",
+			matrix: "config:\n  - enabled: |-\n      ${{\n        inputs.full\n        == true\n      }}",
+			with:   "wide: ${{ matrix.config.enabled }}",
+			called: calledWide,
+			want:   "workflow_dispatch\t11",
 		},
 	}
 	indent := func(s, by string) string {

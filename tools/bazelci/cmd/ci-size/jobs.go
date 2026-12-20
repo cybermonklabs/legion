@@ -271,7 +271,9 @@ func matrixLegs(job map[string]any, sc scope, event string, combo map[string]any
 	}
 	v, ok := literal(m, sc, event, combo)
 	axes, isMap := v.(map[string]any)
-	if !ok || !isMap {
+	// A ${{ still in the matrix is an expression that no pattern took, or the text of one that an
+	// expression gave. Neither is a value the files fix, so a form the patterns miss fails safe.
+	if !ok || !isMap || holdsExpr(v) {
 		return nil, false
 	}
 	entries := func(key string) ([]map[string]any, bool) {

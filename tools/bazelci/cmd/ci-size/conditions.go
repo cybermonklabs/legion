@@ -33,8 +33,9 @@ func parseExpr(src string) (actionlint.ExprNode, error) {
 	return n, nil
 }
 
-var wholeExpr = regexp.MustCompile(`^\s*\$\{\{\s*(.*?)\s*\}\}\s*$`)
-var someExpr = regexp.MustCompile(`\$\{\{\s*(.*?)\s*\}\}`)
+// An expression may span lines, as GitHub's reader takes it.
+var wholeExpr = regexp.MustCompile(`(?s)^\s*\$\{\{\s*(.*?)\s*\}\}\s*$`)
+var someExpr = regexp.MustCompile(`(?s)\$\{\{\s*(.*?)\s*\}\}`)
 
 // bare is a YAML value as an expression: the expression it holds, or a string literal.
 func bare(v any) string {
@@ -112,7 +113,7 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 	}
 	if root, props, ok := deref(n); ok && len(props) >= 1 {
 		var with string
-		found := false
+		found, stop := false, false
 		switch root {
 		case "inputs":
 			if sc.inputs != nil {
@@ -142,13 +143,11 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 				with, found = e, true
 			} else if e, ok := sc.matrix["*"]; ok {
 				with, found = "("+e+")."+props[0], true
-			} else if untraced {
-				// The chain's receivers are this same read, shorter: one record of it is enough.
-				return n, false
 			}
 			if found {
 				ps.matrixHit = append(ps.matrixHit, "matrix."+props[0])
 			}
+			stop = untraced
 		}
 		if found {
 			if rest, err := parseExpr(with); err == nil {
@@ -160,6 +159,10 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 				}
 				return rest, true
 			}
+		}
+		if stop {
+			// The chain's receivers are this same read, shorter: one record of it is enough.
+			return n, false
 		}
 	}
 	changed := false
@@ -415,11 +418,16 @@ func matrixScope(job map[string]any) map[string]string {
 }
 
 // untracedKeys gives the keys of a job's matrix whose values hold an expression that matrixScope
-// does not give: one nested in an axis's list or objects, or in an include entry. "*" stands for
-// every key where include is itself an expression, since its entries can set any key.
+// does not give whole: one nested in an axis's list or objects, one in an include entry, and a
+// string that traceable refuses. "*" stands for every key where include, or the whole matrix, is
+// such an expression, since it can set any key.
 func untracedKeys(job map[string]any) map[string]bool {
 	out := map[string]bool{}
-	for k, v := range ciruns.Map(ciruns.Map(job["strategy"])["matrix"]) {
+	m := ciruns.Map(job["strategy"])["matrix"]
+	if s, isStr := m.(string); isStr && !traceable(s) {
+		out["*"] = true
+	}
+	for k, v := range ciruns.Map(m) {
 		switch k = strings.ToLower(k); k {
 		case "exclude":
 		case "include":
@@ -439,12 +447,23 @@ func untracedKeys(job map[string]any) map[string]bool {
 				}
 			}
 		default:
-			if _, isStr := v.(string); !isStr && holdsExpr(v) {
+			if s, isStr := v.(string); isStr && !traceable(s) || !isStr && holdsExpr(v) {
 				out[k] = true
 			}
 		}
 	}
 	return out
+}
+
+// traceable says whether bare's expression for a string stands for all of it: the patterns take
+// each ${{ in it, and what bare makes of them parses. Checking what is left, not what matched,
+// keeps a form the patterns miss from passing as traced.
+func traceable(s string) bool {
+	if strings.Contains(someExpr.ReplaceAllString(s, ""), "${{") {
+		return false
+	}
+	_, err := parseExpr(bare(s))
+	return err == nil
 }
 
 // holdsExpr says whether a YAML value holds ${{ }} anywhere in it.

@@ -37,7 +37,7 @@ func (w *Walk) Steps(src string) {
 				name = fmt.Sprint(i + 1)
 			}
 			if run, ok := step["run"].(string); ok {
-				w.Text(run, frame{cwd: strings.TrimRight(Str(step["working-directory"]), "/"), ctx: []string{dirOf(src)},
+				w.stepText(run, frame{cwd: strings.TrimRight(Str(step["working-directory"]), "/"), ctx: []string{dirOf(src)},
 					why: "a step of " + src, env: stringMap(step["env"]), where: src + " step " + name, file: src, line: at(lines[""], i)})
 			}
 		}
@@ -72,7 +72,7 @@ func (w *Walk) Steps(src string) {
 			if strings.Contains(wd, "${{") {
 				wd = ""
 			}
-			w.Text(run, frame{cwd: strings.TrimRight(wd, "/"), why: "a step of " + src,
+			w.stepText(run, frame{cwd: strings.TrimRight(wd, "/"), why: "a step of " + src,
 				env: merge(wenv, jenv, stringMap(step["env"])), where: src + "#" + id + " / " + name, file: src, line: at(lines[id], i)})
 		}
 	}
