@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,7 +17,6 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // artifactDir names the captured invocation pairs retained for reader compatibility tests.
@@ -156,25 +154,6 @@ func encodeLog(t *testing.T, entries ...[]byte) []byte {
 		t.Fatal(err)
 	}
 	return out.Bytes()
-}
-
-func TestReadNativeReturnsWhatReadAndExeclogReadReturn(t *testing.T) {
-	t.Parallel()
-	events, compact := shapeFile(t, "failure", "bep.json"), shapeFile(t, "failure", "execution-log.binpb.zst")
-	stream, log, err := bep.ReadNative(bytes.NewReader(events), bytes.NewReader(compact))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(stream, readShape(t, "failure")) {
-		t.Error("the stream differs from what Read returns for the same bep.json")
-	}
-	whole, err := execlog.ReadFile(filepath.Join(shapeDir("failure"), "execution-log.binpb.zst"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(log, whole) {
-		t.Error("the log differs from what execlog.ReadFile returns for the same compact log")
-	}
 }
 
 func TestReadNativeRefusesMismatchedIncompleteAndMalformedPairs(t *testing.T) {

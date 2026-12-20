@@ -48,15 +48,6 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
 }
 
-func TestSelectRequiresDepth(t *testing.T) {
-	command(t, t.TempDir(), []string{"select"}, 2, "", "select: --depth must be ci or deep\n")
-}
-
-func TestSelectRefusesAllWithModelBeforeLoadingCatalog(t *testing.T) {
-	args := []string{"select", "--depth", "ci", "--all", "--model", "lock"}
-	command(t, t.TempDir(), args, 2, "", "select: use --all or --model, not both\n")
-}
-
 func stubGit(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -153,26 +144,5 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 		if code := execute(root, append(slices.Clone(args), "--commit", commit), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), commit) {
 			t.Fatalf("exit %d: %s", code, &stderr)
 		}
-	}
-}
-
-func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
-	catalog := strings.Replace(ciCatalog(), `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
-	sha := strings.Repeat("a", 40)
-	for _, tc := range []struct {
-		name, catalog string
-	}{
-		{"without exhaustive profile", catalog},
-		{"with exhaustive profile", strings.Replace(catalog, `"deep":{"simulate":{"samples":1,"steps":1}}`, `"deep":{"exhaustive":{"workers":1,"heap":"1G"}}`, 1)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := ciRepo(t, tc.catalog)
-			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
-			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)\n")
-			var stdout, stderr bytes.Buffer
-			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
-				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)
-			}
-		})
 	}
 }

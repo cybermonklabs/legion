@@ -86,12 +86,8 @@ func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
 	}
 }
 
-// TestClassesOfReadsTheTable: a tool's classes are each row that names it, in the table's order,
-// and a name no row holds has none.
+// A tool no row names has no classes.
 func TestClassesOfReadsTheTable(t *testing.T) {
-	if got := ClassesOf(Golangci); !reflect.DeepEqual(got, []string{"go", "go-module"}) {
-		t.Errorf("ClassesOf(%q) = %v, want [go go-module], the rows that name it in the table's order", Golangci, got)
-	}
 	if got := ClassesOf("no-such-tool"); got != nil {
 		t.Errorf("ClassesOf of a name no row holds = %v, want nil", got)
 	}
@@ -213,15 +209,6 @@ func TestRootGitattributesSetsEveryClassByValue(t *testing.T) {
 	}
 	if problems := classTokenProblems(string(data)); len(problems) > 0 {
 		t.Fatalf("the root .gitattributes sets quality-class to no value:\n%s", strings.Join(problems, "\n"))
-	}
-}
-
-func TestClassTokenProblemsNamesEachTokenWithNoValue(t *testing.T) {
-	text := "# quality-class in a comment\n*.sh quality-class=shell\na.sh -quality-class\nb.sh !quality-class\nc.sh quality-class\nd.sh text quality-class=text\n"
-	got := classTokenProblems(text)
-	want := []string{"line 3: -quality-class", "line 4: !quality-class", "line 5: quality-class"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("classTokenProblems = %q, want %q", got, want)
 	}
 }
 

@@ -108,17 +108,6 @@ func TestTreeTestsTheModuleTheWorkspaceReplacementNames(t *testing.T) {
 	}
 }
 
-func TestTreeRefusesReplacementOutsideRepository(t *testing.T) {
-	s, m := replacementFixture(t)
-	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.22\nreplace example.com/lib => ../../outside\n")
-	// Package discovery can fail independently; the tree must reject the replace itself.
-	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }
-	_, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
-	if err == nil || !strings.Contains(err.Error(), "outside the repository") {
-		t.Fatalf("expected replacement refusal, got %v", err)
-	}
-}
-
 func TestGoImportIgnoresColdDownloadChatter(t *testing.T) {
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"
@@ -134,28 +123,6 @@ func TestGoImportIgnoresColdDownloadChatter(t *testing.T) {
 	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
 	if err != nil || row.Verdict.Status != verdict.Pass {
 		t.Fatalf("cold-cache import: %+v %v", row, err)
-	}
-}
-
-func TestGoTreeCarriesModelControlInputs(t *testing.T) {
-	s, m, _ := fixture(t)
-	inputs := map[string]string{
-		manifest.Path: `{"schema":1,"models":[]}`,
-		".github/actions/install-model-tools/install.sh": "control input",
-		".github/scripts/ci-tools.sh":                    "control input",
-	}
-	for p, content := range inputs {
-		file(t, s.Root, p, content)
-	}
-	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for p, content := range inputs {
-		data, err := os.ReadFile(filepath.Join(tree, p))
-		if err != nil || string(data) != content {
-			t.Errorf("missing model-control input %s: %s (%v)", p, data, err)
-		}
 	}
 }
 

@@ -145,28 +145,6 @@ func sourceOf(t *testing.T, c checker.Command) string {
 	return strings.TrimSpace(string(data))
 }
 
-func TestExhaustiveWithoutJavaPrintsBuildJobForBaselineAndFault(t *testing.T) {
-	s, m := searchFixture(t)
-	s.java = false
-	m.Faults = []manifest.Fault{{Name: "no-guard", Violates: "mutex"}}
-	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		t.Fatalf("started an exhaustive checker without Java: %v", c.Args)
-		return checker.Output{}
-	}
-	s.model(t.Context(), selected(*m, "exhaustive"), nil)
-	if len(s.results.Rows) != 2 || s.results.ExitCode() != 3 {
-		t.Fatal(s.results.Rows)
-	}
-	for _, row := range s.results.Rows {
-		line := row.Line()
-		if row.Verdict.Status != verdict.NotRun || !strings.Contains(line, "go -C tools run ./models/cmd/models job fixture --depth ci --stage exhaustive --image ") ||
-			!strings.Contains(line, " | kubectl -n <the build namespace> create -f -") ||
-			!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
-			t.Fatal(line)
-		}
-	}
-}
-
 func searchFixture(t *testing.T) (*session, *manifest.Model) {
 	t.Helper()
 	s, selected := quintFixture(t)

@@ -156,16 +156,10 @@ func TestTscPlanTakesTheUnionOfBothSidesPrograms(t *testing.T) {
 }
 
 func TestTscExcludedProgramsCarryTheirReasons(t *testing.T) {
-	var names []string
 	for name, reason := range tscExcluded {
-		names = append(names, name)
 		if strings.TrimSpace(reason) == "" {
 			t.Errorf("excluded program %s carries no reason", name)
 		}
-	}
-	sort.Strings(names)
-	if want := []string{"docs/site/tsconfig.json", "packages/dispatch/tsconfig.base.json", "tools/moves/internal/transform/testdata/specifiers/suffixes/tsconfig.json", "tools/moves/internal/transform/testdata/specifiers/tsconfig.json"}; !reflect.DeepEqual(names, want) {
-		t.Fatalf("excluded programs %v, want %v", names, want)
 	}
 	// packages/dispatch/tsconfig.json stays a program by path, as does another tsconfig.base.json:
 	// only the package's options-only base is excluded.

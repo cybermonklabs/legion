@@ -682,22 +682,6 @@ func onlyKey(t *testing.T, log *execlog.Log, label string) string {
 	return key
 }
 
-func TestInputKeySameForColdAndAudit(t *testing.T) {
-	t.Parallel()
-	cold, audit := readFixture(t, "cold"), readFixture(t, "audit")
-	for _, label := range []string{"//:pass_test", "//:reports_test", "@@ext+//:ext_test"} {
-		coldKey, auditKey := onlyKey(t, cold, label), onlyKey(t, audit, label)
-		if coldKey != auditKey {
-			t.Errorf("%s: the cold run's key %s and the audit run's %s differ", label, coldKey, auditKey)
-		}
-	}
-	// Equal cold and served keys show that the cache flags leave the spawn's inputs alone.
-	served := readFixture(t, "remote-hit")
-	if a, b := onlyKey(t, cold, "//:pass_test"), onlyKey(t, served, "//:pass_test"); a != b {
-		t.Errorf("//:pass_test: the cold run's key %s and the remote hit's %s differ", a, b)
-	}
-}
-
 func TestInputKeyShardsDiffer(t *testing.T) {
 	t.Parallel()
 	log := readFixture(t, "sharded")

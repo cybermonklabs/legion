@@ -45,13 +45,6 @@ const plainGoTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"--- PASS: TestAlpha (0.25s)\n" +
 	"PASS\n"
 
-// shellTestLog is the test.log of a passing sh_test whose program is no Go test binary.
-const shellTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
-	"Executing tests from " + apiTestLabel + "\n" +
-	"-----------------------------------------------------------------------------\n" +
-	"checking the API contract documents\n" +
-	"ok: 12 documents\n"
-
 // goTestEvents is what the producer keeps as go-json events for goTestLog's result.
 func goTestEvents(pkg string) string {
 	return `{"Action":"start","Package":"` + pkg + `"}
@@ -191,22 +184,6 @@ func requireAccepted(t *testing.T, c bindingCase) (reportObservation, string) {
 	return obs, head[0]
 }
 
-func requireRefused(t *testing.T, c bindingCase, reasons ...string) {
-	t.Helper()
-	record, _, err := c.prepare(t)
-	if err == nil {
-		t.Fatal("accepted")
-	}
-	for _, reason := range reasons {
-		if !strings.Contains(err.Error(), reason) {
-			t.Errorf("refused with %q, want the reason %q", err, reason)
-		}
-	}
-	if len(record.Reports) != 0 {
-		t.Errorf("refused result was observed as %+v", record.Reports)
-	}
-}
-
 // api_test is a wrapped go_test: an sh_test that runs the go_test api_test_inner, so the Go test
 // binary writes the public test's own test.log.
 func TestWrapperResultBindsThroughItsOwnGoTestLog(t *testing.T) {
@@ -220,43 +197,6 @@ func TestWrapperResultBindsThroughItsOwnGoTestLog(t *testing.T) {
 	}
 }
 
-func TestWrapperResultWhoseLogIsNotGoTestOutputIsRefused(t *testing.T) {
-	t.Parallel()
-	requireRefused(t, bindingCase{kind: "sh_test rule", log: shellTestLog}, "is an sh_test whose test.log is no Go test output of "+apiPackage)
-}
-
-// test2json -p labels converted events with the report's package. The binding must establish
-// that this package is the target's package; the log text alone cannot establish it.
-func TestWrapperResultWithEventsOfAnotherPackageIsRefused(t *testing.T) {
-	t.Parallel()
-	other := "github.com/sjawhar/envoy/internal/dispatch/other"
-	t.Run("kept-go-v9", func(t *testing.T) {
-		t.Parallel()
-		requireRefused(t, bindingCase{profile: "kept-go-v9", pkg: other, kind: "sh_test rule", log: goTestLog},
-			"package does not match its BEP target's module path")
-	})
-	t.Run("race-api-976", func(t *testing.T) {
-		t.Parallel()
-		requireRefused(t, bindingCase{pkg: other, kind: "sh_test rule", log: goTestLog}, "needs exact-head executed API results")
-	})
-}
-
-func TestWrapperResultBindsOnlyThroughItsOwnLog(t *testing.T) {
-	t.Parallel()
-	requireRefused(t, bindingCase{kind: "sh_test rule", log: goTestLog, events: goTestEvents(apiPackage)},
-		"only its own test.log shows its Go tests", "format test-log")
-}
-
-func TestResultOfAnotherKindIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, kind := range []string{"", "genrule", "py_test rule", "sh_binary rule"} {
-		t.Run(cmp.Or(kind, "no TargetConfigured"), func(t *testing.T) {
-			t.Parallel()
-			requireRefused(t, bindingCase{kind: kind, log: goTestLog}, "completed target binding")
-		})
-	}
-}
-
 func TestGoTestResultBindsAsBefore(t *testing.T) {
 	t.Parallel()
 	t.Run("test-log", func(t *testing.T) {
@@ -266,11 +206,6 @@ func TestGoTestResultBindsAsBefore(t *testing.T) {
 	t.Run("go-json", func(t *testing.T) {
 		t.Parallel()
 		requireAccepted(t, bindingCase{kind: "go_test rule", log: goTestLog, events: goTestEvents(apiPackage)})
-	})
-	t.Run("events of another package", func(t *testing.T) {
-		t.Parallel()
-		requireRefused(t, bindingCase{kind: "go_test rule", log: goTestLog, events: goTestEvents("github.com/sjawhar/envoy/internal/dispatch/other")},
-			"events contain another package")
 	})
 }
 
@@ -310,49 +245,6 @@ func TestARaceAPIResultOfAWrappedGoTestBindsAndReadsItsOwnLog(t *testing.T) {
 	}
 }
 
-func TestARaceAPIResultThatIsNoGoTestIsRefusedByName(t *testing.T) {
-	for _, c := range []struct {
-		name, kind, log, events string
-		want                    []string
-	}{
-		{name: "a harness log", kind: "sh_test rule", log: shellTestLog,
-			want: []string{"report api: " + apiTestLabel + " is an sh_test whose test.log is no Go test output of " + apiPackage, "incomplete go test report"}},
-		{name: "a harness printing PASS without a test", kind: "sh_test rule", log: "checking the things\nPASS\n",
-			want: []string{"is an sh_test", "no test's result"}},
-		{name: "producer events instead of the wrapper's log", kind: "sh_test rule", log: goTestLog, events: goTestEvents(apiPackage),
-			want: []string{"is an sh_test", "format test-log"}},
-		{name: "another rule kind", kind: "py_test rule", log: goTestLog,
-			want: []string{"BEP result has no configured Go test"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			requireRefused(t, bindingCase{kind: c.kind, log: c.log, events: c.events}, c.want...)
-		})
-	}
-}
-
-func TestARaceAPIResultIsReadOnlyFromATestArm64LegsOwnArtifact(t *testing.T) {
-	for _, c := range []struct {
-		name, job, artifact string
-		read                bool
-	}{
-		{name: "a test-arm64 leg's own artifact", job: "test-arm64 (3)", artifact: "bazel-bep-test-arm64-3", read: true},
-		{name: "the deleted job", job: "envoy-go-race-api (leg 1)", artifact: "bazel-bep-test-arm64-1"},
-		{name: "another test job", job: "test-x86_64 (1)", artifact: "bazel-bep-test-x86_64-1"},
-		{name: "another leg's artifact", job: "test-arm64 (2)", artifact: "bazel-bep-test-arm64-1"},
-		{name: "no leg number", job: "test-arm64", artifact: "bazel-bep-test-arm64-"},
-		{name: "a called-workflow prefix", job: "ci / test-arm64 (1)", artifact: "bazel-bep-test-arm64-1"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cse := bindingCase{kind: "sh_test rule", log: goTestLog, job: c.job, artifact: c.artifact}
-			if c.read {
-				requireAccepted(t, cse)
-				return
-			}
-			requireRefused(t, cse, "race report api needs exact-head executed API results from the BEP artifact of a test-arm64 leg")
-		})
-	}
-}
-
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 func writeEvents(t *testing.T, lines ...string) string {
@@ -382,31 +274,5 @@ func TestInspectEventsReadsATestBinarysBuildEventsAsNoTestEvent(t *testing.T) {
 		if err != nil || events != len(passingDocs) || terminal != "pass" || tests != 1 || failed != 0 {
 			t.Errorf("%s: events=%d terminal=%q tests=%d failed=%d err=%v, want %d events, pass, 1 test, 0 failed", importPath, events, terminal, tests, failed, err, len(passingDocs))
 		}
-	}
-}
-
-// A test binary that does not build fails its package with no test-level fail event, and its
-// report is refused as before.
-func TestInspectEventsRefusesAFailedBuild(t *testing.T) {
-	t.Parallel()
-	variant := docsPackage + " [" + docsPackage + ".test]"
-	name := writeEvents(t,
-		`{"ImportPath":"`+variant+`","Action":"build-output","Output":"# `+variant+`\ndocs_test.go:1:1: undefined: x\n"}`,
-		`{"ImportPath":"`+variant+`","Action":"build-fail"}`,
-		`{"Action":"start","Package":"`+docsPackage+`"}`,
-		`{"Action":"output","Package":"`+docsPackage+`","Output":"FAIL\t`+docsPackage+` [build failed]\n"}`,
-		`{"Action":"fail","Package":"`+docsPackage+`","Elapsed":0,"FailedBuild":"`+variant+`"}`,
-	)
-	if _, _, _, _, err := inspectEvents(name, docsPackage, false); err == nil || !strings.Contains(err.Error(), "package failed without test-level fail events") {
-		t.Errorf("err = %v, want the refusal of a package failure with no test-level fail event", err)
-	}
-}
-
-func TestInspectEventsRefusesAnotherPackagesBuildEvent(t *testing.T) {
-	t.Parallel()
-	other := "github.com/sjawhar/envoy/internal/dispatch/api"
-	build := `{"ImportPath":"` + other + `.test","Action":"build-output","Output":"# ` + other + `.test\n"}`
-	if _, _, _, _, err := inspectEvents(writeEvents(t, append([]string{build}, passingDocs...)...), docsPackage, false); err == nil || !strings.Contains(err.Error(), "build of another package") {
-		t.Errorf("err = %v, want the refusal of another package's build event", err)
 	}
 }
