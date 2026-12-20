@@ -3,7 +3,9 @@ package testnats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 )
@@ -79,12 +81,34 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
 	}
-	for i, chunk := range snap.chunks {
-		if _, err := conn.RequestWithContext(ctx, started.DeliverSubject, chunk); err != nil {
-			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
+	// The API reply crosses the system account, while the restore subscription's interest
+	// travels on the restored account's routes and can arrive later. No responders proves
+	// the chunk was not delivered; a timeout does not, so only the former is safe to retry.
+	sendChunk := func(data []byte) (*natsgo.Msg, error) {
+		for {
+			answer, err := conn.RequestWithContext(ctx, started.DeliverSubject, data)
+			if !errors.Is(err, natsgo.ErrNoResponders) {
+				return answer, err
+			}
+			pace := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				pace.Stop()
+				return nil, ctx.Err()
+			case <-pace.C:
+			}
 		}
 	}
-	end, err := conn.RequestWithContext(ctx, started.DeliverSubject, nil)
+	for i, chunk := range snap.chunks {
+		answer, err := sendChunk(chunk)
+		if err != nil {
+			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
+		}
+		if len(answer.Data) != 0 {
+			return fmt.Errorf("restore %s: chunk %d: the server did not acknowledge the chunk: %s", stream, i, answer.Data)
+		}
+	}
+	end, err := sendChunk(nil)
 	if err != nil {
 		return fmt.Errorf("restore %s: end of data: %w", stream, err)
 	}
