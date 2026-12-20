@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,15 +83,34 @@ type mergeBotMemberV2 struct {
 // mergeBotRankV2 is a member's delivery rank (mergewindow.DeliveryRank): known is false where its
 // issue could not be read, and unread then says what was not read; has_issue is false for a pull
 // request with no Dispatch issue; resolved_priority and board_rank retain recorded issue metadata,
-// not ordering inputs.
+// not ordering inputs. ranked holds the ordering inputs, the ones mergewindow.CompareRank reads, so
+// a reader such as merge-bot-check goal orders two ranks as the bot did; it is null for a rank with
+// no issue, not read, recorded before ranks kept them, or not shown to the caller.
 type mergeBotRankV2 struct {
-	Known            bool   `json:"known"`
-	Unread           string `json:"unread"`
-	HasIssue         bool   `json:"has_issue"`
-	IssueKey         string `json:"issue_key"`
-	Project          string `json:"project"`
-	ResolvedPriority *int   `json:"resolved_priority"`
-	BoardRank        string `json:"board_rank"`
+	Known            bool              `json:"known"`
+	Unread           string            `json:"unread"`
+	HasIssue         bool              `json:"has_issue"`
+	IssueKey         string            `json:"issue_key"`
+	Project          string            `json:"project"`
+	ResolvedPriority *int              `json:"resolved_priority"`
+	BoardRank        string            `json:"board_rank"`
+	Ranked           *mergeBotRankedV2 `json:"ranked"`
+}
+
+// mergeBotRankedV2 is a rank's ordering inputs (deliveryrank.Ranked): the issue's own rank and its
+// effective rank, the highest of its own and each rank it inherits.
+type mergeBotRankedV2 struct {
+	Own       mergeBotRankBaseV2 `json:"own"`
+	Effective mergeBotRankBaseV2 `json:"effective"`
+}
+
+// mergeBotRankBaseV2 is one issue's own rank (deliveryrank.Base): its key, its project, its board
+// rank and its creation time, which order it in that sequence.
+type mergeBotRankBaseV2 struct {
+	Issue     string    `json:"issue"`
+	Project   string    `json:"project"`
+	Board     string    `json:"board"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // mergeBotLeftOutV2 is one omitted pull request, its judged head, and its reason code. Check is
@@ -199,9 +219,25 @@ func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMem
 		answer = mergeBotRankV2{
 			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
 			Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+			Ranked: mergeBotRankedV2Of(rank, viewer),
 		}
 	}
 	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer}
+}
+
+// mergeBotRankedV2Of is rank's ordering inputs as viewer may read them: none for a rank with no
+// issue, not read, or recorded with none, and none where viewer does not see the project of the
+// issue that lends the effective rank, since its key and board rank are that issue's.
+func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
+	own, effective := rank.Ranked.Own, rank.Ranked.Effective
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" ||
+		!(viewer.All || slices.Contains(viewer.Sees, effective.Project)) {
+		return nil
+	}
+	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {
+		return mergeBotRankBaseV2{Issue: b.Issue, Project: b.Project, Board: b.Board, CreatedAt: b.CreatedAt.UTC()}
+	}
+	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
 }
 
 // mergeBotSees reports whether viewer may read what rank names of a pull request's issue: a rank

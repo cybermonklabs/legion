@@ -55,7 +55,7 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	for _, sub := range []string{"staging", "required-set", "writer", "goal"} {
 		t.Run(sub, func(t *testing.T) {
-			names := map[string]string{"staging": "synthetic-pass", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
+			names := map[string]string{"staging": "synthetic-pass", "required-set": "cutover", "writer": "day-pass", "goal": "week"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}, &stdout, &stderr)
@@ -100,7 +100,7 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		{"staging", []string{"staging", "SHA", ".github/workflows/ci.yaml", "actor", "jobs", "cache", "native", "invocation"}},
 		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
 		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
-		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
+		{"goal", []string{"top-ranked 10%", "2 hours", "4 hours", "merges a day", "cancelled", "failed test", "cutover", "RFC 3339", "main record", "job-minutes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, helpFlag := range []string{"--help", "-h"} {
