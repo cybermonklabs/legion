@@ -47,7 +47,8 @@ type writePathCount struct {
 // instead (viewerAt), so each sends the same statements as before and its row is one round trip
 // and one statement below its count without the gate: the creates' related check after the
 // commit (relatedCheckOf, through callerViewer), and the Spec tab's read mark's document check
-// (document_project.go, through viewerOf). Each task of the write path that changes a write lowers
+// after the document's project lookup (readsDocumentProjectOf, from withinSeenDocument, through
+// requestViewer). Each task of the write path that changes a write lowers
 // its row here in its own pull request, which states the counts before and after.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
