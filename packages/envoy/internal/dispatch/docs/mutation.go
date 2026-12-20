@@ -2083,10 +2083,14 @@ func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
 	return table
 }
 
+// controlFaultSink holds a planted allocation of BlockPath (CONTROL FAULT).
+var controlFaultSink []byte
+
 // BlockPath is where the block carrying blockID stands in the document the caller sees.
 // A cached read (readDocument) looks it up without walking the tree. When no block carries
 // the ID, including in a document with no state, it returns pmdoc.ErrTargetNotFound.
 func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error) {
+	controlFaultSink = make([]byte, 1<<20)
 	read, tree, err := s.readDocument(ctx, artifactID)
 	if err != nil {
 		return model.BlockPath{}, err
