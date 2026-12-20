@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -85,8 +84,8 @@ func theRoles(roles []claim.Role) string {
 }
 
 // backwardReturn is the place a move back that names returnTo reaches, or why it is refused,
-// which changes nothing: returnTo is judged by the one judge of a named place, the one a failed
-// step's returnTo meets (returnStep, with the move's own words), against the place the task stands
+// which changes nothing: returnTo is judged by the one judge of a named place (returnStep),
+// against the place the task stands
 // at, a step, or its retro or its merge, which every step ranks below, and the move's to must be
 // the phase the named step runs as. A task at no act stands at no step and no later place, so a
 // move from there names none.
@@ -95,7 +94,7 @@ func backwardReturn(issue record.Issue, w Walk, fact intake.BackwardMove) (recor
 		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s stands at no act, not at a step; send the move again without returnTo; nothing was recorded",
 			fact.ReturnTo, w.Task, issue.Key)
 	}
-	place, why := returnStep(issue, w, placeNamed(w.Place, w.placePhase()), fact.ReturnTo, backwardMove)
+	place, why := returnStep(issue, w, placeNamed(w.Place, w.placePhase()), fact.ReturnTo)
 	if why != "" {
 		return record.TaskPlace{}, why
 	}
@@ -146,8 +145,8 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	//
 	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
 	// hold is served by no row. The move reaches the one place of its task that runs as its target
-	// before where the task stands (backwardPlace). A named place goes through the same task-local
-	// returnStep judge as a failed step, and its phase must match the move's target.
+	// before where the task stands (backwardPlace). A named place goes through the task-local
+	// returnStep judge, and its phase must match the move's target.
 	target, found, two := w.backwardPlace(at, fact.To)
 	if fact.ReturnTo > 0 && fact.To != "" {
 		place, why := backwardReturn(*issue, w, fact)

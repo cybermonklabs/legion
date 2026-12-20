@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // agentSandbox is the Agent Sandbox a cluster must have installed for the runtime (LEGION-206
@@ -425,8 +426,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch:               credential,
-		ControllerOnlyExchange: cfg.ControllerOnlyExchange,
+		Dispatch: credential,
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -556,8 +556,7 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
 // machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
-// every role's, or under controller_only_exchange the controller's alone
-// (supervise.Deps.ControllerOnlyExchange); unset, the Registrar is nil and no registration is ever
+// every role's; unset, the Registrar is nil and no registration is ever
 // made. The client itself is returned too, read-only, so the state route can show the login's
 // current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
 // is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
@@ -572,7 +571,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 }
 
 // secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):
-// a 30 s bound on each call, over http.DefaultTransport with a record of each TLS handshake
+// a 30 s bound on each call, over clientBase with a record of each TLS handshake
 // timeout it meets (tlsTimeouts), which hands the call the transport's own error. Every call this
 // client makes to the broker carries a Proof header of its own, so a 3xx answered for the broker -
 // by the broker, or by anyone who can answer for it - must not hand that proof to a host this
@@ -581,7 +580,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 func secretsBrokerClient() *http.Client {
 	return &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+		Transport:     tlstimeout.Transport(clientBase, tlsTimeouts),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -748,7 +747,9 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// (appauth.LeftOut). Both are the daemon's own (plan.installed, plan.left), which
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
-			opts.Tokens = newImplementTokens(apps, serving)
+			if err := implementLeases(&opts, apps, serving); err != nil {
+				return nil, err
+			}
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, claimRepositoriesOf(st, dispatchProject), opts.Log)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, live, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
@@ -1004,6 +1005,22 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 		return "", err
 	}
 	return lease.Token, nil
+}
+
+// implementLeases gives opts the implement App's leases through apps, with serving as the map a
+// mint's repository goes through (newImplementTokens): the provisioning token a pod clones with
+// (sandbox.Options.Tokens), and the reader of origin's branches and tags that every workspace read
+// listing work is weighed against (sandbox.Options.OriginTips), which presents the same token. The
+// reader reaches the deployment's git origin (opts.GitBaseURL, trusting opts.GitCA for it alone, as
+// a pod's git does), so a bundle that holds no certificate is refused here, at boot.
+func implementLeases(opts *sandbox.Options, apps appauth.Tokens, serving func(ghrepo.Repository) ghrepo.Repository) error {
+	tokens := newImplementTokens(apps, serving)
+	originTips, err := workspace.NewOriginTips(workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
+	if err != nil {
+		return fmt.Errorf("the reader of origin's branches and tags: %w", err)
+	}
+	opts.Tokens, opts.OriginTips = tokens, originTips
+	return nil
 }
 
 // leakCheckSource is the daemon's reader of the shared public leak check the deployment names
