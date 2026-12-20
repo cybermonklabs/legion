@@ -1387,11 +1387,10 @@ func decodeStream(subject string, envelope envoyEnvelope, repositories []ghrepo.
 			heard = append(heard, repository)
 		}
 	}
-	switch len(heard) {
-	case 0:
+	if len(heard) == 0 {
 		return nil, nil, nil
-	case 1:
-	default:
+	}
+	if len(heard) > 1 {
 		names := make([]string, len(heard))
 		for at, repository := range heard {
 			names[at] = repository.String()
