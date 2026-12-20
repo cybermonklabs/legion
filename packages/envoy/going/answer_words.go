@@ -10,20 +10,12 @@ import (
 )
 
 // The word rules of the answer's check: the word lists it reads the words and the answer by, and
-// the functions, which hold no run state, that read a denial's kind, a full-answer phrase and
-// whether the words ask about the blocks between issues.
+// the functions, which hold no run state, that read a full-answer phrase and whether the words ask
+// about the blocks between issues.
 
-// The words a denial is read by (denialKind), and the question and its answer where they ask about
-// the blocks between issues (asksOfLinks, linksClaim), lower case.
+// The words the question and its answer are read by where they ask about the blocks between
+// issues (asksOfLinks, linksClaim, uncoveredDenial), lower case.
 var (
-	// denialEnds end the noun a denial begins with: a preposition, a word that begins a clause,
-	// a pronoun, a verb of being or a word of time. Every word after one qualifies that noun.
-	denialEnds = []string{"of", "in", "on", "for", "from", "about", "at", "by", "with", "without",
-		"to", "into", "under", "over", "across", "within", "since", "after", "before", "during",
-		"between", "among", "that", "which", "who", "whom", "whose", "what", "where", "when", "why",
-		"how", "and", "or", "but", "nor", "as", "than", "it", "its", "they", "them", "their", "there",
-		"this", "these", "those", "is", "are", "was", "were", "be", "been", "yet", "now",
-		"currently", "anymore"}
 	// blockWords name a block between issues wherever they stand in a denial, in the words or in
 	// a sentence of the answer, but for a "block" or "blocks" of the words that names a block of
 	// a document (asksOfLinks) and one inside the full-answer phrase of a sentence of the answer
@@ -43,9 +35,8 @@ var (
 	sessionNouns = []string{"session", "sessions", "agent", "agents", "claim", "claims"}
 	issueNouns   = []string{"issue", "issues"}
 	// roleNouns name a session by its role: "role" and each Legion role. Words that write one ask
-	// about a session, which the roster answers, as words that write a session noun do, and never
-	// about the blocks between issues (asksOfLinks); a denial whose noun is one denies sessions
-	// (denialKind).
+	// about a session, as words that write a session noun do, and never about the blocks between
+	// issues (asksOfLinks).
 	roleNouns = []string{"role", "roles", "architect", "architects", "planner", "planners", "implementer", "implementers",
 		"tester", "testers", "reviewer", "reviewers", "merger", "mergers", "controller", "controllers"}
 	// clauseBreakWords each begin a clause of their own, so one ends the full-answer phrase of a
@@ -56,44 +47,6 @@ var (
 	// blocked issues.", so one ends the full-answer phrase of a sentence too (fullAnswerPhrase).
 	fullAnswerVerbs = []string{"is", "are", "was", "were", "says", "shows"}
 )
-
-// denialKind is what denied, the words a claim of noTextClaim's form says Dispatch lacks
-// (deniedThings), names, read narrowly from those words alone: what a block between issues decides
-// where one of them is among blockWords; else, by the noun they begin with - past a leading "of",
-// the last word, an issue key aside, before a comma, a word among denialEnds or a word ending in
-// "ing" after the first - sessions where that noun is among sessionNouns or roleNouns, issues
-// where it is among issueNouns, and text otherwise. So "session that claims DEMO-9" and
-// "implementer on DEMO-30" name sessions, "DEMO issues in testing" and "of the DEMO issues" name
-// issues, and "implementer's report on DEMO-30", "further report of what that comment says" and
-// "copy of what the planner reported on DEMO-7" name text: a word such as "planner" that
-// qualifies the noun names no session.
-func denialKind(denied string) denial {
-	if writesAny(denied, blockWords) {
-		return deniedLinks
-	}
-	phrase, _, _ := strings.Cut(denied, ",")
-	nouns := wordsOf(phrase)
-	if len(nouns) > 0 && strings.EqualFold(nouns[0], "of") {
-		nouns = nouns[1:]
-	}
-	head := ""
-	for i, word := range nouns {
-		lower := strings.ToLower(word)
-		if slices.Contains(denialEnds, lower) || i > 0 && strings.HasSuffix(lower, "ing") {
-			break
-		}
-		if !issueKeys.MatchString(word) {
-			head = lower
-		}
-	}
-	switch {
-	case slices.Contains(sessionNouns, head) || slices.Contains(roleNouns, head):
-		return deniedSessions
-	case slices.Contains(issueNouns, head):
-		return deniedIssues
-	}
-	return deniedText
-}
 
 // wordsOf is each word text writes: a run of letters, digits, hyphens, underscores and
 // apostrophes (wordRune), so an issue key such as DEMO-7 and blocked_by are one word each.

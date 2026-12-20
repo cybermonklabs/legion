@@ -154,18 +154,6 @@ func Drawn(kind, words string) bool {
 	return slices.Contains(KindsNamed(words), kind)
 }
 
-// OfferedKinds is the kinds an answer to words may draw, given the reads the run has: each kind
-// the words name that one of the run's reads fills.
-func OfferedKinds(words string, reads map[string]ReadFunc) []string {
-	var offered []string
-	for _, kind := range KindsNamed(words) {
-		if slices.ContainsFunc(blockSources[kind], func(source string) bool { _, held := reads[source]; return held }) {
-			offered = append(offered, kind)
-		}
-	}
-	return offered
-}
-
 // blockGuides is what a call is told of each kind's spec: the JSON object block.spec holds.
 var blockGuides = map[string]string{
 	BlockChart:       `{"source": a read tool, "params": its arguments, "table": a table of that read, "x": the field along the axis (a week, a status, a component, a day), "y": a numeric field, "mark": "bar" or "line"}: one series of at least two points.`,

@@ -38,7 +38,6 @@ go_test(
         "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
-        "reads_test.go",
         "schema_test.go",
         "token_test.go",
     ],

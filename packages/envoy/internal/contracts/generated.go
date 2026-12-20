@@ -299,11 +299,6 @@ const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorServerBusy = "SERVER_BUSY"
 
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = "search_dispatch"
-
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
 // page's account of it cannot drift apart.
@@ -322,8 +317,8 @@ const GoingRequestRuneMax = 30000
 // that keeps searching instead of answering. Generated from GOING_SEARCH_MAX and
 // GOING_MODEL_CALL_MAX in packages/contracts so the server's bounds and the page's account of
 // them cannot drift apart.
-const GoingSearchMax = 3
-const GoingModelCallMax = 4
+const GoingSearchMax = 1
+const GoingModelCallMax = 2
 
 // GoingWordsMax is the longest question the route accepts, in UTF-16 units. Generated from
 // GOING_WORDS_MAX in packages/contracts so the server's refusal and the page's own cannot drift

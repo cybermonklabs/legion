@@ -99,10 +99,6 @@ export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
  *  `contracts.GoingErrorServerBusy`. */
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 
-/** The name of the one tool the model is given: another search of Dispatch.
- *  Generated into Go as `contracts.GoingSearchTool`. */
-export const GOING_SEARCH_TOOL = "search_dispatch";
-
 /** The most words an answer carries; past it the stream cuts the answer and says so with a
  *  `cut` frame. Generated into Go as `contracts.GoingAnswerWordMax`. */
 export const GOING_ANSWER_WORD_MAX = 120;
@@ -116,13 +112,15 @@ export const GOING_HIT_RUNE_MAX = 2000;
  *  Generated into Go as `contracts.GoingRequestRuneMax`. */
 export const GOING_REQUEST_RUNE_MAX = 30000;
 
-/** The most searches one run makes, the server's own seeding search counting as the first, so the
- *  model may search twice more. Generated into Go as `contracts.GoingSearchMax`. */
-export const GOING_SEARCH_MAX = 3;
+/** The most searches one run makes: the server's own seeding search alone, since the card's call
+ *  is offered no tool and answers from what that search found. Generated into Go as
+ *  `contracts.GoingSearchMax`. */
+export const GOING_SEARCH_MAX = 1;
 
-/** The most calls one run makes to the model, which bounds a model that keeps asking for another
- *  search instead of answering. Generated into Go as `contracts.GoingModelCallMax`. */
-export const GOING_MODEL_CALL_MAX = 4;
+/** The most calls one run makes to the model: one, and a second only where the server's check
+ *  refuses the first reply and the model is asked once again. Generated into Go as
+ *  `contracts.GoingModelCallMax`. */
+export const GOING_MODEL_CALL_MAX = 2;
 
 /** The longest question the route accepts, in UTF-16 units.
  *  Generated into Go as `contracts.GoingWordsMax`. */

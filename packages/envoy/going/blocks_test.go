@@ -1,7 +1,6 @@
 package going_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -54,25 +53,6 @@ func TestDrawnOnlyForTheNamedKind(t *testing.T) {
 	}
 	if going.Drawn(going.BlockChart, "show the issues as a table") {
 		t.Error("Drawn(chart) for words naming a table = true, want false")
-	}
-}
-
-// TestNoBlockIsOfferedWithoutAReadThatFillsIt: a kind the words name is offered only where one of
-// the run's reads fills it, so a run with no read offers no block at all, and an agent-status
-// block needs the roster read.
-func TestNoBlockIsOfferedWithoutAReadThatFillsIt(t *testing.T) {
-	noop := func(context.Context, json.RawMessage) (going.Read, error) { return going.Read{}, nil }
-	words := "chart the agent status"
-	if got := going.OfferedKinds(words, nil); len(got) != 0 {
-		t.Errorf("OfferedKinds with no read = %v, want none", got)
-	}
-	got := going.OfferedKinds(words, map[string]going.ReadFunc{going.ReadProjectActivity: noop})
-	if !reflect.DeepEqual(got, []string{going.BlockChart}) {
-		t.Errorf("OfferedKinds with the activity read alone = %v, want [chart]: no read fills agent status", got)
-	}
-	got = going.OfferedKinds(words, map[string]going.ReadFunc{going.ReadProjectActivity: noop, going.ReadRoster: noop})
-	if !reflect.DeepEqual(got, []string{going.BlockChart, going.BlockAgentStatus}) {
-		t.Errorf("OfferedKinds with the roster read too = %v, want [chart agent_status]", got)
 	}
 }
 

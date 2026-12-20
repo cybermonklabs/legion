@@ -1,7 +1,6 @@
 package going_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -20,33 +19,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stepsLine is the steps field of a run that makes a read, then two model calls, the second asked
-// again: the seeding search, the model call that calls the read, the read by its tool's name, the
-// model call whose reply the check refused, and the call that asks again, each with its start and
-// end in milliseconds and each model call with what the pacer drew for it and what it spent.
+// stepsLine is the steps field of a run that makes two model calls, the second asked again: the
+// seeding search, the model call whose reply the check refused, and the call that asks again,
+// each with its start and end in milliseconds and each model call with what the pacer drew for it
+// and what it spent.
 var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
-	`model (\d+)-(\d+) drew (\d+) spent 1100; read_progress (\d+)-(\d+); ` +
 	`model (\d+)-(\d+) drew (\d+) spent 2200; model (\d+)-(\d+) drew (\d+) spent 3300 asked again$`)
 
 // TestTheShortAnswerLogsEachFieldOfItsSteps: a run logs one line, "going: the short answer's
-// steps", as it returns. For a run that makes a read and then two model calls, the second asked
-// again, the line's fields are each field it writes and no other: its steps in order (stepsLine),
-// each starting where the step before it ended, a model call where the one before it ended; the
-// run's total in milliseconds, past the last step's end; its 3 model calls and its 1 read; the
-// tokens the pacer drew in all, the sum of each call's, and the 6,600 the calls spent, the sum of
-// the usage each reported; the pacer's share of the deployment's tokens a minute where the
-// answerer has a quota, and no such field where it has none, which draws nothing; that the run
-// asked again; and that it answered, with no code.
+// steps", as it returns. For a run that makes two model calls, the second asked again, the line's
+// fields are each field it writes and no other: its steps in order (stepsLine), each starting
+// where the step before it ended; the run's total in milliseconds, past the last step's end; its 2
+// model calls; the tokens the pacer drew in all, the sum of each call's, and the 5,500 the calls
+// spent, the sum of the usage each reported; the pacer's share of the deployment's tokens a minute
+// where the answerer has a quota, and no such field where it has none, which draws nothing; that
+// the run asked again; and that it answered, with no code.
 func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 	// Not parallel: it swaps the default logger.
 	usage := func(prompt, completion int) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 	}
 	replies := []goingtest.Reply{
-		{ToolCalls: []goingtest.ToolCall{{ID: "call_progress", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}, Usage: usage(1000, 100)},
-		// A count no read returned, which the check refuses.
+		// A count no item gave, which the check refuses.
 		{Final: &goingtest.Final{Answer: "DEMO has 42 issues in progress."}, Usage: usage(2000, 200)},
-		{Final: &goingtest.Final{Answer: "DEMO has 8 issues in progress."}, Usage: usage(3000, 300)},
+		{Final: &goingtest.Final{Answer: "The DEMO issues in progress are on DEMO's board."}, Usage: usage(3000, 300)},
 	}
 	for _, c := range []struct {
 		name string
@@ -57,11 +53,11 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 		{
 			name:            "with a quota",
 			tokensPerMinute: testTokensPerMinute,
-			fields:          []string{"asked_again", "calls", "code", "drew", "ended", "level", "msg", "pacer_tokens_a_minute", "reads", "spent", "steps", "time", "total_ms"},
+			fields:          []string{"asked_again", "calls", "code", "drew", "ended", "level", "msg", "pacer_tokens_a_minute", "spent", "steps", "time", "total_ms"},
 		},
 		{
 			name:   "with no quota",
-			fields: []string{"asked_again", "calls", "code", "drew", "ended", "level", "msg", "reads", "spent", "steps", "time", "total_ms"},
+			fields: []string{"asked_again", "calls", "code", "drew", "ended", "level", "msg", "spent", "steps", "time", "total_ms"},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -73,10 +69,7 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				t.Fatalf("NewAnswerer: %v", err)
 			}
 			stream := &answerStream{}
-			request := testReads().request("how many DEMO issues are in progress", stream)
-			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
-				return going.Read{Tables: map[string][]map[string]any{"statuses": {{"status": "in_progress", "count": 8}}}}, nil
-			}}
+			request := testReads().request("chart how many DEMO issues are in progress", stream)
 			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
@@ -93,24 +86,24 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 			steps, _ := line["steps"].(string)
 			match := stepsLine.FindStringSubmatch(steps)
 			if match == nil {
-				t.Fatalf("steps = %q, want the seeding search, a model call, the read, a model call and the call that asks again (%s)", steps, stepsLine)
+				t.Fatalf("steps = %q, want the seeding search, a model call and the call that asks again (%s)", steps, stepsLine)
 			}
 			number := func(at int) int {
 				n, _ := strconv.Atoi(match[at])
 				return n
 			}
 			// Each step's start and end, in the order stepsLine writes them: each step starts where
-			// the one before it ended, the read where the model call that called it ended.
-			times := []int{number(1), number(2), number(3), number(4), number(6), number(7), number(8), number(9), number(11), number(12)}
-			if !slices.IsSorted(times) || times[2] != times[1] || times[4] != times[3] || times[6] != times[5] || times[8] != times[7] {
+			// the one before it ended.
+			times := []int{number(1), number(2), number(3), number(4), number(6), number(7)}
+			if !slices.IsSorted(times) || times[2] != times[1] || times[4] != times[3] {
 				t.Errorf("steps = %q, want each step to start where the one before it ended", steps)
 			}
-			drew := number(5) + number(10) + number(13)
-			if paced := c.tokensPerMinute > 0; paced != (number(5) > 0 && number(10) > 0 && number(13) > 0) || !paced && drew != 0 {
+			drew := number(5) + number(8)
+			if paced := c.tokensPerMinute > 0; paced != (number(5) > 0 && number(8) > 0) || !paced && drew != 0 {
 				t.Errorf("steps = %q, want each model call to draw tokens where the answerer has a quota (%t), and none where it has none", steps, paced)
 			}
 			want := map[string]any{
-				"calls": 3.0, "reads": 1.0, "drew": float64(drew), "spent": 6600.0,
+				"calls": 2.0, "drew": float64(drew), "spent": 5500.0,
 				"asked_again": true, "ended": "answered", "code": "",
 			}
 			if c.tokensPerMinute > 0 {
