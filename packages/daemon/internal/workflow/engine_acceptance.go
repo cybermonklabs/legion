@@ -405,7 +405,9 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // is refused SIGNOFF_JOIN_WAITING before the holds, changing nothing and writing no sign-off mark:
 // the move would clear the wait (moveTask), so the join's row would finish without acting and the
 // merge and the retro would start on a branch that never took the needs' work. The owner signs
-// it off once the join lands (LEGION, 2026-12-19 11:10:53Z).
+// it off once the join lands (LEGION, 2026-12-19 11:10:53Z). Each such refusal writes one log line
+// naming the issue and the task once its transaction commits, the route's read-only judgement or
+// the fact's, so the refused calls can be counted.
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
 		waiting, err := e.standingScope(ctx, tx, issue)
@@ -423,6 +425,8 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
 	}
 	if s.walk.Wait == record.StepWaitJoin {
+		e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+			"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "code", "SIGNOFF_JOIN_WAITING")
 		return TaskScope{}, refused("SIGNOFF_JOIN_WAITING", fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
 			s.walk.Task, s.issue.Key)).Refusal, nil
 	}
