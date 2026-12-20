@@ -397,8 +397,8 @@ func pointKey(repo string, number int) PullRequestLink {
 
 // ReviewResolver is the handler that makes a kept review's reads of GitHub before the recorder's
 // transaction applies it (the workflow engine, with the daemon's readers): ResolveKeptReview
-// answers the review with its body restored and its author's permission read, as the consumer
-// resolves a recorded pull request's review (resolveReviewBody, resolveReviewPermission), and a
+// answers the review with its author's permission read, as the consumer resolves a recorded pull
+// request's review (resolveReviewPermission), and a
 // ReviewGone where GitHub answers a read 404 or 410; PullRequestNames answers the names a pull
 // request of repo can be kept under, repo and the other name of its configured rename pair;
 // Project is the project whose daemon records the pull request, whose kept reviews alone its
@@ -425,33 +425,6 @@ type resolvingKeptReviewKey struct{}
 func ResolvingKeptReview(ctx context.Context) bool {
 	resolving, _ := ctx.Value(resolvingKeptReviewKey{}).(bool)
 	return resolving
-}
-
-// ResolveReview is review with its body restored by body, where the normalizer capped a review with
-// an id and an author (restoreReviewBody), and then its author's write access read by permission
-// (ResolveAuthorCanWrite): the reads a review takes before it applies, which the consumer makes for a
-// recorded pull request's review and a recorder makes for a kept one. A nil reader reads nothing.
-func ResolveReview(ctx context.Context, review PullRequestReview, body func(context.Context, PullRequestReview) (string, error),
-	permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	review, err := restoreReviewBody(ctx, review, body)
-	if err != nil {
-		return review, err
-	}
-	return ResolveAuthorCanWrite(ctx, review, permission)
-}
-
-// restoreReviewBody is review with its full body read by body where the normalizer capped it
-// (BodyTruncated) and it names the id and the author to read it by; every other review as it is.
-func restoreReviewBody(ctx context.Context, review PullRequestReview, body func(context.Context, PullRequestReview) (string, error)) (PullRequestReview, error) {
-	if body == nil || !review.BodyTruncated || review.ID == 0 || review.Author == "" {
-		return review, nil
-	}
-	restored, err := body(ctx, review)
-	if err != nil {
-		return review, err
-	}
-	review.Body, review.BodyTruncated = restored, false
-	return review, nil
 }
 
 // keptResolution is what a recorder's reads before its transaction made of the reviews kept for the

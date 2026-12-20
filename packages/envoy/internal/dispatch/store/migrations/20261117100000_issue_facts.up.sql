@@ -1,8 +1,9 @@
 -- 20261117100000_issue_facts.up.sql
+-- replaces: 20261117100000_issue_facts.up.sql sha256:6e2b9f2be57fbd1bdc4d91c9329939ddeda5959224e5b5dee376ccfe37867af2
 --
 -- The per-issue Legion facts as stored rows, one row per project and issue
--- (dispatch://INFRA-2915, dispatch://INFRA-2916): what the Legion board, the issue table and the
--- Legion evals' day rows read, so a read of them reads rows and computes nothing. The Legion
+-- (dispatch://INFRA-2915, dispatch://INFRA-2916): what the Legion board reads, so a read of them
+-- reads rows and computes nothing (legionfacts.ReadOpen, ReadShownClosed). The Legion
 -- facts consumer (legionfacts.Run) recomputes an issue and upserts its row when that issue's
 -- inputs move. An open issue's facts grow with the clock while no input moves, so a row holds its
 -- facts closed at the newest input they read and how fast each grows after it (as_of and growth,
@@ -33,8 +34,8 @@
 --                   are.
 -- The columns after updated_at are the per-issue values the six Legion evals fold (R17): each is
 -- the part the metrics' window aggregation takes from one issue, computed once by
--- legion/metrics.ProjectFactsClosed and stored, so an eval's day rows fold stored values and
--- recompute no rule.
+-- legion/metrics.ProjectFactsClosed and stored, so a fold of them recomputes no rule. This release
+-- stored no day rows of the evals.
 --   backlog_or_icebox_hours, queued_hours
 --                    the hours the work time took out of the issue's life for backlog or
 --                    icebox, and for standing admitted with no slot after its first worker
@@ -44,10 +45,10 @@
 --                    holds none.
 --   bars             the issue's part of each of its bars of metric 2, keyed by role: the
 --                    seven (architect, planner, implementer, tester, reviewer, merger, no_role)
---                    and one for each role the deployment defines whose step the issue's
---                    timeline holds (barsOf in legion/metrics), each {hours, holds_hours,
---                    segments} with the five segments waiting_on_person, in_a_turn, ci_wait,
---                    waiting_on_children and idle (metrics.BarPart). Each of the seven is
+--                    and one for each role the deployment or the issue's plan defines whose
+--                    step the issue's timeline holds (barsOf in legion/metrics), each {hours,
+--                    holds_hours, segments} with the five segments waiting_on_person, in_a_turn,
+--                    ci_wait, waiting_on_children and idle (metrics.BarPart). Each of the seven is
 --                    present, so {} is a row no pass of the consumer has written.
 --   idle_by_role     for each of the six roles, the hours of the issue's worked spans in which it
 --                    held its own slot, its observed phase was in that role's bar and the role's
@@ -61,14 +62,14 @@
 --                    the implementing and the testing hours of its bar spans after its first
 --                    review.
 --   children         how many issues of the project have it as their tree root.
---   repo             the repository the issue resolves to by the server's one rule (its own,
---                    the nearest one up its parent chain, else its project's default mapping,
---                    refs.IssueRepoTerms), and null where none resolves, as of the pass that
---                    wrote the row. No read shows it or cuts by it: the day rows and the eval
---                    items route resolve the issue when they read it. A pass's write compares it
---                    with the repository the pass resolved, so a move of the issue's repository
---                    is a change of its row, which makes the day-row refresher rebuild a closed
---                    issue's day under the repository it moved to.
+--   repo             the repository the issue's chain names (its own, else the nearest one up its
+--                    parent chain, refs.IssueRepoTerms), else legionfacts.DefaultRepo, which
+--                    stands for its project's default repository at read time, and null where
+--                    the walk could not finish the chain, as of the pass that wrote the row
+--                    (legionfacts.ReadRepos). No read shows it or cuts by it. A pass's write
+--                    compares it with the repository the pass resolved, so a move of the issue's
+--                    repository is a change of its row, whose trigger also logs a change of the
+--                    issue's filing (20261117100002).
 -- The last three let a read give each fact at its own clock, and name the build that wrote the
 -- row (R21, R27):
 --   as_of          the moment the row's values are closed at: the newest input the issue's facts
@@ -93,19 +94,19 @@
 --
 -- Four indexes serve the reads that are not of one project's whole primary-key range:
 --   issue_facts_closed, (project_key, closed_at desc), is the read of the issues a project closed
---     in a window, from which the Legion evals' day rows are built (`... from issue_facts where
---     project_key = $1 and closed_at >= $2 and closed_at < $3`, legionfacts.ReadClosedIn): one
+--     in a window (`... from issue_facts where project_key = $1 and closed_at >= $2 and
+--     closed_at < $3`, legionfacts.ReadClosedIn): one
 --     project, then its closes newest first, so one index range answers a window. The measurement
 --     of the root design read 111 rows of a 28-day window through it in 1.6 to 2.6 ms over 28,000
 --     rows (dispatch://INFRA-979/artifact/review-storage-measured-md, section 4). It is also the
 --     board's read of a project's open rows, its range where closed_at is null.
 --   issue_facts_root, (project_key, root_key), is the board's read of the rows of the trees it
---     shows (R22, legionfacts.Read): the board serves the facts of every open issue, through
---     issue_facts_closed, and of the issues it shows, which are the issue of each card, read by
---     key through the primary key, and every issue of a tree a card stands in, read by that tree's
---     root through this index. Without it the read of a tree would be the project's whole range of
---     the primary key with root_key filtered after it, which grows with every issue the project's
---     Legion work ever covered.
+--     shows (R22, legionfacts.ReadShownClosed): the board serves the facts of every open issue,
+--     through issue_facts_closed, and of the issues it shows, which are the issue of each card,
+--     read by key through the primary key, and every issue of a tree a card stands in, read by
+--     that tree's root through this index. Without it the read of a tree would be the project's
+--     whole range of the primary key with root_key filtered after it, which grows with every
+--     issue the project's Legion work ever covered.
 --   issue_facts_written_build, (project_key, written_build), is the read of the rows another build
 --     wrote (legionfacts.otherBuildsRows), taken as two ranges of each project: the rows whose
 --     writer sorts before the running build and those that sort after it. A settled deployment
@@ -134,13 +135,20 @@
 -- `delivery_changes` row, when the change at that position was recorded (its
 -- delivery_changes.at), and null on the other rows and for a position no change holds: a pass that
 -- finds the change at its cursor gone from the log, or another change at its seq, reads the two to
--- tell a change pruned after its 24 hours (delivery.PruneChanges), which loses nothing, from a log
--- that lost changes the cursor never read (delivery.CursorLost).
+-- tell a change pruned after its retention (delivery.ChangeRetention, delivery.PruneChanges),
+-- which loses nothing, from a log that lost changes the cursor never read (delivery.CursorLost).
 --
 -- Two new tables and their indexes, all built over no row: nothing existing is read, locked or
 -- rewritten, and the release before this one neither reads nor writes either table, so the two
--- builds roll together (cmd/dispatch/README.md, "Database migrations"). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- builds roll together (`internal/dispatch/store/README.md`); rolling back past it is an image
+-- rollback alone.
+-- replaces: 20261117100000_issue_facts.up.sql sha256:c30b459b22eaf487316c2d622be6b61ef0ff27e78c70873050494d59a4266fa3
+-- replaces: 20261117100000_issue_facts.up.sql sha256:498fb6373c3a4aa861d6ff488e9b1366d3bfb66d955da8de87d04f68c6087aab
+-- replaces: 20261117100000_issue_facts.up.sql sha256:cb41e3ff648f2e5c0f9db3dbe9f9927151ea97d92747c56c044b35f85f9837cc
+-- replaces: 20261117100000_issue_facts.up.sql sha256:f503d80ce1534f0c81215b99597bc85a4cc71a552341d541b2444913cfafbf89
+--
+-- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
+-- `at` is the last moment a pass found at least two stamped builds serving at once.
 create table issue_facts (
     project_key text not null,
     issue_key text not null,

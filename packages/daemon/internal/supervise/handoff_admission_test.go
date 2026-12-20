@@ -334,7 +334,6 @@ func TestAHeldPhasePromptWhoseAgentIsStreamingAtNoTurnKeepsItsTurnAndConfirms(t 
 // that unrelated turn the task's: the task was confirmed, its retry refused as confirmed, and no
 // result for it ever came.
 func TestAnUnrelatedTurnWhileAHeldPhasePromptsRetryIsHeldConfirmsNothing(t *testing.T) {
-	t.Parallel()
 	h, gated, sent, otherInTurn := heldPhasePrompt(t)
 	before := h.claim().Budgets
 

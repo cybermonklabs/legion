@@ -17,6 +17,8 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
   for the envoy module's testcontainers tests, set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`), where testcontainers-go dials their ports.
   The daemon's NATS fixture (`packages/daemon/internal/testnats`) takes its pool from the target's `nats_jetstream` service, a `rules_itest` service that runs the nats-server release Bazel declares and needs no Docker; only a test of a published release itself starts a container, through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
+  The event store's fixture (`packages/envoy/internal/dispatch/telemetry/telemetrytest`) does the same for the self-starting test binaries of `cmd/dispatch` and `cmd/listener`: one helper process per test binary, `packages/envoy/internal/eventstoreimage`, which the target holds in its `data` and names in `TELEMETRY_STORE_IMAGE_HELPER`, runs the store's ClickHouse, NATS server and reader and the Postgres Dispatch boots on (`telemetrytest.DispatchDatabaseURL`), and removes them when the test binary ends.
+  Both helper commands serve one lifecycle, `packages/envoy/internal/containerhelper`.
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.
