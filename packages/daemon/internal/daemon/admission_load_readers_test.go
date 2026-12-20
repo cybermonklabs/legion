@@ -16,9 +16,12 @@ import (
 	"io"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -1312,6 +1315,16 @@ func readLoadMix(raw []byte) (loadMix, error) {
 		return mix, fmt.Errorf("the event mix's %d class shares sum to %v at a rate of %v a second, want a sum of 1 and a rate", len(mix.Classes), total, mix.Rate)
 	}
 	return mix, nil
+}
+
+// loadFixture is one file of testdata/admission-load.
+func loadFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "admission-load", name))
+	if err != nil {
+		t.Fatalf("read the fixture %s: %v", name, err)
+	}
+	return raw
 }
 
 // noticeOf is a publish to project's controller role topic as kind and issue, where its payload

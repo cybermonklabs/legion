@@ -1740,15 +1740,11 @@ func (r *loadRig) publishWake(n int, holder *loadIssue) string {
 }
 
 // loadMixOf reads the committed mix of one hour of INFRA's Dispatch events (readLoadMix), from the
-// package's testdata/admission-load/event-mix.json: the driver runs in its package's directory, as
-// go test runs a test.
+// package's testdata (loadFixture): the driver runs in its package's directory, as go test runs a
+// test.
 func loadMixOf(t *testing.T) loadMix {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "admission-load", "event-mix.json"))
-	if err != nil {
-		t.Fatalf("read the fixture event-mix.json: %v", err)
-	}
-	mix, err := readLoadMix(raw)
+	mix, err := readLoadMix(loadFixture(t, "event-mix.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
