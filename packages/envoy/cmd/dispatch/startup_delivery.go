@@ -111,7 +111,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakes()
 			os.Exit(1)
 		}
-		// dispatch://INFRA-3663 (D6): the CI intake, the one writer of Dispatch's CI record, reads
+		// The CI intake, the one writer of Dispatch's CI record, reads
 		// the GitHub lane's CI copies on the notification stream through its durable dispatch-ci,
 		// which it creates itself and never deletes. It needs no GitHub App. It takes a client of
 		// its own without the intakes' write deadline,
