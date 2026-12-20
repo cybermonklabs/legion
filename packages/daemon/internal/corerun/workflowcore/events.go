@@ -202,10 +202,10 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 	if err != nil {
 		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
-	// A start the core refuses for the hold is lost: the engine made it, no obligation of the core
-	// holds it, and the engine starts nothing of a held issue again until a version ends the hold.
-	// The engine's own paths start nothing while the hold stands, so a held answer here names a
-	// path that does, and the fact answers it rather than losing the start to a guard's line.
+	// A start the core refuses for the hold is answered as such (corerun.ErrSubjectHeld), never as
+	// a start the core made nothing of: no obligation of the core holds it, so the engine defers it
+	// (its giveStarts) and the version that ends the hold starts the task (its endSinksHold), where
+	// a start answered nothing would be gone.
 	if err := heldApply(result, fmt.Sprintf("hand the start of task %s of %s to the workflow core", task, issue)); err != nil {
 		return record.StartNothing, err
 	}

@@ -701,6 +701,137 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 	}
 }
 
+// A fact that is no agent's call, whose move hands the workflow core a start of an issue held for
+// its plan's tasks that no task needs, is applied, and the start waits for the version that ends
+// the hold, which makes it once. The fact here is the end of task d's join (intake.TaskJoined, the
+// task_branch row's answer), which starts d's step as a GitHub review or merge that moves a task
+// does, through the same hand-off (giveStarts). Before, the core's refusal of that start failed the
+// whole fact, which intake would give up within the hour (its giveUpDue), losing what the fact
+// carried. The plan is waitingSteps' with z needing nothing, so m, y, d and z are four tasks no task
+// needs. The control is waitingSteps' own plan, z needing m, y and d, whose join end starts d's
+// tester at once.
+func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
+	t.Parallel()
+	joined := func(root record.Issue) intake.TaskJoined {
+		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"c"}, Attempt: 1}
+	}
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root, apply := waitingSteps(t)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and task = 'z'`, root.Key, root.Generation)
+			return err
+		})
+		rebooted(t, pool)
+		joinFactSpent(t, "the boot", apply("boot", intake.DaemonBooted{Boot: 1}))
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != sinksHoldReason {
+			t.Fatalf("%s after the boot stands %s, want held for its plan's tasks that no task needs: the case's premise", root.Key, sinksSeen(t, pool, engine, root.Key))
+		}
+		joinFactSpent(t, "the end of d's join on the held issue", apply("task-joined", joined(root)))
+		if d := tasksOf(t, pool, engine, root.Key)["d"]; d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone {
+			t.Fatalf("task d after the end of its join stands %s at %+v waiting for %q, want running at step 1, waiting for nothing", d.State, d.Place, d.StepWait)
+		}
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
+			t.Fatalf("the tester's starts of the held %s = %+v, want none until the version that ends the hold", root.Key, starts)
+		}
+		mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
+			keyed(t, "d", "", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer"}, "m", "y", "d"))))
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
+			t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
+		}
+		rebooted(t, pool)
+		joinFactSpent(t, "a boot after the version", apply("boot-2", intake.DaemonBooted{Boot: 2}))
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+		if len(starts) != 1 {
+			t.Fatalf("the tester's starts of %s after the version and a boot = %+v, want d's one", root.Key, starts)
+		}
+		assertStartOf(t, starts[0], "d")
+	})
+	t.Run("control: a plan of one task that no task needs", func(t *testing.T) {
+		t.Parallel()
+		pool, _, root, apply := waitingSteps(t)
+		joinFactSpent(t, "the end of d's join", apply("task-joined", joined(root)))
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+		if len(starts) != 1 {
+			t.Fatalf("the tester's starts of %s after the end of d's join = %+v, want d's one at once", root.Key, starts)
+		}
+		assertStartOf(t, starts[0], "d")
+	})
+}
+
+// Each agent's call that moves the work of an issue, or records an act of it, is refused up front
+// on an issue held for its plan's tasks that no task needs (sinksHeldCall): 409 PLAN_SINKS_HELD,
+// unspent, with the hold's words, and nothing of it written, no start among it. Before, a worker's
+// move back reached its handler, which moved the task and handed a start the core refused, and the
+// fact failed: the worker was answered 500. The control is the same call on a plan of one such task,
+// which the hold does not answer, whatever its handler makes of it.
+func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
+	t.Parallel()
+	calls := []struct {
+		name string
+		fact func(root record.Issue, run record.StepRef) intake.Fact
+	}{
+		{"phase_backward", func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.BackwardMove{Issue: root.Key, To: phase.Implementing, Reason: "the review found a defect"}
+		}},
+		{"signoff", func(root record.Issue, _ record.StepRef) intake.Fact { return intake.SignOff{Issue: root.Key} }},
+		{"retro_report", func(root record.Issue, _ record.StepRef) intake.Fact { return intake.RetroReport{Issue: root.Key} }},
+		{"stop_task", func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.TaskStopped{Issue: root.Key, Task: "a", Generation: root.Generation}
+		}},
+		{"report_defect", func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.DefectReport{Issue: root.Key, Text: "a defect"}
+		}},
+		{"withdraw_defect", func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.DefectWithdrawal{Issue: root.Key, Defect: 1, Reason: "not a defect"}
+		}},
+		{"close_root", func(root record.Issue, _ record.StepRef) intake.Fact { return intake.CloseRoot{Issue: root.Key} }},
+		{"wait_for", func(_ record.Issue, run record.StepRef) intake.Fact {
+			return intake.WaitDeclared{Run: run, ID: "w1", WaitingOn: "a person", WakeAt: stepClock.Add(time.Hour), At: stepClock}
+		}},
+	}
+	for _, tc := range []struct {
+		name  string
+		shape mergeShape
+		held  bool
+	}{
+		{name: "held", held: true, shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
+		{name: "control: one sink", shape: mergeShape{tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root, _ := seedMergeShape(t, tc.shape)
+			var run record.StepRef
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{root.Key})
+				if len(runs) > 0 {
+					run = runs[0].Ref
+				}
+				return err
+			})
+			started := startsWritten(t, pool, root.Key)
+			for _, call := range calls {
+				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "call-"+call.name, call.fact(root, run), engine, admissionStub{})
+				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
+				switch {
+				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):
+					t.Errorf("%s on the held %s answered %+v (refusal %+v, error %v), want refused %s unspent with the words that name the version",
+						call.name, root.Key, result, result.Refusal, err, sinksHeldCode)
+				case !tc.held && refused:
+					t.Errorf("%s on the one-sink %s was refused %+v, want no answer of the hold", call.name, root.Key, result.Refusal)
+				}
+			}
+			if tc.held {
+				heldForSinks(t, pool, engine, root.Key, "after the refused calls", phase.Merging)
+				if now := startsWritten(t, pool, root.Key); now != started {
+					t.Errorf("%s had %d step starts before the refused calls and %d after them, want none added", root.Key, started, now)
+				}
+			}
+		})
+	}
+}
+
 // startsWritten is how many step starts the record holds of key, of every generation: a start the
 // engine made writes one (record.Store.StartStep).
 func startsWritten(t *testing.T, pool *pgxpool.Pool, key string) int {

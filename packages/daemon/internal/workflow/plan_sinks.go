@@ -3,9 +3,11 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -24,6 +26,76 @@ const planSinksRefusedLine = "workflow: a completion of an issue held for its pl
 // that no task needs (releaseHeldRoot): the todo is taken, the hold stands, nothing of the root
 // starts, and the version its architect registers is what ends it. One line for each such todo.
 const planSinksTodoLine = "workflow: a todo on a root held for its plan's tasks that no task needs keeps the hold, and starts nothing"
+
+// sinksDeferredStartLine is the log line of each start a fact made of an issue held for its plan's
+// tasks that no task needs, which the workflow core refused for the hold (giveStarts): the fact is
+// applied, the task's move written, and the start deferred to the version that ends the hold
+// (endSinksHold).
+const sinksDeferredStartLine = "workflow: a start of an issue held for its plan's tasks that no task needs waits for the version that ends the hold"
+
+// sinksCallRefusedLine is the log line of each call of an agent refused PLAN_SINKS_HELD up front
+// (sinksHeldCall): one for each refused call, naming the call, the issue and the plan's version.
+const sinksCallRefusedLine = "workflow: a call of an agent on an issue held for its plan's tasks that no task needs is refused, and nothing of it is recorded"
+
+// sinksEndStartsLine is the log line of each start the version that ends the hold makes of a task
+// that stood at a step with no run (endSinksHold).
+const sinksEndStartsLine = "workflow: the version that ends the hold of its issue starts a task that stood at a step with no run"
+
+// sinksHeldCall is the refusal, before any write, of an agent's call on an issue held for its
+// plan's tasks that no task needs (record.SinksHold): a worker's move back (BackwardMove), the
+// architect's sign-off (SignOff), the implementer's retro report (RetroReport), the owner's stop
+// of a task (TaskStopped), a report or withdrawal of a defect (DefectReport, DefectWithdrawal), the
+// close of a root (CloseRoot) and a worker's declaration of a wait (WaitDeclared). Each moves the
+// issue's work or records an act of it, and the core steps none of that work: a move would hand a
+// start the core refuses, and the start would wait for the version while the caller read the call
+// as taken. So each is answered 409 PLAN_SINKS_HELD, unspent, with the hold's words and what the
+// caller does (record.PlanSinksHeldInstruction), as a completion is (workflowcore's
+// Completion), and logs one line. Every other call either is refused on the hold where it is made
+// (the retry, the escalation and the operator's restart: planHoldRefusal and restartPhase; the
+// person's todo, which keeps the hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an
+// issue past its merge, which the hold never holds (CheckReport: record.ChangeMerged). It answers
+// nil for every other fact and an issue the hold does not hold.
+func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
+	var key, call string
+	switch fact := fact.(type) {
+	case intake.BackwardMove:
+		key, call = fact.Issue, "phase_backward"
+	case intake.SignOff:
+		key, call = fact.Issue, "signoff"
+	case intake.RetroReport:
+		key, call = fact.Issue, "retro_report"
+	case intake.TaskStopped:
+		key, call = fact.Issue, "stop_task"
+	case intake.DefectReport:
+		key, call = fact.Issue, "report_defect"
+	case intake.DefectWithdrawal:
+		key, call = fact.Issue, "withdraw_defect"
+	case intake.CloseRoot:
+		key, call = fact.Issue, "close_root"
+	case intake.WaitDeclared:
+		key, call = fact.Run.Issue(), "wait_for"
+	default:
+		return nil, nil
+	}
+	if key == "" {
+		return nil, nil
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	sinks, held := record.SinksHold(*issue, stored)
+	if !held {
+		return nil, nil
+	}
+	e.logOnCommit(ctx, sinksCallRefusedLine, "call", call, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
+	return &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode, Message: record.PlanSinksWords(issue.Key, stored, sinks) +
+		" Nothing of this call was recorded; " + record.PlanSinksHeldInstruction}, nil
+}
 
 // HoldForSinks holds issue, as the record holds it in tx, for the tasks of its plan in force at its
 // generation that no task needs (record.SinksHold, record.HoldPlanSinks), and answers the hold's
@@ -128,6 +200,17 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // judgement read it): intake holds every version to one such task, so the version ends the hold
 // (derivedStanding), and the line says so. An issue the version found held for no such plan is
 // written by what the version starts (afterVersion), as before.
+//
+// It then starts what the hold deferred. While the issue was held, a fact other than an agent's
+// call could move a task to a step and hand its start to the core, which refused it for the hold
+// (giveStarts, sinksDeferredStartLine): the task stands running at that step, waiting for nothing,
+// with no run of it open. Nothing else starts such a task: afterVersion starts the tasks that wait
+// at no act whose needs are done (startReady) and hands back the starts a lost role refused
+// (CoreEvents.HandBack), and the boot starts suspended claims and opens run rows, never a start
+// (booted, OpenUncountedRuns). So each task the version leaves standing at a step (standingStep)
+// with no open run of the issue's at that place is started here, as the step it stands at, once:
+// the workflow core decides each start at the fact's settle, owing it, holding it for its agent, or
+// answering nothing where it owes that start or holds it already (its guard: handedStartRefusedLine).
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -142,6 +225,39 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a version of the plan with one task that no task needs ends the hold of its issue",
 		"issue", held.Key, "generation", held.Generation, "version", version, "phase", written.Phase)
+	return e.startDeferredSteps(ctx, tx, written)
+}
+
+// startDeferredSteps starts each task of issue's plan that stands running at a step, waiting for
+// nothing, with no open run at that place (endSinksHold), as the step it stands at.
+func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return err
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	for _, s := range scopesOn(issue, stored) {
+		if s.walk.State != record.TaskRunning || s.walk.Wait != record.StepWaitNone {
+			continue
+		}
+		step, ok := standingStep(s)
+		if !ok {
+			continue
+		}
+		if slices.ContainsFunc(runs, func(run record.Run) bool {
+			return run.Ref.Generation() == issue.Generation && run.Ref.Place() == step.place
+		}) {
+			continue
+		}
+		role := s.walk.endingRole(s.placedAt())
+		e.logOnCommit(ctx, sinksEndStartsLine, "issue", issue.Key, "task", s.walk.Task, "place", placeWords(s.walk.Place), "role", role)
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.placedAt()}, taskPull{}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
