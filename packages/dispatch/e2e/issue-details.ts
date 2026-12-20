@@ -13,7 +13,9 @@ export function issueSidebar(page: Page): Locator {
 
 /** The disclosure that opens the folded sidebar (761 to 1279 px). */
 export function issueSidebarFold(page: Page): Locator {
-  return page.locator("[data-sidebar-fold] button[aria-controls]");
+  // The fold's own disclosure, its first child: the box it opens stands inside the same element
+  // and holds controls of its own with `aria-controls` (the collaborators' count, a list's "+N").
+  return page.locator("[data-sidebar-fold] > button[aria-controls]");
 }
 
 /** Answers the sidebar once it is drawn, opening its fold first where the page folds it. `bounds`
