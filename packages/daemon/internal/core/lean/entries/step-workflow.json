@@ -8605,6 +8605,36 @@
       "test": "TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_naming_without_verdict_taken"
     },
     {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_attester_passes_at_pull_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_attester_passes_at_pull_head"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_attester_round_waits_off_main",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_attester_round_waits_off_main"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_approval_stands_nothing_on_main",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_approval_stands_nothing_on_main"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_approval_moves_off_main",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_approval_moves_off_main"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_naming_beside_request_refused",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_naming_beside_request_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_pass_naming_beside_request_refused_on_main",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_pass_naming_beside_request_refused_on_main"
+    },
+    {
       "name": "Workflow.Faults.ReviewerVerdictRead.needRejection_names",
       "module": "Cores.Workflow.Faults.ReviewerVerdictRead",
       "test": "TestLean_Faults_ReviewerVerdictRead_needRejection_names"

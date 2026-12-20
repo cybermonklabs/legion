@@ -72,23 +72,6 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
   rw [h]
   rfl
 
-/-- Go's `endingOf`: what a move of `t` out of the step it stands at, `stands`, tells and writes: the phase-finished
-notice of the step to the owner, and the end of the step's run (`entry`), from `row`, the step's completion. A review
-decision ends its step at the head the decision names (the engine's `reviewedCommitOf`); a review of a task whose own
-work is on main ends at the head its report names, which alone decides it (spec v135, "A review round"), and at the
-decision's head only where no report names one. -/
-def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
-  let (ending, _) := stepAt t t.«at»
-  let ended : Notice := { (default : Notice) with
-    to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
-    summary := row.summary, verdict := row.verdict }
-  let mut endCommit := row.commit
-  if stands == Reviewing && row.decision.state != "" && (!onMain t || row.commit == "") then
-    endCommit := row.decision.head
-  return (ended, { (default : StepRecord) with
-    task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
-    commit := endCommit })
-
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
@@ -454,6 +437,34 @@ of the step's agent alone decides a step of work on main (INFRA-3570 spec v135, 
 decides a round or passes the step"). -/
 def githubDecides (s : State) (t : Task) (tasks : List String) : Bool :=
   !onMain t && !onMainFailure s tasks
+
+/-- Go's `passedReviewHead`: the head a review step of `t` passes and ends at, from `row`, its completion, `decided`
+where the decision that settles it counts (an approval at the pass, any decision at the end). Where GitHub decides the
+step (`githubDecides`), the decision's head where it counts, else the report's commit. Where it does not and `t`'s own
+work is not on main (an attester whose inputs are all on main), `t`'s own pull request's head, which its gate waits on,
+so a set-aside approval's head does not leave it stuck. On main, the decision's head only where no report names one,
+else the report's commit, which alone decides it (INFRA-3570 spec v135, "A review round"). -/
+def passedReviewHead (s : State) (t : Task) (row : Row) (decided : Bool) : String :=
+  if githubDecides s t (attestedInputs s t t.«at») then
+    if decided then row.decision.head else row.commit
+  else if !onMain t && t.pullState != "" then t.pullHead
+  else if decided && row.commit == "" then row.decision.head
+  else row.commit
+
+/-- Go's `endingOf`: what a move of `t` out of the step it stands at, `stands`, tells and writes: the phase-finished
+notice of the step to the owner, and the end of the step's run (`entry`), from `row`, the step's completion. A review
+ends at the head `passedReviewHead` gives, any decision counting. -/
+def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
+  let (ending, _) := stepAt t t.«at»
+  let ended : Notice := { (default : Notice) with
+    to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
+    summary := row.summary, verdict := row.verdict }
+  let mut endCommit := row.commit
+  if stands == Reviewing then
+    endCommit := passedReviewHead s t row (row.decision.state != "")
+  return (ended, { (default : StepRecord) with
+    task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
+    commit := endCommit })
 
 /-- Go's `verdictOf`: the verdict a completion of `role` in `t`'s step, which attests `inputs`, gives that step: a
 reviewer's only where GitHub does not decide the step for that work (`githubDecides` false: `t`'s own work is on main,
@@ -1152,11 +1163,9 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    -- A review passes at the head its approval names, but a review of a task whose own work is on main at the head
-    -- its report names, since that report alone decides it (spec v135, "A review round"), and at the approval's head
-    -- only where no report names one (`endingOf`).
-    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
-      head := row.decision.head
+    -- A review passes at the head `passedReviewHead` gives, an approval counting (`endingOf`).
+    if step.phase == Reviewing then
+      head := passedReviewHead st.s t row (row.decision.state == DecisionApproved)
     if head == "" && t.pullState != "" then
       head := t.pullHead
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
