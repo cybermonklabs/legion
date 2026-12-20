@@ -1,0 +1,235 @@
+package workflow
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// The report of a step's agent alone decides a step of work already on main (onMain): INFRA-3570
+// spec v135, "A review round" ("No review on GitHub decides a round or passes the step"; "Work on
+// main") and its line 658 ("A step that attests and fails a task whose work is already on main ...
+// makes no call: its fail stands, and Legion records the defect from it"), as LEGION ruled on
+// 2026-12-20 at 11:43:33Z, 11:46:41Z and 12:06:10Z, and INFRA-6532 plan v93's t-g1-wom. For a task
+// whose own work is on main, a pass records nothing and the task moves on; a fail records the
+// defect of each failed task on main and the task moves on, its run ending failed, and the step's
+// agent is told once, under the told record of the fail. No request for changes on GitHub, on the
+// task's own pull request or a linked one, records a defect, decides the round, holds the
+// completion, or refuses it (FAILED_TASKS_NEED_REJECTION). The same holds of a step that attests
+// work on main alone (the integration case): a request for changes there makes no fail of it.
+// Each case runs with the on-main fact set on the tasks of on (onMainFact) and again without it,
+// the control: the two differ in that field alone, and the control is the rule for work not on
+// main, unchanged.
+
+// wovOutcome is what a case reads of a step's answer: the refusal's code, "" for none; each
+// recorded defect as "task role head"; each told record's key; the body of each role message, by
+// its claim; the end of the case task's run as "result returnedTo", "" where none ends; whether the
+// answer waits on the round (a review-stuck notice or a round); and the case task as the step left
+// it.
+type wovOutcome struct {
+	refused string
+	defects []string
+	told    []string
+	tells   []string
+	ended   string
+	waits   bool
+	at      int64
+	state   TaskState
+	pass    int64
+}
+
+func wovRead(s State, effects []Effect, task string) wovOutcome {
+	var o wovOutcome
+	for _, f := range effects {
+		switch {
+		case f.Kind == EffectRefuse:
+			o.refused = f.Refuse.Code
+		case f.Kind == EffectRecordDefect:
+			o.defects = append(o.defects, fmt.Sprintf("%s %s %s", f.Defect.Task, f.Defect.Role, f.Defect.Head))
+		case f.Kind == EffectRoleMessage:
+			o.tells = append(o.tells, f.Message.To+": "+f.Message.Body)
+		case f.Kind == EffectEndStep && f.Step.Task == task:
+			o.ended = fmt.Sprintf("%s %d", f.Step.Result, f.Step.ReturnedTo)
+		case f.Kind == EffectRound, f.Kind == EffectNotice && f.Notice.Kind == NoticeReviewStuck:
+			o.waits = true
+		}
+	}
+	for _, m := range s.Told {
+		o.told = append(o.told, m.Key)
+	}
+	for _, t := range s.Tasks {
+		if t.ID == task {
+			o.at, o.state, o.pass = t.At, t.State, t.Pass
+		}
+	}
+	return o
+}
+
+func wovEqual(a, b wovOutcome) bool {
+	return a.refused == b.refused && slices.Equal(a.defects, b.defects) && slices.Equal(a.told, b.told) &&
+		slices.Equal(a.tells, b.tells) && a.ended == b.ended && a.waits == b.waits && a.at == b.at && a.state == b.state &&
+		a.pass == b.pass
+}
+
+// wovReview is task's reviewer's completion at commit with verdict, failing the tasks of failed.
+func wovReview(task, commit, verdict string, failed ...string) Event {
+	r := msReviewerReport(task, commit, "rev-1")
+	r.Verdict, r.FailedTasks = verdict, failed
+	return NewReport(200, r)
+}
+
+// wovIntegration is c, which implements nothing and whose one step reviews a: a passed at a1 with
+// its own pull request open, c joined at c1 with a at a1, c's own pull request open at c1, and c's
+// reviewer's row holding d.
+func wovIntegration(d ReviewDecision) State {
+	s := msIntegration(PullRequestOpen, d, nil)
+	c := msCIntegration()
+	c.Line = []LineStep{msReviewStep}
+	s.Tasks = []Task{msATask(PullRequestOpen), c}
+	return s
+}
+
+// The words the step's agent is told once where its own fail of m's work, at head m1, stands.
+const wovOwnFailTell = "The fail of task m's step at head m1 stands, and task m's own work is already on main, so no return can take that work back. " +
+	"Legion recorded a defect of the issue for it, which the issue's next change carries."
+
+// The words c's reviewer is told once where its fail of a, whose work is on main, at head c1,
+// stands.
+const wovInputFailTell = "The fail of task c's step at head c1 stands, and the work of the tasks it fails, [a], is already on main, so no return can take that work back. " +
+	"Legion recorded a defect of the issue for each, which the issue's next change carries."
+
+// wovOwnRequestWords is what the reviewer of m is told once of a request for changes on GitHub of
+// pull request pull at head while m's own work is on main.
+func wovOwnRequestWords(pull, head string) string {
+	return "A review of " + pull + " at head " + head + " requested changes in task m's step. Task m's own work is already on main, " +
+		"and a request for changes on GitHub does not decide this step: the verdict of its completion does. A pass records nothing. " +
+		"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back."
+}
+
+// The words c's reviewer is told once of a request for changes on GitHub of c's own pull request at
+// head c1 that fails only a, whose work is on main.
+const wovInputRequestTell = "A review of task c's pull request at head c1 requested changes in task c's step, and every task the request fails, [a], " +
+	"is already on main, so no return can take that work back. Nothing was sent back. Complete this step with your verdict, naming those tasks " +
+	"if it fails them: a fail records a defect of the issue for each, which the issue's next change carries."
+
+func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
+	t.Parallel()
+	implTest := []LineStep{msImplStep("i"), msTestStep}
+	implReview := []LineStep{msImplStep("i"), msReviewStep}
+	implReviewMerge := []LineStep{msImplStep("i"), msReviewStep, msMergeStep}
+	const ownTold = "L-7:3:m:1:0:task m's pull request:m1"
+	for _, c := range []struct {
+		name  string
+		start State
+		event Event
+		// task is the task the case reads, m where empty; on the tasks the fact is set on, m where empty.
+		task    string
+		on      []string
+		want    wovOutcome
+		control wovOutcome
+	}{
+		// G6 and G1: a pass while GitHub requests changes on m's own pull request. The request records
+		// nothing and decides nothing: m's reviewer is told once that it does not decide the step, and m
+		// moves past its review, its run ending passed. The control returns m to its implementer, as a
+		// request for changes always did.
+		{name: "a_pass_while_github_requests_changes_records_nothing_and_moves_on",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
+			event: wovReview("m", "m1", VerdictPass),
+			want: wovOutcome{told: []string{ownTold}, tells: []string{"v: " + wovOwnRequestWords("task m's pull request", "m1")},
+				ended: "passed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
+		// G6 on a plan that does not attest: a fail with no request for changes on GitHub, an approval
+		// standing there, records m's defect, tells m's reviewer once, and m goes on, its run ending
+		// failed. The control moves on as the approval always did, recording nothing.
+		{name: "a_fail_with_no_github_request_records_one_defect_on_a_plan_that_does_not_attest",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, false),
+			event: wovReview("m", "m1", VerdictFail),
+			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
+				ended: "failed 0", at: 2, state: TaskDone},
+			control: wovOutcome{ended: "passed 0", at: 2, state: TaskDone}},
+		// G5: on a plan that attests, a fail while GitHub holds an approval is taken, not refused
+		// FAILED_TASKS_NEED_REJECTION, and records m's defect. The control is refused, as before.
+		{name: "a_fail_while_github_approves_is_taken_and_records_one_defect",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, true),
+			event: wovReview("m", "m1", VerdictFail),
+			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
+				ended: "failed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 2, state: TaskRunning}},
+		// G4: a pass with no decision on GitHub moves m on; nothing waits on the round. The control's
+		// round is stuck undecided, and waits.
+		{name: "a_pass_with_no_github_decision_moves_on",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true),
+			event: wovReview("m", "m1", VerdictPass),
+			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{waits: true, at: 2, state: TaskRunning}},
+		// G4: a pass while GitHub's approval is of another head moves m on. The control's round is
+		// stuck on the approval set aside.
+		{name: "a_pass_while_github_approves_another_head_moves_on",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true),
+			event: wovReview("m", "m1", VerdictPass),
+			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{waits: true, at: 2, state: TaskRunning}},
+		// G1 and G4: a request for changes on a linked pull request records no defect and decides
+		// nothing. m's reviewer is told once that it does not decide the step, and the pass moves m on
+		// into its merge. The control returns m to its implementer.
+		{name: "a_pass_while_a_linked_pull_request_requests_changes_records_nothing_and_moves_on",
+			start: msImplementing(PullRequestOpen, implReviewMerge, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), []PullRequest{msLinkedRejected}, true),
+			event: wovReview("m", "m1", VerdictPass),
+			want: wovOutcome{told: []string{"L-7:3:m:1:0:o/r#13:l1"}, tells: []string{"v: " + wovOwnRequestWords("o/r#13", "l1")},
+				ended: "passed 0", at: 3, state: TaskRunning},
+			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
+		// G7: m's own tester fails m, whose work is on main. Its defect is recorded, as F3 records it,
+		// and the tester is told once that the work is on main. The control returns m, telling nothing.
+		{name: "a_testers_fail_of_work_on_main_tells_its_agent_once",
+			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true),
+			event: NewReport(200, msTesterReport("m", "m1", nil)),
+			want: wovOutcome{defects: []string{"m tester m1"}, told: []string{ownTold}, tells: []string{"t: " + wovOwnFailTell},
+				ended: "failed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
+		// G7 with a request for changes on GitHub at the head of the fail: one defect, one tell.
+		{name: "a_fail_beside_a_github_request_at_its_head_records_one_defect_and_tells_once",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
+			event: wovReview("m", "m1", VerdictFail),
+			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
+				ended: "failed 0", at: 2, state: TaskPassed},
+			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
+		// G6, the integration case: c reviews a alone, and a's work is on main. A request for changes on
+		// c's own pull request makes no fail of c's pass, so it records nothing: c's reviewer is told
+		// once, in words that name the request and leave the verdict to the agent, and the round waits
+		// as a round of work not on main does. The control fails a and returns it, as before.
+		{name: "an_integration_pass_while_github_requests_changes_of_work_on_main_records_nothing",
+			start: wovIntegration(msDecision(DecisionChangesRequested, "c1")), task: "c", on: []string{"a"},
+			event: wovReview("c", "c1", VerdictPass),
+			want: wovOutcome{told: []string{"L-7:3:c:1:1:task c's pull request:c1"}, tells: []string{"v: " + wovInputRequestTell},
+				waits: true, at: 1, state: TaskRunning},
+			control: wovOutcome{ended: "failed 0", at: 1, state: TaskRunning}},
+		// G5 and G6, the integration case: c's reviewer fails a, whose work is on main, while GitHub
+		// holds an approval of c. The fail is taken and records a's defect, c's reviewer is told once,
+		// and c goes on past its one step, its run ending failed. The control is refused, as before.
+		{name: "an_integration_fail_of_work_on_main_while_github_approves_records_one_defect",
+			start: wovIntegration(msDecision(DecisionApproved, "c1")), task: "c", on: []string{"a"},
+			event: wovReview("c", "c1", VerdictFail, "a"),
+			want: wovOutcome{defects: []string{"a reviewer c1"}, told: []string{"L-7:3:c:1:1:task c's pull request:c1"},
+				tells: []string{"v: " + wovInputFailTell}, ended: "failed 0", at: 1, state: TaskPassed},
+			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 1, state: TaskRunning}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			task, on := c.task, c.on
+			if task == "" {
+				task = "m"
+			}
+			if on == nil {
+				on = []string{"m"}
+			}
+			got, effects := Step(onMainFact(c.start, true, on...), c.event)
+			if o := wovRead(got, effects, task); !wovEqual(o, c.want) {
+				t.Errorf("with %v's work on main the step answered %+v\nwant %+v\neffects %+v", on, o, c.want, effects)
+			}
+			got, effects = Step(onMainFact(c.start, false, on...), c.event)
+			if o := wovRead(got, effects, task); !wovEqual(o, c.control) {
+				t.Errorf("the control answered %+v\nwant %+v\neffects %+v", o, c.control, effects)
+			}
+		})
+	}
+}
