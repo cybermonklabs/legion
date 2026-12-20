@@ -351,7 +351,7 @@ func (h *Hold) Lapse(ctx context.Context) error {
 // A row another holder owns is left alone. It notifies HoldReleasedChannel when it lapses a row and
 // reports whether a row lapsed.
 func LapseHeldBy(ctx context.Context, db Holds, name string, holder uuid.UUID) (lapsed bool, err error) {
-	tag, err := db.Exec(ctx, lapseUnanswered, name, holder)
+	tag, err := db.Exec(ctx, lapseHold, name, holder)
 	if err != nil {
 		return false, fmt.Errorf("lapse hold %q: %w", name, err)
 	}
