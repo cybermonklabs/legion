@@ -2553,12 +2553,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestARepairIsWrittenOnlyThroughTheLane",
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
+            "TestNoMigrationOrScriptWritesTheCIRecord",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
-            "TestTheCIRecordWriterGuardSeesAPlantedWriter",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],
