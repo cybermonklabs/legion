@@ -216,6 +216,10 @@ type loadWorkload struct {
 	killWindow  *consumerKillWindow
 	windowOpens chan struct{}
 	jszReading  map[string]time.Time
+	// afterKillWindowCut, nil outside tests, runs once a kill window sample has taken its cut, so a
+	// test can make a restarted server's /varz answer arrive after the cut and before its read is
+	// collected.
+	afterKillWindowCut func()
 	// jszHTTP is opts.HTTP without its client timeout: a sampler /jsz read waits for the server's
 	// answer however long it takes, so the sampler knows when the server stops building it.
 	jszHTTP *http.Client
@@ -2412,6 +2416,9 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consu
 		}
 	}
 	result.answered = time.Now().UTC()
+	if w.afterKillWindowCut != nil {
+		w.afterKillWindowCut()
+	}
 	var unanswered []error
 	for _, r := range reads {
 		r.mu.Lock()
@@ -2442,7 +2449,7 @@ func (w *loadWorkload) readKillWindow(caller, ctx context.Context, window *consu
 		switch {
 		case reply.read.FinishedAt.IsZero():
 			reply.read.finish(result.answered, errRestartReadUnanswered)
-		case reply.read.CompletedAt != nil:
+		case reply.read.CompletedAt != nil && !reply.read.CompletedAt.After(result.answered):
 			at := *reply.read.CompletedAt
 			w.restartAnswered(reply.server, at)
 			for i := range window.Restarted {

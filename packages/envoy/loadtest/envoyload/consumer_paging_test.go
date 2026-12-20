@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -570,12 +571,13 @@ type windowRead struct {
 // windowMonitors stands in, as ReadStep, for the /jsz of the servers a kill left running and the
 // /varz of a restarted one. script gives each server's successive /jsz reads and varz each
 // server's successive /varz reads, each answering after its delay; a read past its server's script
-// answers nothing until its context ends. It answers the step collector's /jsz query and /varz
-// alone.
+// answers nothing until its context ends. varzName is the server_name a server's /varz answers,
+// its own where unset. It answers the step collector's /jsz query and /varz alone.
 type windowMonitors struct {
 	t         *testing.T
 	script    map[string][]windowAnswer
 	varz      map[string][]time.Duration
+	varzName  map[string]string
 	mu        sync.Mutex
 	reads     []*windowRead
 	varzReads []*windowRead
@@ -681,7 +683,7 @@ func (m *windowMonitors) readVarz(ctx context.Context, server string) ([]byte, e
 		return nil, ctx.Err()
 	case <-timer.C:
 	}
-	answer := workloadRaw(map[string]any{"server_id": "ID-" + server, "server_name": server, "now": time.Now().UTC()})
+	answer := workloadRaw(map[string]any{"server_id": "ID-" + server, "server_name": cmp.Or(m.varzName[server], server), "now": time.Now().UTC()})
 	m.mu.Lock()
 	read.ended, read.pages = time.Now(), [][]byte{answer}
 	m.mu.Unlock()
@@ -1355,73 +1357,141 @@ func requireWindowLinesHoldTheirSchema(t *testing.T, store memoryStore, n int) {
 // leader keeps the window open while the restart is under way, and once it has completed while
 // the restarted server's /varz has not answered; the first sample in which that /varz answers ends
 // the window. The /jsz reads still come from the survivors alone.
+//
+// The answer counts only in a sample whose cut it came by, the survivors' last answer. One that
+// comes after the cut, before the sample collects its read, keeps the window open and is not kept
+// as the server's answer, though its read is recorded as it came; one at the cut ends the window;
+// an answer that names another server counts in no sample.
 func TestALeaderOnTheKilledServerIsLiveOnceItsRestartCompletedAndItAnswered(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		answers := []windowAnswer{{delay: time.Second, consumers: windowOnKilled}, {delay: time.Second, consumers: windowOnKilled}, {delay: time.Second, consumers: windowOnKilled}}
-		monitors := &windowMonitors{script: map[string][]windowAnswer{"nats-0": answers, "nats-1": answers},
-			varz: map[string][]time.Duration{"nats-2": {unanswered, 200 * time.Millisecond}}}
-		w, store := windowSampler(t, &sampledConsumerServer{}, monitors)
-		defer w.conn.Close()
-		plantKill(t, w)
-		type restart struct {
-			at  time.Time
-			err error
-		}
-		release, restarted := make(chan struct{}), make(chan restart, 1)
-		go func() {
-			at, err := plantRestart(t, w, release)
-			restarted <- restart{at, err}
-		}()
-		var starts []time.Time
-		sample := func() {
-			t.Helper()
-			start, err := w.sampleConsumers(t.Context(), time.Time{})
-			if err != nil {
-				t.Fatalf("sample %d = %v, want a complete sample", len(starts), err)
+	t.Run("from the first sample its /varz answers in", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			answers := []windowAnswer{{delay: time.Second, consumers: windowOnKilled}, {delay: time.Second, consumers: windowOnKilled}, {delay: time.Second, consumers: windowOnKilled}}
+			monitors := &windowMonitors{script: map[string][]windowAnswer{"nats-0": answers, "nats-1": answers},
+				varz: map[string][]time.Duration{"nats-2": {unanswered, 200 * time.Millisecond}}}
+			w, store := windowSampler(t, &sampledConsumerServer{}, monitors)
+			defer w.conn.Close()
+			plantKill(t, w)
+			type restart struct {
+				at  time.Time
+				err error
 			}
-			starts = append(starts, start)
-		}
-		sample()
-		close(release)
-		done := <-restarted
-		if done.err != nil {
-			t.Fatalf("restart nats-2: %v", done.err)
-		}
-		sample()
-		sample()
-		records := sampledRecords(t, store, 3)
-		if during := records[0]; during.KillWindow == nil || during.KillWindow.EndedAt != nil || len(during.KillWindow.Restarted) != 0 || len(during.RestartReads) != 0 {
-			t.Fatalf("sample during the restart = %+v, want the window open, no restart and no read of nats-2", during)
-		}
-		unread := records[1]
-		if window := unread.KillWindow; window == nil || window.EndedAt != nil || len(window.Restarted) != 1 || window.Restarted[0].Server != "nats-2" ||
-			!window.Restarted[0].RestartedAt.Equal(done.at) || window.Restarted[0].AnsweredAt != nil {
-			t.Fatalf("sample after the restart = %+v, want the window open with nats-2's restart at %v and no answer", window, done.at)
-		}
-		if reads := unread.RestartReads; len(reads) != 1 || reads[0].Server != "nats-2" || !reads[0].Read.StartedAt.Equal(starts[1]) || reads[0].Read.CompletedAt != nil || reads[0].Read.Error == nil {
-			t.Fatalf("restart reads = %+v, want nats-2's /varz begun with the sample and unanswered when it ended", reads)
-		}
-		answeredAt := starts[2].Add(200 * time.Millisecond)
-		answered := records[2]
-		if window := answered.KillWindow; window == nil || window.EndedAt == nil || !window.EndedAt.Equal(starts[2].Add(time.Second)) ||
-			len(window.Restarted) != 1 || window.Restarted[0].AnsweredAt == nil || !window.Restarted[0].AnsweredAt.Equal(answeredAt) {
-			t.Fatalf("sample after nats-2 answered = %+v, want the window ended at the survivors' answers and nats-2 answered at %v", window, answeredAt)
-		}
-		reads := answered.RestartReads
-		if len(reads) != 1 || reads[0].Read.CompletedAt == nil || !reads[0].Read.CompletedAt.Equal(answeredAt) || reads[0].Read.Error != nil {
-			t.Fatalf("restart reads = %+v, want nats-2's /varz answered at %v", reads, answeredAt)
-		}
-		varz := monitors.servedVarz("nats-2")
-		if len(varz) != 2 {
-			t.Fatalf("nats-2's /varz was read %d times, want once in each sample after its restart", len(varz))
-		}
-		requireStoredReply(t, store, reads[0].Read.Object, "", varz[1].pages[0])
-		if jsz := monitors.served("nats-2"); len(jsz) != 0 {
-			t.Fatalf("the killed server's /jsz was read: %+v", jsz)
-		}
-		requireWindowLinesHoldTheirSchema(t, store, 3)
+			release, restarted := make(chan struct{}), make(chan restart, 1)
+			go func() {
+				at, err := plantRestart(t, w, release)
+				restarted <- restart{at, err}
+			}()
+			var starts []time.Time
+			sample := func() {
+				t.Helper()
+				start, err := w.sampleConsumers(t.Context(), time.Time{})
+				if err != nil {
+					t.Fatalf("sample %d = %v, want a complete sample", len(starts), err)
+				}
+				starts = append(starts, start)
+			}
+			sample()
+			close(release)
+			done := <-restarted
+			if done.err != nil {
+				t.Fatalf("restart nats-2: %v", done.err)
+			}
+			sample()
+			sample()
+			records := sampledRecords(t, store, 3)
+			if during := records[0]; during.KillWindow == nil || during.KillWindow.EndedAt != nil || len(during.KillWindow.Restarted) != 0 || len(during.RestartReads) != 0 {
+				t.Fatalf("sample during the restart = %+v, want the window open, no restart and no read of nats-2", during)
+			}
+			unread := records[1]
+			if window := unread.KillWindow; window == nil || window.EndedAt != nil || len(window.Restarted) != 1 || window.Restarted[0].Server != "nats-2" ||
+				!window.Restarted[0].RestartedAt.Equal(done.at) || window.Restarted[0].AnsweredAt != nil {
+				t.Fatalf("sample after the restart = %+v, want the window open with nats-2's restart at %v and no answer", window, done.at)
+			}
+			if reads := unread.RestartReads; len(reads) != 1 || reads[0].Server != "nats-2" || !reads[0].Read.StartedAt.Equal(starts[1]) || reads[0].Read.CompletedAt != nil || reads[0].Read.Error == nil {
+				t.Fatalf("restart reads = %+v, want nats-2's /varz begun with the sample and unanswered when it ended", reads)
+			}
+			answeredAt := starts[2].Add(200 * time.Millisecond)
+			answered := records[2]
+			if window := answered.KillWindow; window == nil || window.EndedAt == nil || !window.EndedAt.Equal(starts[2].Add(time.Second)) ||
+				len(window.Restarted) != 1 || window.Restarted[0].AnsweredAt == nil || !window.Restarted[0].AnsweredAt.Equal(answeredAt) {
+				t.Fatalf("sample after nats-2 answered = %+v, want the window ended at the survivors' answers and nats-2 answered at %v", window, answeredAt)
+			}
+			reads := answered.RestartReads
+			if len(reads) != 1 || reads[0].Read.CompletedAt == nil || !reads[0].Read.CompletedAt.Equal(answeredAt) || reads[0].Read.Error != nil {
+				t.Fatalf("restart reads = %+v, want nats-2's /varz answered at %v", reads, answeredAt)
+			}
+			varz := monitors.servedVarz("nats-2")
+			if len(varz) != 2 {
+				t.Fatalf("nats-2's /varz was read %d times, want once in each sample after its restart", len(varz))
+			}
+			requireStoredReply(t, store, reads[0].Read.Object, "", varz[1].pages[0])
+			if jsz := monitors.served("nats-2"); len(jsz) != 0 {
+				t.Fatalf("the killed server's /jsz was read: %+v", jsz)
+			}
+			requireWindowLinesHoldTheirSchema(t, store, 3)
+		})
 	})
+	for _, tc := range []struct {
+		name       string
+		varz       time.Duration // when nats-2's /varz answers, from the sample's start; the survivors answer at 1 s
+		answeredBy string        // the server_name that answer gives, nats-2's own where empty
+		afterCut   func()        // what the sample waits for once it took its cut
+		live       bool
+	}{
+		{"an answer after the cut keeps the window open", 1100 * time.Millisecond, "", func() { time.Sleep(200 * time.Millisecond) }, false},
+		{"an answer at the cut ends the window", time.Second, "", synctest.Wait, true},
+		{"an answer that names another server keeps the window open", 200 * time.Millisecond, "nats-1", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				answers := []windowAnswer{{delay: time.Second, consumers: windowOnKilled}}
+				monitors := &windowMonitors{script: map[string][]windowAnswer{"nats-0": answers, "nats-1": answers},
+					varz: map[string][]time.Duration{"nats-2": {tc.varz}}, varzName: map[string]string{"nats-2": tc.answeredBy}}
+				w, store := windowSampler(t, &sampledConsumerServer{}, monitors)
+				defer w.conn.Close()
+				plantKill(t, w)
+				release := make(chan struct{})
+				close(release)
+				if _, err := plantRestart(t, w, release); err != nil {
+					t.Fatalf("restart nats-2: %v", err)
+				}
+				w.afterKillWindowCut = tc.afterCut
+				start, err := w.sampleConsumers(t.Context(), time.Time{})
+				if err != nil {
+					t.Fatalf("sample = %v, want a complete sample", err)
+				}
+				cut, answered := start.Add(time.Second), start.Add(tc.varz)
+				record := sampledRecords(t, store, 1)[0]
+				reads := record.RestartReads
+				if len(reads) != 1 || reads[0].Server != "nats-2" {
+					t.Fatalf("restart reads = %+v, want nats-2's one /varz read", reads)
+				}
+				switch completed := reads[0].Read.CompletedAt; {
+				case tc.answeredBy != "":
+					if completed != nil || reads[0].Read.Error == nil {
+						t.Fatalf("restart read = %+v, want it refused for the other server's name", reads[0])
+					}
+				case completed == nil || !completed.Equal(answered) || reads[0].Read.Error != nil:
+					t.Fatalf("restart read = %+v, want it answered at %v, as it came", reads[0], answered)
+				default:
+					requireStoredReply(t, store, reads[0].Read.Object, "", monitors.servedVarz("nats-2")[0].pages[0])
+				}
+				window := record.KillWindow
+				if window == nil || len(window.Restarted) != 1 {
+					t.Fatalf("kill window = %+v, want nats-2's restart", window)
+				}
+				open, _ := w.currentKillWindow()
+				if tc.live {
+					if window.EndedAt == nil || !window.EndedAt.Equal(cut) || window.Restarted[0].AnsweredAt == nil || !window.Restarted[0].AnsweredAt.Equal(cut) || open != nil {
+						t.Fatalf("kill window = %+v, still open %t; want it ended at the cut %v by nats-2's answer at it", window, open != nil, cut)
+					}
+				} else if window.EndedAt != nil || window.Restarted[0].AnsweredAt != nil || open == nil || open.Restarted[0].AnsweredAt != nil {
+					t.Fatalf("kill window = %+v, kept %+v; want both open, with nats-2 not answered by the cut %v", window, open, cut)
+				}
+				requireWindowLinesHoldTheirSchema(t, store, 1)
+			})
+		})
+	}
 }
 
 // The window still ends at the first sample at which every consumer's leader is on a live server.
