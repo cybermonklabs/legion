@@ -7,18 +7,21 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index a4b7a6ec7d0..9986b47427c 100644
+index 45b94f40ed3..4620a771332 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -321,7 +321,10 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
- 		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
- 			return only, nil
- 		}
--		if names = nodeIDNames(graphql); len(names) > maxNodeRepositories {
-+		// MUTANT: a request naming no account goes under the grant's first routed account, the old
-+		// checkout guess, and its node ids are never read.
+@@ -358,7 +358,13 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
+ 	}
+ 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
+ 	// call that names one account and carries another's object is refused as two accounts.
+-	nodes := nodeIDNames(graphql)
++	// MUTANT: a request naming no account goes under the grant's first routed account, the old
++	// checkout guess, and its node ids are never read.
++	var nodes []githubName
++	if len(names) == 0 {
 +		account, _, _ := githubname.SplitEntry(routed[0].Serves[0])
-+		if names = []githubName{{account: account, source: sourceNodeID}}; len(names) > maxNodeRepositories {
- 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id alone, more than the broker asks GitHub about for one call; %s", maxNodeRepositories, nameRepository)}
- 		}
++		nodes = []githubName{{account: account, source: sourceNodeID}}
++	}
+ 	if len(nodes) > maxNodeRepositories {
+ 		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id, more than the broker asks GitHub about for one call; send them in calls of at most %d", maxNodeRepositories, maxNodeRepositories)}
  	}

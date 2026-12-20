@@ -1,0 +1,20 @@
+# proxy-chooser-any-host: the chooser runs for a name of GitHub installation slots on any host,
+# not GitHub's alone, so a call to a test stand or another service that takes a GitHub token, whose
+# path names no repository, is refused GITHUB_ACCOUNT_UNNAMED where it kept the slot it carries.
+# must fail: TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index 45b94f40ed3..42e4a00903f 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -193,7 +193,8 @@ func (n githubName) spelled() string {
+ // installations name always reached each account it was installed on. Any other name - a token of
+ // no serves, every name that is no GitHub secret - is no request of the chooser's.
+ func githubRoutedFor(rules proxyrules.Rules, info connInfo, chosen pair, values map[string]requests.AirlockSecret, apiHost string) []routedSecret {
+-	if !isGitHubHost(info.host, apiHost) {
++	// MUTANT: the chooser runs on every host.
++	if false && !isGitHubHost(info.host, apiHost) {
+ 		return nil
+ 	}
+ 	if len(values[chosen.name].Serves) == 0 {

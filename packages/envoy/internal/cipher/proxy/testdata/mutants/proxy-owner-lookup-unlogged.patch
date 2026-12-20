@@ -1,0 +1,19 @@
+# proxy-owner-lookup-unlogged: an owner lookup the chooser sends GitHub writes no call line, so the
+# calls it spends of an installation's budget are counted nowhere.
+# must fail: TestAnOwnerLookupWritesItsOwnCallLine
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index 45b94f40ed3..ba642f4849b 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -979,7 +979,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
+ 	for _, secret := range routed {
+ 		for i, token := range secret.Tokens {
+ 			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
+-			if l.line != nil {
++			// MUTANT: an owner lookup writes no line.
++			if false && l.line != nil {
+ 				asked := ownerAsk{secret: secret.Name, slot: secret.Slots[i], installation: secret.Installations[i], repositoryID: repositoryID, status: status}
+ 				if secret.App {
+ 					asked.account = secret.Accounts[i]
