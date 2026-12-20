@@ -2085,12 +2085,11 @@ go_test(
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
-        # The Go source the tests read: the cipher-refgen below parses the broker's packages,
-        # following imports to every non-test Go file of the module. Hold the module's go_tree so
-        # none of those directories needs a hand-kept list.
-        "//packages/envoy:go_tree",  # keep
-        # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
-        "//packages/envoy/cmd/cipher-refgen",  # keep
+        # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
+        # broker calls to, as cipher-refgen prints them from the broker's source and its own test
+        # holds the file to that source: the file, not the source, which is every non-test Go file
+        # of the module.
+        "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
@@ -2112,7 +2111,6 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = {
-        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
         # The mergewindow harness's git runs in repositories of the test's own: no file of the
         # runner's configures it.
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -2121,9 +2119,9 @@ go_test(
     # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # Its tests open their databases on a Postgres of their own (bazel/postgres:server), read the
-    # repository's files from their runfiles and run the cipher-refgen Bazel builds, so its result
-    # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
+    # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read the
+    # repository's files from their runfiles, so its result is reused until an input changes. Its
+    # race binary's resident memory reached 7.1 GB in a
     # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     services = ["postgres"],  # keep
     tags = [
@@ -2515,8 +2513,7 @@ go_test_part(
 
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree). Its data replaces api_test's, so it also holds
-# the cipher-refgen api_test's env names (CIPHER_REFGEN).
+# in the tree of the module's files (source_tree). Its data replaces api_test's.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2527,7 +2524,6 @@ go_test_part(
     ],
     data = [
         "//packages/envoy:tree",
-        "//packages/envoy/cmd/cipher-refgen",
     ],
     deadline = 480,
     tags = ["resources:memory:7500"],
