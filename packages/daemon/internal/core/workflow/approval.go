@@ -286,25 +286,53 @@ func resetBy(e ownEvent) (why string, testing bool, ok bool) {
 // left no step that could move the task), and the merger is told to hold (A8). A reset moves no work
 // back (R13: "That step runs again at the new head while the task stays at its merge"). An approval
 // that reads no is left as it is.
-func (st *stepping) resetApproval(ti int, why string, stale []int64) {
+func (st *stepping) resetApproval(ti int, why string, stale []int64, newCommit bool) {
 	if !st.s.PullRequest.Approval.Yes {
 		return
 	}
 	st.s.PullRequest.Approval.Yes, st.s.PullRequest.ResetWhy = false, why
-	t := st.s.Tasks[ti]
-	st.supersedeReruns(t)
-	t.Reruns = joinReruns(t, stale)
+	st.rerunAgain(ti, why, stale, newCommit)
+}
+
+// rerunAgain joins the steps of stale to the reruns of the task at ti, withdraws the reruns' starts
+// that have not run (supersedeReruns), and runs the first of the joined reruns again in place where
+// the task stands at its merge, whether or not that first place moved, then tells the merger to hold
+// (A8). A run's report counts only for the commit that run reviewed (Main's ruling of 2026-12-20
+// 07:4xZ): on a new commit (newCommit) a run already delivered at the first place reviewed an older
+// commit, so the start owed there supersedes it (its report is refused, HANDOFF_RUN_SUPERSEDED,
+// unspent); with no new commit such a run reviewed the commit that stands and is that place's one
+// start, so nothing more is owed.
+func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool) {
+	before := st.s.Tasks[ti]
+	st.supersedeReruns(before)
+	t := before
+	t.Reruns = joinReruns(before, stale)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.oweRerun(ti, why)
+	if len(t.Reruns) == 0 || newCommit || !slices.Contains(before.Reruns, t.Reruns[0]) || !rerunDelivered(st.s, before, t.Reruns[0]) {
+		st.oweRerun(ti, why)
+	}
 	st.tellMerger(ti)
 }
 
+// rerunDelivered says whether the start of t's step at place was delivered before this step: the
+// run of that step's role there of the highest entry stands, and s no longer owes it.
+func rerunDelivered(s State, t Task, place int64) bool {
+	step, ok := stepAt(t, place)
+	if !ok {
+		return false
+	}
+	run, ok := entryRun(s.Runs, t.ID, place, step.Role)
+	return ok && run.Given && !slices.ContainsFunc(s.Owed, func(o Owed) bool {
+		return o.Task == t.ID && o.Place == place && o.Role == step.Role && o.Entry == run.Entry
+	})
+}
+
 // supersedeReruns withdraws, as superseded by a reset (core.EntrySuperseded), the starts of t's
-// reruns at the old commit that have not run: each start owed at a rerun place and not yet
-// delivered, and each start held for its agent at a rerun place (rerunWaits). A run already
-// delivered is not withdrawn (Main's ruling of 2026-12-20 07:2xZ): at the first place of the joined
-// reruns it is that place's one start, so oweRerun owes no second, and a report of one at a later
-// place is judged by the existing rules (not current: rule 10, spent, moving no decision).
+// reruns that have not run: each start owed at a rerun place and not yet delivered, and each start
+// held for its agent at a rerun place (rerunWaits). A run already delivered is not withdrawn here:
+// at the first place of the joined reruns rerunAgain decides whether it stands, and a report of one
+// at a later place is judged by the existing rules (not current: rule 10, spent, moving no
+// decision; Main's ruling of 2026-12-20 07:2xZ).
 func (st *stepping) supersedeReruns(t Task) {
 	for _, place := range t.Reruns {
 		step, ok := stepAt(t, place)
@@ -323,11 +351,23 @@ func (st *stepping) supersedeReruns(t Task) {
 }
 
 // resetOn resets the approval of the task at ti where e, an event of its own pull request, is a
-// reset event (resetBy), with the stale steps that event names (resetApproval); any other event
-// changes nothing here.
+// reset event (resetBy), with the stale steps that event names (resetApproval). Where the approval
+// already reads no, a new commit that is no merge of main still makes the steps it names stale at
+// the merge and supersedes a rerun that ran on the old commit (rerunAgain): a run's report counts
+// only for the commit that run reviewed, whatever brought the new commit (Main's ruling of
+// 2026-12-20 07:4xZ). Any other event changes nothing here.
 func (st *stepping) resetOn(ti int, e ownEvent) {
-	if why, testing, ok := resetBy(e); ok {
-		st.resetApproval(ti, why, stalePlaces(st.s, st.s.Tasks[ti], testing))
+	why, testing, ok := resetBy(e)
+	if !ok {
+		return
+	}
+	stale := stalePlaces(st.s, st.s.Tasks[ti], testing)
+	if st.s.PullRequest.Approval.Yes {
+		st.resetApproval(ti, why, stale, testing)
+		return
+	}
+	if t := st.s.Tasks[ti]; testing && len(t.Reruns) > 0 && standing(t) == Merging {
+		st.rerunAgain(ti, st.s.PullRequest.ResetWhy, stale, true)
 	}
 }
 
