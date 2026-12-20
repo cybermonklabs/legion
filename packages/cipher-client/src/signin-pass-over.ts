@@ -70,13 +70,14 @@ export async function enrollmentEnded(
     "GET",
     url
   );
+  const deadline = AbortSignal.timeout(ENROLLMENT_CHECK_MS);
   let answer: Response;
   try {
     answer = await fetchImpl(url, {
       method: "GET",
       headers: { Proof: proof },
       redirect: "manual",
-      signal: AbortSignal.timeout(ENROLLMENT_CHECK_MS),
+      signal: deadline,
     });
   } catch (error) {
     throw new Error(`${check}: ${errorClass(error)}`);
@@ -100,8 +101,10 @@ export async function enrollmentEnded(
       if (typeof named === "string") code = named;
       if (typeof error === "string") said = error;
     }
-  } catch {
-    // A body that is no envelope names no code, and is refused below by its status alone.
+  } catch (error) {
+    // A body the deadline cut off is no answer, and says so; any other body that is no envelope
+    // names no code, and is refused below by its status alone.
+    if (deadline.aborted) throw new Error(`${check}: ${errorClass(error)}`);
   }
   if (
     code === ENROLLMENT_ENDED_CODE ||

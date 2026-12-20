@@ -2521,7 +2521,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the sign-in pass-over check's default fetch (:61), called only at :75 under AbortSignal.timeout(ENROLLMENT_CHECK_MS)",
+      "the sign-in pass-over check's default fetch (:61), called only at :76 under AbortSignal.timeout(ENROLLMENT_CHECK_MS) (:73), which also bounds the read of its body",
   },
   {
     file: "packages/cipher-client/src/github-actions-identity.ts",
