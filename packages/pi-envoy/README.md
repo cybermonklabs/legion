@@ -37,6 +37,11 @@ trade the broker refused) prints `{"code": "NOT_SENT", "message": ...}` on stand
 store holds nothing of it. A refusal from the store names its code on standard error, and a
 transport failure after the request started reports that the import outcome is unknown.
 
+When the files name images the store asks proof of holding, the command sends each image it finds
+in the manifest's optional `blobsDir` (Oh My Pi's blob store on the box), then sends the import
+once more; the store keeps no reference to the images it could not prove. An image larger than
+the store takes is named with its size on standard error.
+
 ## Envoy messaging
 
 A topic subscription is an interest registered with the listener, which filters the session's own

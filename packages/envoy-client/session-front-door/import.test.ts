@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { SUBJECT_TOKEN_TYPE_PERSON } from "@legion/cipher-client/wire";
@@ -21,7 +21,7 @@ type ImportFile = {
   titleUpdatedAt?: string;
 };
 
-type Manifest = { url: string; files: ImportFile[] };
+type Manifest = { url: string; files: ImportFile[]; blobsDir?: string };
 
 /**
  * Run the real entry with `input` (a manifest, or raw text) on stdin, while the broker and front
@@ -430,6 +430,123 @@ describe("omp-session-import", () => {
     expectNotSent(result, requests);
     expect(trades).toBeGreaterThan(0);
     expect(JSON.parse(result.stdout).message).toContain("no entry lists the account");
+  });
+
+  /**
+   * A front door, with its own broker, whose first import asks proof of `asked` (every import does,
+   * with `proveAgain`), and whose `blob-store` takes blobs of at most `limit` bytes. It keeps every
+   * request it took.
+   */
+  function provingDoor(asked: string[], limit: number, proveAgain = false) {
+    const broker = stubBroker(600);
+    const taken: { op: string; body: Buffer }[] = [];
+    let imports = 0;
+    const door = frontDoor(broker, servers, async (request) => {
+      const op = new URL(request.url).pathname.slice("/v1/".length);
+      const body = Buffer.from(await request.arrayBuffer());
+      taken.push({ op, body });
+      if (op === "blob-store") {
+        const [blob] = JSON.parse(body.toString("utf8")).blobs as { hash: string; data: string }[];
+        if (Buffer.from(blob?.data ?? "", "base64").length > limit) {
+          return Response.json({ code: "TOO_LARGE", message: "blob too large" }, { status: 413 });
+        }
+        return Response.json({});
+      }
+      imports++;
+      if (imports === 1 || proveAgain) {
+        return Response.json(
+          { code: "BLOB_PROOF_REQUIRED", message: "prove the blobs", hashes: asked },
+          { status: 409 }
+        );
+      }
+      return Response.json({
+        files: [{ path: "/sessions/images.jsonl", storedBytes: 1, sha256: "x" }],
+      });
+    });
+    const manifestLines = () =>
+      taken
+        .filter(({ op }) => op === "import")
+        .map(({ body }) => JSON.parse(body.subarray(0, body.indexOf(0x0a)).toString("utf8")));
+    return { broker, door, taken, manifestLines };
+  }
+
+  function images(directory: string) {
+    const held = Buffer.from("an image this box holds");
+    const missing = Buffer.from("an image this box no longer holds");
+    const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const blobsDir = join(directory, "blobs");
+    mkdirSync(blobsDir);
+    writeFileSync(join(blobsDir, hash(held)), held);
+    const file = join(directory, "images.jsonl");
+    writeFileSync(
+      file,
+      `{"images":["blob:sha256:${hash(held)}","blob:sha256:${hash(missing)}"]}\n`
+    );
+    return { held, heldHash: hash(held), missingHash: hash(missing), blobsDir, file };
+  }
+
+  test("proves the blobs it finds in blobsDir, then sends the import again naming the rest unproven", async () => {
+    const { held, heldHash, missingHash, blobsDir, file } = images(tempDir());
+    const { broker, door, taken, manifestLines } = provingDoor([heldHash, missingHash], 1024);
+    const result = await runImport(
+      { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      files: [{ path: "/sessions/images.jsonl" }],
+    });
+    expect(taken.map(({ op }) => op)).toEqual(["import", "blob-store", "import"]);
+    expect(JSON.parse(taken[1]?.body.toString("utf8") ?? "")).toEqual({
+      blobs: [{ hash: heldHash, data: held.toString("base64") }],
+    });
+    const [first, second] = manifestLines();
+    expect(first.allowUnproven).toBeUndefined();
+    expect(second).toMatchObject({ allowUnproven: [missingHash] });
+    // The files are read again for the second import, byte for byte.
+    const bodies = taken.filter(({ op }) => op === "import").map(({ body }) => body);
+    const content = (body: Buffer) => body.subarray(body.indexOf(0x0a) + 1);
+    expect(content(bodies[1] ?? Buffer.alloc(0))).toEqual(content(bodies[0] ?? Buffer.alloc(0)));
+  });
+
+  test("without blobsDir it sends the import again naming every refused blob unproven", async () => {
+    const { heldHash, missingHash, file } = images(tempDir());
+    const { broker, door, taken, manifestLines } = provingDoor([heldHash, missingHash], 1024);
+    const result = await runImport(
+      { url: door.url, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(result.code).toBe(0);
+    expect(taken.map(({ op }) => op)).toEqual(["import", "import"]);
+    expect(manifestLines()[1]).toMatchObject({ allowUnproven: [heldHash, missingHash] });
+  });
+
+  test("names on stderr a blob the store refuses for its size, and imports without it", async () => {
+    const { held, heldHash, missingHash, blobsDir, file } = images(tempDir());
+    const { broker, door, manifestLines } = provingDoor([heldHash, missingHash], held.length - 1);
+    const result = await runImport(
+      { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe(
+      `omp-session-import: Session image ${heldHash} (${held.length} bytes) is larger than the session store takes, so it is not stored there and will not be restored when this session is resumed on another machine.\n`
+    );
+    expect(manifestLines()[1]).toMatchObject({ allowUnproven: [heldHash, missingHash] });
+  });
+
+  test("a second proof refusal ends the import, naming its code", async () => {
+    const { heldHash, missingHash, blobsDir, file } = images(tempDir());
+    const { broker, door, taken } = provingDoor([heldHash, missingHash], 1024, true);
+    const result = await runImport(
+      { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("BLOB_PROOF_REQUIRED");
+    expect(taken.map(({ op }) => op)).toEqual(["import", "blob-store", "import"]);
   });
 
   test("reports an unknown outcome when the connection drops after the upload", async () => {

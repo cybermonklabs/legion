@@ -1,5 +1,7 @@
 import { constants, createReadStream } from "node:fs";
 import { open } from "node:fs/promises";
+import { join } from "node:path";
+import { tooLargeNotice } from "./blobs";
 import { FrontDoorClient, FrontDoorError, FrontDoorTransportError } from "./client";
 
 type ImportFile = {
@@ -10,7 +12,7 @@ type ImportFile = {
   titleSource?: string;
   titleUpdatedAt?: string;
 };
-type Manifest = { url: string; files: ImportFile[] };
+type Manifest = { url: string; files: ImportFile[]; blobsDir?: string };
 
 /** The manifest on stdin, refused unless it names a URL and each file's path, local file and time. */
 function readManifest(text: string): Manifest {
@@ -20,9 +22,16 @@ function readManifest(text: string): Manifest {
   } catch (error) {
     throw new Error("the manifest on standard input is not JSON", { cause: error });
   }
-  const { url, files } = (manifest ?? {}) as { url?: unknown; files?: unknown };
+  const { url, files, blobsDir } = (manifest ?? {}) as {
+    url?: unknown;
+    files?: unknown;
+    blobsDir?: unknown;
+  };
   if (typeof url !== "string" || !Array.isArray(files)) {
     throw new Error("the manifest must name a url and a list of files");
+  }
+  if (blobsDir !== undefined && typeof blobsDir !== "string") {
+    throw new Error("the manifest's blobsDir must be a directory's path");
   }
   for (const [index, entry] of files.entries()) {
     const { path, file, mtimeMs } = (entry ?? {}) as Partial<ImportFile>;
@@ -30,7 +39,7 @@ function readManifest(text: string): Manifest {
       throw new Error(`manifest file ${index} must name a path, a file and its mtimeMs`);
     }
   }
-  return { url, files: files as ImportFile[] };
+  return { url, files: files as ImportFile[], blobsDir };
 }
 
 /** `file`'s size, read from an open of it, so a file this process cannot read fails here. */
@@ -44,12 +53,16 @@ async function sizeOf(file: string): Promise<number> {
   }
 }
 
-async function* bytes(manifest: Manifest, sizes: number[]): AsyncGenerator<Uint8Array> {
+async function* bytes(
+  manifest: Manifest,
+  sizes: number[],
+  allowUnproven: string[] | undefined
+): AsyncGenerator<Uint8Array> {
   const files = manifest.files.map(({ file: _file, ...entry }, index) => ({
     ...entry,
     size: sizes[index],
   }));
-  yield Buffer.from(`${JSON.stringify({ files })}\n`);
+  yield Buffer.from(`${JSON.stringify({ files, allowUnproven })}\n`);
   for (const file of manifest.files) {
     for await (const chunk of createReadStream(file.file)) yield chunk as Buffer;
   }
@@ -58,11 +71,14 @@ async function* bytes(manifest: Manifest, sizes: number[]): AsyncGenerator<Uint8
 /** Set once the request asks for its first byte of body: from then on the store may have it. */
 let sending = false;
 
-async function run(): Promise<void> {
-  const manifest = readManifest(await Bun.stdin.text());
+/** One import of the manifest's files, read from disk, with the blobs `allowUnproven` names unproven. */
+async function send(
+  client: FrontDoorClient,
+  manifest: Manifest,
+  allowUnproven: string[] | undefined
+): Promise<unknown> {
   const sizes = await Promise.all(manifest.files.map((file) => sizeOf(file.file)));
-  const client = new FrontDoorClient(manifest.url, process.env);
-  const iterator = bytes(manifest, sizes);
+  const iterator = bytes(manifest, sizes, allowUnproven);
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -82,7 +98,59 @@ async function run(): Promise<void> {
     // A queue of none: the first pull is the request's own read, not the stream filling ahead of it.
     { highWaterMark: 0 }
   );
-  const answer = await client.post<unknown>("import", body, "application/x-ndjson");
+  return client.post<unknown>("import", body, "application/x-ndjson");
+}
+
+/**
+ * Prove to the store that this box holds the blobs `hashes` names: send each whose bytes `blobsDir`
+ * (omp's blob store on this box) holds. Answers the hashes it could not prove, naming on stderr each
+ * the store refused for its size.
+ */
+async function prove(
+  client: FrontDoorClient,
+  blobsDir: string | undefined,
+  hashes: readonly string[]
+): Promise<string[]> {
+  const unproven: string[] = [];
+  for (const hash of hashes) {
+    const file = blobsDir === undefined ? undefined : Bun.file(join(blobsDir, hash));
+    const data = file && (await file.exists()) ? Buffer.from(await file.arrayBuffer()) : undefined;
+    if (!data || new Bun.SHA256().update(data).digest("hex") !== hash) {
+      unproven.push(hash);
+      continue;
+    }
+    try {
+      await client.json("blob-store", { blobs: [{ hash, data: data.toString("base64") }] });
+    } catch (error) {
+      if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
+      process.stderr.write(`omp-session-import: ${tooLargeNotice(hash, data.byteLength)}\n`);
+      unproven.push(hash);
+    }
+  }
+  return unproven;
+}
+
+async function run(): Promise<void> {
+  const manifest = readManifest(await Bun.stdin.text());
+  const client = new FrontDoorClient(manifest.url, process.env);
+  let answer: unknown;
+  try {
+    answer = await send(client, manifest, undefined);
+  } catch (error) {
+    const { hashes } = error instanceof FrontDoorError ? error.detail : {};
+    if (
+      !(error instanceof FrontDoorError) ||
+      error.status !== 409 ||
+      error.code !== "BLOB_PROOF_REQUIRED" ||
+      !Array.isArray(hashes) ||
+      !hashes.every((hash) => typeof hash === "string")
+    ) {
+      throw error;
+    }
+    // The store refused the import whole, so until it is sent again the store holds none of it.
+    sending = false;
+    answer = await send(client, manifest, await prove(client, manifest.blobsDir, hashes));
+  }
   process.stdout.write(`${JSON.stringify(answer)}\n`);
 }
 
