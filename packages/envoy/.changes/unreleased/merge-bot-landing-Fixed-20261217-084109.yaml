@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The person-order journal records an order as followed only after the group
+  that follows it is recorded.
+time: 2026-12-17T08:41:09Z
+custom:
+  Issue: merge-bot-landing

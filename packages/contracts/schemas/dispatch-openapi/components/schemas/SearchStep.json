@@ -6,6 +6,9 @@
     "outcome": {
       "type": "string"
     },
+    "path": {
+      "type": "string"
+    },
     "us": {
       "format": "int64",
       "type": "integer"

@@ -39,7 +39,7 @@ func TestDayTreeChecksReadsTheWholeStateWithinTheUTCDay(t *testing.T) {
 			t.Fatalf("day/order/repository: %+v", got)
 		}
 		row := got[0]
-		if row.Repo != "acme/widgets" || row.Kind != "merge_group" || row.HeadSHA != ids[0].String() || row.HeadRef != "refs/heads/queue" || row.BaseSHA != "base" || row.Verdict != "runs_ci" || row.Staging != staging || row.State != mergebot.TreeCIRunning || row.CheckRun != 501 || row.CIRun != 601 || row.CISends != 2 || row.Conclusion != "failure" || !row.IntendedAt.Equal(day) || !row.SendingAt.Equal(day) || !reflect.DeepEqual(row.Members, []mergebot.QueueEntry{{Number: 7, Head: "head", Position: 1}}) {
+		if row.Repo != "acme/widgets" || row.Kind != "merge_group" || row.HeadSHA != ids[0].String() || row.HeadRef != "refs/heads/queue" || row.BaseSHA != "base" || row.Verdict != "runs_ci" || row.Staging != staging || row.State != "ci_running" || row.CheckRun != 501 || row.CIRun != 601 || row.CISends != 2 || row.Conclusion != "failure" || !row.IntendedAt.Equal(day) || !row.SendingAt.Equal(day) || !reflect.DeepEqual(row.Members, []mergebot.QueueEntry{{Number: 7, Head: "head", Position: 1}}) {
 			t.Fatalf("state lost: %+v", row)
 		}
 	}
