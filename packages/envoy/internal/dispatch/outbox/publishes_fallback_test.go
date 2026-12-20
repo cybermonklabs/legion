@@ -7,11 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish(t *testing.T) {
@@ -27,12 +27,13 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newRoleRigOn(t, uri, client, testnats.Connect(t, uri))
+	copies := watchIssueCopies(t, rig)
 	met := metrics.New()
 	deps := rig.deps()
 	deps.Publishes = bus.NewPublishes(met)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 0)
+	requireOutboxPublishes(t, met, copies, "jetstream", 1, 1, 0)
 	o := holding(t, deps)
 	pass := func() <-chan struct{} {
 		done := make(chan struct{})
@@ -46,7 +47,7 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the orphan fallback pass whose reply was lost", done)
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 0)
+	requireOutboxPublishes(t, met, copies, "jetstream", 1, 1, 0)
 	testwait.Until(t, "the fallback publisher reconnected", func() (bool, bool) { connected := client.Connected(); return connected, connected })
 	stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
 	if err != nil || stored.MsgID == "" {
@@ -62,7 +63,7 @@ func TestAnOrphanFallbackReportsItsUnresolvedOutcomeWithoutAnotherLogicalPublish
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the orphan fallback pass with native Duplicate", done)
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 1)
+	requireOutboxPublishes(t, met, copies, "jetstream", 1, 1, 1)
 	requireOutboxUnresolved(t, &logs, subject, stored.MsgID, 1)
 	o.deps.publications.endHold()
 	requireOutboxUnresolved(t, &logs, subject, stored.MsgID, 1)

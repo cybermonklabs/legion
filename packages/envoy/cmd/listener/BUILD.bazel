@@ -433,7 +433,10 @@ _LISTENER_BINARIES = [
     for name, defs in _LISTENER_DEFS.items()
 ] + [
     {
-        "flags": ["-tags", "envoy_observation_test"] + ([
+        "flags": [
+            "-tags",
+            "envoy_observation_test",
+        ] + ([
             "-ldflags",
             " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
         ] if defs else []),

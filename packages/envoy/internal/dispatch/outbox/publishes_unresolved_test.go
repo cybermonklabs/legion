@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func requireOutboxUnresolved(t *testing.T, logs *logtest.Recorder, subject, msgID string, want int) {
@@ -58,6 +58,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 			}
 			t.Cleanup(func() { bustest.Close(t, client) })
 			rig := newRoleRigOn(t, uri, client, testnats.Connect(t, uri))
+			copies := watchIssueCopies(t, rig)
 			event := logicalEvent(t, rig, nil)
 			o, met := logicalOutbox(t, rig)
 			start := func() <-chan struct{} {
@@ -80,7 +81,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 					t.Fatal(err)
 				}
 				testwait.Receive(t, "the earlier holder's native record", done)
-				requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
+				requireOutboxPublishes(t, met, copies, "jetstream", 0, 1, 0)
 				if _, err := rig.database.Pool.Exec(context.Background(), `drop trigger refuse_seed_record on events`); err != nil {
 					t.Fatal(err)
 				}
@@ -94,7 +95,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 				t.Fatal(err)
 			}
 			testwait.Receive(t, "the scan whose native reply was lost", done)
-			requireOutboxPublishes(t, met, "jetstream", 0, baseline, 0)
+			requireOutboxPublishes(t, met, copies, "jetstream", 0, baseline, 0)
 			dueNow(t, rig.database, event.ID)
 			testwait.Until(t, "the outbox client reconnected", func() (bool, bool) { connected := client.Connected(); return connected, connected })
 			done = start()
@@ -106,7 +107,7 @@ func TestOutboxNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T) 
 			if publishedAt(t, rig.database, event.ID) == nil {
 				t.Fatal("native Duplicate handling did not commit publication")
 			}
-			requireOutboxPublishes(t, met, "jetstream", 1, baseline, 1)
+			requireOutboxPublishes(t, met, copies, "jetstream", 1, baseline, 1)
 			msgID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), subject)
 			requireOutboxUnresolved(t, &logs, subject, msgID, 1)
 			stored, err := client.NextStoredMessage(testwait.Context(t), subject, 1)
@@ -132,6 +133,7 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newRoleRigOn(t, uri, client, testnats.Connect(t, uri))
+	copies := watchIssueCopies(t, rig)
 	event := logicalEvent(t, rig, new("session:s1"))
 	met := metrics.New()
 	deps := rig.deps()
@@ -139,7 +141,7 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	o := New(deps)
 	turn := func(during func()) {
 		t.Helper()
-		ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 		defer cancel()
 		hold, _ := o.tryHold(ctx)
 		if hold == nil {
@@ -158,7 +160,7 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 			t.Fatal(err)
 		}
 	})
-	requireOutboxPublishes(t, met, "jetstream", 0, 1, 0)
+	requireOutboxPublishes(t, met, copies, "jetstream", 0, 1, 0)
 	msgID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), subject)
 	requireOutboxUnresolved(t, &logs, subject, msgID, 1)
 	dueNow(t, rig.database, event.ID)
@@ -172,6 +174,6 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("later hold did not commit publication")
 	}
-	requireOutboxPublishes(t, met, "jetstream", 1, 1, 1)
+	requireOutboxPublishes(t, met, copies, "jetstream", 1, 1, 1)
 	requireOutboxUnresolved(t, &logs, subject, msgID, 1)
 }

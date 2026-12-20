@@ -81,10 +81,12 @@ var countedModes = []countedMode{
 // whose builds link internal/bus or nats.go, each with why it counts no JetStream API request.
 var exemptCommands = map[string]string{
 	"github.com/sjawhar/envoy/cmd/dispatch-seed":                     "it seeds Postgres and makes no NATS request",
+	"github.com/sjawhar/envoy/cmd/dispatch-freeze-test":              "it runs HNSW freeze proofs on a scratch Postgres and the envoy-dispatch servers it starts with DISPATCH_NATS_DISABLED=1, and makes no NATS request",
 	"github.com/sjawhar/envoy/cmd/natsprobe":                         "it is the operator's permission probe, a tool, exempt as such and not as a program that makes no API call: its --publish subject is unrestricted",
 	"github.com/sjawhar/envoy/cmd/envoy-probe":                       "it makes no JetStream API request (bus.Dial, a core subscription and receipt publishes), which its own recorder row, TestTheProbeMakesNoJetStreamAPIRequest, proves",
 	"github.com/sjawhar/envoy/cmd/cipherd":                           "its NATS auth service connects with bus.Dial and is core only",
 	"github.com/sjawhar/envoy/cmd/dispatch-grant":                    "it renders a grant and connects to nothing",
+	"github.com/sjawhar/envoy/cmd/merge-bot-check":                   "it checks the merge bot's evidence from GitHub's and Dispatch's HTTP APIs, files and git, and makes no NATS request",
 	"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra": "the Pulumi plugin renders grants, settings and subjects from internal/bus and connects to no NATS",
 }
 

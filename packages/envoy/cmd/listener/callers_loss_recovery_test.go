@@ -442,7 +442,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		hold.Hold(subject)
 		answers := make(chan error, 1)
 		go func() {
-			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+			wait, err := forward(bus.CallerStoredPublish, subject, item, msgID, 10*time.Second, bus.Keep{}, nil)
 			if err == nil {
 				_, _ = wait()
 				err = errors.New("startRoleForward returned nil, want StartRequestStoredTo to fail at the drop")
@@ -475,7 +475,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
 			return client.Connection().Status().String(), client.Connection().Status() == nats.CONNECTED
 		})
-		wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+		wait, err := forward(bus.CallerStoredPublish, subject, item, msgID, 10*time.Second, bus.Keep{}, nil)
 		if err != nil {
 			t.Fatalf("startRoleForward once reconnected: %v", err)
 		}
@@ -493,7 +493,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		forward := startRoleForward(client, clock.Real())
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {
-			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+			wait, err := forward(bus.CallerStoredPublish, subject, item, msgID, 10*time.Second, bus.Keep{}, nil)
 			if err != nil {
 				return err
 			}
@@ -501,7 +501,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			return err
 		})
 		// Resending under the same Nats-Msg-Id once reconnected recovers the stored copy as a duplicate.
-		wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+		wait, err := forward(bus.CallerStoredPublish, subject, item, msgID, 10*time.Second, bus.Keep{}, nil)
 		if err != nil {
 			t.Fatalf("startRoleForward resend once reconnected: %v", err)
 		}
