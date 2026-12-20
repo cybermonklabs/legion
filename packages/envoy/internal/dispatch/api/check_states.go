@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -49,11 +50,6 @@ import (
 // read. Changes that land between two computes count as one change, and the event carries the
 // state the settle computed then.
 //
-// Every event of a check's state of no result is quiet on the wire (events.Quiet): a push to a pull
-// request gives each check of its issue that state at the new head, and no follower of the issue is
-// shown one card per check of it. The event log, the event feed and the Legion daemon still read
-// each such event, as they read every other.
-//
 // A row of check_states or check_state_sets whose event_seq is 0 holds a state no event carried: a
 // release that withheld check.state_changed stored it, before this release first ran, beside it
 // during a rolling deploy, or after a rollback to that release. The settler takes such a row for a
@@ -64,8 +60,13 @@ import (
 // (checkStatesBacklog): the first start of this release publishes one event for each check of
 // every head they hold, none of them a change anybody made then, so the event of a backlog row
 // whose state is still the one stored is quiet (model.CheckStateChangedEventPayload.Quiet) and
-// reaches no follower of the issue as a card. A row such a release stores after this process
-// started, and every state that changed, publishes as any other change.
+// reaches no follower of the issue as a card. The event of a state of no result before any CI run
+// of its check ended at the head (noResultYet) is quiet too where the head held no state, as each
+// check of a push's new head does, or where the check already held a state of no result there: it
+// tells a follower of no change it can act on. A state of no result that replaces a pass, a fail
+// or unknown, that follows a CI run that ended proving nothing, or of a check added at a head that
+// already holds states is not quiet. A row such a release stores after this process started
+// publishes as any other change.
 //
 // A settle whose row Postgres refuses for good, a check_violation or a data exception (SQLSTATE
 // class 22), would be refused again by every compute of the same data: so it stores nothing,
@@ -1176,6 +1177,14 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 		sameStringSet(p.roles, state.roles)
 }
 
+// noResultYet reports whether state is no for no result while no CI run of its check has ended at
+// the head (cicase.Ended): an ordinary check's, or that of a check CI proves whose run has not
+// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled) is a
+// change a follower acts on.
+func noResultYet(state checkStateAt) bool {
+	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
+}
+
 // publish appends one check.state_changed event for each state of computed that differs from the
 // one published at that head, or whose row no event carried (event_seq 0), and the set form for
 // each head whose set of checks moved, or whose row no event carried, with no check's event to
@@ -1198,8 +1207,9 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
 // rows it reads here are the newest published. The event of a row the backlog holds as it is
 // (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog. It answers the events, which the caller publishes once the transaction
-// has committed.
+// issue from the backlog; so is the event of a state of no result yet (noResultYet) on a head that
+// held no state, or where the check's row already held no result. It answers the events, which
+// the caller publishes once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -1236,6 +1246,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	for _, head := range computed.heads {
 		var setEventSeq int64
+		_, headHeld := sets[checkSetKey{head.repo, head.head}]
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1246,12 +1257,19 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			// A row no event carried whose state the settle still computes, and that the backlog
 			// holds as it is, is the backlog's: its event tells nobody of a change.
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
+			// A state of no result yet tells nobody of a change on a head that held no state (a
+			// push's new head, a pull request newly credited to the issue), or where the check
+			// already held a state of no result there. One that replaces a pass, a fail or unknown,
+			// that follows a CI run that ended proving nothing, or of a check added at a head that
+			// holds states, is shown.
+			nothingYet := noResultYet(state) &&
+				(!headHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: backlog,
+				Quiet: backlog || nothingYet,
 			})
 			if err != nil {
 				return nil, err
