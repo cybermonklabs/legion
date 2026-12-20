@@ -65,6 +65,7 @@ go_test(
         "moves_test.go",
         "owed_test.go",
         "owner_step_test.go",
+        "parked_root_fence_test.go",
         "point_way_back_test.go",
         "project_state_test.go",
         "report_test.go",
@@ -93,6 +94,7 @@ go_test(
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [
+        "//packages/daemon/internal/admit",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core",
