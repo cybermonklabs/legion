@@ -57,6 +57,8 @@ test --test_output=errors
 # lines, not test lines, so the config is defined for build as well, which test inherits: a failed
 # action prints its command line in the job's log.
 build:ci --verbose_failures
+# The group test run reports every failing target, not the first (Sami 05:48Z: run CI, read the logs, fan out fixes).
+build:ci --keep_going
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
