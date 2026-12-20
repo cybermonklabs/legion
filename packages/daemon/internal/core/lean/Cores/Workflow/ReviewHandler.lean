@@ -79,7 +79,7 @@ rejection (`rejectedAttestation` and `rejectionTell`, `Review.lean`: `onMain`), 
 (`engineRejectedAttestation`; Go `attestation.go:480-492`): before any input is read, no input returns, no fail and no
 wait is written, and the reviewer is told once (`engineTellOwnOnMain`; Go `tellOwnWorkOnMain`, `:587-614`) in the
 core's words (`failureOnMainWords`) under the core's told record (`tellReviewerOnce`). The engine reads the task's own
-merge alone (`onMainByOwnPullRequest`; Go `record.IssueMerged` of the task's own pull request, `:486-490`), since no
+merge alone (`onMainByOwnPullRequest`; Go `record.IssueMerged` of the round's own pull request, `:490`), since no
 record holds R7's other way to main, the passed head on main (`passedHeadOnMain`), which the core's `onMain` also
 counts. The defect of the issue the spec has Legion record from such a fail is written by no write of this path; plan
 task t-g1-wom records it.
@@ -379,13 +379,13 @@ def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : B
 work (`:482-492`) is failed by no rejection, whatever pull request it rejected: before any input is read, nothing is
 applied and its reviewer is told once (`engineTellOwnOnMain`), as the core's `rejectedAttestation` refuses a task on
 main (`Review.lean`), on any plan (`engineSettleReview`). The engine reads the own merge alone (`record.IssueMerged`
-of `scopePullRequestRow`, `:486-490`), not `passedHeadOnMain`. A task that implements is failed by its own review,
-and a rejection of a linked pull request is of other work: both are applied (`:493-495`). A task that implements
-nothing fails its inputs: no attested input, applied; the inputs this entry and join attempt failed, applied where
-each failed at the decision's head and the input's passed head, and where the failure is not main's; else one input and
-a decision, a fail written where the decision's head is constructed from its passed head, and only where the failure
-is not main's. A clarification it sends (`clarifyAttestationFailure`, `:799`) is a prompt and a processed mark of a
-kind the core does not load. -/
+of the round's own pull request, `own`, `:490`, the one `settleReview`'s guard reads), not `passedHeadOnMain`. A task
+that implements is failed by its own review, and a rejection of a linked pull request is of other work: both are
+applied (`:493-495`). A task that implements nothing fails its inputs: no attested input, applied; the inputs this entry
+and join attempt failed, applied where each failed at the decision's head and the input's passed head, and where the
+failure is not main's; else one input and a decision, a fail written where the decision's head is constructed from its
+passed head, and only where the failure is not main's. A clarification it sends (`clarifyAttestationFailure`, `:799`)
+is a prompt and a processed mark of a kind the core does not load. -/
 def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
   if onMainByOwnPullRequest t then
     return engineTellOwnOnMain st t row other

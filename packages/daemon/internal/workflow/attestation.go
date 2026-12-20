@@ -471,26 +471,26 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied, on a plan that attests or for a task whose own pull request merged. rejected is the
-// pull request the issue links that the review rejected, nil for the task's own. A task whose own
-// pull request merged returns nothing, whatever pull request the review rejected: the failure is
-// main's, and its reviewer is told once (tellOwnWorkOnMain). A task that implements is failed by
-// its own review, and a rejection of a linked pull request is of other work: both are applied. A
-// task that implements nothing fails its inputs, never itself; where every one is merged, main's.
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) (bool, error) {
+// applied, on a plan that attests or for a task whose own pull request merged. own is the round's
+// own pull request; rejected the pull request the issue links that the review rejected, nil for
+// the task's own. A task whose own pull request merged returns nothing, whatever the review
+// rejected: the failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that
+// implements is failed by its own review, and a rejection of a linked pull request is of other
+// work: both are applied. A task that implements nothing fails its inputs; where each is merged, main's.
+func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
 	// whose own work is on main except to close it, so a rejection returns neither that work nor its
-	// inputs, and no wait follows it. No record holds whether the task's passed head is on main (the
-	// core's PassedHeadOnMain), so its own merge alone is read, on any plan (settleReview).
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return false, err
-	}
+	// inputs, and no wait follows it. own is the round's own pull request, the one settleReview's guard
+	// reads, not a second read of the task's (scopePullRequestRow): that read answers none for a run
+	// that names no pull request, where the round takes the reviewed one in its place (roundPullsAt).
+	// No record holds whether the task's passed head is on main (the core's PassedHeadOnMain), so its
+	// own merge alone is read, on any plan. A run with no plan rows (noPlanScope) is applied as
+	// before past this check: it holds no task that implements or attests.
 	if record.IssueMerged(own) {
 		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
-	if s.plan.Implements(task.Task) {
+	if s.plan == nil || s.plan.Implements(task.Task) {
 		return true, nil
 	}
 	position := task.Place.Position

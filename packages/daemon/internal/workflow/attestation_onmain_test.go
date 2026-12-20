@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -211,6 +212,117 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 					"want it in reviewing, no move back, the reviewer told once that the failure at head %s is main's", got, moves, told, headOne)
 			}
 		})
+	}
+}
+
+// The same request for changes, on a plan that does not attest, where the reviewer's run names no
+// pull request: the task's own read (scopePullRequestRow) answers none, and the round takes the
+// reviewed pull request, the task's own, in its place (roundPullsAt). The refusal reads that one
+// pull request, the round's own, in settleReview's guard and in rejectedAttestation alike, so with
+// it merged the issue stays in reviewing, no move back is counted, and the reviewer is told once.
+// With it open, the control, the work goes back to implementing and nothing is told.
+//
+// The fault it catches is the check reading a second row that the guard does not: the run's,
+// which names none, so the merged task is sent back.
+func TestARejectionReadsTheRoundsOwnPullRequestWhereTheReviewersRunNamesNone(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{true, false} {
+		name := "its own pull request merged"
+		if !merged {
+			name = "its own pull request open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := workBackEngine()
+			seedWorkBackIssue(t, pool, headOne)
+			if merged {
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion",
+					Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
+			}
+			standsIn(t, pool, phase.Reviewing, "needs_review")
+			place := tasksOf(t, pool, engine, "LEGION-208")[defaultTask].Place
+			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: place.Position},
+				reviewClaim, record.RunEntry{Entry: 1}, stepClock, true)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: "review-1"})
+			pr := recordedPR(t, pool, "LEGION-208")
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				s, ok, err := engine.issueOfPullRequest(ctx, tx, pr)
+				if err != nil || !ok {
+					return fmt.Errorf("premise: the scope of the pull request: ok %v, %v", ok, err)
+				}
+				own, err := engine.scopePullRequestRow(ctx, tx, s)
+				if err == nil && own != nil {
+					err = fmt.Errorf("premise: the task's own read answers %s#%d, want none: the reviewer's run names no pull request", own.Repo, own.Number)
+				}
+				return err
+			})
+			reviewAppRequestsChanges(t, pool, engine, "1", headOne)
+			var told []string
+			for _, message := range attestationMessages(t, pool, "LEGION-208") {
+				if strings.Contains(message.Body, "the failure is main's") {
+					told = append(told, message.Body)
+				}
+			}
+			got, moves := issuePhase(t, pool), backwardMoves(t, pool)
+			if !merged {
+				if got != phase.Implementing || moves["reviewing-implementing"] != 1 || len(told) != 0 {
+					t.Fatalf("its own pull request open, after the request for changes the issue is in %s, moves back %v, told %q; "+
+						"want it in implementing, one reviewing-implementing move, nothing told", got, moves, told)
+				}
+				return
+			}
+			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 || !strings.Contains(told[0], "Nothing was sent back") {
+				t.Fatalf("its own pull request merged, after the request for changes the issue is in %s, moves back %v, told %q; "+
+					"want it in reviewing, no move back, the reviewer told once that the failure is main's", got, moves, told)
+			}
+		})
+	}
+}
+
+// A run with no plan rows is its issue (noPlanScope), whose scope holds no plan. rejectedAttestation
+// on it, with the round's own pull request merged, answers false and tells the reviewer once; with
+// it open, it answers true: applied as before, reading no plan. Neither panics on the nil plan.
+// Engine.review reaches such a scope through pullRequestScope (a generation not started, parked at
+// done, or closing with no plan rows of its own), but its round is not open there, since no step
+// of it runs, so settleReview's rejection does not reach this call; the call is made directly.
+func TestARejectionOnARunWithNoPlanRowsReadsTheRoundsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := workBackEngine()
+	seedWorkBackIssue(t, pool, headOne)
+	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: "review-1",
+		Decision: &record.ReviewDecision{State: "changes_requested", Head: headOne}}
+	seedPhase(t, pool, row)
+	merged := record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: headOne}
+	open := merged
+	open.State = record.PullRequestOpen
+	var whenMerged, whenOpen bool
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+		if err != nil || issue == nil {
+			return fmt.Errorf("premise: the issue: %v", err)
+		}
+		s := noPlanScope(*issue)
+		if s.plan != nil {
+			return fmt.Errorf("premise: noPlanScope holds a plan")
+		}
+		if whenMerged, err = engine.rejectedAttestation(ctx, tx, s, row, &merged, nil); err != nil {
+			return err
+		}
+		whenOpen, err = engine.rejectedAttestation(ctx, tx, s, row, &open, nil)
+		return err
+	})
+	var told []string
+	for _, message := range attestationMessages(t, pool, "LEGION-208") {
+		if strings.Contains(message.Body, "the failure is main's") {
+			told = append(told, message.Body)
+		}
+	}
+	if whenMerged || !whenOpen || len(told) != 1 {
+		t.Fatalf("on a run with no plan rows rejectedAttestation answered %v with the own pull request merged and %v with it open, "+
+			"told %q; want false and true, told once", whenMerged, whenOpen, told)
 	}
 }
 

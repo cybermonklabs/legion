@@ -1755,7 +1755,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other)
+			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
 			if err != nil || !ready {
 				return false, err
 			}
