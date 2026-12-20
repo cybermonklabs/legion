@@ -416,6 +416,8 @@ Any explicit server, token, context, user, certificate or kubeconfig, any `confi
 
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).
+Outside `HOME` and the temporary directories (`/tmp`, `/var/tmp`, `/run/lock` and `/dev/shm`), no path of the image is that user's to write, since every command in a pod runs as that user and a later command runs what an earlier one left:
+the build's last root step, `packages/daemon/docker/writable-paths.sh`, fails on any such path, and on any name that holds a backslash, which a cluster node can unpack from a layer as directories of mode 0777, after a control that plants one of each kind and checks that the step names it.
 The image sets `USER=legion` too, so a process that reads `USER` finds the runtime user's name there (the skill-scenario rig's scripts run under `set -u`).
 Like every variable the image's `ENV` sets, `runtime.kubernetes.pod.env` may not set `USER`: `legion start`, `legion config check` and the daemon's boot refuse it, whatever digest the deployment pins (`ImageEnv`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`).
 Mount writable volumes below the profile directory, never at `/home/legion` itself:

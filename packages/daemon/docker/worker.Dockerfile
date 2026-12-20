@@ -92,7 +92,9 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Seven runtime-user RUNs gate the publish, followed by the root-only browser absence assertion. The
+# Seven runtime-user RUNs gate the publish, followed by two root-only checks: the browser absence
+# assertion, and writable-paths.sh, which fails on a path outside the runtime user's home and the
+# temporary directories that the runtime user can write. The
 # first, right after GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar`
 # on PATH are the tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion;
 # then tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
@@ -2095,10 +2097,12 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # one; --no-rename leaves trixie's binary in place for the COPY to overwrite, so no copy of Debian's
 # tar stays in the image. /bin is a link to /usr/bin in trixie, so the one diversion holds /bin/tar
 # too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755 like every
-# other program on the image's PATH: openat2-enosys and the tar checks reach this stage only through
-# the tar gate's bind mounts below.
+# other program on the image's PATH: the tar stage builds as uid 1000, and a COPY --from keeps the
+# owner a file has in its stage, so without --chown the runtime user could rewrite the tar every
+# later process runs. openat2-enosys and the tar checks reach this stage only through the tar
+# gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
-COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
+COPY --from=tar --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
 # Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
@@ -2908,6 +2912,11 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
                         refuse("Chrome archive at " + path)
 print(f"browser-free image assertion: OK; {entries} entries, {elfs} ELF files ({elf_bytes} bytes), {archives} ZIP archives; no Chrome payload or downloaded browser cache")
 PY
+# Every command in a pod runs as the runtime user, and a later command runs what an earlier one left
+# in the image: no path outside the runtime user's home and the temporary directories may be that
+# user's to write. writable-paths.sh's header says what it counts and how its control works.
+RUN --mount=type=bind,source=packages/daemon/docker/writable-paths.sh,target=/tmp/writable-paths.sh \
+    sh /tmp/writable-paths.sh
 USER 1000:1000
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
