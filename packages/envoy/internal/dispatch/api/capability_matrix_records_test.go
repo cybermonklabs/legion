@@ -434,10 +434,9 @@ var _ = capabilityMatrixStates{
 	"api.allowedLogin":          {cases: []string{"dispatch_project/assignee-not-allowed"}},
 	"api.heldProjectKeyRefusal": {cases: []string{"dispatch_project/held-key", "dispatch_project/key-of-a-delivery-rank-setting"}},
 	"api.projectSourcesRefusal": {cases: []string{"dispatch_architecture_sync/no-source"}},
-	"api.namedArchitectureSources": {cases: []string{"dispatch_architecture_sync/a-source-the-project-lacks",
-		"dispatch_architecture_sync/a-repo-of-no-owner"}},
-	"api.refuseClosed":         {cases: []string{"dispatch_handoff_write/closed-issue"}},
-	"api.handoffCallerRefusal": {cases: []string{"dispatch_handoff_write/handoff"}},
+	"api.sourceHeldRefusal":     {cases: []string{"dispatch_architecture_sync/a-source-the-project-lacks"}},
+	"api.refuseClosed":          {cases: []string{"dispatch_handoff_write/closed-issue"}},
+	"api.handoffCallerRefusal":  {cases: []string{"dispatch_handoff_write/handoff"}},
 	"api.handoffStepSession": {noInput: "dispatch_handoff_write declares no step_session, so its binding of POST /api/v2/issues/{key}/handoffs " +
 		"never sends the member that runs the rule"},
 	"POST /api/v2/issues/{key}/handoffs api.artifactDeletedError": {noFixture: "a handoff's owner is its issue, never a document, " +

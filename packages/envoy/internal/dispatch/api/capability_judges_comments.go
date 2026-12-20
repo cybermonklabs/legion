@@ -53,7 +53,8 @@ func (s *server) judgeDocumentComment(ctx context.Context, q queryer, caller rul
 // (openOwnerRefusal, with no lock), the thread check's read part (normalizeCommentThreadTarget,
 // whose owed repair only the write queues), and its turn. An anchor is judged on the transaction up
 // to its document (anchorDocument), and its mark is at-call: only the live document finds the quote
-// or the mark it names. A reply to an anchored root is at-call too, since its margin record is
+// or the mark it names, and a suggestion's mark, which the write reads again for its kind
+// (suggestionMarkRefusal). A reply to an anchored root is at-call too, since its margin record is
 // written into the live document. Past those, the index of the body the step carries.
 func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, owner owner) (*ruleAtCall, error) {
 	input := step.decoded.body.(commentInput)
@@ -104,8 +105,14 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 			return ruleAtCallOf(apicode.TargetNotFound,
 				"the anchor's quote is marked in the live document, which only the call itself reads", (*docs.Service).MarkQuote), nil
 		}
-		return ruleAtCallOf(apicode.AnchorMissing,
-			"the anchor's mark is found in the live document, which only the call itself reads", (*docs.Service).VerifyMark), nil
+		const markFound = "the anchor's mark is found in the live document, which only the call itself reads"
+		// A suggestion's write reads its mark again for its kind (suggestionMarkRefusal), which
+		// refuses a missing mark as VerifyMark does, so its at-call names that read and keeps
+		// VerifyMark's code and words.
+		if input.Suggestion != nil {
+			return ruleAtCallOf(apicode.AnchorMissing, markFound, suggestionMarkRefusal), nil
+		}
+		return ruleAtCallOf(apicode.AnchorMissing, markFound, (*docs.Service).VerifyMark), nil
 	}
 	if thread.ReplyRoot != nil && thread.ReplyRoot.Anchor != nil {
 		return projectMarkAtCall(), nil

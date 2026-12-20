@@ -274,6 +274,18 @@ func commentTurnRefusal(turn *string, askThread bool) error {
 	return nil
 }
 
+// suggestionMarkRefusal is a new comment's refusal of the suggestion mark its margin record takes
+// its kind from, once the live document is read (commentProjectionKind, whose found it takes): an
+// anchored suggestion whose mark the document does not hold, 409 ANCHOR_MISSING, as an anchor's
+// mark that VerifyMark cannot find is. Only the write reads the live document, so a capability
+// check of the comment names it at-call.
+func suggestionMarkRefusal(comment model.Comment, found bool) error {
+	if comment.Suggestion != nil && comment.Anchor != nil && !found {
+		return docs.ErrAnchorMissing
+	}
+	return nil
+}
+
 type commentThreadTarget struct {
 	ReplyTo *string
 	// Answers is the comment the request named (reply_to, or the comment a delivery callback
@@ -1046,7 +1058,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		projection.Suggestion = &model.Suggestion{ReplaceWith: input.Suggestion.ReplaceWith}
 	}
-	projectionKind, err := s.commentProjectionKind(documentCtx, projection)
+	projectionKind, found, err := s.commentProjectionKind(documentCtx, projection)
+	if err == nil {
+		err = suggestionMarkRefusal(projection, found)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1138,14 +1153,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			// A decided or orphaned suggestion's mark is gone, so it has no projection kind to
 			// carry; the reply still lands and ProjectMark writes only the marks map, as a reopen
 			// or a resolve of that suggestion does.
-			rootProjectionKind := ""
-			kind, kindErr := s.commentProjectionKind(documentCtx, root)
-			if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-				s.writeHandlerError(w, r, kindErr)
+			rootProjectionKind, _, err := s.commentProjectionKind(documentCtx, root)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
 				return
-			}
-			if kindErr == nil {
-				rootProjectionKind = kind
 			}
 			if err := s.deps.Docs.ProjectMark(documentCtx, root.Anchor.ArtifactID, root.Anchor.MarkID, commentMarkRecord(root, replies, rootProjectionKind), actor); err != nil {
 				s.writeHandlerError(w, r, err)

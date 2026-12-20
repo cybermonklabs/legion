@@ -293,19 +293,25 @@ func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (
 	return pmdoc.BlockIDForRange(tree, r)
 }
 
-// SuggestionKind returns the kind recorded on a verified browser or server suggestion mark. A
-// projection reads it under WithCommentMarks on a closed issue too: of its thread root, where
-// a reply projects, and of the comment's own mark, where its author's edit does.
-func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {
+// SuggestionKind returns the kind recorded on a verified browser or server suggestion mark, and
+// whether the document holds the mark: a decided or orphaned suggestion's mark is gone, which is
+// a state of the document and no error. A projection reads it under WithCommentMarks on a closed
+// issue too: of its thread root, where a reply projects, and of the comment's own mark, where its
+// author's edit does.
+func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (kind string, found bool, err error) {
 	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	attrs, found := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 	if !found {
-		return "", ErrAnchorMissing
+		return "", false, nil
 	}
-	return suggestionKind(attrs, id)
+	kind, err = suggestionKind(attrs, id)
+	if err != nil {
+		return "", false, err
+	}
+	return kind, true, nil
 }
 
 // AcceptSuggestion applies the replacement for a suggestion mark.

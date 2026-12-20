@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -12,13 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// commentProjectionKind reads the suggestion's kind from the live document. ctx is the handler's
-// document context (Docs.Join), so the read joins the handler's transaction: it runs while that
-// transaction is open, where a second pooled connection is what deadlocks the pool
-// (poolguard.ErrNestedAcquire), and it reads the document as the transaction's own writes left it.
-func (s *server) commentProjectionKind(ctx context.Context, comment model.Comment) (string, error) {
+// commentProjectionKind reads the suggestion's kind from the live document, and whether the
+// document holds its mark; a comment that is no anchored suggestion has no mark to read, and
+// answers none found. ctx is the handler's document context (Docs.Join), so the read joins the
+// handler's transaction: it runs while that transaction is open, where a second pooled connection
+// is what deadlocks the pool (poolguard.ErrNestedAcquire), and it reads the document as the
+// transaction's own writes left it.
+func (s *server) commentProjectionKind(ctx context.Context, comment model.Comment) (kind string, found bool, err error) {
 	if comment.Suggestion == nil || comment.Anchor == nil {
-		return "", nil
+		return "", false, nil
 	}
 	return s.deps.Docs.SuggestionKind(ctx, comment.Anchor.ArtifactID, comment.Anchor.MarkID)
 }
@@ -61,13 +62,9 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		return err
 	}
 	replies = withWrittenReply(replies, comment)
-	projectionKind := ""
-	kind, kindErr := s.commentProjectionKind(ctx, marked)
-	if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-		return kindErr
-	}
-	if kindErr == nil {
-		projectionKind = kind
+	projectionKind, _, err := s.commentProjectionKind(ctx, marked)
+	if err != nil {
+		return err
 	}
 	return s.deps.Docs.ProjectMark(ctx, marked.Anchor.ArtifactID, marked.Anchor.MarkID,
 		commentMarkRecord(marked, replies, projectionKind), actor)

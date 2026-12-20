@@ -159,22 +159,26 @@ func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner,
 // never renders, so it says nothing of whether the block can be placed once the room is evicted.
 // Only a request that has gone away fails the read, and the request's own context says so: a
 // failed room's cause can carry another request's cancellation (a writer whose client went away
-// during its commit), which says nothing of this one.
-func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) {
+// during its commit), which says nothing of this one. So ended is true only for a failure met once
+// ctx has ended, and only there does a caller fail its read with ctx.Err(): a read that succeeded,
+// or had no block to place, answers as it would for a request still present, so the status the
+// route writes, which the access log and the request-duration metric count, follows what the read
+// met and not when the client left.
+func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (position model.AnchorPosition, ended bool) {
 	if anchor == nil || anchor.BlockID == nil || *anchor.BlockID == "" {
-		return model.AnchorPosition{}, nil
+		return model.AnchorPosition{}, false
 	}
 	path, err := s.deps.Docs.BlockPath(docs.WithoutRecoveryWait(ctx), anchor.ArtifactID, *anchor.BlockID)
 	if err == nil {
-		return model.AnchorPosition{AnchorBlock: &path}, nil
+		return model.AnchorPosition{AnchorBlock: &path}, false
 	}
 	code, documentError := documentErrorCode(err)
 	switch {
 	case ctx.Err() != nil:
-		return model.AnchorPosition{}, ctx.Err()
+		return model.AnchorPosition{}, true
 	case documentError && code == apicode.DocServiceUnavailable:
 	case errors.Is(err, pmdoc.ErrTargetNotFound):
-		return model.AnchorPosition{}, nil
+		return model.AnchorPosition{}, false
 	case documentError:
 	default:
 		code = apicode.InternalError
@@ -182,5 +186,5 @@ func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.A
 	// The field names the code by the name both versions give a document code and INTERNAL.
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
 		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
-	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
+	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, false
 }

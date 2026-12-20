@@ -3737,40 +3737,9 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// without it one row of a database somebody wrote by hand takes the process down for
 		// every search.
 		headlineText := deref(headline)
-		// The snippet is the headline set back into the text ts_headline read and widened to the
-		// constructs it cut into (pmdoc.SearchSnippet), read once for both the HTML snippet and its
-		// tree, so the two show the same text, with the row's own sentinel pair. Where no pair was
-		// free (pairFree is false, searchSentinelLateralSQL), the text holds a character of every
-		// pair, or there is no text, so the headline is read alone, with no text to set it back
-		// into. The hit is read in the mode of the text it was cut from (texttrees.ModeOfKind), by
-		// the snippet's check of where it draws code as by its tree, so the check reads the tree
-		// the reader is shown.
-		mode := texttrees.ModeOfKind(result.Kind)
-		setBackInto := deref(source)
-		if !pairFree {
-			setBackInto = ""
-		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		snippet, tree, eligible := searchHitSnippet(result.Kind, result.ID, headlineText, deref(source), pairFree, start, stop, trees, originText, windowStart, originPieces)
 		result.Snippet = markSnippet(snippet.Markdown, start, stop)
-		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
-		// it is one query's own headline, cut and marked for this search alone
-		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
-		// headline is the empty snippet here too, for the reason above: the tree of no text.
 		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
-			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
-			}
-			if err != nil {
-				// A failed trace keeps this hit's comments visible without failing the page.
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
 			result.SnippetTree = displaymodel.DisplayTree(tree)
 			result.SnippetTreeTaskComments = eligible
 		}
@@ -3781,6 +3750,48 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
+}
+
+// searchHitSnippet is one hit's snippet and, where trees asks for it, its tree. The snippet is the
+// headline set back into source, the text ts_headline read, and widened to the constructs it cut
+// into (pmdoc.SearchSnippet), read once for both the HTML snippet and its tree so the two show the
+// same text, with the row's own sentinel pair. Where no pair was free (pairFree is false,
+// searchSentinelLateralSQL), the text holds a character of every pair, or there is no text, so the
+// headline is read alone, with no text to set it back into. The hit is read in the mode of the
+// text it was cut from (texttrees.ModeOfKind), by the snippet's check of where it draws code as by
+// its tree, so the check reads the tree the reader is shown.
+//
+// The tree is no stored tree and is never primed from the table or stored in it: it is one query's
+// own headline, cut and marked for this search alone (pmdoc.DisplaySnippetJSON), so there is
+// nothing two readers would share. Its task comments are traced through the hit's whole source to
+// a boolean task (pmdoc.DisplaySearchSnippetJSON): originText is that source, windowStart where the
+// window starts in it, and originPieces an ask's authored pieces (searchOriginLateral). A trace
+// that fails, an ask's source with no authored pieces among them, is logged, and the hit answers
+// the snippet's plain tree with no ordinals, which keeps its comments visible without failing the
+// page.
+func searchHitSnippet(kind, id, headline, source string, pairFree bool, start, stop string, trees bool, originText *string, windowStart int,
+	originPieces []string) (snippet pmdoc.SearchCut, tree json.RawMessage, eligible []int) {
+	mode := texttrees.ModeOfKind(kind)
+	setBackInto := source
+	if !pairFree {
+		setBackInto = ""
+	}
+	snippet = pmdoc.SearchSnippet(headline, setBackInto, start, stop, mode)
+	if !trees {
+		return snippet, nil, nil
+	}
+	var err error
+	if kind == "ask" && originText != nil && originPieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, source, start, stop, mode,
+			pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", kind, "id", id, "error", err)
+		return snippet, pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
+	}
+	return snippet, tree, eligible
 }
 
 // searchEmbeddingUnavailableLine is the WARN line of a search whose query could not be embedded,

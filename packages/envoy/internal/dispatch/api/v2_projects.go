@@ -25,7 +25,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -450,13 +449,12 @@ type architectureSyncV2Input struct {
 // syncArchitectureV2 answers POST /api/v2/projects/{key}/architecture-syncs, the route the
 // syncs of /api/v1 become (the route map's J15): every source of the project, as POST
 // /api/v1/projects/{key}/architecture-sources/sync imports them (syncProjectSources), or the ones
-// repos names, each as POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync imports
-// it (Importer.Sync). Every named source is held to exist before any is imported, and each is
-// imported whatever another's import did. A failure recorded on its row - an access failure
-// among them, which the one-source route of /api/v1 answers 409 SOURCE_ACCESS - is that row's
-// last_error at 200; only one that could not be recorded is a 500, and a named source removed
-// while the sync runs is the 404 of a source the project does not hold, once those before it are
-// imported.
+// repos names, each imported alone (importArchitectureSource). Every named source is held to
+// exist before any is imported, and each is imported whatever another's import did. A failure
+// recorded on its row - an access failure among them, which the one-source route of /api/v1
+// answers 409 SOURCE_ACCESS - is that row's last_error at 200; only one that could not be recorded
+// is a 500, and a named source removed while the sync runs is the 404 of a source the project does
+// not hold (sourceHeldRefusal), once those before it are imported.
 func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -485,15 +483,13 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
-		switch {
-		case errors.Is(err, architecture.ErrNoSource):
-			writeSourceNotFound(w, r, key, source.Repo)
-			return
-		case err != nil && synced.Project == "":
-			// Sync could not even record the failure on the row: the database, not the model
-			// or GitHub, is what broke.
+		synced, ended := s.importArchitectureSource(r.Context(), key, source.Repo)
+		if err := sourceHeldRefusal(key, source.Repo, ended != importNoSource); err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if ended == importFailed {
+			s.writeHandlerError(w, r, unrecordedImport(r))
 			return
 		}
 		sources = append(sources, synced)
@@ -510,6 +506,17 @@ func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
 	}
 	if !held {
 		return errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
+	}
+	return nil
+}
+
+// sourceHeldRefusal refuses a sync of the project key's source from repo where held says the
+// project holds none: 404 SOURCE_NOT_FOUND, naming it. The sync asks it of the sources it read
+// (namedArchitectureSources), and again of each import's own load of its source
+// (importArchitectureSource), which a removal between the two leaves without one.
+func sourceHeldRefusal(key, repo string, held bool) error {
+	if !held {
+		return sourceNotFoundError(key, repo)
 	}
 	return nil
 }
@@ -533,8 +540,8 @@ func namedArchitectureSources(ctx context.Context, q queryer, key string, repos 
 		return nil, err
 	}
 	for _, repo := range named {
-		if !slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo }) {
-			return nil, sourceNotFoundError(key, repo)
+		if err := sourceHeldRefusal(key, repo, slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo })); err != nil {
+			return nil, err
 		}
 	}
 	return held, nil

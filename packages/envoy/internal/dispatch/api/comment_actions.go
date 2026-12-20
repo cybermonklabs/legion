@@ -697,13 +697,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		// An orphaned suggestion's mark is gone, so it has no projection kind to carry; the
 		// resolve still lands and ProjectMark writes only the marks map. Resolve is the one way
 		// to close a suggestion that can no longer be accepted or rejected.
-		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
-		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-			s.writeHandlerError(w, r, kindErr)
+		if projectionKind, _, err = s.commentProjectionKind(documentCtx, comment); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
-		}
-		if kindErr == nil {
-			projectionKind = kind
 		}
 		resolvedAt, err := ledger.Now(r.Context())
 		if err != nil {
@@ -726,13 +722,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		kind, kindErr := s.commentProjectionKind(documentCtx, comment)
-		if kindErr != nil && !errors.Is(kindErr, docs.ErrAnchorMissing) {
-			s.writeHandlerError(w, r, kindErr)
+		if projectionKind, _, err = s.commentProjectionKind(documentCtx, comment); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
-		}
-		if kindErr == nil {
-			projectionKind = kind
 		}
 		if comment.Anchor != nil {
 			var markErr error

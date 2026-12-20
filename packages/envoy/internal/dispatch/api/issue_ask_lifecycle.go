@@ -334,11 +334,11 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 		if err != nil {
 			return restoration{}, err
 		}
-		if refusal := form.refusal(specform.ActRestore); refusal != nil {
+		if reason, breaks := specFormRestoreReason(form); breaks {
 			// What the resolution states on the request's node waits for its ask.resolved, which
 			// queueRestoredAskEvents queues.
 			var held graphstore.Uncaused
-			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, refusal.Error(), actor, &held)
+			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, reason, actor, &held)
 			if err != nil {
 				return restoration{}, err
 			}
@@ -371,6 +371,19 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 		}
 	}
 	return restore, nil
+}
+
+// specFormRestoreReason is the reason a restore leaves an approval request resolved with where
+// form, the judgment of the versions it names, finds a covered document's text breaking the form
+// of The Spec: the findings, as the refusal of specform.ActRestore words them. breaks is false
+// where it finds none, and the request opens again. It answers the refusal's words, not the
+// refusal: a breach is recorded on the request, and no reopen answers it.
+func specFormRestoreReason(form specFormResult) (reason string, breaks bool) {
+	refusal := form.refusal(specform.ActRestore)
+	if refusal == nil {
+		return "", false
+	}
+	return refusal.Error(), true
 }
 
 // specFormRestoreResolution is the resolution kind of an approval request a restore leaves

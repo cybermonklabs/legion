@@ -317,9 +317,12 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 				Replies:   make([]MarkReply, 0),
 			}
 			if kind == MarkSuggestion {
-				suggestionKind, err := service.SuggestionKind(ctx, artifactID, id)
+				suggestionKind, found, err := service.SuggestionKind(ctx, artifactID, id)
 				if err != nil {
 					return fmt.Errorf("SuggestionKind: %w", err)
+				}
+				if !found {
+					return fmt.Errorf("SuggestionKind: the document does not hold the suggestion mark %q", id)
 				}
 				op("SuggestionKind")
 				pass.SuggestionKind = suggestionKind

@@ -516,9 +516,10 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 		}
 	}
 	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
-		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
-		if err != nil {
-			return commentRead{}, err
+		var ended bool
+		comment.AnchorPosition, ended = s.anchorBlock(ctx, comment.Anchor)
+		if ended {
+			return commentRead{}, ctx.Err()
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)

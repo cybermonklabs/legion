@@ -373,7 +373,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 // (the code-rule analyzer keyedwrite, internal/lint/keyedwrite). A write runs it once its
 // transaction has committed: the position is the document service's to read and the trees are
 // read off any transaction of the caller's, and neither fails the answer - an anchor read fails
-// only with the request's context (anchorBlock), and a row with no ask.opened event, which the
+// only with the request's context (anchorAsksV2), and a row with no ask.opened event, which the
 // write itself appended, is the server's fault (finishAsksV2).
 func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows []askV2) (askWriteV2, error) {
 	if err := s.anchorAsksV2(ctx, rows); err != nil {
@@ -410,12 +410,13 @@ func askV2Pointers(rows []askV2) []*model.Ask {
 	return pointers
 }
 
-// anchorAsksV2 fills in each row's anchor block position (anchorBlock).
+// anchorAsksV2 fills in each row's anchor block position (anchorBlock), and fails with ctx's own
+// error where a block's read failed once the request had gone away.
 func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	for index := range rows {
-		position, err := s.anchorBlock(ctx, rows[index].Anchor)
-		if err != nil {
-			return err
+		position, ended := s.anchorBlock(ctx, rows[index].Anchor)
+		if ended {
+			return ctx.Err()
 		}
 		rows[index].AnchorPosition = position
 	}

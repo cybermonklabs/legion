@@ -450,10 +450,10 @@ var servingBlockCountsQuery = `
 // (store/pool.go). Nothing the lock protects is settled here - the coverage is a report the
 // answer carries, and a gap refuses nothing.
 //
-// A coverage read that fails does not fail the request: it is logged here, the request is
-// recorded as it was before the answer carried any coverage at all, and unread says the answer
-// could not count the gaps rather than that it found none. Reading the document itself is the
-// request's error, as it is inside the transaction.
+// A coverage read that fails does not fail the request: it is logged (approvalIssueCoverage), the
+// request is recorded as it was before the answer carried any coverage at all, and unread says the
+// answer could not count the gaps rather than that it found none. Reading the document itself is
+// the request's error, as it is inside the transaction.
 func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Actor, id string) (gaps []string, unread bool, err error) {
 	artifact, err := s.loadArtifact(ctx, q, id)
 	if err != nil {
@@ -462,10 +462,22 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	if !isSpecDocument(artifact) {
 		return []string{}, false, nil
 	}
-	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
-	if err != nil {
-		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
+	coverage, read := s.approvalIssueCoverage(ctx, q, who, artifact.ID, *artifact.IssueKey)
+	if !read {
 		return []string{}, true, nil
 	}
 	return missingCheckGaps(coverage), false, nil
+}
+
+// approvalIssueCoverage is issueCoverage of issueKey for who, the coverage an approval request's
+// answer carries for document artifactID, and whether it was read: a read that fails is logged
+// here and answers no coverage, since a gap refuses nothing and the request is recorded all the
+// same (approvalCoverage).
+func (s *server) approvalIssueCoverage(ctx context.Context, q queryer, who model.Actor, artifactID, issueKey string) (coverage displaymodel.IssueCoverage, read bool) {
+	coverage, err := s.issueCoverage(ctx, q, who, issueKey, nil)
+	if err != nil {
+		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifactID, "error", docs.LoggedError(err))
+		return displaymodel.IssueCoverage{}, false
+	}
+	return coverage, true
 }

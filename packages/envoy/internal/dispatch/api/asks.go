@@ -1227,9 +1227,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
-		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		var ended bool
+		ask.AnchorPosition, ended = s.anchorBlock(r.Context(), ask.Anchor)
+		if ended {
+			s.writeHandlerError(w, r, r.Context().Err())
 			return
 		}
 	}
