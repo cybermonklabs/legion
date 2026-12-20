@@ -228,6 +228,7 @@ go_test(
         "publisher_stalled_write_test.go",
         "reconnect_err_test.go",
         "reconnect_writes_test.go",
+        "reconnecting_send_payload_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
         "refusal_subject_choice_test.go",

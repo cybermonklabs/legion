@@ -34,9 +34,10 @@ const everySendMsgID = "every-send-id"
 // the same message with the same ErrTooLarge in the same words, so each path is asked under a
 // condition where nats.go's refusal would not answer first: an ended context for the stored and core
 // publishes, the stored forward and the raw write; nats.go's pending limit held for a window's send;
-// and for a window's request, a handshake held at its subscribe, with the account's count of
-// subscriptions read across the refusal. A window whose deadline has passed, before the send or
-// during its size read, answers ErrWindowDeadline instead.
+// for a window's request, a handshake held at its subscribe; and for the request and the stored
+// forward, the account's count of subscriptions read across the refusal, which nats.go's refusal at
+// the publish after the reply inbox's subscribe would move. A window whose deadline has passed,
+// before the send or during its size read, answers ErrWindowDeadline instead.
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
 	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	paths := []payloadSendPath{
@@ -109,6 +110,9 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			}
 			for _, variant := range payloadSendVariants(path) {
 				t.Run(variant.name, func(t *testing.T) { checkOrdinaryPayloadRefusal(t, variant) })
+			}
+			if path.name == "stored-forward" {
+				t.Run("live-before-subscribe", func(t *testing.T) { checkForwardPayloadBeforeSubscribe(t, path) })
 			}
 		})
 	}
@@ -364,6 +368,42 @@ func checkRequestPayloadBeforeSubscribe(t *testing.T, path payloadSendPath) {
 				t.Error("refused request reached requestSubscribed and its held handshake")
 			}
 			requirePayloadRefusal(t, payloadWindowImmediate(t, outcome), physical, limit, false)
+		})
+	}
+}
+
+// checkForwardPayloadBeforeSubscribe sends each oversized forward under a live context on a server
+// of its own, whose account's subscription count no other test moves.
+func checkForwardPayloadBeforeSubscribe(t *testing.T, path payloadSendPath) {
+	srv, uri := testnats.Start(t)
+	direct := testnats.Connect(t, uri)
+	account := testnats.ConnAccount(t, direct)
+	monitorTransport := &http.Transport{}
+	t.Cleanup(monitorTransport.CloseIdleConnections)
+	monitorClient := &http.Client{Transport: monitorTransport}
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	conn := client.Connection()
+	limit := int(conn.MaxPayload())
+	for _, size := range payloadOverflowSizes(path) {
+		t.Run(size, func(t *testing.T) {
+			subject := contracts.LegacyAgentSubject("ses_every_send_forward_count")
+			item, data, physical := payloadPastLimit(t, path, subject, limit, size)
+			if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush before the subscription count: %v", err)
+			}
+			before := payloadSubscriptionInserts(t, monitorClient, srv.MonitorURL(), account)
+			err := path.send(testwait.Context(t), client, subject, item, data)
+			if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush after the refused forward: %v", err)
+			}
+			if after := payloadSubscriptionInserts(t, monitorClient, srv.MonitorURL(), account); after != before {
+				t.Errorf("refused forward subscribed before its size check: account num_inserts = %d, want unchanged %d", after, before)
+			}
+			requirePayloadRefusal(t, err, physical, limit, false)
 		})
 	}
 }

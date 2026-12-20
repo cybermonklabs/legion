@@ -3629,7 +3629,8 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // session read and the wake report, which show the message passed the early check, and nothing on
 // the target's subjects, which shows the publish sent nothing. Each band message is sized, under the
 // idempotency key its request sends, to be within the bound without the stamp and one byte past it
-// with, and the test fails UNKNOWN when the text it solves is not (bandText, stampBand).
+// with; where the text it solves does not give that size, the test fails with an UNKNOWN message
+// before it sends that message (bandText, stampBand).
 //
 // The control is the first three rows with a message within the max payload and a live deadline:
 // each must be answered 200, with at least one message counted on the listener's connection and
