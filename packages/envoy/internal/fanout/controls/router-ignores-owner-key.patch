@@ -1,0 +1,20 @@
+Control router-ignores-owner-key of fanout-v-engine: a router that reads a restore of
+envoy_fanout which took its owner key back routes on, as no partition owner may.
+It must fail TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -218,11 +218,7 @@
+ 	if r.identity != "" && reconnects == r.reconnects && violation == r.violation {
+ 		return nil
+ 	}
+-	if r.identity != "" {
+-		if err := r.owner.HoldsOwnerKey(ctx); err != nil {
+-			return err
+-		}
+-	}
++	// Control router-ignores-owner-key: the router reads no owner key after a hold.
+ 	records := r.cfg.Records
+ 	if records == nil {
+ 		records = store.StreamRecords(r.client)

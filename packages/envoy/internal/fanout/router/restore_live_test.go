@@ -4,6 +4,7 @@ package router_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func reconnecting() []natsgo.Option {
@@ -157,4 +159,65 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 		}
 		return info.AckFloor.Stream, info.AckFloor.Stream == n2
 	})
+}
+
+// A restore of envoy_fanout to a snapshot from before the router's activation takes the router's
+// owner key back, so the router stops at its next step after its writer hold, routing nothing
+// more, as a partition's owner stops at such a restore (store.Owner.HoldsOwnerKey).
+func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	ctx, cancel := context.WithTimeout(testnats.Context(t), 45*time.Second)
+	defer cancel()
+	cfg := w.config("replica-a", unbounded)
+	ownerConn, _ := w.rig.ConnectFanout(t, 0)
+	o, err := router.ActivateOwner(ctx, ownerConn, cfg, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(o.Close)
+	start(t, "the live partition owner", ownerConn, o.Drain, o.Run)
+	sid := w.sessionIn(t, "ses_owner_key", 0)
+	w.register(t, sid, ctxN(1), alpha)
+	state := "KV_" + topology.FanoutStateBucket
+	snap, err := testnats.SnapshotStream(ctx, w.operator.Conn(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	routerConn, routerProxy := w.rig.ConnectFanout(t, 0, reconnecting()...)
+	r, err := router.ActivateRouter(ctx, routerConn, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	s1 := w.topic(t, alpha)
+	for len(w.copiedSources(t, sid, ctxN(1))) < 1 {
+		if err := r.CopyStep(ctx); err != nil {
+			t.Fatalf("route %d: %v", s1, err)
+		}
+	}
+	if err := r.CommitStep(ctx); err != nil {
+		t.Fatalf("commit %d: %v", s1, err)
+	}
+
+	if err := w.operator.DeleteStream(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := testnats.RestoreStream(ctx, w.operator.Conn(), state, snap); err != nil {
+		t.Fatal(err)
+	}
+	js, err := w.operator.Conn().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, js, state, 3)
+	s2 := w.topic(t, alpha)
+	routes := r.Counts().Routes
+	reconnect(t, routerConn, routerProxy)
+	if err := r.CopyStep(ctx); !errors.Is(err, store.ErrRestored) {
+		t.Fatalf("the router's step after a restore took its owner key back: %v, want its stop for the restore", err)
+	}
+	if got := r.Counts().Routes; got != routes {
+		t.Fatalf("the router sent %d more routes after a restore took its owner key back, want none: %d is not routed", got-routes, s2)
+	}
 }
