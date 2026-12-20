@@ -405,7 +405,7 @@ func returnPlace(t Task, returnTo int64) int64 {
 // acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.forgetRunningAgent(t.ID)
-	if st.holdsStart(t, movedBack, carried, ended) {
+	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
