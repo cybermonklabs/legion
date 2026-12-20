@@ -413,7 +413,7 @@ theorem eventKeeps_pullRequest_of
   split
   · exact hK _ h0
   rename_i hown
-  have hown' : e.pullRequest.own = true := by simpa using hown
+  have hown' : ownPullRequest s e.pullRequest.pullRequest = true := by simpa using hown
   obtain ⟨hps, hpb⟩ := hpr hown'
   have h1 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=

@@ -174,7 +174,7 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
                                   body := row.report } ended worked
   return st
 
-/-- `applyOnMain` (`Step.lean:543-548`) over the gate `gate`. -/
+/-- `applyOnMain` (`Step.lean:588-593`) over the gate `gate`. -/
 def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) («at» : Core.Time) (ti : Nat)
     (carried : Handoff) (ended : Notice) (worked : StepRecord) (head : String) : Stepping :=
   let st := moveOnGate gate { st with s.movedAt := «at» } ti carried ended worked
@@ -182,10 +182,10 @@ def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
-/-- `pullRequestEvent` (`Step.lean:550-594`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean:595-639`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !ownPullRequest s p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
