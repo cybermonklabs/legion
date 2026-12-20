@@ -396,8 +396,9 @@ issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=
 in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
 it, `priority-page-request.json`, holds them: its rows per page, its path and query with
 `{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
-package. It sends that request 200 times, one at a time, each with the User-Agent
-`priority-page-production/<probe id>`, and reads back from the
+package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
+`ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
+at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
 container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
 browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
 lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe

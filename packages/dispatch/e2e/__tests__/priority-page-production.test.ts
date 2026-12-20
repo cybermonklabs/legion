@@ -11,7 +11,8 @@
  *  probe id its filter names put in each; `sleep`, which records its argument and returns at once;
  *  and, where a row names one, `date`, the host's clock. The request the probe must send is the
  *  one the fixture beside the script holds (`priority-page-request.json`), which this file reads
- *  as data (`pageRequest`). This file imports nothing of the web package. */
+ *  as data (`pageRequest`); the web package's `web/src/api/issue-pages.test.ts` holds that fixture
+ *  equal to the page's own first-page request. This file imports nothing of the web package. */
 
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";

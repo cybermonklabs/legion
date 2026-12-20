@@ -11,6 +11,7 @@
  * whole read. It cannot measure a checkout that does not export this name, but where the run
  * names the whole form (`READS_WHOLE=1`), as the check's control at the merge base, whose web app
  * reads the list whole, does. The production probe beside it, `priority-page-production.sh`,
- * reads the page's first-page request from a fixture of its own.
+ * reads the page's first-page request from a fixture of its own, which `issue-pages.test.ts` holds
+ * equal to this count and to the request `advancesIssuePage` sends.
  */
 export const ISSUE_PAGE_ROWS = 200;

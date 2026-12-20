@@ -51,16 +51,14 @@ export PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" CALLED="$work/called"
 export CHANGE_BASE_STATE=repo/state
 repo=$TEST_SRCDIR/repo
 
-# repository <state> [<path read>] [<base's baseline>]: the change-base repository the run reads.
+# repository <state> <path read> <base's baseline>: the change-base repository the run reads.
 repository() {
   rm -rf -- "$repo"
   mkdir -p "$repo"
   printf '%s\n' "$1" > "$repo/state"
-  printf '%s\n' "${2:-$baseline}" > "$repo/paths"
-  if [ -n "${3:-}" ]; then
-    mkdir -p "$(dirname "$repo/files/${2:-$baseline}")"
-    printf '%s\n' "$3" > "$repo/files/${2:-$baseline}"
-  fi
+  printf '%s\n' "$2" > "$repo/paths"
+  mkdir -p "$(dirname "$repo/files/$2")"
+  printf '%s\n' "$3" > "$repo/files/$2"
 }
 
 # run <name> <want status>: the wrapper in the copy, its status held to the one wanted.
@@ -111,7 +109,6 @@ repository base "$baseline" '{"version": 1, "fingerprints": {}}'
 mv "$copy/$baseline" "$work/moved.json"
 run "a head without the baseline" 2
 not_called "a head without the baseline"
-mv "$work/moved.json" "$copy/$baseline"
 
 [ "$cases" -gt 0 ] || { echo "UNKNOWN: no case ran" >&2; exit 1; }
 echo "check-clones-ci.test.sh: $cases runs, $failures problems"
