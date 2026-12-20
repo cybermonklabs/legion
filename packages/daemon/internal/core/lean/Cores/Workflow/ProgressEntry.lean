@@ -668,7 +668,7 @@ theorem core_same {P : List (String × Int64)} {a b : State} (hS : Same a b) (h 
     hS.entries
   noHolds := noHolds_tasks hS.tasks hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds
   ledger := ledger_same hS.l h.ledger
-  occupants := occupants_tasks hS.tasks hS.running h.occupants
+  occupants := occupants_tasks hS.tasks hS.running hS.waiters hS.generation hS.architect h.occupants
 
 /-- A part that keeps every field the invariant reads and only adds effects keeps the invariant. -/
 theorem Keeps.frame {P : List (String × Int64)} {a b : Stepping} (h : Keeps P a) (hS : Same a.s b.s) (g : Grows a b) :
@@ -816,7 +816,7 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
         · exact Or.inr (Or.inl (rerunRun_of hr' hv.symm hS.openRuns hS.generation))
       · exact Or.inr (Or.inl (rerunRun_of hr hv.symm hS.openRuns hS.generation))
       · exact Or.inr (Or.inr ⟨i, rerunHeld_of hh hv.symm hS.waiters hS.generation hS.architect ht⟩)
-  · exact occupants_tasks ht hS.running h.occupants
+  · exact occupants_tasks ht hS.running hS.waiters hS.generation hS.architect h.occupants
 
 theorem lastAfter_mem (mk : Owed → Effect) :
     ∀ (L : Core.EffectID) (os : List Owed), lastAfter L os = L ∨ lastAfter L os ∈ (emitted mk L os).map (·.id)
@@ -1068,7 +1068,9 @@ join). -/
 theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (t : Task)
     (step : LineStep) (claim : String)
     (ht : ∃ u ∈ st.s.tasks, u.id = t.id ∧
-      (Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)) :
+      (Idle u ∧ (stepAt u u.«at»).2 = true ∧
+          (∀ w ∈ st.s.agentWaiters, ¬ (MergeRerunAt u w.place ∧ RerunW st.s u w.place w)) ∨
+        u.state = TaskRunning ∧ u.wait = WaitJoin)) :
     Keeps P (rememberRunningAgent st t step claim) := by
   rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvc, he⟩
   · rw [he]; exact h
@@ -1144,7 +1146,7 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
       exact hwaits u hu hr hwa
     · intro p hra hr
       exact rerunCarried_view (hrc t htm p hp' hra hr) hv.symm
-  · exact occupants_tasks ht hS.running h.occupants
+  · exact occupants_tasks ht hS.running hS.waiters hS.generation hS.architect h.occupants
 
 theorem heldW_task {s : State} {t : Task} {w : AgentWaiter} (h : HeldW s t w) : w.task = t.id := h.1
 
@@ -1342,7 +1344,7 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds,
     ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
       hS.attests, hS.waiters, hS.architect⟩ h.ledger,
-    occupants_tasks ht hS.running h.occupants⟩
+    occupants_tasks ht hS.running hS.waiters hS.generation hS.architect h.occupants⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [eo, er, show b.generation = a.generation from hS.generation]; exact this
   · refine ⟨fun r hr hp => ?_, fun o ho => ?_⟩

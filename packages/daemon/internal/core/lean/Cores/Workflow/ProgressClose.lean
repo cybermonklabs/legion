@@ -826,11 +826,11 @@ def merge : LineStep := { (default : LineStep) with phase := Merging, role := Me
 /-- `u` tests under `A` (2) and is reviewed under `B` (3); `v` the other way round. Each stands at its merge (4) with
 its stale step at 3 to run again. -/
 def u : Task :=
-  { (default : Task) with id := "u", line := [implement, testA, reviewB, merge], «at» := 4, state := TaskRunning,
-    reruns := [3] }
+  { (default : Task) with
+    id := "u", line := [implement, testA, reviewB, merge], «at» := 4, state := TaskRunning, reruns := [3] }
 def v : Task :=
-  { (default : Task) with id := "v", line := [implement, reviewB, testA, merge], «at» := 4, state := TaskRunning,
-    reruns := [3] }
+  { (default : Task) with
+    id := "v", line := [implement, reviewB, testA, merge], «at» := 4, state := TaskRunning, reruns := [3] }
 
 /-- The held start of `x`'s stale step at 3 on `step`, episode `ep`. -/
 def waitOf (x : Task) (step : LineStep) (ep : Int64) : AgentWaiter :=
