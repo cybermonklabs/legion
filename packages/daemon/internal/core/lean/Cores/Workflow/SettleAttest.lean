@@ -1700,10 +1700,10 @@ theorem settled_guard {s : State} {T : Task} (h : WaitsSettled s T) :
 
 theorem stands_r1 {s : State} {T : Task} (h : WorkStandsDoc s T) :
     ((stepRow s T).completed == 0 &&
-      ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person)) = false := by
-  rcases h with h | ⟨h1, h2⟩
+      (onMain T || (stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person)) = false := by
+  rcases h with h | ⟨h0, h1, h2⟩
   · simp [h]
-  · simp [h1, h2]
+  · simp [h0, h1, h2]
 
 theorem waiting_r2 {s x : State} {T : Task} (h : RejoinsWaiting s x T) :
     (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
@@ -1772,12 +1772,13 @@ theorem guard_parts {s : State} {T : Task}
 
 theorem stands_of_r1 {s : State} {T : Task}
     (h : ((stepRow s T).completed == 0 &&
-      ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person)) = false) :
+      (onMain T || (stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person)) = false) :
     WorkStandsDoc s T := by
   by_cases hc : (stepRow s T).completed = 0
   · right
-    simp only [hc, beq_self_eq_true, Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at h
-    exact ⟨h.1, by simpa using h.2⟩
+    simp only [hc, beq_self_eq_true, Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq,
+      Bool.not_eq_true'] at h
+    exact ⟨h.1.1, h.1.2, by simpa using h.2⟩
   · exact Or.inl hc
 
 theorem lets_of_r3 {s x : State} {T : Task}
