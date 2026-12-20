@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
@@ -360,7 +361,7 @@ export const ConversationTab = memo(function ConversationTab({
     onSuccess: ({ id, kind }) => {
       void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
       if (kind === "reopen") return;
-      if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
+      if (anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })) return;
       setThreadOpen(id, false);
       if (phone.id === id) phone.hide();
     },
@@ -910,7 +911,9 @@ export const ConversationTab = memo(function ConversationTab({
           )}
           {/* Nothing to list only where every read answered and no page of older comments is out. */}
           {shown.length === 0 && failures.length === 0 && !hasNextPage ? (
-            <p className={textMutedOnCanvas}>No conversations yet.</p>
+            <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
+              No conversations yet.
+            </p>
           ) : null}
         </ViewportAnchor>
       )}

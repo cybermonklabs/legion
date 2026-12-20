@@ -4,7 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -122,6 +122,20 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the time bar, UNKNOWN and grading test for card-questions.sh, over a stand-in
+# python3 server (no Dispatch server and no model). Its ask rows start a server binary as the
+# harness does, through scripts/e2e/lib's held-port.py and port-file.sh.
+harness_test(
+    name = "card_questions_test",
+    src = "card-questions.test.sh",
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
 # Docker commands.
 harness_test(
@@ -134,8 +148,9 @@ harness_test(
 
 # Job test-x86_64: the verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or
 # GitHub): harness.sh runs each group that --groups prints, over two shards. The --clients groups
-# find the real npm and node on PATH, as --real-npm does.
-harness_test(
+# find the real npm and node on PATH, as --real-npm does. The gate reads the stacks' YAML with the
+# declared PyYAML.
+tool_harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
@@ -143,6 +158,7 @@ harness_test(
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],
+    tools = ["pyyaml"],
 )
 
 # Job test-x86_64: the isolation test for dev-airlock.sh (fakes psql/go/curl; no real Postgres,
@@ -429,6 +445,7 @@ with_tools_test(
         "e2e-local.sh",
         ":e2e_local_binaries",
         ":files_fixtures_github_any",
+        "//:bazel_pins",
         "//packages/envoy-client:srcs",
         "//scripts/e2e/lib:all_files",
     ],
@@ -641,21 +658,21 @@ exports_files(
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
-# rows (internal/bus), the naming protocol's rows (consumernames), the listener durable's
-# (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
-# (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
-# internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
-# longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
-# the target's 900-second bound when compilation and listing take at most five minutes; on an empty
-# Go cache
-# the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
-# end a hung run before Go prints its timeout dump.
+# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
+# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
+# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
+# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
+# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
+# package's own start, so for every package that starts within the first 300 s it ends inside the
+# target's 900-second deadline, and Go's timeout ends a hung package, with its dump, first; CI's
+# reading of when each starts is in .github/ci-notes/forced-order.md.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
 # of both packages would all skip there, and forced-order.sh fails a package whose every
-# forced-order test skipped.
+# forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
+# on the linked server.
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -682,6 +699,43 @@ harness_test(
     ],
 )
 
+# The daemon intake's forced-order rows (durable_names_forced_order_test.go and
+# durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
+# run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
+# migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
+# forced-order.sh fails a package whose forced-order tests all skipped. Like every no-sandbox
+# target this one is external, so harness_test adds the job's service URLs to its env_inherit
+# (bazel/go/services.bzl#JOB_URLS): it reads the Postgres service of its test-x86_64 leg through
+# LEGION_TEST_PG_DSN, as intake_test does (job_services) and forced_order_linked_test's Legion rows
+# read theirs through DISPATCH_TEST_DATABASE_URL.
+# keep
+harness_test(
+    name = "forced_order_intake_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/daemon",
+        "./internal/intake/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_intake_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/testnatsinprocess:all_files",
+    ],
+    deadline = 900,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # keep
 harness_test(
     name = "forced_order_linked_test",
@@ -692,6 +746,7 @@ harness_test(
         "packages/envoy",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
+        "./internal/forcedorder/",
         "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
@@ -707,6 +762,7 @@ harness_test(
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
@@ -775,8 +831,17 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/forcedorder:forcedorder_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
+)
+
+# The intake run compiles the daemon intake's tests, with every package they import.
+# keep
+go_srcs(
+    name = "forced_order_intake_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local
