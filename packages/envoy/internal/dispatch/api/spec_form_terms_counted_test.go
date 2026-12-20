@@ -71,9 +71,9 @@ var countedWalkBuild struct {
 // countedWalkBinary is the path of this process's counted test binary: this package's test binary
 // with coverage counters in countedWalkPackages, built by `go test -c` with -covermode=atomic.
 // Under Bazel it is the binary :counted_walk_binary built (declaredCountedWalkBinary), so a test
-// builds none within its deadline: a build from the test's empty Go cache took most of
-// api_norace_counted_test's 480 s and ran past them on a loaded runner. Under go test it builds
-// one, with -covermode=atomic, the one mode a GOFLAGS of -race, which reaches that build, allows:
+// builds none within its deadline: a build from the test's empty Go cache takes most of
+// api_norace_counted_test's 480 s. Under go test it builds one, with -covermode=atomic, the one
+// mode a GOFLAGS of -race, which reaches that build, allows:
 // the build reads the environment and none of the flags this build was given (-race, -tags), so in
 // a run with -race on the command line it is a plain build. It reads the packages it counts from
 // their files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage
@@ -181,7 +181,7 @@ func TestTheCountedTestsRunTheBinaryTheirTargetDeclaresAndBuildNone(t *testing.T
 // countedWalkOutput runs name with args, and env added to the test's own, under ctx, in this
 // package's directory of the checkout (testcheckout.Find): under go test the test's own directory,
 // where `go test -c .` builds the counted test binary, and under Bazel the checkout's
-// (source_tree), where the counted runs start as they did when the test built that binary there.
+// (source_tree).
 // It returns what the run wrote and why it failed. A run that ctx ends fails with ctx's error.
 func countedWalkOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
 	dir, err := testcheckout.Find()

@@ -2611,11 +2611,10 @@ go_test_part(
 # The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
 # runs the counted test binary :counted_walk_binary builds (DISPATCH_COUNTED_WALK_BINARY,
 # spec_form_terms_counted_test.go) in the tree of the module's files (source_tree), and builds
-# none: a build of its own, from the test's empty Go cache, took most of the deadline and ran past
-# it on a loaded runner. Its data replaces api_test's. With no build of its own, its process tree
-# (the test binary, the counted runs it starts, and its Postgres server and backends, about half
-# of it) measured at most 974 MB, so it reserves 1,200 MB, not the 7,500 MB the build inside it
-# needed; the build reserves its own (counted-walk.bzl).
+# none: a build from the test's empty Go cache takes most of the deadline. Its data replaces
+# api_test's. With no build of its own, its process tree (the test binary, the counted runs it
+# starts, and its Postgres server and backends, about half of it) measured at most 974 MB, so it
+# reserves 1,200 MB; :counted_walk_binary's build reserves its own (counted-walk.bzl).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
