@@ -84,6 +84,7 @@ import {
   type TextareaEdit,
 } from "../conversation/textarea-edit";
 import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
+import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -97,6 +98,7 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
@@ -1013,11 +1015,10 @@ type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Inp
  * through the composer's `setText` where the browser makes no native edit. `box` is the composer's
  * handle on the box, which its picks and attachments write into.
  *
- * The input's autosize measures the draft's height when the box renders, its text changes or the
- * window resizes, but not when a DOM write alone changes its width. The keyboard-up layout widens
- * it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in the narrower box would keep
- * the taller height and take the thread's room. A width change renders this box again, and only
- * it, which measures it.
+ * The box fits its height to the draft each time it renders (`FittedTextarea`), but a DOM write
+ * alone can change its width. The keyboard-up layout widens it that way (`use-keyboard-overlay.ts`),
+ * so a draft that wrapped in the narrower box would keep the taller height and take the thread's
+ * room. A width change renders this box again, and only it, which measures it.
  *
  * The input draws the composer text the store last published, and the store publishes a
  * keystroke's text only when the render that the keystroke started commits. A render of this box
@@ -1081,6 +1082,7 @@ function LiveMessageBox({
         remember(event);
       }}
       ref={attachHistory}
+      render={<FittedTextarea />}
     />
   );
 }
@@ -1227,11 +1229,11 @@ export function AgentThread({
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
-  // The line under the box reads nothing until a person presses Send and the press is refused
-  // (INFRA-812, R6): an empty box is where this view rests, and a reason printed there before
-  // anybody tries is rule text on the page, which the question mark under the box now holds.
-  // The reason reaches a screen reader all the same, on the button's own hidden line and its
-  // title, and the next thing typed clears the press.
+  // The line under the box reads nothing until a person presses Send and the press is refused:
+  // an empty box is where this view rests, and a reason printed there before anybody tries
+  // is rule text on the page, which the help page explains. The reason reaches a screen
+  // reader all the same, on the button's own hidden line and its title, and the next thing typed
+  // clears the press.
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
@@ -1462,11 +1464,14 @@ export function AgentThread({
                 // Native textarea placeholders do not reliably draw an ellipsis, so the native
                 // placeholder is empty. The visible hint below truncates as ordinary text, and the
                 // complete hint names this input. Neither can resize an empty box as the pane widens.
-                maxRows={boxTextEmpty ? 1 : undefined}
                 onBlur={() => setTyping(false)}
                 onFocus={() => setTyping(true)}
                 onKeyDownCapture={(event) => {
                   referenceKeys.current?.(event);
+                  // Enter sends here (`submitMode`), so Shift+Enter is the box's newline key. It
+                  // continues a list with a reference or command list open too: assistant-ui leaves
+                  // a modified Enter to the input.
+                  if (textareaListNewline(event, event.currentTarget, "Shift+Enter")) return;
                   if (event.key !== "Tab" && !armsListTabExit(event)) return;
                   // assistant-ui takes Tab in an open reference or command list on its bubble handler.
                   if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
@@ -1575,8 +1580,8 @@ export function AgentThread({
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At
-              rest it reads nothing - how to send is a rule of the page, which the question mark
-              under the box now holds (INFRA-812, R6), not a word about this press. */}
+              rest it reads nothing - the keys that send are listed under Writing in the app's
+              keyboard shortcuts (`?`) and on the docs' Keyboard page, not on this line. */}
           <p
             className={`text-xs ${textMutedOnCanvas}`}
             data-testid="agent-composer-hint"

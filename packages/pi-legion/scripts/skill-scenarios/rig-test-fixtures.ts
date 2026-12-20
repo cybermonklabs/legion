@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SyncSubprocess } from "bun";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 
