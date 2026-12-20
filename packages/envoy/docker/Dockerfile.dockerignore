@@ -40,7 +40,6 @@ skills/AGENTS.md
 **/testdata/**
 
 # Envoy: test files and deploy tooling not needed in the image.
-packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
