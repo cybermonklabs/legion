@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -47,7 +45,7 @@ func TestToolIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(testwait.Context(t), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", identityHelperEnv+"=1",
-		self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
+		"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"), self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestToolIdentityHelper")) {
 		t.Fatalf("TestToolIdentityHelper as root: %v\n%s", err, out)
@@ -86,7 +84,7 @@ func TestToolIdentityHelper(t *testing.T) {
 		{"control: the executor's own user", "0", &Identity{UID: 0, GID: 0}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newIdentityRig(t, tc.user, open)
+			r := newRigIn(t, open, tc.user)
 			run := r.command("identity", shellArgs{Command: identityScript})
 			run.Env["LEGION_SESSION_TOKEN"] = "the-session's-identity"
 			run.Env["CREDENTIAL"] = credential
@@ -103,13 +101,4 @@ func TestToolIdentityHelper(t *testing.T) {
 			}
 		})
 	}
-}
-
-// newIdentityRig is a rig whose tools run as user, in a workspace that user may enter.
-func newIdentityRig(t *testing.T, user *Identity, work string) *rig {
-	t.Helper()
-	r := &rig{t: t, log: newTestLog(t), dir: t.TempDir(), work: work, sid: uuid.New(), epoch: 1, user: user}
-	r.log.lease(t, r.sid, r.epoch)
-	r.e = r.open()
-	return r
 }

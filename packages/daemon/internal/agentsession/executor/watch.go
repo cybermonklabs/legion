@@ -246,9 +246,9 @@ func (o *output) finish(rec *Record) error {
 	return nil
 }
 
-// text is the output as the model reads it, under the text rule: all of it up to 2*HeadTail
-// bytes, else its first and last HeadTail bytes, each cut at a whole character, around a line
-// that says how much was left out.
+// text is the output as the model reads it: all of it up to 2*HeadTail bytes, else its first and
+// last HeadTail bytes, each cut at a whole character, around a line that says how much was left
+// out. The result's event holds it to the text rule (event.New).
 func (o *output) text() (string, error) {
 	total := o.off
 	if total == 0 {
@@ -259,7 +259,7 @@ func (o *output) text() (string, error) {
 		if _, err := o.file.ReadAt(all, 0); err != nil && !errors.Is(err, io.EOF) {
 			return "", err
 		}
-		return event.ValidText(all), nil
+		return string(all), nil
 	}
 	head := make([]byte, HeadTail)
 	if _, err := o.file.ReadAt(head, 0); err != nil {
@@ -285,7 +285,7 @@ func (o *output) text() (string, error) {
 	}
 	left := total - int64(len(head)) - int64(len(tail))
 	return fmt.Sprintf("%s\n[%d bytes of output left out here; the whole output is in output chunks 0 to %d]\n%s",
-		event.ValidText(head), left, o.sent-1, event.ValidText(tail)), nil
+		head, left, o.sent-1, tail), nil
 }
 
 // ending is the result status of an exited call and, for any status but ok, the line that tells
