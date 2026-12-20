@@ -4,6 +4,7 @@
  * caret in a list item, that the app's list of keys names the list keys and the way out, and the
  * new issue page's Send. */
 
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { marginCard } from "./editor";
 import { inboxRow } from "./inbox-pane";
@@ -223,7 +224,7 @@ test("issue page composer: Send describes its refusal at rest, after a refused p
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "issue page composer");
   const send = scope.getByRole("button", { exact: true, name: "Send" });
-  const refusal = "Type a message first.";
+  const refusal = COMPOSER_WORDS.refusals.empty;
   const pressedReason = scope.getByRole("status").filter({ hasText: refusal });
   // Null exposes a dangling reference; an empty target stays empty rather than passing as a reason.
   const describedLines = () =>

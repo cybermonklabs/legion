@@ -45,8 +45,20 @@ func (liveTrees) IssuesClaims(context.Context, string, []string) ([]supervise.Cl
 func (liveTrees) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
+func (liveTrees) LongClaimIssues(context.Context, string, int) ([]string, error) {
+	return nil, nil
+}
 func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
+}
+func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
+func (liveTrees) GatewayClasses(context.Context, string) (map[string]runtime.GatewayClass, error) {
+	return nil, nil
+}
+func (liveTrees) RaiseGatewayClass(context.Context, string, string, int64, bool) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
 }
 
 // The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime

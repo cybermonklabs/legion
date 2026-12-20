@@ -465,7 +465,7 @@ func claimWanted(cur liveIssue, want *replayIssue) bool {
 // maskAnsweredAt blanks every typed ask block's answered_at attribute, which the seed cannot set
 // through the API (the answer's time is the seed's own).
 func maskAnsweredAt(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(markdown, func(_, _ string, attrs *pmdoc.BlockValues) bool {
 		view := pmdoc.AskOfValues(attrs)
 		if at, held := view.AnsweredAt(); !held || at == "" {
 			return false

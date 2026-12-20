@@ -151,9 +151,10 @@ image_noops=()
 
 # The reader exits 3 when it refuses the Dockerfile, with an ::error line of its own, and with any
 # other status when it could not run. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
-# __pycache__ in the tree.
+# __pycache__ in the tree. The caller's PYTHONPATH stays after it: a Bazel target's declared PyYAML
+# is there (bazel/tools/defs.bzl).
 read_status=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - "$dockerfile" "$image_stage" \
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - "$dockerfile" "$image_stage" \
   > "$scratch/image-drops" 2> "$scratch/image.err" <<'PY' || read_status=$?
 import json
 import posixpath

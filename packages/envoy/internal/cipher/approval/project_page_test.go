@@ -343,9 +343,9 @@ func TestADispatchOutageShowsOnlyItsRequestAsUnavailable(t *testing.T) {
 // TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest: ben's page prints his
 // request for PRIV_SHARED, from a session naming PRIV, beside his request for the untagged
 // SHARED_SECRET while Dispatch answers. Dispatch's project routes then go down, its person route
-// still answering ben a full member, and he approves all he was shown. The profile check of the
-// approval (approval.Page.profilesMoved) reads each record's names and profiles without asking
-// Dispatch, so the POST answers 303: the untagged request is granted, and the PRIV_SHARED one is
+// still answering ben a full member, and he approves all he was shown. Each record's
+// transaction checks its own shown scope and project access, so the POST answers 303:
+// the untagged request is granted, and the PRIV_SHARED one is
 // decided by nobody and stays pending, its outcome saying only that it is unavailable, as
 // TestADispatchOutageShowsOnlyItsRequestAsUnavailable's request naming an issue does. An outage
 // is no error of the broker's, so no line of the POST is an error line. An outage of the person

@@ -33,7 +33,7 @@ func newApproverTestServer(t *testing.T) *testServer {
 	return newTestServerWith(t, func(d *api.Deps) {
 		local := d.Machine.Secrets.(*memory.Store)
 		local.Put(policytest.Secret("SERVICE_KEY", approverService, policy.TierAgent, "service-v1"))
-		cur := policytest.Current(t, local, approverService)
+		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store, policytest.ProfilesFile(), approverService)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: approverService}
 	})
