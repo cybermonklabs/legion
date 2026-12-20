@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "gcstest_test",
     srcs = ["gcs_test.go"],
+    data = ["//packages/envoy/scripts:audit_check_gcs_captures"],
     deps = [
         ":gcstest",
         "@org_golang_google_api//googleapi",

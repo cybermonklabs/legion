@@ -42,7 +42,7 @@ func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
 				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+					Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
 			assertPhase(t, pool, phase.Accepting)
 			assertOutboxCount(t, pool, "design_changes", tc.want)

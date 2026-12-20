@@ -1,8 +1,8 @@
 // Package testpg gives a test that brings its own servers, as a natslive test does with testnats,
 // an empty Postgres database and the URL to hand a binary. The caller migrates it itself. URL is
 // the helper for a test that may have no server: it takes the one DISPATCH_TEST_DATABASE_URL
-// names, or starts a container when that variable is unset. Server is the helper for a test that
-// needs a server of its own whatever the lane provides: it always starts the container. A test
+// names, or starts a container when that variable is unset. ServerURL is the helper for a test
+// that needs a server of its own whatever the lane provides: it always starts the container. A test
 // that already holds the URL of the server it runs on calls internal/testpg/testdb's DatabaseOn
 // instead, which reads no variable, starts nothing and links no testcontainers package. A test of
 // Dispatch's store that wants a migrated store rather than a URL calls
@@ -11,6 +11,7 @@ package testpg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -35,19 +36,29 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f4
 // records no registry digest, so Image would make that Docker pull, which it cannot.
 const imageEnv = "LEGION_TEST_PG_IMAGE"
 
-// A loaded tag ends in the first eight hex of its row's digest (bazel/images/tags.bzl). One that
-// does not end in Image's means the target loads another image than Image, so its cached pass says
-// nothing of the image testpg.URL's other callers start.
-func image(t testing.TB) string {
-	t.Helper()
-	loaded := os.Getenv(imageEnv)
+// ImageFor is the image a start runs where loaded is LEGION_TEST_PG_IMAGE's value: Image when it
+// is "", else the tag it names. A loaded tag ends in the first eight hex of its row's digest
+// (bazel/images/tags.bzl). One that does not end in Image's means the target loads another image
+// than Image, so its cached pass says nothing of the image testpg.URL's other callers start, and it
+// is refused.
+func ImageFor(loaded string) (string, error) {
 	if loaded == "" {
-		return Image
+		return Image, nil
 	}
 	if want := "-" + Image[strings.LastIndex(Image, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
-		t.Fatalf("%s is %s, which does not end in %s, the start of Image's digest: the target loads another image than Image (%s)", imageEnv, loaded, want, Image)
+		return "", fmt.Errorf("%s is %s, which does not end in %s, the start of Image's digest: the target loads another image than Image (%s)", imageEnv, loaded, want, Image)
 	}
-	return loaded
+	return loaded, nil
+}
+
+// image is ImageFor of LEGION_TEST_PG_IMAGE, failing t where it refuses the tag.
+func image(t testing.TB) string {
+	t.Helper()
+	ref, err := ImageFor(os.Getenv(imageEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ref
 }
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
@@ -94,34 +105,27 @@ func databaseOn(t testing.TB, raw string) string {
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }
 
-// containerURL is Server's URL for URL's caller, failing t when the container does not start.
-// command, where given, replaces the image's own command, as Server's does.
-func containerURL(t testing.TB, command ...string) string {
-	t.Helper()
-	server, err := Server(t, command...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return server
+// Server is a Postgres container StartContainer started: its id, its postgres database's loopback
+// connection URL, and its removal.
+type Server struct {
+	ID     string
+	URL    string
+	Remove func() error
 }
 
-// Server starts image(t) as a server of t's own, waits for Postgres to finish its first
-// initialization and be ready again, and returns its postgres database's loopback connection URL,
-// to hand testdb.DatabaseOn. It reads no variable: DISPATCH_TEST_DATABASE_URL never stands in for
-// it. The container ends with t. An error says what did not start, so a caller that must not fail
-// t, such as a runtime proof that records a missing server as unknown, can report it. command,
-// where given, replaces the image's own command, as a CI service's `command:` line does
-// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
-// the command disables compression, which the pinned image leaves on.
-func Server(t testing.TB, command ...string) (string, error) {
-	t.Helper()
+// StartContainer starts image, waits for Postgres to finish its first initialization and be ready
+// again, and answers the server; on an error it has removed what it started. command, where given,
+// replaces the image's own command, as a CI service's `command:` line does
+// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one, the
+// command disables compression, which the pinned image leaves on. It takes no t, so a command that
+// runs a test's containers for it (internal/eventstoreimage) starts the same server.
+func StartContainer(ctx context.Context, image string, command ...string) (Server, error) {
 	if len(command) == 0 {
 		command = []string{"postgres", "-c", "pg_textsearch.compress_segments=off"}
 	}
-	ctx := context.Background()
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        image(t),
+			Image:        image,
 			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
@@ -139,13 +143,47 @@ func Server(t testing.TB, command ...string) (string, error) {
 		},
 		Started: true,
 	})
-	testcontainers.CleanupContainer(t, container)
+	remove := func() error { return testcontainers.TerminateContainer(ctr) }
 	if err != nil {
-		return "", fmt.Errorf("start Postgres: %w", err)
+		return Server{}, errors.Join(fmt.Errorf("start Postgres from %s: %w", image, err), remove())
 	}
-	endpoint, err := container.PortEndpoint(ctx, "5432/tcp", "")
+	endpoint, err := ctr.PortEndpoint(ctx, "5432/tcp", "")
 	if err != nil {
-		return "", fmt.Errorf("Postgres endpoint: %w", err)
+		return Server{}, errors.Join(fmt.Errorf("read Postgres's address: %w", err), remove())
 	}
-	return (&url.URL{Scheme: "postgres", User: url.UserPassword("postgres", "test"), Host: endpoint, Path: "/postgres", RawQuery: "sslmode=disable"}).String(), nil
+	return Server{ID: ctr.GetContainerID(), URL: "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable", Remove: remove}, nil
+}
+
+// containerURL starts image(t) with command (StartContainer) and returns its postgres database's
+// loopback connection URL. The container ends with t.
+func containerURL(t testing.TB, command ...string) string {
+	t.Helper()
+	server, err := StartContainer(context.Background(), image(t), command...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := server.Remove(); err != nil {
+			t.Errorf("remove Postgres %s: %v", server.ID, err)
+		}
+	})
+	return server.URL
+}
+
+// ServerURL starts a server of t's own (StartContainer), whatever DISPATCH_TEST_DATABASE_URL
+// names, and returns its postgres database's loopback connection URL, to hand testdb.DatabaseOn.
+// The container ends with t. An error says what did not start, so a caller that must not fail t,
+// such as a runtime proof that records a missing server as unknown, can report it.
+func ServerURL(t testing.TB, command ...string) (string, error) {
+	t.Helper()
+	server, err := StartContainer(context.Background(), image(t), command...)
+	if err != nil {
+		return "", err
+	}
+	t.Cleanup(func() {
+		if err := server.Remove(); err != nil {
+			t.Errorf("remove Postgres %s: %v", server.ID, err)
+		}
+	})
+	return server.URL, nil
 }

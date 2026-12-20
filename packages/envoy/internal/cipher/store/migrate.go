@@ -135,13 +135,22 @@ func (s *Store) migrateTransactionalOn(ctx context.Context, run pgmigrate.Lockin
 // errParseFirst rolls back the transaction that found a pending build in a set not yet parsed.
 var errParseFirst = errors.New("the migration set is parsed before anything applies")
 
-// migrate is the explicit migrate command's run, the only one: serving runs no migration. It holds
-// advisory.MigrationRunner() for the whole run and takes advisory.MixedMigration() second, only
-// around a file of the closed numbered set (applyPending). guard checks the migration role's
-// authority in every transaction of the run.
-func (s *Store) migrate(ctx context.Context, fsys fs.FS, guard *rightsGuard) (resultErr error) {
+// migrate is migrateWith recording no earlier text: a test's own migration set.
+func (s *Store) migrate(ctx context.Context, fsys fs.FS, guard *rightsGuard) error {
+	return s.migrateWith(ctx, fsys, pgmigrate.EarlierTexts{}, guard)
+}
+
+// migrateWith is the explicit migrate command's run, the only one: serving runs no migration. It
+// records as applied the earlier texts texts names (MigrateAll passes the embedded set's,
+// earlierTexts). It holds advisory.MigrationRunner() for the whole run and takes
+// advisory.MixedMigration() second, only around a file of the closed numbered set (applyPending).
+// guard checks the migration role's authority in every transaction of the run.
+func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts, guard *rightsGuard) (resultErr error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
+		return fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
 	// Take the session class before even the transactional prefix can write

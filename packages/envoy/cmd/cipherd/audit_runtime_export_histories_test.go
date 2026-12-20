@@ -37,7 +37,7 @@ func startSecondHistoryServer(t *testing.T) (string, string) {
 	if ok, why := containerAvailable(); !ok {
 		return "", why
 	}
-	server, err := testpg.Server(t)
+	server, err := testpg.ServerURL(t)
 	if err != nil {
 		return "", "could not start the owned second PostgreSQL server"
 	}

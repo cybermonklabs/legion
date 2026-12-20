@@ -260,8 +260,18 @@ func (s *Store) MigrateAll(ctx context.Context) error {
 	if err := checkMigrationBootstrap(ctx, s, policy); err != nil {
 		return err
 	}
-	return s.migrate(ctx, migrationFiles, &rightsGuard{policy})
+	return s.migrateWith(ctx, migrationFiles, earlierTexts, &rightsGuard{policy})
 }
+
+// earlierTexts says which text the runner records as applied for an embedded file edited after it
+// shipped (pgmigrate.RecordEarlierTexts). The broker's pre-merge check keeps the replaces rule
+// alone (pgmigrate.ReplacesRule), which lets an edit change a statement, so the runner records a
+// file's own text but where this names an earlier one whose statements it holds: 0063, whose
+// #7055 edit changed comments alone, records its first text, which every release of it holds or
+// names, so a release before that edit boots on a database this runner creates from empty.
+var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
+	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201", // oauth_refresh_tokens_redeemable
+}}
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
 // bytes, in path order: the same set MigrateAll applies digests the same, and any

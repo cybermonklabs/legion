@@ -1,9 +1,8 @@
 name: CI
-# A merge-bot dispatch is titled by its merge-bot-intent, the exact title the merge bot finds its
-# run by. Any other dispatch is titled by its request_id, which `legion gh` sends and finds this run
-# by after a lost answer (docs/deployment.md); a run of any other start, a merge group's replacement
-# among them, keeps the title GitHub gives it.
-run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
+# A dispatch is titled by its request_id, which `legion gh` sends and finds this run by after a
+# lost answer (docs/deployment.md); a run of any other start, a merge group's replacement and the
+# merge bot's staging push among them, keeps the title GitHub gives it.
+run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 # What a run tests and where, and ALL, the event condition each job writes out in full:
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
@@ -15,6 +14,11 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
+  # The merge bot's staging pushes (ci-route.sh's group route): each staging's
+  # automation/merge-bot/<staging>/<n> starts that tree's CI.
+  # why: .github/ci-notes/ci-job-targets.md#routes-and-events
+  push:
+    branches: ['automation/merge-bot/**']
   workflow_dispatch:
     inputs:
       request_id:
@@ -53,33 +57,17 @@ on:
           release before each one it tags. Not on main, and not beside job.
         type: string
         required: false
-      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
-      # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
-      # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
-      # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof
-      # (merge_bot_runtime_test.go) renames to show a dispatch of an undeclared input is refused.
-      # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-      merge-bot-staging:
-        description: Test the merge bot's staged group from migration-base.
-        type: boolean
-        default: false
-      merge-bot-intent:
-        description: >-
-          Set by the merge bot alone: the identity (a UUID) the bot binds this run by, which the
-          run's title carries as "merge-bot check <intent>". Same refs and limits as
-          merge-bot-staging.
-        type: string
-        required: false
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   schedule:
     - cron: "37 16 * * *"
 
 # A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
-# ref, job and release cancels the one before; groups, the bot, schedule and main never cancel.
+# ref, job and release cancels the one before; groups, the bot's staging push, schedule and main
+# never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || (inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.merge-bot-staging && !inputs.merge-bot-intent }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -149,9 +137,6 @@ jobs:
         env:
           CI_JOB: ${{ inputs.job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
-          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}
-          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
@@ -184,20 +169,14 @@ jobs:
         name: Stop when the queue no longer holds this run's group
         run: .github/scripts/group-held.sh
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
-      # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
-      # must be an ancestor of the staged tree (--require-ancestor), as each leg's validate checks.
+      # leg, read from the selection's base.txt). The merge bot's staging push, as a merge group,
+      # is measured from its merge base with main.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit this run's change is measured against
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$MERGE_BOT_STAGING" = true ]; then
-            .github/scripts/edited-migrations-base.sh --require-ancestor > "$RUNNER_TEMP/ci-targets/base.txt"
-          else
-            .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
-          fi
+        run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -225,6 +204,7 @@ jobs:
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_LEG_FRESH: ${{ inputs.fresh }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
@@ -258,7 +238,7 @@ jobs:
   pr-title:
     # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: github.event_name != 'workflow_dispatch' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
     # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, history fetch 2, base
     # writer 1, which reads git and fetches nothing, report 14, post-report margin 3), plus 5 for
@@ -390,9 +370,10 @@ jobs:
             '{run_id: $run_id, run_attempt: $run_attempt, head_sha: $head_sha}' > "$RUNNER_TEMP/quality/provenance.json"
 
       # overwrite: a re-run of pr-title replaces the report an earlier attempt uploaded, whose
-      # provenance names that attempt, so the publisher reads this attempt's.
+      # provenance names that attempt, so the publisher reads this attempt's. With QUALITY_REPORT
+      # off there is no report, so no artifact, and quality-report-post.yaml posts no check.
       - name: Keep the quality report for its publisher
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -405,10 +386,10 @@ jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
     # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # On the merge bot's dispatch (its first attempt, as on a merge group) it runs as
-    # private-names (dispatch), the name the bot reads; workflow_paths.py holds this name and if:.
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
+    # On the merge bot's staging push (its first attempt, as on a merge group) it runs as
+    # private-names; workflow_paths.py holds this name and if:.
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -428,7 +409,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-arm64') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -500,7 +481,7 @@ jobs:
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
       # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
-      # and the envoy module's command builds: e2e_local's and callout_check_stack_test's stacks,
+      # and the envoy module's command builds: callout_check_stack_test's stack,
       # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
       # Dispatch server. Restored before setup-bazel and any module download, and passed at one
       # fixed path (GOCACHE in the leg's runtime.bazelrc).
@@ -531,10 +512,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # go-envoy-race, last: the race builds that the forced-order tests make with the host go's
-      # `go test -race` in these legs, and the connection sizing program pg-connection-ceiling.sh
-      # runs with `go run`, which ci-caches.yaml's envoy-race fill builds on each push to main.
-      # Without it each compiled its race build from nothing, beside the leg's other actions. The
-      # same chmod comes first, for the modules the earlier entries left read-only.
+      # `go test -race` in these legs, which ci-caches.yaml's envoy-race fill builds on each push
+      # to main. Without it each compiled its race build from nothing, beside the leg's other
+      # actions. The same chmod comes first, for the modules the earlier entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.empty != 'true'
@@ -628,9 +608,13 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # The sizing program comes from Bazel (`bazel run`), so the step waits on the remote cache, or
+      # on a build where the cache misses: 140 s from nothing in a build-cluster pod. The limit only
+      # stops a hung step.
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
+        timeout-minutes: 10
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - &validate
         name: Validate this leg's selection
@@ -711,7 +695,7 @@ jobs:
       # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
       - &failed-targets
         name: Keep the failed targets
-        if: failure() && (github.event_name == 'merge_group' || inputs.merge-bot-staging)
+        if: failure() && (github.event_name == 'merge_group' || github.event_name == 'push')
         timeout-minutes: 15
         uses: ./.github/actions/failed-targets
         with:
@@ -747,7 +731,7 @@ jobs:
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -947,7 +931,7 @@ jobs:
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) || inputs.job == 'test-browser') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
@@ -1004,10 +988,11 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-    # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
-    # the public scan; every other run's verdict reads none of it (its own check run is required).
+    # private-names too, judged wherever it ran: main's ruleset requires ci-ok, not the scan's own
+    # check run. ci-ok posts only once the scan ended, and on the merge bot's staging push, where the
+    # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
+    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -1018,7 +1003,7 @@ jobs:
       actions: write
     steps:
       - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1' }}
+        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt != '1' }}
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
@@ -1034,14 +1019,14 @@ jobs:
       # why: .github/ci-notes/ci-job-targets.md#a-failure-the-group-did-not-cause
       - name: Judge the failed test legs against the group's change
         id: untouched
-        if: always() && (github.event_name == 'merge_group' || inputs.merge-bot-staging) && github.run_attempt == '1' && contains(format('{0}{1}{2}', needs.test-arm64.result, needs.test-x86_64.result, needs.test-browser.result), 'failure')
+        if: always() && (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && contains(format('{0}{1}{2}', needs.test-arm64.result, needs.test-x86_64.result, needs.test-browser.result), 'failure')
         timeout-minutes: 10
         uses: ./.github/actions/untouched-failures
         env:
           STEP_TIMEOUT_MINUTES: 10
         with:
           check-run-id: ${{ job.check_run_id }}
-          staging: ${{ inputs.merge-bot-staging }}
+          staging: ${{ github.event_name == 'push' }}
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
@@ -1056,7 +1041,6 @@ jobs:
         if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
           UNTOUCHED: ${{ steps.untouched.outputs.verdict }}
           DECISION: ${{ needs.gate.outputs.decision }}
           CHECK: ${{ needs.gate.outputs.check }}

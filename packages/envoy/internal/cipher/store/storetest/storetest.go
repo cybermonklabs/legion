@@ -447,21 +447,6 @@ func RepeatableReadByDefault(t testing.TB, st *store.Store) *pgxpool.Pool {
 	return pool
 }
 
-// PerPodLoginSchema applies by hand the one statement the release after this one migrates:
-// dropping launcher_credentials_live_subject, 0015's one-live-credential-per-subject index,
-// which migration 0029 deliberately leaves in place so that a roll of the broker serves the
-// previous generation and this one against one database (0029's own comment). Until it is
-// dropped a subject holds one live credential whatever its pod, which is what this release
-// ships; a test that drives the per-pod machine login calls this first, so it runs against the
-// schema the next release leaves, which enroll.Service.IssueTokenLoginTx reads for itself.
-// It performs this schema change as administrator, leaving st on its serving login.
-func PerPodLoginSchema(t testing.TB, st *store.Store) {
-	t.Helper()
-	if _, err := AdminPool(t, st.Pool).Exec(context.Background(), `drop index if exists launcher_credentials_live_subject`); err != nil {
-		t.Fatalf("drop launcher_credentials_live_subject: %v", err)
-	}
-}
-
 // Fixture names three authenticated capabilities on one administrator-owned
 // database. Empty returns this form for migration and missing-schema tests.
 type Fixture struct {

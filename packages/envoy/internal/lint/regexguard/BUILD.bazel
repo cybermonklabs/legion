@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "regexguard",
+    srcs = ["regexguard.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/regexguard",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "regexguard_test",
+    srcs = ["regexguard_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":regexguard",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

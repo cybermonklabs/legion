@@ -17,8 +17,8 @@ import (
 // explicit migrate under the migration LOGIN. It answers the serving LOGIN's URL; a cleanup removes
 // the two LOGINs. The broker reads that URL with BROKER_DATABASE_SERVING_ROLE=cipher_serving.
 // LEGION_E2E_CIPHER_SOURCE names the checkout whose scripts do it: the head's, whichever tree the
-// driver was built from, since every arm serves the head-built broker. broker-boot-recovery.sh and
-// controller-exchange.sh copy this file into the base's tree beside their drivers.
+// driver was built from, since every arm serves the head-built broker. broker-boot-recovery.sh
+// copies this file into the base's tree beside its driver.
 func cipherServingDatabase(t *testing.T, broker, admin string) string {
 	t.Helper()
 	root := os.Getenv("LEGION_E2E_CIPHER_SOURCE")

@@ -44,6 +44,11 @@ test --test_env=LEGION_GH_PATH
 # runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
 # sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
+# Every test runs under bazel/sh/test-path.sh, which takes each directory of mise shims off that
+# PATH before the test starts: under the HOME above, from below the output base, a shim refuses the
+# caller's own mise config as untrusted, so a test on a developer's machine would fail where CI's,
+# whose PATH holds the real programs, passes. A PATH with no shims reaches the test as it is.
+test --run_under=//bazel/sh:test_path
 test --test_output=errors
 
 # CI's test legs and repository-cache fill pass --config=ci to their test/build/run commands.
@@ -133,8 +138,11 @@ build:race --@rules_go//go/config:race
 # One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
 # the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
 # tag itself (gotags, go_tagged_test). A go vet target passes its tags in its own args (modellive,
-# moto), forced-order.sh its own -tags odatrace to the host go, and database-roles-check.py its own
-# -tags multiprocess,databaseroles, so none of those has a configuration here.
+# moto), forced-order.sh its own -tags odatrace to the host go, database-roles-check.py its own
+# -tags multiprocess,databaseroles, and the daemon cores' Lean targets
+# (packages/daemon/internal/core/lean/cores.bzl) build their go_test targets with the tag leancopy,
+# which links the Lean copies, through a transition of their own, so none of them has a
+# configuration here.
 build:basebuild --@rules_go//go/config:tags=basebuild
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory
