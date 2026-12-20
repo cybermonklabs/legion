@@ -31,7 +31,6 @@ export function fixtureTypes(): ReadonlyMap<string, FixtureType> {
   return types;
 }
 
-/** The fixture `name`'s bytes read as UTF-8 text, as a row expects a view to draw them. */
 export function fixtureText(name: string): string {
   return readFileSync(new URL(name, FIXTURES), "utf8");
 }
@@ -116,12 +115,10 @@ export async function generatedCsv(
   return upload(issue, name, new Uint8Array(readFileSync(path)), "text/csv");
 }
 
-/** The issue file page of the file `slug`. */
 export function filePage(issue: string, slug: string): string {
   return `/issues/${issue}/artifacts/${slug}`;
 }
 
-/** The address the page reads a version's bytes from (`getArtifactVersion`). */
 export function versionPath(file: UploadedFile, version = 1): string {
   return `/api/v1/artifacts/${encodeURIComponent(file.id)}/versions/${version}`;
 }
