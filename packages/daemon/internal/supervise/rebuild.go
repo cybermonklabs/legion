@@ -324,6 +324,8 @@ func (m *Machine) giveBackHeld() {
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
+//   - releasedHold: a release a publish of the refused decision found, which that decision's unlock
+//     tells the daemon (Deps.HoldReleased); the rebuild's own publish can add to it.
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - lastSend: a later send still fences an older attempt after its own acknowledgement.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.

@@ -94,21 +94,89 @@ func (v ClaimView) JobsMayRunIn(branch string) bool {
 	return v.MayWorkIn(branch) || slices.Contains(v.WorkedCopies, branch)
 }
 
-// TurnIn is whether the claim is in a turn, or a prompt of its is on its way to one, that may be
-// in the working copy whose branch is branch: what holds another claim's adoption of that copy
-// (Deps.IssueInTurn). A send in flight of a phase task adopts its task's copy and asks for its
-// turn there (SendCopy), while the agent, which the send found in no turn, is in none where it
-// worked before. A send of any other prompt asks for a turn where the agent works, and a turn is
-// where the agent works (MayWorkIn). A turn that starts while a phase task's send is still in
-// flight may be that task's or one of the agent's own, so it is taken as in either. An architect's
-// live turn holds no adoption: it can supervise the phase while its worker runs. Its send in flight
-// still holds one, as every role's does.
+// TurnIn is whether the claim holds the working copy whose branch is branch against another
+// claim's adoption of it (Deps.IssueInTurn): a turn, a send or a taken prompt of the claim's may be
+// at work in that copy (heldCopies).
 func (v ClaimView) TurnIn(branch string) bool {
+	all, copies := v.heldCopies()
+	return all || slices.Contains(copies, branch)
+}
+
+// heldCopies is every working copy the claim holds against another claim's adoption: all of its
+// issue's copies, or the ones named. The hold passes from a send to the prompt the agent takes and
+// from that prompt to its turn, and lapses nowhere between them:
+//
+//   - A send in flight of a phase task adopts its task's copy and asks for its turn there
+//     (SendCopy), while the agent, which the send found in no turn, is in none where it worked
+//     before. A send of any other prompt asks for a turn where the agent works (MayWorkIn).
+//   - The prompt the agent took holds its task's copy until its turn starts (TakenCopy).
+//   - A turn is where the agent works (MayWorkIn). A turn that starts while a phase task's send is
+//     still in flight may be that task's or one of the agent's own, so it is taken as in either.
+//     An architect's live turn holds no adoption: it can supervise the phase while its worker
+//     runs. Its send in flight and its taken prompt still hold one, as every role's do.
+func (v ClaimView) heldCopies() (all bool, copies []string) {
+	if at := v.TakenCopy(); at != "" {
+		copies = append(copies, at)
+	}
 	working := v.State == StateWorking && v.Role != claim.RoleArchitect
 	if v.SendInFlight && v.SendCopy != "" {
-		return v.SendCopy == branch || working && v.MayWorkIn(branch)
+		copies = append(copies, v.SendCopy)
+	} else if v.SendInFlight {
+		working = true
 	}
-	return (working || v.SendInFlight) && v.MayWorkIn(branch)
+	if !working {
+		return false, copies
+	}
+	if v.AgentCopy == "" {
+		return true, nil
+	}
+	return false, append(copies, v.AgentCopy)
+}
+
+// TakenCopy is the working copy a prompt the claim's agent took holds until that prompt's turn
+// starts, by its branch, and "" for none. The claim's row alone says so, so a rebuild after a
+// refused claim write and a daemon start read the hold the decision that wrote it published: the
+// pending phase task carries the read mark the agent's acknowledgement writes (Delivery.DeliveredAt)
+// and no confirmation of its turn (ConfirmedAt), and the claim runs a live agent that can start
+// that turn — ready, idle or working, over a process no end of which is recorded (ProcessGone,
+// ProcessEndedAt). Only a write of the row lets it go: the confirmation, which hands the copy to
+// the turn it confirms (StateWorking); the mark cleared, by a refusal or a take-back of the task
+// unread; the task retired or replaced; the process recorded gone or ended, or a launch of another.
+// A prompt no acknowledgement marked, as one a compaction held, holds nothing once its send is
+// over: no record says the agent took it.
+func (v ClaimView) TakenCopy() string {
+	p := v.Pending
+	if p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || v.Locator == nil || v.ProcessGone ||
+		!v.ProcessEndedAt().IsZero() {
+		return ""
+	}
+	switch v.State {
+	case StateReady, StateIdle, StateWorking:
+	default:
+		return ""
+	}
+	at, _ := p.phaseCopy(v.Issue)
+	return at
+}
+
+// releases is whether v, the claim as a decision leaves it, holds less than prev, the claim as the
+// decision before published it (heldCopies): a copy prev held and v does not is let go, and a task
+// another claim of the issue held for it may go now (Deps.HoldReleased).
+func (v ClaimView) releases(prev ClaimView) bool {
+	all, copies := v.heldCopies()
+	if all {
+		return false
+	}
+	prevAll, prevCopies := prev.heldCopies()
+	if prevAll {
+		return true
+	}
+	for _, at := range prevCopies {
+		if !slices.Contains(copies, at) {
+			return true
+		}
+	}
+	return false
 }
 
 // AdoptionTurn reads this machine's published turn/send hold without copying its claim or

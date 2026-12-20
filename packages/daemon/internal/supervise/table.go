@@ -45,12 +45,13 @@ type StreamTurnStart struct {
 // StreamTurnEnd is the agent's turn ending.
 type StreamTurnEnd struct{ Claim claim.Token }
 
-// IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
-// every other claim of the issue once that turn's own machine has recorded its end. The roles of
-// an issue work one jj workspace, so a phase task this claim is holding rather than adopt that
-// working copy under an open turn (sendPending) may go now. It carries no fact of its own — the
-// send asks again which claims are in a turn — so one posted for a turn another role began
-// meanwhile simply holds again.
+// IssueTurnEnded is another claim of this claim's issue letting go of a working copy it held
+// against this claim's adoption, posted by the daemon to every other claim of the issue once that
+// claim's own machine has published the release (Deps.HoldReleased), and at every turn's end. The
+// roles of an issue work one jj workspace, so a phase task this claim is holding rather than adopt
+// that working copy under another claim's hold (sendPending) may go now. It carries no fact of its
+// own — the send asks again which claims hold the copy — so one posted while another claim holds it
+// simply holds again.
 type IssueTurnEnded struct{ Claim claim.Token }
 
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read

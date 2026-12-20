@@ -1647,17 +1647,28 @@ type Deps struct {
 	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
 	// every such launch is refused, as before first messages started a role.
 	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
-	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
-	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
-	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
-	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
-	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
-	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
-	// copies that turn or send is in), read without waiting on any decision in flight
-	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
-	// turn is in another task's working copy holds nothing, and one whose working copy its machine
-	// does not know holds every copy of its issue. nil holds no delivery back.
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn,
+	// send or taken prompt holds adoption of the working copy the adoption is of, and reports whether
+	// there is one. A working copy can be shared by the roles of an issue, so a task that would adopt
+	// it waits instead (sendPending). The daemon answers it from the state its machines publish (a
+	// claim is StateWorking from its turn's start to its turn's end, carries a send in flight from
+	// the moment its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, holds the
+	// copy of a prompt its agent took until the row records that prompt's turn, ClaimView.TakenCopy,
+	// and names the working copies that turn or send is in), read without waiting on any decision in
+	// flight (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a
+	// claim whose turn is in another task's working copy holds nothing, and one whose working copy
+	// its machine does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// HoldReleased is told that a decision of the claim token's machine let go of a working copy its
+	// claim held against another claim's adoption (ClaimView.TurnIn, releases): the acknowledgement
+	// that places a turn which held every copy in its task's one, a turn's end, a send that ends with
+	// no prompt taken, a taken prompt's mark cleared, a task retired, a process found gone. A task
+	// another claim of the issue holds for that copy (IssueInTurn) may go now, so it is decided again
+	// at once rather than at the next sweep. It is told after the decision has published the claim
+	// and let go of mu, from the goroutine that made the decision. internal/daemon's supervisor sets
+	// it for every machine it builds, to the wake it gives the issue's other claims at a turn's end.
+	// nil tells no one.
+	HoldReleased func(token claim.Token)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
 	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
 	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
@@ -2932,6 +2943,10 @@ type Machine struct {
 	// ended them, for the daemon to read across a decision (TurnsEnded). It is atomic so that read
 	// never waits on mu.
 	turnsEnded atomic.Uint64
+	// releasedHold is whether a publish of the decision in flight found the claim holding less than
+	// the view it replaced (ClaimView.releases), for unlock to tell the daemon once mu is let go
+	// (Deps.HoldReleased). It is set and cleared under mu, within one decision.
+	releasedHold bool
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
@@ -4365,6 +4380,9 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
+	if prev := m.view.Load(); prev != nil && view.releases(prev.ClaimView) {
+		m.releasedHold = true
+	}
 	m.view.Store(view)
 }
 
@@ -4464,7 +4482,12 @@ func (m *Machine) unlock() {
 	}
 	m.decide(nil)
 	m.section = ""
+	released, token := m.releasedHold, m.claim.Token
+	m.releasedHold = false
 	m.mu.Unlock()
+	if released && m.deps.HoldReleased != nil {
+		m.deps.HoldReleased(token)
+	}
 }
 
 // OnDurableState installs the daemon callback for the durable transitions it acts on: ready,

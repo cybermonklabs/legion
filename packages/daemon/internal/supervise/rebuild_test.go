@@ -352,6 +352,7 @@ var rebuildFields = map[string]string{
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
+	"releasedHold":           "kept: a release a publish of the refused decision found, which that decision's unlock tells the daemon",
 	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
 	"goroutines":             "kept: sends and revocations still running report to it",
 	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",

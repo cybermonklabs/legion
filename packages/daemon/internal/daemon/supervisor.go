@@ -135,17 +135,18 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
-// holds a phase task's adoption of the working copy the adoption is of (supervise's
+// claimInTurn names a claim of the adoption's issue other than the adopting one whose turn, send or
+// taken prompt holds a phase task's adoption of the working copy the adoption is of (supervise's
 // Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
 // while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
 // still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
-// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
-// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
-// claim whose own next send has already started. It counts only where that turn or send may be in
-// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
-// their own and run at one time, while a claim whose copy its machine does not know holds every
-// copy of its issue.
+// goes behind may be rewriting the working copy now. So does a prompt its agent took whose turn the
+// claim's row has not recorded (supervise.ClaimView.TakenCopy): the agent starts that turn there.
+// Without those guards two phase tasks to two roles of one issue each read the other as idle and
+// adopt together, and a turn's end wakes a held claim whose own next send has already started. It
+// counts only where that hold may be in the adopted copy (supervise.ClaimView.TurnIn): the tasks of
+// a plan of several each work a copy of their own and run at one time, while a claim whose copy its
+// machine does not know holds every copy of its issue.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
@@ -261,15 +262,17 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
 }
 
-// wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
-// has recorded that end: a claim holding a task it would not adopt the shared working copy for
-// can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather
-// than beside it, because a claim woken before that decision published its end would read the
-// turn as still running and hold the task until the next sweep. The end is the agent's own
-// agent_end, or its answer to the sweep's question that it is in no prompt, which ends a turn a
-// busy answer recorded or a restored claim's turn an earlier daemon saw start (supervise's
-// askTurnOver): the feed (add) posts this for every decision that recorded an end, which the
-// machine counts (supervise.Machine.TurnsEnded).
+// wakeIssue tells the issue's other claims that token's claim let go of a working copy it held
+// against their adoption, once token's own machine has published that: a claim holding a task it
+// would not adopt the shared working copy for can send it now (supervise's IssueTurnEnded). It is
+// posted after the machine's decision rather than beside it, because a claim woken before that
+// decision published the release would read the copy as still held and hold the task until the
+// next sweep. The machine tells every decision that releases a hold (supervise.Deps.HoldReleased,
+// machineDeps): a turn's end, the acknowledgement that places a turn which held every copy in its
+// task's one, a send that ends with no prompt taken, a taken prompt that can no longer start its
+// turn. The feed (add) also posts this for every decision that recorded a turn's end, which the
+// machine counts (supervise.Machine.TurnsEnded): such an end changes the issue's background-work
+// holds as well (supervise.Deps.IssueBackgroundWork), which no machine's view shows.
 func (s *supervisor) wakeIssue(token claim.Token) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -324,7 +327,7 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 		return nil, false, err
 	}
 	c = bound
-	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	m, err := supervise.NewMachine(s.ctx, s.machineDeps(), c)
 	if err != nil {
 		return nil, false, err
 	}
@@ -431,7 +434,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if c.State == supervise.StateLaunchUncertain {
 			unfinished = append(unfinished, c.Token)
 		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
+		m, err := supervise.NewMachine(s.ctx, s.machineDeps(), c)
 		if err != nil {
 			return nil, err
 		}
@@ -440,6 +443,15 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		s.mu.Unlock()
 	}
 	return unfinished, nil
+}
+
+// machineDeps is what every machine the supervisor builds depends on: the daemon's deps, and the
+// wake of the issue's other claims (wakeIssue) at every decision that releases a hold of the
+// machine's claim (supervise.Deps.HoldReleased).
+func (s *supervisor) machineDeps() supervise.Deps {
+	deps := s.deps
+	deps.HoldReleased = s.wakeIssue
+	return deps
 }
 
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.
