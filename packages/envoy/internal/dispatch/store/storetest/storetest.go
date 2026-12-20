@@ -628,6 +628,7 @@ const testDatabasePrefix = "dispatch_test_"
 // making does; the wait and the failed create before it still count.
 func createTestDatabase(t testing.TB, name, template string, again func() (string, error), timing *cloneTiming) string {
 	t.Helper()
+	t.Logf("TESTER-REACH createTestDatabase from %s", template) // tester's throwaway reach probe
 	if again != nil {
 		resolve := again
 		again = func() (string, error) {
@@ -1109,7 +1110,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 // cloneStatement returns the create database that makes name a copy of template's files rather
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{emptyTemplate}.Sanitize() + " strategy file_copy" // tester's fault: template1 whatever template it names
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
