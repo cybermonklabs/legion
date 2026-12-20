@@ -143,6 +143,9 @@ BUILT_IMAGES = {
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256", ("linux/amd64",)
     ),
+    ".github/ci-tools/ci-tools.Dockerfile": BuiltImage(
+        "legion.ci-tools-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
 }
 
 
