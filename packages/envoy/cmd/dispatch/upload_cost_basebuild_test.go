@@ -393,11 +393,9 @@ func requireCostUpload(t *testing.T, server timedServer, artifactID string, shap
 			}
 		}
 	}
-	if before != nil {
-		for index, id := range before {
-			if after[index+1] != id {
-				t.Fatalf("unchanged paragraph %d of %s has id %q after the insertion, want %q", index, artifactID, after[index+1], id)
-			}
+	for index, id := range before {
+		if after[index+1] != id {
+			t.Fatalf("unchanged paragraph %d of %s has id %q after the insertion, want %q", index, artifactID, after[index+1], id)
 		}
 	}
 }
