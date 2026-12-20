@@ -58,7 +58,7 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 			filed, want.Root, parent)
 	}
 
-	_, alone, err := computeKeys(t.Context(), pool, project, []string{filer}, []string{filed}, run.at)
+	_, alone, err := computeKeys(t.Context(), pool, project, []string{filer}, []string{filed}, run.at, nil)
 	if err != nil {
 		t.Fatalf("compute %s with the filing of %s: %v", filer, filed, err)
 	}
