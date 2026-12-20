@@ -52,6 +52,9 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err != nil {
 		return err
 	}
+	if err := c.saveMemberWaits(ctx, tx, *issue, lines, was, next); err != nil {
+		return err
+	}
 	if err := c.saveEvidence(ctx, tx, *issue, was.Evidence, next.Evidence); err != nil {
 		return err
 	}
@@ -98,6 +101,45 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		return nil
 	}
 	return c.flow.WriteIssue(ctx, tx, *issue)
+}
+
+// saveMemberWaits ends the record's wait of each step of a join for its agent (record.MemberWait)
+// that the step held in was and holds no more in next: its start began from the wait, or the core
+// withdrew it. It keeps every wait next still holds; the await_agent carrier writes a new one
+// (memberAwait). A member wait is a waiter at a place its task's line holds in a group of more than
+// one step (line.groupPlaces).
+func (c Core) saveMemberWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was, next workflow.State) error {
+	held := func(s workflow.State, task string) []int64 {
+		var places []int64
+		for _, w := range s.AgentWaiters {
+			if l, ok := lineOf(lines, w.Task); ok && w.Task == task && w.Episode != 0 && l.groupPlaces(w.Place) != nil {
+				places = append(places, w.Place)
+			}
+		}
+		slices.Sort(places)
+		return places
+	}
+	var tasks []string
+	for _, w := range was.AgentWaiters {
+		if !slices.Contains(tasks, w.Task) {
+			tasks = append(tasks, w.Task)
+		}
+	}
+	for _, task := range tasks {
+		before, after := held(was, task), held(next, task)
+		if len(before) == 0 || slices.Equal(before, after) {
+			continue
+		}
+		l, _ := lineOf(lines, task)
+		keep := make([]int, len(after))
+		for i, p := range after {
+			keep[i] = l.taskPlace(p).Position
+		}
+		if err := c.store.EndMemberWaits(ctx, tx, issue.Key, issue.Generation, task, keep); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // saveRows writes each row of next that is not in was as it stands onto its phases row: the

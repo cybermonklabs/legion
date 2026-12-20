@@ -1729,6 +1729,9 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
 	}
+	if err := endTaskMemberWaits(ctx, tx, task); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
 	noteRecordWrite(ctx)
 	return nil
 }
@@ -1758,8 +1761,20 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is not done and in the workflow", describe)
 	}
+	if err := endTaskMemberWaits(ctx, tx, task); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
 	noteRecordWrite(ctx)
 	return nil
+}
+
+// endTaskMemberWaits deletes every wait of a step of a join of task for its agent
+// (plan_member_waits): a move takes the task to a place whose steps start afresh, and a stop ends
+// its run, as endsStepWait ends the wait of the step at its place.
+func endTaskMemberWaits(ctx context.Context, tx pgx.Tx, task TaskID) error {
+	_, err := tx.Exec(ctx, `delete from plan_member_waits where issue = $1 and generation = $2 and task = $3`,
+		task.issue, int64(task.generation), task.id)
+	return err
 }
 
 // endsStepWait is the assignments of an update of plan_tasks that end the wait of the step at a
@@ -1798,6 +1813,81 @@ func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, ge
 		steps[i] = stepOfRow(row)
 	}
 	return steps, nil
+}
+
+// MemberWait is the wait of a step of a join for its agent, kept at the step's own place
+// (plan_member_waits): the task, the step's position, the moment the wait began, the await_agent's
+// id that opened it (the mark by which the loader reads it as the workflow core's), and what its
+// start keeps for after the wait: whether the move that entered the join went back, and its reason.
+type MemberWait struct {
+	Task            string
+	Position        int
+	Since           time.Time
+	AgentWaitEffect int64
+	StartMovedBack  bool
+	StartReason     string
+}
+
+// KeepMemberWait writes w as the wait of the step at w.Position of the running task w.Task of the
+// plan of issue at generation, in place of any wait it kept there: the workflow core's wait of a
+// member of a group of joined steps for its busy agent (its waitMember). The task itself waits for
+// nothing (PlanTask.StepWait stays as it was). A position below 1, a mark below 1, a step the task
+// does not have, and a task that is not running or not in the plan are refused.
+func (s *Postgres) KeepMemberWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, w MemberWait) error {
+	describe := fmt.Sprintf("keep the wait of step %d of task %s of %s at generation %d for its agent", w.Position, w.Task, issue, generation)
+	if w.Position < 1 || w.AgentWaitEffect < 1 {
+		return fmt.Errorf("%s: a wait names a step and the await that opened it", describe)
+	}
+	tag, err := tx.Exec(ctx, `insert into plan_member_waits (issue, generation, task, position, since, agent_wait_effect, start_moved_back, start_reason)
+		select t.issue, t.generation, t.task, $4, $5, $6, $7, $8 from plan_tasks t
+		where t.issue = $1 and t.generation = $2 and t.task = $3 and t.state = 'running'
+		and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = $4)
+		on conflict (issue, generation, task, position) do update set since = excluded.since, agent_wait_effect = excluded.agent_wait_effect,
+			start_moved_back = excluded.start_moved_back, start_reason = excluded.start_reason`,
+		issue, int64(generation), w.Task, w.Position, w.Since, w.AgentWaitEffect, w.StartMovedBack, w.StartReason)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running with that step", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// EndMemberWaits deletes each wait of a step of a join of task of the plan of issue at generation
+// for its agent whose position keep does not hold: the step's start began, or the workflow core
+// withdrew its wait. A task with no such wait changes nothing.
+func (s *Postgres) EndMemberWaits(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, keep []int) error {
+	if keep == nil {
+		keep = []int{}
+	}
+	tag, err := tx.Exec(ctx, `delete from plan_member_waits where issue = $1 and generation = $2 and task = $3 and not position = any($4)`,
+		issue, int64(generation), task, keep)
+	if err != nil {
+		return fmt.Errorf("end the waits of the joined steps of task %s of %s at generation %d: %w", task, issue, generation, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// MemberWaits is each wait of a step of a join of the plan of issue at generation for its agent
+// (KeepMemberWait), in task and position order.
+func (s *Postgres) MemberWaits(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]MemberWait, error) {
+	rows, err := tx.Query(ctx, `select task, position, since, agent_wait_effect, start_moved_back, start_reason from plan_member_waits
+		where issue = $1 and generation = $2 order by task collate "C", position`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("read the waits of the joined steps of %s at generation %d: %w", issue, generation, err)
+	}
+	waits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MemberWait, error) {
+		var w MemberWait
+		err := row.Scan(&w.Task, &w.Position, &w.Since, &w.AgentWaitEffect, &w.StartMovedBack, &w.StartReason)
+		return w, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the waits of the joined steps of %s at generation %d: %w", issue, generation, err)
+	}
+	return waits, nil
 }
 
 // IssuesWithAgentWaiters is each of keys whose issue's run, at the issue's generation, holds a

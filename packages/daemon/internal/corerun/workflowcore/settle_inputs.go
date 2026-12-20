@@ -106,11 +106,24 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if err != nil {
 		return nil, err
 	}
+	members, err := c.store.MemberWaits(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
 	var waiters []workflow.AgentWaiter
 	for _, step := range steps {
 		l, ok := lineOf(lines, step.Task)
 		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == step.Task })
+		// A step of a join keeps its own wait at its own place (record.MemberWait), which its row
+		// names (At), with the moment and the start that wait keeps; a task's own wait stands at the
+		// task's place, with its row's.
+		mi := slices.IndexFunc(members, func(m record.MemberWait) bool {
+			return m.Task == step.Task && step.At.Kind == record.PlaceStep && m.Position == step.At.Position
+		})
 		at := l.place(step.Place)
+		if mi >= 0 {
+			at = l.place(step.At)
+		}
 		if !ok || ti < 0 || at < 1 || at > int64(len(s.Tasks[ti].Line)) {
 			continue
 		}
@@ -127,7 +140,10 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		w := workflow.AgentWaiter{Generation: int64(issue.Generation), Task: t.ID, Place: at, Role: line.Role, Claim: claimed, Agent: line.Agent,
 			ClaimAgent: claimAgent, ChildrenHeld: record.StartHeldByChildren(issue, stored, t.ID, l.phases[at-1]),
 			Start: workflow.Owe{Claim: claimed, Role: line.Role, Task: t.ID, Place: at, Phase: line.Phase}}
-		if row, ok := stored.TaskOf(t.ID); ok {
+		if mi >= 0 {
+			m := members[mi]
+			w.Since, w.Start.MovedBack, w.Start.Reason = TimeOf(m.Since), m.StartMovedBack, m.StartReason
+		} else if row, ok := stored.TaskOf(t.ID); ok {
 			w.Start.MovedBack, w.Start.Reason = row.StartMovedBack, row.StartReason
 			if row.StepWaitSince != nil {
 				w.Since = TimeOf(*row.StepWaitSince)

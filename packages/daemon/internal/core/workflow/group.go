@@ -250,7 +250,9 @@ func (st *stepping) waitMember(t Task, place int64, step LineStep, start Owe, si
 // startMemberWait starts the member whose wait is the agent queue's at i, a member of the group of
 // the task at ti: its wait ends as started, and its task is owed from the wait at its own place,
 // carrying the start's report, reason, failed input and the group's reports, as agentAvailable
-// starts a free waiter of a step of its own.
+// starts a free waiter of a step of its own. A wait the record kept carries no report (its row
+// keeps the move back and the reason alone): its member then reads the work its group reads
+// (workFromHandoff), as a member started in the group's entry does.
 func (st *stepping) startMemberWait(ti, i int) {
 	w := st.s.AgentWaiters[i]
 	t := st.s.Tasks[ti]
@@ -258,8 +260,12 @@ func (st *stepping) startMemberWait(ti, i int) {
 	st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
 		Episode: int64(w.Episode), Outcome: core.Started}})
 	st.removeAgentWait(i)
+	report := w.Start.Report
+	if report == (Handoff{}) {
+		report = workFromHandoff(st.s, t)
+	}
 	st.carry = w.Start.GroupReports
-	st.enterReady(memberView(t, w.Place), step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+	st.enterReady(memberView(t, w.Place), step, w.Claim, w.Start.MovedBack, report, w.Start.Reason, Notice{}, true, w.Start.Failed)
 	st.carry = nil
 }
 
