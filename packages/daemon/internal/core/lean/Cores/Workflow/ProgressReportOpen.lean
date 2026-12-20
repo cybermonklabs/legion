@@ -20,8 +20,8 @@ is none of the configurations whose every completion `report` refuses whatever t
   or `FAILED_INPUTS_ON_MAIN`, `ATTESTATION_INPUT_RUNNING`, and rule 16b's `HANDOFF_HEAD_REQUIRED`), each with LEGION.
 
 The completion carries the run's own task, role, claim, entry and generation (`RunSends`), so the proof reads the run
-contracts of `RunsCurrent.lean` (`RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunCurrent`) and two more
-loader facts (`NamedTasks`, `RunPhases`).
+contracts of `RunsCurrent.lean` (`RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunCurrent`, `NamedTasks`,
+`RunPhases`).
 -/
 
 namespace Workflow
@@ -100,17 +100,6 @@ def ApprovalHeadless (s : State) (t : Task) (role : String) : Prop :=
   passRecordsHead s t = true ∧ phaseAt t = Reviewing ∧
     (rowAt s.rows t.id t.«at» role).decision.state = DecisionApproved ∧
     (rowAt s.rows t.id t.«at» role).decision.head = "" ∧ (t.pullState = "" ∨ t.pullHead = "")
-
-/-! ## Two loader facts the completion's scope and phase read -/
-
-/-- A plan's tasks are named: an issue with no plan rows holds one task, of ID "" (`CaseRules.NoPlanRows`), and every
-task of a plan has an ID. -/
-def NamedTasks (s : State) : Prop := NoPlanRows s ∨ ∀ t ∈ s.tasks, t.id ≠ ""
-
-/-- A run's stored phase, where it holds one, is the phase of the step at its place on its task's line. -/
-def RunPhases (s : State) : Prop :=
-  ∀ u ∈ s.runs, u.phase ≠ "" → ∀ t ∈ s.tasks, t.id = u.task → (stepAt t u.place).2 = true →
-    u.phase = (stepAt t u.place).1.phase
 
 /-! ## The completion -/
 
@@ -690,9 +679,6 @@ instance (s : State) : Decidable (NoAttestingInputStall s) := by
 instance (s : State) : Decidable (NoApprovalHeadlessStall s) := by
   unfold NoApprovalHeadlessStall ApprovalHeadlessStall; infer_instance
 
-instance (s : State) : Decidable (NamedTasks s) := by unfold NamedTasks; infer_instance
-instance (s : State) : Decidable (RunPhases s) := by unfold RunPhases; infer_instance
-
 /-- `OpenRunCurrent` read through `entryRun`'s found flag, which decides. -/
 theorem openRunCurrent_iff (s : State) : OpenRunCurrent s ↔
     ∀ o ∈ s.openRuns, o.generation = s.generation → ∀ t ∈ s.tasks, t.id = o.task → t.«at» = o.place → Idle t →
@@ -736,6 +722,11 @@ instance (s : State) : Decidable (RunsLoaded s) :=
   decidable_of_iff (RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunCurrent s ∧ NamedTasks s ∧
       RunPhases s)
     ⟨fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩, fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩⟩
+
+/-- The loader's facts on runs from the invariant (`Progress.inv_runs`), but `OpenRunCurrent`, which no core event keeps
+(`RunsCurrentFindings.lean`) and which the guarantee carries as pending. -/
+theorem runsLoaded_of_inv {s : State} (h : Inv s) (hc : OpenRunCurrent s) : RunsLoaded s :=
+  ⟨(inv_runs h).1, (inv_runs h).2.1, (inv_runs h).2.2.1, hc, (inv_runs h).2.2.2.2.1, (inv_runs h).2.2.2.2.2⟩
 
 /-- **M3's report path is open** (INFRA-6532 (i)): an owed report of the open run of a task idle at a step, started,
 owed no start and not accepting, is ended by a completion its run can send (`ReportOpen`), outside the excluded states. -/

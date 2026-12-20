@@ -206,20 +206,22 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t hO => h t hO.1 hO, fun h t _ hO => h t hO⟩
 
-/-- The rulings of LEGION (2026-12-20 12:01:17Z to 13:02:12Z) this branch has yet to carry out, each excluded until it
-does: (0) the loader's facts on runs M3's report path reads (`RunsLoaded`), Contract clauses once their preservation
-lands; (1) the implementer's report while the issue's pull request closed moves by M7, its close notice widened to
-every phase (`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6, widened
-(`AttestingInputStall`); (4) a recorded approval names its head, a Contract clause (`ApprovalHeadlessStall`). No field
-of this structure survives the branch. -/
+/-- The rulings of LEGION (2026-12-20 12:01:17Z to 13:02:12Z) this branch has yet to carry out, or that LEGION has yet
+to give, each excluded until then: (0) the open run of an idle task's step is the run the core reads there
+(`OpenRunCurrent`), which no core event keeps (`RunsCurrentFindings.lean`, `cx3_breaks`, `cx4_breaks`) and which Go's
+loader gives at each load (one open run per place, the unique index `step_starts_open_run`); (1) the implementer's
+report while the issue's pull request closed moves by M7, its close notice widened to every phase
+(`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6, widened (`AttestingInputStall`);
+(4) a recorded approval names its head (`ApprovalHeadlessStall`). No field of this structure survives the branch. -/
 structure PendingRulings (s : State) : Prop where
-  loaded : RunsLoaded s
+  openRunCurrent : OpenRunCurrent s
   implementationPull : NoImplementationPullStall s
   attestingInput : NoAttestingInputStall s
   approvalHeadless : NoApprovalHeadlessStall s
 
 instance (s : State) : Decidable (PendingRulings s) :=
-  decidable_of_iff (RunsLoaded s ∧ NoImplementationPullStall s ∧ NoAttestingInputStall s ∧ NoApprovalHeadlessStall s)
+  decidable_of_iff (OpenRunCurrent s ∧ NoImplementationPullStall s ∧ NoAttestingInputStall s ∧
+      NoApprovalHeadlessStall s)
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
 
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
@@ -344,7 +346,8 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       · exact NextMove.notice _ (NoticeOwed.acceptance hi hacc) (hR _ _ (NoticeOwed.acceptance hi hacc))
       have hs : (stepAt t t.«at»).2 = true := (hstp hi.1).resolve_right fun h => hu ⟨hi.1, hi.2, h.1⟩
       exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hr h1 h2 h3 hc
-        hC.pending.loaded ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull, hC.onMain.2,
+        (runsLoaded_of_inv hI hC.pending.openRunCurrent) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull,
+          hC.onMain.2,
           hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
     · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
