@@ -4,8 +4,9 @@ import Cores.Workflow.Types
 # Two loader contracts on a plan's lines and rows (INFRA-6532)
 
 Each holds of every state the loader gives (`corerun/workflowcore/load.go`), and of every plan a write loads
-(`Fact.lean`'s `FirstPlan` and `ReadmittedFresh`); every other write and every core event keeps it
-(`UnstoodInv.lean`). Citations are at origin/main 3d2dda5d (`packages/daemon/internal/`).
+(`Fact.lean`'s `FirstPlan` and `ReadmittedFresh`): a plan's lines are built by `plan.RunsAs` and reach the record only
+past `plan.Refusals`, and each writer of a row's completion keeps its shape (each definition below cites them).
+Citations are at origin/main 3d2dda5d (`packages/daemon/internal/`).
 -/
 
 namespace Workflow
@@ -33,19 +34,14 @@ def ImplementerSteps (s : State) : Prop :=
 instance (s : State) : Decidable (ImplementerSteps s) := by unfold ImplementerSteps; infer_instance
 
 /-- Every kept row that holds a completion (a Commit or a Record) is completed (Completed above 0): LEGION's decision (D)
-of 2026-12-18 03:02Z (#10082), with a count before deploy of the rows that held a completion before `completed_at`
-was written: `0026_phase_completed_at.up.sql:11` gives that column the zero time, which the loader reads as 0 (`select
-count(*) from phases where (handoff_commit <> '' or handoff_record <> '') and completed_at = '0001-01-01 00:00:00+00'`).
-The loader reads Completed from `completed_at` (`TimeOf`, `corerun/workflowcore/load.go:533, 776-783`), and each writer
-of the three columns keeps the shape: the core's row is saved with its Commit, Record and Completed together
-(`corerun/workflowcore/save.go:145-146`), which the core's report writes together at the runner's time
-(`core/workflow/step.go:183-185`; the copy's at least 1, `report`); the clear of a handoff empties all three
-(`phaseHandoff{}.onto`, `workflow/effects_handoffs.go:117-123`, at `:50` and `:369`); the generation clear empties the
-Commit and the Record (`record/store_generation.go:400-402`); every other `PutPhase` caller writes back a row it read.
-`TestEveryLoadedRowWithACompletionIsCompleted` (`corerun/workflowcore/completions_completed_test.go:43`) loads the rows a
-completion taken through the daemon's route leaves, with the control of a row holding a Commit and one holding a
-Record, neither completed, which the same check reports; `TestAClearedHandoffHoldsNoCompletion`
-(`workflow/handoff_clear_test.go:31`) clears all three (infra-6532/plan-role-contract-test 14ae0d16). -/
+of 2026-12-18 03:02Z (#10082), with a count before deploy of the rows written before Completed was. The loader reads
+Completed from `completed_at` (`TimeOf`, `corerun/workflowcore/load.go:533, 776-783`), and each writer of the three
+columns keeps the shape: the core's row is saved with its Commit, Record and Completed together
+(`corerun/workflowcore/save.go:145-146`), which the core's report writes together, its completion the report's time
+(`report`); the clear of a handoff empties all three (`phaseHandoff{}.onto`, `workflow/effects_handoffs.go:117-123`, at
+`:50` and `:369`); the generation clear empties the Commit and the Record (`record/store_generation.go:400-402`).
+`TestEveryLoadedRowWithACompletionIsCompleted` (`corerun/workflowcore`, infra-6532/plan-role-contract-test) loads the
+rows a taken completion leaves, with the control of a row that holds a Commit and no completion. -/
 def CompletionsCompleted (s : State) : Prop :=
   ∀ w ∈ s.rows, (w.commit ≠ "" ∨ w.record ≠ "") → w.completed ≠ 0
 
