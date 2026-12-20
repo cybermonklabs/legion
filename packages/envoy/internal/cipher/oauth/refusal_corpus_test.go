@@ -55,6 +55,10 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "The subject token was refused: the pod acts for %s, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.", []any{corpusPerson}, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "The person pods' cluster could not be asked whom this pod acts for; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "The pod's roster is unavailable; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}, "exchange.go"},
 	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
 	// place of the library's invalid_grant sentence (registeredPodSession).
@@ -158,6 +162,7 @@ var policyRefusals = []policyRefusal{
 	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}, policySource},
 	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusAccount}, policySource},
+	{"%w: %s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none", []any{exchange.ErrSessionRequired, corpusAccount}, kubernetesSource},
 	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusMachine, 230, corpusSessionRule}, policySource},
 	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusMachine, exchange.DaemonSessionRule}, policySource},
 	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}, policySource},
