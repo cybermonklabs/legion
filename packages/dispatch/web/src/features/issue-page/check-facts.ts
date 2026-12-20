@@ -13,6 +13,10 @@ import type { CheckResult } from "../../api/types";
 /** The standing pill in today's Verification tab and the check state on the new issue page. */
 export const NOT_YET_DUE_LABEL = "Not yet due";
 
+/** The standing pill in today's Verification tab and the check state on the new issue page for a
+ *  Bazel target the pull request's run did not select: the merge group's run decides it. */
+export const NOT_DUE_LABEL = "Not due at this head";
+
 /** Why nothing was compared in today's Verification tab and the new issue page's check body. */
 export const NO_PULL_REQUEST_ON_BRANCHES_REASON =
   "No pull request of the issue is on a branch the check names.";

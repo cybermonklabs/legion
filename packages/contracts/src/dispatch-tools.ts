@@ -3282,7 +3282,12 @@ export const dispatchToolSpecs = [
       "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
       "run that its ci_check names at each head it reads. It reads none for a check that is not " +
-      "yet due. Where the issue has no open or merged pull request in a check's ci_repo, that " +
+      "yet due. A check that names ci_target reads the reports CI stored of that Bazel target at " +
+      "each head in place of a run, and names `Bazel target <label>` and its evidence where a job " +
+      "check names `CI run <name>, <conclusion>`; a target the pull request's run did not select " +
+      "is not due at that head, so its line and that head's line print `not due` and name the " +
+      "target, and the merge group's run decides it. Where the issue has no open or merged pull " +
+      "request in a check's ci_repo, that " +
       "check reads no_head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +

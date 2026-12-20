@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import goUnicodeIsSpace from "../fixtures/go-unicode-isspace.json";
+import { ciTargetSourceWords } from "./check-results-words";
+import type { CheckBlock } from "./dispatch-api";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
 
 describe("goBlankPattern", () => {
@@ -76,4 +78,22 @@ describe("goTrimSpace", () => {
     ];
     expect(rows.map(([text]) => [text, goTrimSpace(text)])).toEqual(rows);
   });
+});
+
+test("target configuration words trim Go space and retain the byte-order mark", () => {
+  const rows: Array<[string, string]> = [
+    ["\u0085race\u0085", "//proof:test; configuration race"],
+    ["\uFEFFrace\uFEFF", "//proof:test; configuration \uFEFFrace\uFEFF"],
+    ["\u0085 \t", "//proof:test"],
+    [" \n\t", "//proof:test"],
+  ];
+  expect(
+    rows.map(([configuration]) => [
+      configuration,
+      ciTargetSourceWords({
+        ci_config: configuration,
+        ci: { target: "//proof:test" },
+      } as CheckBlock),
+    ])
+  ).toEqual(rows);
 });

@@ -1,4 +1,5 @@
 import {
+  ciTargetSourceWords,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -30,6 +31,7 @@ import {
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import {
   NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_DUE_LABEL,
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
   resultRoleWords,
@@ -366,15 +368,20 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  results` name them from: each role, then a session with no role of the issue where the server
  *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
- *  of names and values, then its results. */
+ *  of names and values, then its results. A Bazel target the pull request's run did not select is
+ *  not due at that head: the server answers yes there with no result, so its standing says so in
+ *  the muted tone and never that a pass stands. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const [label, tone] =
     check.pass_stands.reason === "not_yet_due"
       ? [NOT_YET_DUE_LABEL, textMutedOnSurfaceMuted]
-      : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
+      : check.ci?.case === "target_not_selected"
+        ? [NOT_DUE_LABEL, textMutedOnSurfaceMuted]
+        : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
+  const target = ciTargetSourceWords(check);
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -420,8 +427,11 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           {check.run}
         </Fact>
         {check.ci === undefined ? null : (
-          <Fact label="CI check" testId="verification-check-ci">
-            {check.ci.run}
+          <Fact
+            label={target === undefined ? "CI check" : "Bazel target"}
+            testId="verification-check-ci"
+          >
+            {target ?? check.ci.run}
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">
