@@ -538,16 +538,17 @@ filegroup(
 )
 
 # What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package
-# with a module's extension, as e2e/browser-imports.ts resolves them, and the pmdoc files the web
-# app imports by relative path. Not the specs (each group declares its own), the test files, the
-# harness's own tests and their fixtures (e2e/__tests__), the recordings and the screenshots: no
-# harness module imports one, so a change to one of them reaches no group's closure, unless
-# e2e/browser-reads.bzl lists it. An import of a file outside this list fails the action. A file a
-# module opens by path is in the group's reads (e2e/browser-reads.bzl), and every file that list
-# names is an input of every group's closure action, except e2e/shard-weights.json: a group whose
-# modules do not read the file writes the same directory and keeps its key. The row-time table,
-# e2e/shard-weights.json, is a read of the split groups alone (the closures below), and no module
-# imports it, so it is left out here, and a new table selects those groups alone.
+# with a module's extension, as e2e/browser-imports.ts resolves them, the tsconfig files whose
+# programs it resolves them under among them, and the pmdoc files the web app imports by relative
+# path. Not the specs (each group declares its own), the test files, the harness's own tests and
+# their fixtures (e2e/__tests__), the recordings and the screenshots: no harness module imports
+# one, so a change to one of them reaches no group's closure, unless e2e/browser-reads.bzl lists
+# it. An import of a file outside this list fails the action. A file a module opens by path is in
+# the group's reads (e2e/browser-reads.bzl), and every file that list names is an input of every
+# group's closure action, except e2e/shard-weights.json: a group whose modules do not read the
+# file writes the same directory and keeps its key. The row-time table, e2e/shard-weights.json, is
+# a read of the split groups alone (the closures below), and no module imports it, so it is left
+# out here, and a new table selects those groups alone.
 # allow_empty: the package has no file of some of these extensions (.cts today), and each pattern of
 # a glob that allows no empty answer must match one.
 filegroup(
