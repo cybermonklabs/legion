@@ -145,7 +145,7 @@ type costDatabase interface {
 	issuesPages(ctx context.Context) (relationVisibility, error)
 	execIssues(ctx context.Context, statement string) (int64, error)
 	autovacuum(ctx context.Context) (autovacuumReading, error)
-	filterValues(ctx context.Context) (label string, updatedFrom time.Time, priorities []string, err error)
+	filterValues(ctx context.Context) (continuationFilterValues, error)
 }
 
 // vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner, so
@@ -170,23 +170,50 @@ func (d continuationDB) issuesPages(ctx context.Context) (relationVisibility, er
 }
 
 // continuationFilterValuesStatement reads what the filtered groups' filters take from the seeded
-// database: the label most issues hold, the updated_at that nine in ten issues are at or after
-// (percentile_disc 0.1), and every priority's id, by its id.
+// database: the label most issues hold; the updated_at that nine in ten, one in two and one in ten
+// issues are at or after (percentile_disc 0.1, 0.5 and 0.9); the first closed_at, which every
+// closed issue is at or after, and the closed_at that one in two and one in ten of all issues are at
+// or after (the count/2-th and count/10-th newest close); and every priority's id, by its id.
 const continuationFilterValuesStatement = `
+	with n as (select count(*) as issues from issues)
 	select (select l from issues, unnest(labels) l group by l order by count(*) desc, l limit 1),
-	       (select percentile_disc(0.1) within group (order by updated_at) from issues),
+	       (select percentile_disc(array[0.1, 0.5, 0.9]) within group (order by updated_at) from issues),
+	       array[(select min(closed_at) from issues),
+	             (select closed_at from issues where closed_at is not null order by closed_at desc
+	               offset (select greatest(issues / 2 - 1, 0) from n) limit 1),
+	             (select closed_at from issues where closed_at is not null order by closed_at desc
+	               offset (select greatest(issues / 10 - 1, 0) from n) limit 1)],
 	       array(select id from priority_nodes where kind = 'priority' order by id)`
 
+// continuationFilterValues is what continuationFilterValuesStatement reads: Updated and Closed
+// each hold the from of the windows that keep nine in ten (every closed issue, for Closed), one in
+// two and one in ten issues, in that order.
+type continuationFilterValues struct {
+	Label      string
+	Updated    []time.Time
+	Closed     []time.Time
+	Priorities []string
+}
+
 // filterValues reads continuationFilterValuesStatement.
-func (d continuationDB) filterValues(ctx context.Context) (label string, updatedFrom time.Time, priorities []string, err error) {
+func (d continuationDB) filterValues(ctx context.Context) (continuationFilterValues, error) {
 	var held *string
-	if err = d.conn.QueryRow(ctx, continuationFilterValuesStatement).Scan(&held, &updatedFrom, &priorities); err != nil {
-		return "", time.Time{}, nil, fmt.Errorf("read the filtered groups' values: %w", err)
+	var closed []*time.Time
+	var v continuationFilterValues
+	if err := d.conn.QueryRow(ctx, continuationFilterValuesStatement).Scan(&held, &v.Updated, &closed, &v.Priorities); err != nil {
+		return v, fmt.Errorf("read the filtered groups' values: %w", err)
 	}
-	if held == nil || len(priorities) == 0 {
-		return "", time.Time{}, nil, fmt.Errorf("read the filtered groups' values: the database holds no label (%v) or no priority (%d)", held != nil, len(priorities))
+	for _, at := range closed {
+		if at != nil {
+			v.Closed = append(v.Closed, *at)
+		}
 	}
-	return *held, updatedFrom, priorities, nil
+	if held == nil || len(v.Priorities) == 0 || len(v.Updated) != 3 || len(v.Closed) != 3 {
+		return v, fmt.Errorf("read the filtered groups' values: the database holds no label (%v), %d priorities, %d updated_at windows and %d of the 3 closed_at windows",
+			held != nil, len(v.Priorities), len(v.Updated), len(v.Closed))
+	}
+	v.Label = *held
+	return v, nil
 }
 
 // execIssues runs statement, one of the cost run's statements on issues (the constants above that

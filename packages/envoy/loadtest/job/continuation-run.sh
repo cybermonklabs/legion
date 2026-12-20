@@ -52,9 +52,10 @@
 #                     it goes into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
 #                     each write; pg_stat_io's WAL rows, read every 15 s while continuation-cost
-#                     runs, go to wal-io.tsv (wal_watch_start). Then the run's updates of issues
-#                     on dispatch and how many of them were heap-only, to issues-updates.tsv
-#                     (issues_updates). With
+#                     runs, go to wal-io.tsv (wal_watch_start), and the stack's PostgreSQL log,
+#                     whose checkpoints the judge names on each group they fell in, to
+#                     pg-log.tar.gz. Then the run's updates of issues on dispatch and how many of
+#                     them were heap-only, to issues-updates.tsv (issues_updates). With
 #                     CONTINUATION_SQL_AFTER, its SQL file then runs on dispatch (the SQL hooks,
 #                     below), before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
@@ -826,10 +827,11 @@ run_cost() {
   cgroup_reading >"$out/cgroup-start.txt"
   wal_watch_start "$pg_port"
   measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues" \
-    -limited-token-file "$limitedfile" -limited-caller person-2
+    -limited-token-file "$limitedfile" -limited-caller person-2 -pg-log-dir "$LOADTEST_ROOT/pg/log"
   wal_watch_stop
   cgroup_reading >"$out/cgroup-end.txt"
-  upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
+  tar -czf "$out/pg-log.tar.gz" -C "$LOADTEST_ROOT/pg" log
+  upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv" "$out/pg-log.tar.gz"
   issues_updates "$pg_port"
   # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch

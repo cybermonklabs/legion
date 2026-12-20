@@ -921,9 +921,15 @@ func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
 	return reading, nil
 }
 
-func (f *fakeWindowDB) filterValues(context.Context) (string, time.Time, []string, error) {
+func (f *fakeWindowDB) filterValues(context.Context) (continuationFilterValues, error) {
 	f.record("filter values")
-	return "api", time.Date(2026, 6, 9, 6, 49, 58, 0, time.UTC), []string{"priority-01", "priority-02"}, nil
+	at := func(day int) time.Time { return time.Date(2026, 6, day, 6, 49, 58, 0, time.UTC) }
+	return continuationFilterValues{
+		Label:      "api",
+		Updated:    []time.Time{at(9), at(10), at(11)},
+		Closed:     []time.Time{at(1), at(2), at(3)},
+		Priorities: []string{"priority-01", "priority-02"},
+	}, nil
 }
 
 // TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt holds measureWindow over a
@@ -1276,6 +1282,135 @@ func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 	}
 	if kept := summary.IssuesVisibility; len(kept) != 2 || kept[1].Phase != "first-issues-dirty10" || kept[1].AllVisible != 7_500 || kept[1].RowsDirtied != 500 {
 		t.Errorf("summary.json holds issues_visibility %+v, want the refused reading kept after the first-issues one", kept)
+	}
+}
+
+// TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList holds
+// windowDirtyGroups over the fake database and the fake Dispatch of a largest list of 600 issues:
+// the time windows alone whose sort=status group read at least half of the list (540 keys, and 300,
+// exactly half) each get a group -dirty10 of 50 first pages at their own target, between autovacuum
+// off with a tenth of the heap dirtied and autovacuum put back, with the dirtied pages read and kept
+// under its form; a window that read fewer (299), a filter that is no window alone, and a window's
+// sort=rank group get none; and a failed update ends the run as a harness failure with autovacuum
+// put back and no request sent.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
+func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t *testing.T) {
+	ctx := context.Background()
+	filters := []continuationFilter{
+		{Name: "label", Query: "label=api"},
+		{Name: "updated", Query: "updated_from=2026-06-09T06%3A49%3A58Z", window: true},
+		{Name: "updated-label", Query: "updated_from=2026-06-09T06%3A49%3A58Z&label=api"},
+		{Name: "updated10", Query: "updated_from=2026-06-11T06%3A49%3A58Z", window: true},
+		{Name: "closed", Query: "closed_from=2026-06-01T06%3A49%3A58Z", window: true},
+	}
+	keys := map[string]int{"status-label": 600, "status-updated": 540, "status-updated-label": 500, "status-updated10": 299, "status-closed": 300, "rank-updated10": 540}
+	scenario := func(db *fakeWindowDB) (*continuationCost, *[]string) {
+		cost, calls := dirtyScenario(t, db, map[string]int{"/api/v2/issues": 600})
+		cost.summary.Lists = []continuationListSummary{{continuationList: continuationIssues, FirstTotal: 600}}
+		cost.summary.Filters = filters
+		for _, sort := range []string{"status", "rank"} {
+			for _, f := range filters {
+				if n, ok := keys[sort+"-"+f.Name]; ok {
+					cost.summary.FilteredGroups = append(cost.summary.FilteredGroups, continuationFilteredGroup{
+						Form: continuationFilteredPrefix + "issues-" + sort + "-" + f.Name, Target: filteredTarget(continuationIssues, sort, f), Keys: n,
+					})
+				}
+			}
+		}
+		return cost, calls
+	}
+	pages := []relationVisibility{{Pages: 10_000, AllVisible: 8_950}}
+	cost, calls := scenario(&fakeWindowDB{pages: pages, dirtied: 1_000})
+	if err := cost.windowDirtyGroups(ctx); err != nil {
+		t.Fatalf("the window dirty groups failed: %v", err)
+	}
+	var want []string
+	for _, form := range []string{"filtered-issues-status-updated-dirty10", "filtered-issues-status-closed-dirty10"} {
+		want = append(want, callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "issues-pages", "request:"+form+"×50", callAutovacuumReset)
+	}
+	if got := callRuns(*calls); !slices.Equal(got, want) {
+		t.Errorf("the window dirty groups ran %v, want %v", got, want)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	added := summary.FilteredGroups[len(keys):]
+	if len(added) != 2 || added[0].Form != "filtered-issues-status-updated-dirty10" || added[1].Form != "filtered-issues-status-closed-dirty10" ||
+		added[0].Target != filteredTarget(continuationIssues, "status", filters[1]) || added[1].Target != filteredTarget(continuationIssues, "status", filters[4]) ||
+		added[0].Continuations != continuationFilteredRequests || added[1].Keys != 600 {
+		t.Errorf("summary.json adds the filtered groups %+v, want the two window groups -dirty10 at their windows' targets, each 50 first pages that made a continuation", added)
+	}
+	if kept := summary.IssuesVisibility; len(kept) != 3 || kept[1].Phase != "filtered-issues-status-updated-dirty10" || kept[2].Phase != "filtered-issues-status-closed-dirty10" || kept[2].RowsDirtied != 1_000 {
+		t.Errorf("summary.json holds issues_visibility %+v, want each window's dirtied pages after the first-issues reading", kept)
+	}
+
+	failed, failedCalls := scenario(&fakeWindowDB{pages: pages, execErrs: map[string]error{continuationDirtyStatement: errors.New("deadlock detected")}})
+	err := failed.windowDirtyGroups(ctx)
+	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "deadlock detected") {
+		t.Errorf("a failing update ended the window dirty groups with %v, want a harness failure naming its cause", err)
+	}
+	if got, want := callRuns(*failedCalls), []string{callAutovacuumOff, callDirty, callAutovacuumReset}; !slices.Equal(got, want) {
+		t.Errorf("after a failing update the window dirty groups ran %v, want %v", got, want)
+	}
+}
+
+// TestTheContinuationJudgeNamesTheCheckpointsEachGroupRanBeside holds readCheckpoints and
+// markCheckpoints over a PostgreSQL log in two files: a completion with no start before it (its
+// checkpoint began in an earlier log) is passed over; a checkpoint marks each group whose requests
+// ran while it did, from the start of a group's first request (its line's time less elapsed_ms) to
+// the end of its last, and no group that ended before it started or started after it completed; and
+// a checkpoint with no completion logged runs to the end of the log.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
+func TestTheContinuationJudgeNamesTheCheckpointsEachGroupRanBeside(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"postgresql-20261220-2140.log": "2026-12-20 21:40:02.100 UTC [17481] LOG:  checkpoint complete: wrote 12 buffers (0.0%)\n" +
+			"2026-12-20 21:44:20.000 UTC [17481] LOG:  checkpoint starting: time\n",
+		"postgresql-20261220-2145.log": "2026-12-20 21:45:00.000 UTC [17490] [unknown] LOG:  duration: 90.153 ms  statement: commit\n" +
+			"2026-12-20 21:44:50.500 UTC [17481] LOG:  checkpoint complete: wrote 4096 buffers (3.1%)\n" +
+			"2026-12-20 21:50:00.000 UTC [17481] LOG:  checkpoint starting: wal\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spans, err := readCheckpoints(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(clock string) time.Time {
+		v, err := time.Parse("2006-01-02 15:04:05.000", "2026-12-20 "+clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if want := []checkpointSpan{{Start: at("21:44:20.000"), End: at("21:44:50.500"), Reason: "time"}, {Start: at("21:50:00.000"), Reason: "wal"}}; !slices.Equal(spans, want) {
+		t.Fatalf("the log holds the checkpoints %+v, want %+v", spans, want)
+	}
+	line := func(form, clock string, elapsed int64) accessLine {
+		return accessLine{At: at(clock), UserAgent: continuationAgent + form, ElapsedMs: elapsed}
+	}
+	lines := []accessLine{
+		line("first-issues", "21:44:10.000", 100), line("first-issues", "21:44:19.999", 100),
+		line("second-issues", "21:44:21.000", 2_000),
+		line("last-issues", "21:44:51.000", 400),
+		line("first-project", "21:44:51.000", 600),
+		line("second-project", "21:55:00.000", 50),
+	}
+	v := continuationVerdict{Groups: []continuationGroup{{Name: "first-issues"}, {Name: "second-issues"}, {Name: "last-issues"}, {Name: "first-project"}, {Name: "second-project"}}}
+	v.markCheckpoints(lines, spans)
+	first, open := "21:44:20.000 to 21:44:50.500 (time)", "21:50:00.000 to no completion logged (wal)"
+	want := map[string][]string{"second-issues": {first}, "first-project": {first}, "second-project": {open}}
+	for _, g := range v.Groups {
+		if !slices.Equal(g.Checkpoints, want[g.Name]) {
+			t.Errorf("the group %s names the checkpoints %q, want %q", g.Name, g.Checkpoints, want[g.Name])
+		}
 	}
 }
 

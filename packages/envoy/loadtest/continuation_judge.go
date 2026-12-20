@@ -47,6 +47,8 @@ type continuationGroup struct {
 	P95Ms     int64    `json:"p95_ms"`
 	P99Ms     int64    `json:"p99_ms"`
 	Failures  []string `json:"failures,omitempty"`
+	// Checkpoints names each checkpoint that ran while the group's requests did (markCheckpoints).
+	Checkpoints []string `json:"checkpoints,omitempty"`
 }
 
 func newContinuationGroup(name string, lines []accessLine) continuationGroup {
@@ -313,6 +315,15 @@ func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 			verdict = "FAIL: " + strings.Join(g.Failures, "; ")
 		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n", g.Name, g.Lines, g.Status200, g.Faults, g.P50Ms, g.P95Ms, g.P99Ms, verdict)
+	}
+	var marked []string
+	for _, g := range groups {
+		if len(g.Checkpoints) > 0 {
+			marked = append(marked, fmt.Sprintf("- %s: %s\n", g.Name, strings.Join(g.Checkpoints, "; ")))
+		}
+	}
+	if len(marked) > 0 {
+		b.WriteString("\nThe checkpoints that ran during a group, from the stack's PostgreSQL log:\n\n" + strings.Join(marked, ""))
 	}
 	if len(v.Outside) > 0 {
 		b.WriteString("\nOutside the groups:")

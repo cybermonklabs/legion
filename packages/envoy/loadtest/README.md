@@ -5134,9 +5134,13 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    route's own totals of 0 to 3); `priority=none`; every level and `none` together, which keeps
    every issue; every level without `none`; `advances=` of the priority whose list holds the most
    issues (the route's totals of each priority in `priority_nodes`); `advances=none&advances=any`,
-   which keeps every issue; `advances=any`; an `updated_from` that keeps nine in ten issues (`percentile_disc(0.1)` of `updated_at`); that
-   `updated_from` with that `label=`; and `route_status=no_holder` (`continuationFilterValuesStatement`
-   and `chooseFilters` in `continuation_filtered.go`; `summary.json`'s `filters`). With
+   which keeps every issue; `advances=any`; `updated_from` of the times that keep nine in ten, one
+   in two and one in ten issues (`percentile_disc` 0.1, 0.5 and 0.9 of `updated_at`;
+   `updated`, `updated50`, `updated10`), each alone and with that `label=` (`-label`); `closed_from`
+   of the first close, which keeps every closed issue, and of the times that keep one in two and
+   one in ten of all issues (`closed`, `closed50`, `closed10`), each alone and with that `label=`;
+   and `route_status=no_holder` (`continuationFilterValuesStatement` and `chooseFilters` in
+   `continuation_filtered.go`; `summary.json`'s `filters`). With
    `-limited-token-file` and `-limited-caller`, the run first counts the issues that caller may and
    may not read (the largest list's `total` as each caller reads it; `limited_caller`), stops unless
    it may read fewer than it may not, and last sends `priority=` of that level and `priority=none`
@@ -5144,6 +5148,11 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    answer within the client's 2 minutes counts against its group, which stops at its second, so a
    form that never answers costs the run 4 minutes. Each group names its caller, the keys its list
    holds (its first pages' `total`), its first pages sent, unanswered and that made a continuation.
+   Then, for each `updated_from` and `closed_from` alone whose `sort=status` group on the largest
+   list holds at least half of its issues, one more filtered group of that window,
+   `filtered-issues-status-<window>-dirty10`: autovacuum off on `issues`, a tenth of its heap's
+   pages dirtied and its pages read again as a dirty group's are, the gate, 50 first pages, and
+   autovacuum back as the migration set it, also where the group failed (`windowDirtyGroups`).
 6. Once every list's timed phases and dirty groups and the filtered groups have run and the wait
    for an autovacuum of `issues` has ended, and outside every timed sample, the reads of the
    server's own executions,
@@ -5167,7 +5176,11 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    the largest list's dirty group, before any window, the run reads the largest continuation's size
    with its header and every column of its key rows, its keys alone, its key rows and its largest
    key row.
-7. The judge, `loadgen continuation-judge` in the same process, over the access log.
+7. The judge, `loadgen continuation-judge` in the same process, over the access log. With
+   `-pg-log-dir`, the stack's PostgreSQL log directory, the run then names on each group every
+   checkpoint that ran while its requests did, from the log's `checkpoint starting` and
+   `checkpoint complete` lines (`summary.json`'s `judge.groups[].checkpoints`, and a list under the
+   verdict's table); the checkpoints judge nothing, so a group's p95 and p99 count every page.
 
 It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
 after each reading of the pages of `issues` and after the wait for its autovacuum, prints the

@@ -151,21 +151,23 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 
 // continuationCost is one cost run: its client, its session on the database (continuationDB,
 // through costDatabase), the gate that holds each timed phase until the database is quiet, the
-// clock it waits on between two reads (sleep, time.Sleep), where it writes, and what it has read so
-// far; summary holds its inputs, the measured caller among them.
+// clock it waits on between two reads (sleep, time.Sleep), where it writes, the stack's PostgreSQL
+// log directory the judge reads the checkpoints from (pgLogDir, none where empty), and what it has
+// read so far; summary holds its inputs, the measured caller among them.
 type continuationCost struct {
-	client  *continuationClient
-	limited *continuationClient
-	db      costDatabase
-	gate    *quietGate
-	sleep   func(time.Duration)
-	out     string
-	log     string
-	project string
-	summary continuationCostSummary
-	sizes   []continuationSizes
-	wal     []walReading
-	reads   []counterReading
+	client   *continuationClient
+	limited  *continuationClient
+	db       costDatabase
+	gate     *quietGate
+	sleep    func(time.Duration)
+	out      string
+	log      string
+	pgLogDir string
+	project  string
+	summary  continuationCostSummary
+	sizes    []continuationSizes
+	wal      []walReading
+	reads    []counterReading
 }
 
 // continuationLastPlace is the place of the last page of a list of total at continuationLimit, and
@@ -463,13 +465,11 @@ func dirtyShareError(phase string, dirty issuesVisibility, start *issuesVisibili
 	return nil
 }
 
-// dirtyFirstPages is the body of a dirty group: it turns autovacuum off on issues, dirties a tenth
-// of its heap's pages (continuationDirtyStatement), analyzes it, reads and keeps the pages
-// (recordIssuesPages) and refuses a group that dirtied outside 9% to 12% of them or left under 9%
-// not all-visible (dirtyShareError), waits through the gate (a later window, since the run has made
-// its first), and sends continuationRequests first pages of list as phase. It puts nothing back:
-// dirtyGroup does.
-func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuationList, phase string) error {
+// dirtyIssues turns autovacuum off on issues, dirties a tenth of its heap's pages
+// (continuationDirtyStatement), analyzes it, reads and keeps the pages (recordIssuesPages) under
+// phase and refuses a group that dirtied outside 9% to 12% of them or left under 9% not all-visible
+// (dirtyShareError, naming start's share where it is set). It puts nothing back.
+func (r *continuationCost) dirtyIssues(ctx context.Context, phase string, start *issuesVisibility) error {
 	if _, err := r.issuesStatement(ctx, continuationAutovacuumOffStatement); err != nil {
 		return err
 	}
@@ -484,11 +484,19 @@ func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuatio
 	if err != nil {
 		return err
 	}
+	return dirtyShareError(phase, dirty, start)
+}
+
+// dirtyFirstPages is the body of a dirty group: it dirties a tenth of issues' heap pages with
+// autovacuum off (dirtyIssues), waits through the gate (a later window, since the run has made
+// its first), and sends continuationRequests first pages of list as phase. It puts nothing back:
+// dirtyGroup does.
+func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuationList, phase string) error {
 	var start *issuesVisibility
 	if i := slices.IndexFunc(r.summary.IssuesVisibility, func(v issuesVisibility) bool { return v.Phase == "first-"+list.Name }); i >= 0 {
 		start = &r.summary.IssuesVisibility[i]
 	}
-	if err := dirtyShareError(phase, dirty, start); err != nil {
+	if err := r.dirtyIssues(ctx, phase, start); err != nil {
 		return err
 	}
 	if _, err := r.quiet(ctx, phase); err != nil {
@@ -612,10 +620,12 @@ func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuum
 // largest list and then the project's list, its timed phases, each after a wait for a quiet
 // database (quiet) and the first of them after a reading of the pages of issues
 // (readIssuesPages), the largest list's rank group (rankFirstPages) and the list's dirty group
-// (dirtyGroup), the last list's followed by the wait for one autovacuum of issues; only then, for
-// each list in the same order, the measurements of its pages' reads, whose windows vacuum the
-// continuation tables (measureWindow), so no manual VACUUM of any table comes before a timed phase
-// or a dirty group; and the judge.
+// (dirtyGroup), the last list's followed by the wait for one autovacuum of issues; the filtered
+// groups (filteredGroups) and the dirty groups of the time windows that keep at least half of the
+// largest list (windowDirtyGroups); only then, for each list in the same order, the measurements
+// of its pages' reads, whose windows vacuum the continuation tables (measureWindow), so no manual
+// VACUUM of any table comes before a timed phase or a dirty group; and the judge, which names each
+// group that a checkpoint of the stack's PostgreSQL log fell in (markCheckpoints).
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	if err := r.preflight(ctx, expectTotal); err != nil {
 		return err
@@ -659,6 +669,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	if err := r.filteredGroups(ctx); err != nil {
 		return err
 	}
+	if err := r.windowDirtyGroups(ctx); err != nil {
+		return err
+	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
 		// A new continuation for the measurements, walked to its end, so each window reads a live
@@ -697,6 +710,13 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	verdict.addGrowth(growth)
 	verdict.requireContinuations(r.summary.GroupWAL)
 	verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
+	if r.pgLogDir != "" {
+		spans, err := readCheckpoints(r.pgLogDir)
+		if err != nil {
+			return err
+		}
+		verdict.markCheckpoints(lines, spans)
+	}
 	r.summary.Judge = &verdict
 	if err := r.writeSummary("judged"); err != nil {
 		return err
@@ -760,6 +780,7 @@ func runContinuationCost(args []string) error {
 	node := fs.String("node", "", "the node the run's pod runs on (the Job's spec.nodeName), which summary.json and report.md name")
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
 	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
+	pgLogDir := fs.String("pg-log-dir", "", "the stack's PostgreSQL log directory, whose checkpoint lines the judge reads to name each group a checkpoint fell in")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -803,7 +824,7 @@ func runContinuationCost(args []string) error {
 	defer func() { _ = conn.Close(context.Background()) }()
 	db := continuationDB{conn: conn}
 	cost := &continuationCost{
-		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, project: *project,
+		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, pgLogDir: *pgLogDir, project: *project,
 		gate: &quietGate{
 			read: db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
 			sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },

@@ -34,6 +34,7 @@ go_library(
         "cloudsqlcpu.go",
         "codepaths.go",
         "continuation.go",
+        "continuation_checkpoints.go",
         "continuation_client.go",
         "continuation_cost.go",
         "continuation_counters.go",
