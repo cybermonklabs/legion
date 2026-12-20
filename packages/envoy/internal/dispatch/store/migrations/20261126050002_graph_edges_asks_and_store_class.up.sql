@@ -1,3 +1,4 @@
+-- replaces: 20261126050002_graph_edges_asks_and_store_class.up.sql sha256:465100ff5af27c9524f37018119d05510ea8272095657ba5002a291112c2b30a
 -- 20261126050002_graph_edges_asks_and_store_class.up.sql
 --
 -- graph_edges answers the relations the node and tuple store holds with no projection
@@ -64,6 +65,10 @@
 -- graph_edges re-stated: every arm of 20261125163553, its tuple arm answering the store's own
 -- relations as the class `store`, and one arm after it answering those out of a finding of a lens
 -- as `lens_block`.
+--
+-- The read registry maps the lens_block predicate onto the store's block row at that id.
+-- replaces: 20261126050002_graph_edges_asks_and_store_class.up.sql sha256:f2682f5e909dc95c0096cf39a182e1929ba3ad5979cac2519554776f56962016
+
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all

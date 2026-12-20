@@ -38,20 +38,28 @@ Both help forms accept `-h` and exit successfully without reading an API.
   endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks that ruleset 12331919 is active and requires exactly
-  `pr-title` from App 15368 and `merge-bot` from App 5341240, with
-  `Legion verification` from App 5341240 once it is required. Another ruleset,
-  any enforcement but `active`, any other required check (`ci-ok` among them), a
-  check pinned to another App and a check that names no App fail; a record with
-  no enforcement, no rules or no required checks gives UNKNOWN. The ruleset's
-  `bypass_actors` must be empty, or hold only entries of `actor_type`
+  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from
+  App 5341240, with `Legion verification` from App 5341240 once it is
+  required. Another ruleset, any enforcement but `active`, any other required
+  check, a check pinned to another App and a check that names no App fail; a
+  record with no enforcement, no rules or no required checks gives UNKNOWN.
+  The ruleset must hold no `merge_queue` rule, set
+  `strict_required_status_checks_policy` to false, keep its
+  `required_linear_history` rule, and allow squash alone in its `pull_request`
+  rule's `allowed_merge_methods`. That rule's `required_approving_review_count`
+  must be at least 1 while `Legion verification` is not required, since the
+  approving review goes only when that check becomes required. A ruleset with
+  no `pull_request` rule fails, and a record that lacks the policy, the merge
+  methods or the review count gives UNKNOWN. The
+  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
   `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
   another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
   the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
   every active ruleset at any level) to the same set, and fails a required
-  check there from any ruleset but 12331919, a `workflows` rule from any
-  ruleset, or no `merge_queue` rule from ruleset 12331919. It reads `main`'s
+  check there from any ruleset but 12331919, and a `merge_queue` or
+  `workflows` rule from any ruleset. It reads `main`'s
   classic branch protection (`GET /repos/{repo}/branches/main/protection`) and
   fails any required status check there. A 404 `Branch not protected` or a
   protection with `enabled: false` is no protection; any other answer but 200,
@@ -59,8 +67,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
   token; the GitHub App token reads neither today. It also reads
-  `.github/workflows/ci.yaml` on `main`, aliases resolved, and fails while its
-  `on:` key names `merge_group`, or when a record holds another file or ref, or
+  `.github/workflows/ci.yaml` on `main`, aliases resolved, and fails when its
+  `on:` key does not name `merge_group`, which the rollback to GitHub's merge
+  queue needs, or when a record holds another file or ref, or
   text whose git blob hash is not its `sha`. A live read whose text and `sha`
   differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
   document, a repeated or merge (`<<`) key, no `on:` key, or an event that is

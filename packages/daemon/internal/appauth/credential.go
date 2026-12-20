@@ -458,11 +458,12 @@ func installedLayout(ctx context.Context, installations OwnerInstallations, appR
 // It is sticky, not timed: a directory stays recorded left out until a mint of it answers, which
 // clears it, and the comparison then names it once and the pod is replaced once, which is right.
 // It is kept per App role, and read for the App roles of the pod an answer is about alone
-// (left, GitHubDirs): a pod's projection is its roles' directory sets intersected (sandbox's
-// gitHubBundles), so a directory one of its own Apps does not reach is in no such pod's
-// projection, however readily the other App mints it — while what the other App's mint found
-// says nothing about a pod that does not run it. The project controller's pod runs the review
-// App alone: were the implement App's record read for it too, a controller launched before an
+// (left, GitHubDirs): the set every role of a pod is read against is the one all of its roles'
+// Apps' bundles hold, though each role projects its own (sandbox's gitHubBundles), so a directory
+// one of its own Apps does not reach is never asked of such a pod, however readily the other App
+// mints it — while what the other App's mint found says nothing about a pod that does not run
+// it. The project controller's pod runs the review App alone: were the implement App's record
+// read for it too, a controller launched before an
 // owner was served would never be found to lack that owner's directory, its gh would hold no
 // token for an owner the review App reaches, and in a project with no live issue pod nothing
 // would mint for the implement App to clear the record (INFRA-513).
@@ -621,11 +622,12 @@ func (i *Installed) lastRead(role AppRole, proofs bool) ([]string, bool) {
 
 // shared is the owners every one of roles' Apps was last read installed on — their
 // intersection — and whether every one of them has been read at all, by a bundle build or,
-// where proofs, by the boot's proof of its key (lastRead). A pod's gh projection is its roles'
-// bundles intersected (sandbox's gitHubBundles), so an owner one of its Apps is not installed on
-// is in no such pod's projection however readily the other App mints it. A role nothing has been
-// read for leaves the answer unknown: a set built without it would name a pod lacking for a
-// directory an App that has never been read may well not hold.
+// where proofs, by the boot's proof of its key (lastRead). The set every role of a pod is read
+// against is the one all of its roles' Apps hold, though each role projects its own bundle
+// (sandbox's gitHubBundles), so an owner one of its Apps is not installed on is never asked of
+// such a pod however readily the other App mints it. A role nothing has been read for leaves the
+// answer unknown: a set built without it would name a pod lacking for a directory an App that has
+// never been read may well not hold.
 func (i *Installed) shared(roles []AppRole, proofs bool) ([]string, bool) {
 	if i == nil {
 		return nil, false
@@ -654,12 +656,12 @@ func (i *Installed) shared(roles []AppRole, proofs bool) ([]string, bool) {
 //
 // roles are the App roles of the pod that pod projection belongs to, which both records are read
 // for: the owners the last bundle of each of those Apps read installed, intersected (installed,
-// Installed), less every directory a mint of those Apps could not fill (left, LeftOut). An issue
-// pod runs both Apps and projects what both their bundles hold, so an owner either App is not
-// installed on, and a directory either App left out, is in no projection of it; the project
-// controller's pod runs the review App alone and is handed every directory that App mints,
-// whatever the implement App's installation reaches (sandbox's movedGhDirs, which maps its pod's
-// kind's roles through AppRoleFor).
+// Installed), less every directory a mint of those Apps could not fill (left, LeftOut). Each role
+// of an issue pod projects its own bundle, and its roles run as both Apps, so the set every role
+// is read against leaves out an owner either App is not installed on, and a directory either App
+// left out; the project controller's pod runs the review App alone and is handed every directory
+// that App mints, whatever the implement App's installation reaches (sandbox's movedGhDirs, which
+// maps its pod's kind's roles through AppRoleFor).
 //
 // It mints nothing and calls GitHub not at all — the drift check reads it on every evaluation of
 // every pod, so a call to GitHub here would be one per pod per sweep — which is what the
@@ -689,7 +691,8 @@ func GitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 // AddressingDirs is GitHubDirs as a launch's addressing asks it (internal/daemon's
 // plan.appOwners): the same rule over the same description, but an App of roles no bundle has
 // been built of yet is read as the boot's proof of its key read it (Installed.RecordProof), so a
-// launch from the first one on is told the owners its container holds a directory for. No mint of
+// launch from the first one on is told the owners of the project's live repositories that a
+// bundle of those Apps would hold a directory for. No mint of
 // such an App has left anything out yet (LeftOut), so its read stands for every directory its
 // installations make; once a bundle of each App of roles is built, the answer is GitHubDirs' own.
 // It is never what a pod is compared against, for the reason GitHubDirs gives.

@@ -28,7 +28,8 @@ type RunWait struct {
 	EndedBy       string     `json:"endedBy,omitempty"`
 }
 
-// PutRunWait replaces the declaration on the exact stored open run owned by token.
+// PutRunWait replaces the declaration on the exact stored open run owned by token. Admission reads
+// the declaration (LineFacts.DeclaredWaits), so the write owes a pass (RecordsWritten).
 func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error {
 	if ref.zero() {
 		return fmt.Errorf("declare a wait: %w", errNoRun)
@@ -48,10 +49,12 @@ func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token
 	if written.RowsAffected() != 1 {
 		return fmt.Errorf("declare the wait of %s: the claim no longer owns that open run", ref.describe())
 	}
+	noteRowsWritten(ctx, written)
 	return nil
 }
 
-// EndRunWait ends only id on ref. A late end cannot cancel its replacement.
+// EndRunWait ends only id on ref. A late end cannot cancel its replacement. The end owes a pass, as
+// the declaration does (PutRunWait), which gives the issue its row back (LineFacts.DeclaredWaitReturns).
 func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error) {
 	if ref.zero() {
 		return false, fmt.Errorf("end a wait: %w", errNoRun)
@@ -66,6 +69,7 @@ func (s *Postgres) EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, c
 	if err != nil {
 		return false, fmt.Errorf("end the wait of %s: %w", ref.describe(), err)
 	}
+	noteRowsWritten(ctx, written)
 	return written.RowsAffected() == 1, nil
 }
 

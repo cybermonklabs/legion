@@ -106,6 +106,13 @@ type PodsServingConfig interface {
 	PodsServed(setting string) error
 }
 
+// PodAudiencesConfig is the pod provider's: PodAudiences answers every audience it takes a pod's
+// token for, each once, so a caller that shows a pod's token to its cluster (a TokenReview) names
+// them all and names no provider.
+type PodAudiencesConfig interface {
+	PodAudiences() []string
+}
+
 // CheckingConfig holds its own settings to what the broker's settings hold: Check answers its
 // refusal. config runs Check before it reads the sign-in domain, so Check reads none
 // (Shared.SignInDomain is empty then).

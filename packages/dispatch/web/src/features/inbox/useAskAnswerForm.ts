@@ -610,7 +610,7 @@ export function useAskAnswerForm({
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
-      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
     },
     onError: (error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);

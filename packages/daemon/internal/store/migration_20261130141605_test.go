@@ -77,9 +77,11 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		return `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq)
 			values ('` + key + `', '` + key + `', 'LEGION', 'an issue', '` + at + `', ` + held + `, 1, 'in_progress', 'A', 1)`
 	}
+	// A phases row as this release writes it: the round column left the record at
+	// 20261217084908_no_round_count, so it is named nowhere here.
 	phasesRowOf := func(issue, role string) string {
-		return `insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
-			values ('` + issue + `', '` + role + `', '', '', 0, '')`
+		return `insert into phases (issue, role, claim, handoff_commit, verdict)
+			values ('` + issue + `', '` + role + `', '', '', '')`
 	}
 	// waitingParent is a parent that waits on its open children to start start. owner is the task
 	// whose start the wait holds (issues.children_wait_owner, which 20261209072212_children_wait_owner

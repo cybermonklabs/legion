@@ -24,9 +24,10 @@
 -- ACCESS EXCLUSIVE lock for milliseconds. `create function` locks no table. `create trigger`
 -- takes SHARE ROW EXCLUSIVE on pull_request_heads until the commit, so a write of a head row waits
 -- for that moment while a read does not. None of the three reads a row, so the time the locks are
--- held does not grow with the table, and the census admits all three as catalog-only statements.
+-- held does not grow with the table.
 -- Rolling back past this migration is an image rollback alone: the release before reads none of
 -- it, and the trigger only ever clears the column of a row whose column is set.
+-- replaces: 20261130131122_pull_request_heads_github_read.up.sql sha256:0bf1d5f180de5ab89002688b259c976fc91330a27a4278ba3405e08f20b353aa
 alter table pull_request_heads add column github_read_at timestamptz;
 
 create function pull_request_heads_unread_write() returns trigger language plpgsql as $$
