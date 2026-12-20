@@ -176,7 +176,7 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 	}
 	return executor.New(executor.Config{
 		ID: id, Dir: dir, Workdir: workdir,
-		Toolwrap: []string{self, "harness", "toolwrap"}, Resolve: registry.Resolver(self), Log: log, Start: procgroup.NoReaper,
+		Resolve: registry.Resolver(self), Log: log, Start: procgroup.NoReaper,
 		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 	})
 }
