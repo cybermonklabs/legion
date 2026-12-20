@@ -121,7 +121,11 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 }
 
 // adoptionBackgroundStalled queues an architect notice for a turn, send or running report holding
-// adoption. The holding claim need not own the phase or be owed a prompt.
+// adoption. The holding claim need not own the phase or be owed a prompt. A background notice
+// names when the holder's session first reported the work running in the stretch of reports that
+// have each said it runs (AdoptionBackgroundHold.Since), and its identity carries that moment, so
+// one stretch is one notice for the held task, however many reports it holds and whatever
+// restarts come between.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil
@@ -140,8 +144,8 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 		}
 		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
 			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second))
+		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s has reported %s running since %s, %s ago, and no report of it since has said that nothing runs. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Since.UTC().Format(time.RFC3339), stall.Age.Round(time.Second))
 	}
 	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
 		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,

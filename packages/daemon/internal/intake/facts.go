@@ -3181,17 +3181,18 @@ type WorkerSilent struct {
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerBackgroundStalled is one claim the daemon's minute sweep read as a phase worker waiting
-// on background work of its own (Kinds) whose session's report, at ReportedAt, is older than
-// Bound (config.Config.WorkerBackground). The sweep applies it from the live claims, never from
-// an event, and its handler tells the architect and sends nothing (internal/daemon's
-// workerBackgroundEventID says what its id is). Claim is the claim the sweep read, as
-// WorkerSilent's is.
+// on background work of its own (Kinds, as its newest report named them) whose session first
+// reported that work running at Since, in the stretch of reports that have each said it runs
+// since then, more than Bound ago (config.Config.WorkerBackground, supervise.Claim's
+// ActivityBackgroundSince). The sweep applies it from the live claims, never from an event, and
+// its handler tells the architect and sends nothing (internal/daemon's workerBackgroundEventID
+// says what its id is). Claim is the claim the sweep read, as WorkerSilent's is.
 type WorkerBackgroundStalled struct {
 	Issue      string
 	Role       claim.Role
 	Claim      claim.Token
 	Generation uint64
-	ReportedAt time.Time
+	Since      time.Time
 	Kinds      []string
 	Bound      time.Duration
 }
