@@ -486,9 +486,9 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations(t *testing.T) {
 			entryTwo[readme] = "Edited README.\n"
 			readmeEntry := commitScratch(t, root, "entry 2: edit the README", entryTwo)
 			if !c.refused {
-				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+				assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 			} else {
-				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+				assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1,
 					"entry "+readmeEntry+" (entry 2: edit the README): leave "+readme+" unchanged", "  migration "+migration+"\n")
 			}
 			if !slices.Equal(f.built, []string{entryOne, "head"}) {
@@ -511,7 +511,7 @@ func TestMergeGroupREADMEEntryIsNotHeldToALaterEntrysMigration(t *testing.T) {
 	commitScratch(t, root, "entry 2: add a migration", map[string]string{
 		migrationsDir + "999996_readme_guard_later_entry.up.sql": "SELECT 1;\n",
 	})
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 	if !slices.Equal(f.built, []string{"base", readmeEntry}) {
 		t.Errorf("built %v, want [base %s]: the base and the README entry", f.built, readmeEntry)
 	}
@@ -953,10 +953,10 @@ func TestFindsOnlyAddedMigrationsFromEnvoyDirectory(t *testing.T) {
 	}
 	write(readme, "Edited README.\n")
 	write(migrationsDir+held, "-- A header the change adds.\nSELECT 1;\n")
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 0, "ok")
 	write(migrationsDir+added, "SELECT 2;\n")
 	gitForTest(t, root, "add", "--", migrationsDir+added)
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "migration "+added)
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1, readme, "migration "+added)
 }
 
 // A merged range whose first entry edits the README beside a setting of its own
@@ -982,7 +982,7 @@ func TestMergeGroupREADMEEditALaterEntryPutsBackIsStillRefused(t *testing.T) {
 		t.Fatalf("the README differs from base at HEAD (%s), want it put back", got)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+	if code := run(guardArgs(base), &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
 		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
 	}
 	want := "dispatch-readme-guard: entry " + edit + " (entry 1: edit the README beside a setting): leave " +
