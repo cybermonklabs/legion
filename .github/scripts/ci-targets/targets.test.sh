@@ -2016,6 +2016,25 @@ class CiConfig(unittest.TestCase):
         # A plain line that turns it off is overridden by the expansion of --config=ci.
         self.assertTrue(self.keeps_going(workspace + home + ["build --nokeep_going"]))
 
+    def test_an_imported_file_is_read_where_its_import_line_stands(self):
+        # Controls for rc_lines, which .bazelrc's own lines do not exercise while it imports no
+        # file: an imported line is read, a build:ci line after the import turns it off and one
+        # before it does not, and a try-import of a missing file is skipped.
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "ci.bazelrc").write_text("build:ci --keep_going\n")
+            rc = workspace / ".bazelrc"
+
+            def lines(text):
+                rc.write_text(text)
+                return self.rc_lines(rc, workspace)
+
+            imported = lines("try-import %workspace%/missing.bazelrc\nimport %workspace%/ci.bazelrc\n")
+            self.assertIn("build:ci --keep_going", imported)
+            self.assertTrue(self.keeps_going(imported))
+            self.assertFalse(self.keeps_going(lines("import %workspace%/ci.bazelrc\nbuild:ci --nokeep_going\n")))
+            self.assertTrue(self.keeps_going(lines("build:ci --nokeep_going\nimport %workspace%/ci.bazelrc\n")))
+
 
 def tearDownModule():
     for made in Graph.made:
