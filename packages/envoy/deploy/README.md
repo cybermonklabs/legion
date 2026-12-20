@@ -601,7 +601,8 @@ subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Gran
 subject before Dispatch runs that release, to get the narrowed filter: move the hub's
 `envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release that
 holds the grant, and apply both, before Dispatch's image moves. Under an older grant, the create
-is refused: Dispatch logs one WARN per refused try, naming the refused subject, creates
+is refused: Dispatch logs one WARN per refused try, naming the refused subject, and the NATS
+client's error handler logs one ERROR line naming the denied subject too. Dispatch then creates
 `delivery-events` with generation 2's config (one filter, `notifications.github.>`) at the start
 it read, so it misses no event, and tries generation 3's config again every 15 minutes and at
 each start. Until then the durable also takes the CI copies, which Dispatch acknowledges unread. A
