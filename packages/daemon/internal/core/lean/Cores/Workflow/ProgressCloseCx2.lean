@@ -21,9 +21,10 @@ read standing and no run, `returnLacking` rejoins the merge task as unreadable, 
 The ordering configurations b66fed97 planted against the settle's old single pass (`Faults/FinishOwed.lean`,
 `Faults/StaleJoinUnrejoined.lean`, `Faults/AttestationReleasable.lean`) are #10082's own settle: its one pass is the
 stall `SettleUnfixed` (`Stalls.settleFixpoint_stalls`). b66fed97's `cx_missingAttestationHead` (a tester's join lacks
-another attester's head) is the stall `TesterMissingAttestationHead` on #10082, whose fence reads every task
-(`Stalls.attestHeadScope_stalls`). b66fed97's `closeProgress_false_heads` read `ProgressWhole.CloseProgress`, which the
-close's guarantee no longer is; `Cx.factKeepsProgress_false` refutes the guarantee itself.
+another attester's head) is no configuration of #10082's core now: the attestation-head fence applies only to a task
+that implements or merges (`AttestHeadScope.lean`), and that state's close makes the tester done
+(`Witnesses/SiblingTesters.sD_finishes`). b66fed97's `closeProgress_false_heads` read `ProgressWhole.CloseProgress`,
+which the close's guarantee no longer is; `Cx.factKeepsProgress_false` refutes the guarantee itself.
 -/
 
 namespace Workflow

@@ -21,7 +21,7 @@ plan and no run (`EngineWrite.readmit`) and on #10082 leaves no start to the fac
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact leaves `m` open with no next move (`stuck`): waiting at the gate, no run, so no read can be asked
-  (`unreadable`, `Attest.lean:816-817`), and every other task done.
+  (`unreadable`, `Attest.lean:832-833`), and every other task done.
 - `control`: the copy's `step` on the same fact returns `m` to its implementation step, its start owed (M1).
 -/
 

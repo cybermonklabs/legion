@@ -1,14 +1,13 @@
 import Cores.Workflow.Step
 
 /-!
-# Two sibling testers of one input: the route to `TesterMissingAttestationHead` (INFRA-6532, #10082)
+# Two sibling testers of one input: the route to ProgressProof's `MissingAttestationHead`, and its finish (INFRA-6532)
 
 ProgressProof's exclusion `MissingAttestationHead` (the sheet `progress-open-exclusions-2026-12-18`, item 5; the state
-`sD`, `ProgressCloseCx2.lean:360-367` at `infra-6532/progress` 248b4b43), the stall `Close.TesterMissingAttestationHead`
-of #10082's copy (`Stalls.attestHeadScope_stalls` reaches it on a static state), had no fact. The sheet names a route,
-read from the code: two attesters of one input that do not read each other. This module builds it as facts on the
-copy's own step, as `Fact.lean` writes its facts: a fact's acts, each a core event or an engine write, then its close
-(`Settle`, then `AgentAvailable` at the issue's generation).
+`sD`, `ProgressCloseCx2.lean:360-367` at `infra-6532/progress` 248b4b43), a stall of #10082's copy, had no fact. The
+sheet names a route, read from the code: two attesters of one input that do not read
+each other. This module builds it as facts on the copy's own step, as `Fact.lean` writes its facts: a fact's acts,
+each a core event or an engine write, then its close (`Settle`, then `AgentAvailable` at the issue's generation).
 
 The plan attests. `w` implements. `t` and `v` test `w`: each needs only `w` and attests it. `m` needs `t` and `v`, and
 merges. `p0`: `w` passed at `hw` and the read of its own head stands; `t` and `v` joined `w` at `hw` and run their
@@ -25,10 +24,20 @@ tests, each with its run open in generation 3, so each one's report is owed.
    holds that commit (`daemon/outbox_task_attestations.go:88-106`), and `t`'s head `rt` does not hold `v`'s commit `r`,
    nor `r` hold `rt` (each tester commits on its own branch, `record/plan_tasks.go:24`).
 
-`route_stalls`: after fact 3 `t` and `v` stay passed, every part of their finish holds but the attestation-head fence
-(`containsAttestationHeads`: each one's head must hold the other's read head, as the other does not read it), and one
-more close changes nothing, effects included. `m` waits on `t` and `v`, which nothing moves. This is `sD` with the merge
-task the plan needs (`plan.Supported` refuses two sinks, `plan/validate.go:831-835`).
+On #10082's copy, whose fence read every task, after fact 3 `t` and `v` stayed passed: every part of their finish held
+but the attestation-head fence (each one's head had to hold the other's read head, as the other does not read it), and
+one more close changed nothing, effects included; `m` waited on `t` and `v`, which nothing moved. This was `sD` with
+the merge task the plan needs (`plan.Supported` refuses two sinks, `plan/validate.go:831-835`).
+`Faults/SiblingHeadsWait.lean` plants that finish.
+
+LEGION's ruling of 2026-12-18 08:34Z (#10082), in its words: "the attestation-head check applies only to a task that
+implements or merges" (`AttestHeadScope.lean`). `route_finishes`: fact 3's close makes `t` and `v` done, though neither
+head holds the other's read head (the unscoped fence, `heldAttestationHeads`, is false for each), and `m`, not started,
+has every need done: its next move is its start (M9, `startReady`). `sD_finishes`: the sheet's own state `sD` (ported
+from `ProgressCloseCx2.lean:353-367` at `infra-6532/progress` 248b4b43), whose close left `t` passed, now makes `t`
+done. The read of `t`'s head stands there for the inputs main's record gives it, the sibling's attestation head among
+them (`neededAttestationHeads` is not scoped): the scope changes the finish alone, and the read the loader reads back
+keeps standing.
 -/
 
 namespace Workflow.Witnesses.SiblingTesters
@@ -83,15 +92,15 @@ def testerReport (id : String) (entry : Int64) (commit : String) : Report :=
     read := { task := id, position := 1, entry := entry, attempt := 1, head := commit,
               inputs := [{ key := "w", head := "hw" }] } }
 
-/-- The engine's answer of the read of task `i`'s own head `own` (`EngineWrite.readAnswer`, `Fact.lean`): its joined
-inputs, in key order, are its own head read and its join's input `w`; no `attestation:` key, its head holding no
+/-- The engine's answer of the read of task `i`'s own head `own` (`EngineWrite.readAnswer`, `Fact.lean`): its
+joined inputs, in key order, are its own head read and its join's input `w`; no `attestation:` key, its head holding no
 sibling's commit. Beside it the engine writes the digest of the inputs the read compared (main's `read:<task>`,
-cybermonklabs/legion#9982 at 22fa0ba1), which the loader reads back as `readCompared`: the inputs `t` needs now
-(`readInputs`). -/
-def readAnswer (s : State) (i : Nat) (own : String) : State :=
+cybermonklabs/legion#9982 at 22fa0ba1), which the loader reads back as `readCompared`: `compared`, main's unscoped
+`ReadInputs`, written as the loader gives it (its join's input `w` and the sibling's attestation head). -/
+def readAnswer (s : State) (i : Nat) (own : String) (compared : List Input) : State :=
   let t := s.tasks.getD i default
   let t' := { t with joinedInputs := [{ key := "head:" ++ t.id, head := own }, { key := "w", head := "hw" }],
-                     readCompared := (readInputs s t).1, readComparedKnown := true }
+                     readCompared := compared, readComparedKnown := true }
   { s with tasks := s.tasks.set i t' }
 
 /-- Fact 1: `t`'s report at `rt`, then its close. -/
@@ -102,20 +111,22 @@ def p1 : State := closeFact tOut.1 210
 def vOut : State × List Effect := step p1 (NewReport 220 (testerReport "v" 3 "r"))
 def p2 : State := closeFact vOut.1 230
 
-/-- Fact 3: the engine's answers of both reads, then the close. -/
-def p3 : State := closeFact (readAnswer (readAnswer p2 1 "rt") 2 "r") 300
+/-- Fact 3's acts: the engine's answers of both reads, before the close. -/
+def q3 : State :=
+  readAnswer (readAnswer p2 1 "rt" [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }]) 2 "r"
+    [{ key := "attestation:w:t:1", head := "rt" }, { key := "w", head := "hw" }]
 
-/-- The part of the finish of `t` (`finishAttested`) other than the attestation-head fence. -/
-def finishButFence (s : State) (t : Task) : Bool :=
-  inputsDone s.tasks t && joinedCurrent s.tasks t && taskAttested s t.id && attesterCovered s t &&
-    passedHeadCurrent s t
+/-- Fact 3: its acts, then the close. -/
+def p3 : State := closeFact q3 300
 
-/-- **The route reaches `TesterMissingAttestationHead` on #10082's copy.** `p0`: each tester runs at its test, its run
-open, its report owed. Fact 1 keeps `t`'s pass of `w` at `hw` (read head `rt`) and moves `t` to passed. Fact 2 keeps
-`v`'s at `r`; its close makes `w` done and asks the read of both testers' heads. Fact 3 answers the reads; its close
-leaves `t` and `v` passed: every part of their finish holds but the fence, which each fails on the other's read head.
-One more close changes nothing and emits nothing. `m` has not started, and its needs `t` and `v` are not done. -/
-theorem route_stalls :
+/-- The unscoped fence of task `i` in fact 3's state before its close. -/
+def oldFence (i : Nat) : Bool := heldAttestationHeads q3 (q3.tasks.getD i default)
+
+/-- **The route, with the decided rule.** `p0`: each tester runs at its test, its run open, its report owed. Fact 1
+keeps `t`'s pass of `w` at `hw` (read head `rt`) and moves `t` to passed. Fact 2 keeps `v`'s at `r`; its close makes
+`w` done and asks the read of both testers' heads. Fact 3 answers the reads; its close makes `t` and `v` done, though
+the unscoped fence is false for each, and leaves `m` not started with every need done (M9). -/
+theorem route_finishes :
     ((p0.tasks.getD 1 default).state = TaskRunning ∧ (p0.tasks.getD 1 default).wait = "" ∧
       (p0.tasks.getD 2 default).state = TaskRunning ∧ (p0.tasks.getD 2 default).wait = "") ∧
     (p1.tasks.getD 1 default).state = TaskPassed ∧ (p1.tasks.getD 0 default).state = TaskPassed ∧
@@ -124,16 +135,62 @@ theorem route_stalls :
     (p2.tasks.getD 0 default).state = TaskDone ∧ (p2.tasks.getD 1 default).state = TaskPassed ∧
     (p2.tasks.getD 2 default).state = TaskPassed ∧
     (step vOut.1 (NewSettle 230)).2.map (·.kind) = [EffectReadInputs, EffectReadInputs, EffectEndStep] ∧
-    (p3.tasks.getD 1 default).state = TaskPassed ∧ (p3.tasks.getD 2 default).state = TaskPassed ∧
-    finishButFence p3 (p3.tasks.getD 1 default) = true ∧ finishButFence p3 (p3.tasks.getD 2 default) = true ∧
-    containsAttestationHeads p3 (p3.tasks.getD 1 default) = false ∧
-    containsAttestationHeads p3 (p3.tasks.getD 2 default) = false ∧
-    returnsLacking p3 (p3.tasks.getD 1 default) = false ∧ rejoinsUnread p3 (p3.tasks.getD 1 default) = false ∧
-    closeFact p3 400 = p3 ∧ (step p3 (NewSettle 400)).2 = [] ∧
-    (p3.tasks.getD 3 default).state = "" ∧ inputsDone p3.tasks (p3.tasks.getD 3 default) = false := by
+    oldFence 1 = false ∧ oldFence 2 = false ∧
+    (p3.tasks.getD 1 default).state = TaskDone ∧ (p3.tasks.getD 2 default).state = TaskDone ∧
+    (p3.tasks.getD 3 default).state = "" ∧ inputsDone p3.tasks (p3.tasks.getD 3 default) = true := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.SiblingTesters.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_stalls
+/-! ## The sheet's state `sD` -/
+
+/-- `w` implements and is done at `hw`. -/
+def wDone : Task := { (default : Task) with
+  id := "w", line := [implStep], «at» := 1, state := TaskDone, passedHead := "hw", joinedHead := "hw",
+  joinedInputs := [{ key := "head:w", head := "hw" }] }
+
+/-- `v` tests `w`, does not read `t`, and is done. -/
+def vDone : Task := { (default : Task) with
+  id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
+  joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
+
+/-- `t` tests `w`, implements nothing, and passed; its join holds `w` at `hw` and its own head, and no
+`attestation:w:v:1`. -/
+def tD0 : Task := { (default : Task) with
+  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
+  joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }] }
+
+/-- The sheet's `sD` as the sheet wrote it: `t` and `v` each attested `w` at `hw` passing; `v` read at `r`. -/
+def sD0 : State := { (default : State) with
+  attests := true, tasks := [wDone, vDone, tD0], runningAgentsKnown := true,
+  evidence := [{ (default : Attestation) with
+                  task := "w", attester := "t", position := 1, entry := 1, sourceHead := "hw", readHead := "rt",
+                  verdict := VerdictPass },
+               { (default : Attestation) with
+                  task := "w", attester := "v", position := 1, entry := 2, sourceHead := "hw", readHead := "r",
+                  verdict := VerdictPass }] }
+
+/-- `t` with the read of its head standing: the engine wrote, beside its answer, the digest of the inputs the read
+compared (main's `read:t`, cybermonklabs/legion#9982 at 22fa0ba1), `w` and `v`'s attestation head, as the loader gives
+them. -/
+def tD : Task := { tD0 with
+  readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }], readComparedKnown := true }
+
+/-- The sheet's `sD`, `t`'s read standing. -/
+def sD : State := { sD0 with tasks := [wDone, vDone, tD] }
+
+/-- **The sheet's state has a next move.** The close of `sD` makes `t` done, which #10082's copy left passed: its
+unscoped fence is false (its head does not hold `v`'s read head `r`). The read of `t`'s head stands, for inputs that
+hold `v`'s attestation head: the scope leaves what a read compares as main's record gives it. -/
+theorem sD_finishes :
+    heldAttestationHeads sD tD = false ∧ readStands sD tD = true ∧
+      neededAttestationHeads sD tD = [{ key := "attestation:w:v:1", head := "r" }] ∧
+      ((closeFact sD 5).tasks.getD 2 default).state = TaskDone := by
+  decide +kernel
+
+/--
+info: 'Workflow.Witnesses.SiblingTesters.route_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms route_finishes
+/-- info: 'Workflow.Witnesses.SiblingTesters.sD_finishes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms sD_finishes
 
 end Workflow.Witnesses.SiblingTesters
