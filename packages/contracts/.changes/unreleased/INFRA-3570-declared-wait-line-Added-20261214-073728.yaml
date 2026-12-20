@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The daemon API's waiting line member gains `waitingOn` (entry 20261218082829, declared-wait-line):
+  the text a phase worker declared it waits on, on a member of kind `waiting_on_issue` whose slot
+  that declared wait gave back. A caller below the entry is served no `waitingOn`.
+time: 2026-12-14T07:37:28Z
+custom:
+    Issue: INFRA-3570
