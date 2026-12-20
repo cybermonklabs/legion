@@ -296,7 +296,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 	err := r.pool.QueryRow(ctx, `
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
-				or coalesce(w.base_moved_at >= w.complete_read_at, false)
+				or coalesce(w.base_moved_at >= w.complete_read_at and false, false) -- PLANTED FAULT: a base move owes no complete read
 				or w.mergeable_unknown_reads between 1 and $4
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
