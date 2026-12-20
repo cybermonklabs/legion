@@ -72,8 +72,8 @@ func TestSourceCountsThroughTheSecondPrefix(t *testing.T) {
 	appKey := policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	appKey.Name = movedConfigured + "app-key"
 	loader := policy.Loader{
-		Store:  resourceNamed{memory.New(stored, appKey)},
-		Prefix: movedConfigured,
+		Store:         resourceNamed{memory.New(stored, appKey)},
+		Configuration: policy.Configuration{Prefix: movedConfigured},
 		Profiles: policytest.Profiles(t, policytest.ProfilesFile(
 			`{"name": "APP_READ", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`)),
 	}
