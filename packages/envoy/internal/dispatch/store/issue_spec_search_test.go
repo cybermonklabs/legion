@@ -7,6 +7,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // noEarlierBuild and anEarlierBuild stand in for processes.EarlierIssueSpecSearch, which this
@@ -262,100 +267,360 @@ func TestAnIssuesSpecRowIsDeletedWithItsIssue(t *testing.T) {
 	}
 }
 
-// envoy-dispatch issue-search-widen's steps (StepIssueSearchWiden), after the cutover and the
-// narrowing: a batch of its owed writes that dies (a trigger stalls it past the 5 s
-// transaction_timeout, which ends its session) rolls back whole and leaves every issue narrowed and
-// owed. A later run, as another process's would, resumes where the committed steps end and leaves
-// every issue row its whole vector, which a build that reads issues.search alone matches by its
-// spec's words; nothing owed; the cutover refused and clear, so no step cuts or narrows again; and
-// the project's term snapshot cleared, so the next term pass counts the project in full.
-func TestAWidenThatDiesMidBatchResumesAndLeavesEveryIssueWholeForTheBuildBefore(t *testing.T) {
+// saveSpecVersion writes the next version of key's primary document, as a spec save does.
+func saveSpecVersion(t *testing.T, ctx context.Context, store *Store, key, markdown string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, (select max(v.number) + 1 from artifact_versions v where v.artifact_id = a.id), $2, '[]'
+		from artifacts a where a.issue_key = $1 and a.is_primary`, key, markdown); err != nil {
+		t.Fatalf("save a spec version of %s: %v", key, err)
+	}
+}
+
+// Before the cutover the owed writes rewrite an issue's row whole only within the single-row
+// bound: an issue whose new spec holds more lexemes keeps its row the whole vector of its earlier
+// spec, which a build that reads issues.search alone matches as before, never a vector of part of
+// the new spec, and stays owed its whole rewrite, while an issue within the bound is rewritten. The
+// cutover then settles the wide issue's row to its head, and its effective vector is its new spec's.
+func TestAnIssueOverTheSingleRowBoundKeepsItsEarlierSpecUntilTheCutover(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	words := map[string]string{}
-	for n, word := range []string{"zebrafish", "axolotl", "narwhal"} {
-		key := seedSpecIssue(t, ctx, store, n+1, fmt.Sprintf("Plan %d", n+1), "The "+word+" migrates north.")
-		words[key] = word
+	const earlier = "The zebrafish migrates north."
+	within := seedSpecIssue(t, ctx, store, 1, "Plan", earlier)
+	wide := seedSpecIssue(t, ctx, store, 2, "Survey", earlier)
+	writeAllOwedIssueSearch(t, ctx, store)
+	var spec strings.Builder
+	spec.WriteString("The quokka arrives. ")
+	for i := range IssueSearchWholeRewriteBound {
+		fmt.Fprintf(&spec, "w%dx ", i)
+	}
+	saveSpecVersion(t, ctx, store, wide, spec.String())
+	saveSpecVersion(t, ctx, store, within, "The quokka arrives.")
+	writeAllOwedIssueSearch(t, ctx, store)
+	row := func(key string) (old, current, quokka bool) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select search = issue_search_vector(key, title, $2),
+			search = issue_search_vector(key, title, issue_embedding_spec(key)), search @@ 'quokka'::tsquery
+			from issues where key = $1`, key, earlier).Scan(&old, &current, &quokka); err != nil {
+			t.Fatalf("read %s's row: %v", key, err)
+		}
+		return old, current, quokka
+	}
+	if old, _, quokka := row(wide); !old || quokka {
+		t.Errorf("before the cutover %s's row is its earlier spec's whole vector %t, matched by its new spec's word %t; want its earlier spec's whole vector",
+			wide, old, quokka)
+	}
+	if parts := owedParts(t, ctx, store, wide); parts != "issue" {
+		t.Errorf("before the cutover %s owes %q; want its whole rewrite", wide, parts)
+	}
+	if _, current, _ := row(within); !current {
+		t.Errorf("before the cutover %s, within the bound, is not rewritten whole from its new spec", within)
+	}
+	stepIssueSpecSearchToDone(t, ctx, store)
+	writeAllOwedIssueSearch(t, ctx, store)
+	var head, effective bool
+	if err := store.Pool.QueryRow(ctx, `select i.search = issue_head_vector(i.key, i.title),
+		issue_search_effective(i.search, s.search) = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))
+		from issues i join issue_spec_search s on s.issue_key = i.key where i.key = $1`, wide).Scan(&head, &effective); err != nil {
+		t.Fatalf("read %s's settled row: %v", wide, err)
+	}
+	if !head || !effective || owedParts(t, ctx, store, wide) != "" {
+		t.Errorf("after the cutover %s's row is its head %t, its effective vector its new spec's %t, owed %q; want both and nothing owed",
+			wide, head, effective, owedParts(t, ctx, store, wide))
+	}
+}
+
+// stepIssueSearchWiden runs widen steps until until answers true for one, failing on any error but
+// a held lock's.
+func stepIssueSearchWiden(t *testing.T, ctx context.Context, store *Store, what string, until func(IssueSearchWidenStep) bool) IssueSearchWidenStep {
+	t.Helper()
+	for step := 0; ; step++ {
+		got, err := store.StepIssueSearchWiden(ctx)
+		if err != nil && !errors.Is(err, ErrIssueSpecSearchBusy) {
+			t.Fatalf("%s: widen step %d: %v", what, step, err)
+		}
+		if err == nil && until(got) {
+			return got
+		}
+		if step > 200 {
+			t.Fatalf("%s never came", what)
+		}
+	}
+}
+
+// widenRebuilt reads the widen's cursor and the xmin of each issue row whose search_whole is set.
+func widenRebuilt(t *testing.T, ctx context.Context, store *Store) (string, map[string]string) {
+	t.Helper()
+	var cursor string
+	if err := store.Pool.QueryRow(ctx, `select widen_cursor from issue_spec_search_state`).Scan(&cursor); err != nil {
+		t.Fatalf("read the widen's cursor: %v", err)
+	}
+	rows, err := store.Pool.Query(ctx, `select key, xmin::text from issues where search_whole is not null`)
+	if err != nil {
+		t.Fatalf("read the rebuilt rows: %v", err)
+	}
+	defer rows.Close()
+	rebuilt := map[string]string{}
+	for rows.Next() {
+		var key, xmin string
+		if err := rows.Scan(&key, &xmin); err != nil {
+			t.Fatalf("read a rebuilt row: %v", err)
+		}
+		rebuilt[key] = xmin
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rebuilt rows: %v", err)
+	}
+	return cursor, rebuilt
+}
+
+// A rebuild batch of issue-search-widen that dies inside its transaction (stallWrites: past the 5 s
+// transaction_timeout, which ends its session) rolls back with its cursor, where the batch before it
+// left it. The next steps, as another process's would, resume at that cursor: no issue the first
+// batch rebuilt is written again, and every issue's search_whole is its whole vector.
+func TestARebuildKilledMidBatchResumesAtItsCursor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	for n := 1; n <= issueSpecSearchCandidates+6; n++ {
+		seedSpecIssue(t, ctx, store, n, fmt.Sprintf("Plan %d", n), fmt.Sprintf("The zebrafish %d migrates north.", n))
 	}
 	writeAllOwedIssueSearch(t, ctx, store)
 	stepIssueSpecSearchToDone(t, ctx, store)
-	requireRows := func(stage, want string) {
-		t.Helper()
-		for key, word := range words {
-			var narrowed, whole, found bool
-			if err := store.Pool.QueryRow(ctx, `select search = issue_head_vector(key, title),
-				search = issue_search_vector(key, title, issue_embedding_spec(key)), search @@ to_tsquery('english', $2)
-				from issues where key = $1`, key, word).Scan(&narrowed, &whole, &found); err != nil {
-				t.Fatalf("%s: read %s's row: %v", stage, key, err)
-			}
-			if want == "narrowed" && (!narrowed || found) || want == "whole" && (!whole || !found) {
-				t.Fatalf("%s: %s's row is its head %t, its whole vector %t, matched by its spec's word %t; want it %s",
-					stage, key, narrowed, whole, found, want)
-			}
+	var keys []string
+	if err := store.Pool.QueryRow(ctx, `select array_agg(key order by key) from issues`).Scan(&keys); err != nil {
+		t.Fatalf("read the keys: %v", err)
+	}
+	stepIssueSearchWiden(t, ctx, store, "the rebuild's start", func(s IssueSearchWidenStep) bool { return s.Started })
+	first := stepIssueSearchWiden(t, ctx, store, "the first rebuild batch", func(s IssueSearchWidenStep) bool { return s.Rebuilt > 0 })
+	cursor, firstRows := widenRebuilt(t, ctx, store)
+	if want := keys[issueSpecSearchCandidates-1]; first.Rebuilt != issueSpecSearchCandidates || cursor != want {
+		t.Fatalf("the first rebuild batch = %+v with the cursor at %q; want %d issues rebuilt and the cursor at %q",
+			first, cursor, issueSpecSearchCandidates, want)
+	}
+	unstall := stallWrites(t, ctx, store, "issues", "update of search_whole", keys[len(keys)-1])
+	if got, err := store.StepIssueSearchWiden(ctx); err == nil {
+		t.Fatalf("the stalled rebuild batch answered %+v; want it ended at the 5 s transaction_timeout", got)
+	}
+	if after, rows := widenRebuilt(t, ctx, store); after != cursor || len(rows) != len(firstRows) {
+		t.Fatalf("after the rebuild batch died the cursor is %q with %d issues rebuilt; want %q and %d", after, len(rows), cursor, len(firstRows))
+	}
+	unstall()
+	stepIssueSearchWiden(t, ctx, store, "the rebuilt column's GIN", func(s IssueSearchWidenStep) bool { return s.Indexed })
+	_, rows := widenRebuilt(t, ctx, store)
+	for key, xmin := range firstRows {
+		if rows[key] != xmin {
+			t.Errorf("%s, which the first batch rebuilt, was written again (xmin %s, then %s)", key, xmin, rows[key])
 		}
 	}
-	requireRows("after the narrowing", "narrowed")
+	var whole int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from issues
+		where search_whole = issue_search_vector(key, title, issue_embedding_spec(key))`).Scan(&whole); err != nil {
+		t.Fatalf("compare the rebuilt vectors: %v", err)
+	}
+	if whole != len(keys) {
+		t.Errorf("%d of %d issues have their whole vector in search_whole after the resumed rebuild", whole, len(keys))
+	}
+}
+
+// Every save while issue-search-widen rebuilds the whole vectors reaches the rebuilt column: a title
+// write and a spec version before the rebuild batches pass their issues, a title write and a spec
+// version behind the batches' cursor, and a title write and a spec version in a transaction the
+// GIN's concurrent build waits for, that spec version left to the swap's catch-up. After the swap
+// every issue's search is its whole vector from its current title and spec, which a build that
+// reads issues.search alone matches by each new word; the cutover is refused and clear, the term
+// snapshot cleared, the old column dropped, and no step of the passes cuts again.
+func TestEverySaveDuringTheRebuildAndItsIndexBuildIsInTheRebuiltColumn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	var keys []string
+	for n := 1; n <= 3; n++ {
+		keys = append(keys, seedSpecIssue(t, ctx, store, n, fmt.Sprintf("Plan %d", n), "The zebrafish migrates north."))
+	}
+	writeAllOwedIssueSearch(t, ctx, store)
+	stepIssueSpecSearchToDone(t, ctx, store)
 	if _, err := store.Pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at, snapshot, snapshot_at)
 		values ('CORE', 3, now(), pg_current_snapshot(), now())
 		on conflict (project_key) do update set snapshot = excluded.snapshot, snapshot_at = excluded.snapshot_at`); err != nil {
 		t.Fatalf("give the project a term snapshot: %v", err)
 	}
-	if _, err := store.Pool.Exec(ctx, `create function widen_test_stall() returns trigger language plpgsql as $$
-		begin perform pg_sleep(6); return new; end $$;
-		create trigger widen_test_stall before update of search on issues for each row when (new.key = 'CORE-2')
-		execute function widen_test_stall()`); err != nil {
-		t.Fatalf("install the stall: %v", err)
-	}
-	if step, err := store.StepIssueSearchWiden(ctx); err != nil || !step.Refused {
-		t.Fatalf("the widen's first step = %+v, %v; want the cutover refused", step, err)
-	}
-	if step, err := store.StepIssueSearchWiden(ctx); err != nil || step.Owed != len(words) {
-		t.Fatalf("the widen's second step = %+v, %v; want the %d narrowed issues owed", step, err, len(words))
-	}
-	if step, err := store.StepIssueSearchWiden(ctx); err != nil || step.Owed != 0 || step.Written != 0 {
-		t.Fatalf("the widen's third step = %+v, %v; want the owing pass's end", step, err)
-	}
-	if step, err := store.StepIssueSearchWiden(ctx); err == nil {
-		t.Fatalf("the stalled batch of the owed writes answered %+v; want it ended at the 5 s transaction_timeout", step)
-	}
-	requireRows("after the batch died", "narrowed")
-	for key := range words {
-		if parts := owedParts(t, ctx, store, key); parts != "issue" {
-			t.Fatalf("after the batch died %s owes %q; want its whole vector", key, parts)
+	title := func(key, title string) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, `update issues set title = $2 where key = $1`, key, title); err != nil {
+			t.Fatalf("write %s's title: %v", key, err)
 		}
 	}
-	if _, err := store.Pool.Exec(ctx, `drop trigger widen_test_stall on issues`); err != nil {
-		t.Fatalf("drop the stall: %v", err)
+	stepIssueSearchWiden(t, ctx, store, "the rebuild's start", func(s IssueSearchWidenStep) bool { return s.Started })
+	title(keys[0], "Plan axolotl")
+	saveSpecVersion(t, ctx, store, keys[1], "The narwhal surfaces.")
+	writeAllOwedIssueSearch(t, ctx, store)
+	stepIssueSearchWiden(t, ctx, store, "the rebuild's end", func(IssueSearchWidenStep) bool {
+		var widened bool
+		if err := store.Pool.QueryRow(ctx, `select widened_at is not null from issue_spec_search_state`).Scan(&widened); err != nil {
+			t.Fatalf("read the rebuild's end: %v", err)
+		}
+		return widened
+	})
+	title(keys[2], "Plan quokka")
+	saveSpecVersion(t, ctx, store, keys[0], "The pangolin rolls.")
+	writeAllOwedIssueSearch(t, ctx, store)
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the writer: %v", err)
 	}
-	for step := 0; ; step++ {
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, `update issues set title = 'Plan ibis' where key = $1`, keys[1]); err != nil {
+		t.Fatalf("write %s's title in the writer: %v", keys[1], err)
+	}
+	if _, err := writer.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, (select max(v.number) + 1 from artifact_versions v where v.artifact_id = a.id), 'The okapi hides.', '[]'
+		from artifacts a where a.issue_key = $1 and a.is_primary`, keys[2]); err != nil {
+		t.Fatalf("save a spec version of %s in the writer: %v", keys[2], err)
+	}
+	indexed := make(chan error, 1)
+	go func() {
 		got, err := store.StepIssueSearchWiden(ctx)
-		if err != nil && !errors.Is(err, ErrIssueSpecSearchBusy) {
-			t.Fatalf("resume the widen: %v", err)
+		if err == nil && !got.Indexed {
+			err = fmt.Errorf("the step answered %+v", got)
 		}
-		if got.Refused || got.Owed > 0 {
-			t.Fatalf("the resumed widen's step %d = %+v; want it to resume at the owed writes", step, got)
+		indexed <- err
+	}()
+	testwait.Until(t, "the rebuilt column's GIN build waiting for the writer", func() (bool, bool) {
+		var waiting bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
+			and query ilike 'create index concurrently issues_search_whole%' and wait_event_type = 'Lock')`).Scan(&waiting)
+		return waiting, err == nil && waiting
+	})
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer: %v", err)
+	}
+	if err := <-indexed; err != nil {
+		t.Fatalf("build the rebuilt column's GIN: %v", err)
+	}
+	stepIssueSearchWiden(t, ctx, store, "the swap", func(s IssueSearchWidenStep) bool { return s.Swapped })
+	stepIssueSearchWiden(t, ctx, store, "the widen's end", func(s IssueSearchWidenStep) bool { return s.Done })
+	for key, words := range map[string]string{keys[0]: "axolotl & pangolin", keys[1]: "ibis & narwhal", keys[2]: "quokka & okapi"} {
+		var whole, found bool
+		if err := store.Pool.QueryRow(ctx, `select search = issue_search_vector(key, title, issue_embedding_spec(key)),
+			search @@ to_tsquery('english', $2) from issues where key = $1`, key, words).Scan(&whole, &found); err != nil {
+			t.Fatalf("read %s's row after the widen: %v", key, err)
 		}
-		if got.Done {
-			break
-		}
-		if step > 100 {
-			t.Fatal("the resumed widen never finished")
+		if !whole || !found {
+			t.Errorf("after the widen %s's search is its whole vector %t, matched by %q %t; want both", key, whole, words, found)
 		}
 	}
-	requireRows("after the widen", "whole")
-	var owed, cut, refused, cleared bool
-	if err := store.Pool.QueryRow(ctx, `select exists (select from issue_search_owed), s.cut_at is not null,
-		s.cut_refused_at is not null, (select snapshot is null from search_term_totals where project_key = 'CORE')
-		from issue_spec_search_state s`).Scan(&owed, &cut, &refused, &cleared); err != nil {
+	var cut, refused, cleared, columns bool
+	if err := store.Pool.QueryRow(ctx, `select s.cut_at is not null, s.cut_refused_at is not null,
+		(select snapshot is null from search_term_totals where project_key = 'CORE'),
+		exists (select from pg_attribute where attrelid = 'issues'::regclass and attname in ('search_whole', 'search_narrow') and not attisdropped)
+		from issue_spec_search_state s`).Scan(&cut, &refused, &cleared, &columns); err != nil {
 		t.Fatalf("read the widen's end: %v", err)
 	}
-	if owed || cut || !refused || !cleared {
-		t.Errorf("after the widen: owed rows %t, cutover set %t, refused %t, term snapshot cleared %t; want none owed, refused and clear, cleared",
-			owed, cut, refused, cleared)
+	if cut || !refused || !cleared || columns {
+		t.Errorf("after the widen: cutover set %t, refused %t, term snapshot cleared %t, a rebuild column left %t; want refused and clear, cleared, none left",
+			cut, refused, cleared, columns)
 	}
 	if got, err := store.StepIssueSpecSearch(ctx, noEarlierBuild); err != nil || got.Cut || !got.Waiting {
 		t.Errorf("a step of the passes after the widen = %+v, %v; want it waiting on the refusal", got, err)
+	}
+}
+
+// The widen's swap, one transaction that locks issues whole, with the largest catch-up it writes
+// (spec versions owed just within the lexeme budget), stays under the 5 s rule cold: the server's
+// shared buffers emptied first, its wall time with each page its backend read charged at
+// coldReadMS. A lock on issues another transaction holds refuses it at its 1 ms lock_timeout and
+// leaves nothing changed.
+func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.T) {
+	// Not parallel: it empties the server's shared buffers and times the swap.
+	ctx := context.Background()
+	store := openTestStore(t)
+	var keys []string
+	for n := 1; n <= 3; n++ {
+		keys = append(keys, seedSpecIssue(t, ctx, store, n, fmt.Sprintf("Plan %d", n), "The zebrafish migrates north."))
+	}
+	writeAllOwedIssueSearch(t, ctx, store)
+	stepIssueSpecSearchToDone(t, ctx, store)
+	stepIssueSearchWiden(t, ctx, store, "the rebuilt column's GIN", func(s IssueSearchWidenStep) bool { return s.Indexed })
+	for n, key := range keys[:2] {
+		var spec strings.Builder
+		for i := range IssueSpecSearchLexemeBudget/2 - 10 {
+			fmt.Fprintf(&spec, "s%dw%dx ", n, i)
+		}
+		saveSpecVersion(t, ctx, store, key, spec.String())
+	}
+	var owed int64
+	if err := store.Pool.QueryRow(ctx, `select coalesce(sum(lexemes), 0) from issue_search_owed`).Scan(&owed); err != nil {
+		t.Fatalf("read the owed lexemes: %v", err)
+	}
+	if owed < IssueSpecSearchLexemeBudget-100 || owed > IssueSpecSearchLexemeBudget {
+		t.Fatalf("%d spec lexemes owed; want the catch-up just within the %d-lexeme budget", owed, IssueSpecSearchLexemeBudget)
+	}
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select 1 from issues limit 1`); err != nil {
+		t.Fatalf("hold a lock on issues: %v", err)
+	}
+	started := time.Now()
+	got, err := store.StepIssueSearchWiden(ctx)
+	if elapsed := time.Since(started); !errors.Is(err, ErrIssueSpecSearchBusy) || elapsed >= time.Second {
+		t.Fatalf("the swap beside a held lock on issues answered %+v, %v after %v; want ErrIssueSpecSearchBusy within its 1 ms lock_timeout",
+			got, err, elapsed)
+	}
+	var rebuilding bool
+	if err := store.Pool.QueryRow(ctx, `select exists (select from pg_attribute where attrelid = 'issues'::regclass
+		and attname = 'search_whole' and not attisdropped)`).Scan(&rebuilding); err != nil || !rebuilding {
+		t.Fatalf("after the refused swap search_whole stands %t (%v); want it left as it was", rebuilding, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the lock on issues: %v", err)
+	}
+	worker := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	})
+	backendReads := func() (int32, int64) {
+		t.Helper()
+		if _, err := worker.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush the worker backend's statistics: %v", err)
+		}
+		var pid int32
+		var pages int64
+		if err := worker.Pool.QueryRow(ctx, `select pg_backend_pid(), coalesce(sum(read_bytes), 0)::bigint / current_setting('block_size')::bigint
+			from pg_stat_get_backend_io(pg_backend_pid()) where object = 'relation'`).Scan(&pid, &pages); err != nil {
+			t.Fatalf("read the worker backend's pages read: %v", err)
+		}
+		return pid, pages
+	}
+	if _, err := store.Pool.Exec(ctx, `create extension if not exists pg_buffercache`); err != nil {
+		t.Fatal(err)
+	}
+	pid, before := backendReads()
+	if _, err := store.Pool.Exec(ctx, `select pg_buffercache_evict_all()`); err != nil {
+		t.Fatalf("empty the shared buffers: %v", err)
+	}
+	started = time.Now()
+	got, err = worker.StepIssueSearchWiden(ctx)
+	elapsed := time.Since(started)
+	if err != nil || !got.Swapped {
+		t.Fatalf("the swap answered %+v, %v; want it swapped", got, err)
+	}
+	after, read := backendReads()
+	if after != pid {
+		t.Fatalf("the worker's backend changed from %d to %d, so its pages read are not counted", pid, after)
+	}
+	pages := read - before
+	if charged := elapsed + time.Duration(float64(pages)*coldReadMS*float64(time.Millisecond)); charged >= 5*time.Second {
+		t.Errorf("the swap catching up %d spec lexemes read %d pages in %v, %v charged at %.3f ms a read; want under 5 s",
+			owed, pages, elapsed, charged, coldReadMS)
+	}
+	var caught int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from issues where key = any($1)
+		and search = issue_search_vector(key, title, issue_embedding_spec(key))`, keys[:2]).Scan(&caught); err != nil || caught != 2 {
+		t.Errorf("after the swap %d of the 2 issues owed a spec version hold their whole vector (%v)", caught, err)
 	}
 }
 

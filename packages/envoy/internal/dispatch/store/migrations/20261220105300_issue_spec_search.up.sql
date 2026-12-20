@@ -33,9 +33,11 @@
 --
 -- issue_spec_search_state is the fill's cursor (fill_cursor, fill_retry, filled_at), the cutover
 -- (cut_at; cut_refused_at, set by envoy-dispatch issue-search-widen, holds it off), the narrowing
--- pass's cursor and the widen's (widen_cursor, widen_retry, widened_at: the issues it has recorded
--- owed their whole vector). migration_xid is the transaction this migration ran in, which the fill
--- waits past.
+-- pass's cursor and the widen's: while widen_started_at is set the widen rebuilds each issue's
+-- whole vector in issues.search_whole, a column it adds and swaps in as issues.search, which the
+-- issues trigger writes at each key and title write (widen_cursor, widen_retry, widened_at: its
+-- rebuild batches). migration_xid is the transaction this migration ran in, which the fill waits
+-- past.
 -- server_process_issue_spec_search records each process whose build reads issue_search_effective,
 -- written and deleted with its server_processes row as server_process_rank_lock_order is
 -- (20261217112819); the cutover waits until no process without a row is in the fleet.
@@ -69,6 +71,7 @@ create table issue_spec_search_state (
   narrow_cursor text not null default '',
   narrow_retry text[] not null default '{}',
   narrowed_at timestamptz,
+  widen_started_at timestamptz,
   widen_cursor text not null default '',
   widen_retry text[] not null default '{}',
   widened_at timestamptz
@@ -128,6 +131,13 @@ language sql stable as $$
   select cut_at is not null from issue_spec_search_state
 $$;
 
+create function issue_search_widening() returns boolean
+language sql stable as $$
+  select widen_started_at is not null from issue_spec_search_state
+$$;
+
+-- search_whole exists only while issue_search_widening(): the widen adds it with widen_started_at
+-- and swaps it in as search when it clears it, each in one transaction.
 create or replace function issues_search() returns trigger language plpgsql as $$
 begin
   if issue_spec_search_cut() and not exists (
@@ -136,6 +146,9 @@ begin
     new.search := issue_head_vector(new.key, new.title);
   else
     new.search := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
+  end if;
+  if issue_search_widening() then
+    new.search_whole := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
   end if;
   new.title_lexemes := title_lexemes(new.title);
   return new;

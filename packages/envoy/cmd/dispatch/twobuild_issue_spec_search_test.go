@@ -7,12 +7,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,9 +28,28 @@ import (
 func TestTheIssueSpecCutoverWaitsForThePreviousBuildWhichFindsAnIssueByItsSpecBeforeIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	ctx := context.Background()
+	database := builds.database
+	// The lane database's later boot (migrateInOrderOverSeededRows) served with no process of the
+	// previous build beside it, so its passes set the cutover; a rollout's first process of this tree
+	// boots beside the previous build's. issue-search-widen takes the database back to whole rows,
+	// and clearing its refusal, as a release does, leaves the cutover to the processes started here.
+	for step := 0; ; step++ {
+		got, err := database.StepIssueSearchWiden(ctx)
+		if err != nil && !errors.Is(err, store.ErrIssueSpecSearchBusy) {
+			t.Fatalf("widen the lane database's rows: %v", err)
+		}
+		if got.Done {
+			break
+		}
+		if step > 200 {
+			t.Fatal("the widen of the lane database never ended")
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update issue_spec_search_state set cut_refused_at = null`); err != nil {
+		t.Fatalf("clear the widen's refusal: %v", err)
+	}
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
-	database := builds.database
 	state := func() (filled, cut bool) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `select filled_at is not null, cut_at is not null from issue_spec_search_state`).Scan(&filled, &cut); err != nil {
