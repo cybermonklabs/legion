@@ -51,7 +51,6 @@ const (
 	onBranchRow      = "a commit on a branch"
 	holdsRow         = "a merge a commit holds"
 	defaultBranchRow = "the repository's default branch"
-	installationRow  = "the installation lookup"
 	grantRow         = "the installation's grant"
 	tokenRow         = "the installation's token"
 )
@@ -122,12 +121,6 @@ var dependencyKeys = []dependencyRow{
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
-	// Keyed by owner/repo: the key of githubapp.Client's repository cache (installationID).
-	{
-		name: installationRow, route: parityInstallation,
-		pages: 1, attempts: 1,
-		key: func(r *http.Request) string { return installationKey(standInRepo(r)) },
-	},
 	// Keyed by the installation id: githubapp.Client's grants cache (installationGrant).
 	{
 		name: grantRow, route: "GET /app/installations/{id}",
@@ -161,11 +154,6 @@ func holdsKey(repo, commit, merge string) string {
 // repositoryKey is the key of a read of repo's default branch.
 func repositoryKey(repo string) string {
 	return "the repository " + repo
-}
-
-// installationKey is the key of the lookup of the installation covering repo.
-func installationKey(repo string) string {
-	return "the installation of " + repo
 }
 
 // grantKey is the key of a read of the grant of installation.
@@ -678,9 +666,9 @@ var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
 // application; pull request 51 from d1's merge and m1's; pull request 62's commits from the
 // answers of keyedUnheaded and keyedBehind; whether main carries keyedOnMain from d1's speculative
 // read and from m1, and whether it holds keyedMerge from d1 and m1; parityRepo's default branch
-// from every place that reads it; the installation of parityRepo from each of its reads; and
-// installation 77's token from parityRepo and parityLinkedRepo. Its grant is in no read's key: the
-// installation lookup answers it.
+// from every place that reads it; and installation 77's token from parityRepo and
+// parityLinkedRepo. Its grant is not listed: the client keeps it after its one fetch
+// (TestEveryGitHubRouteOfTheResultsReadHasAKeyRow).
 var keyedTwice = map[string][]string{
 	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
 	pullRow:          {pullKey(parityRepo, "51")},
@@ -688,7 +676,6 @@ var keyedTwice = map[string][]string{
 	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
 	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
 	defaultBranchRow: {repositoryKey(parityRepo)},
-	installationRow:  {installationKey(parityRepo), installationKey(parityLinkedRepo)},
 	tokenRow:         {tokenKey("77")},
 }
 
