@@ -42,7 +42,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The wrapper gives the inner test the seconds left of its deadline as TEST_TIMEOUT.
+# The wrapper preserves a checked inner's output after TERM and gives it the seconds left.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",
