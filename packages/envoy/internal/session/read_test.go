@@ -187,6 +187,27 @@ func putRaw(t *testing.T, kv natsgo.KeyValue, sessionID string, entry SessionEnt
 	return revision
 }
 
+// deliverFiller writes ses_filler 20 times through r's bucket handle and waits for r's watcher to
+// deliver the last write. nats.go moves an ordered consumer whose stream was deleted and created
+// again onto the new stream at the last sequence it delivered + 1, 5 to 20 s after the delete (it
+// looks for activity every 10 s and resets at a look that finds none since the one before), and a
+// record delivered then is checked against the bucket's stream, which starts a read of the new
+// bucket (kvwatch confirmStream). A consumer that has delivered more records than the new bucket
+// will hold has nothing of it to deliver: once this returns, a bucket recreated with fewer than 20
+// records starts no such read, however long the machine takes.
+func deliverFiller(t *testing.T, r *SessionRegistry) {
+	t.Helper()
+	var last uint64
+	for range 20 {
+		last = putRaw(t, r.watcher.KV().Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
+	}
+	waitFor(t, "the watcher to deliver every filler record", func() bool {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.cache.FenceFor(r.watcher.Epoch(), "ses_filler") >= last
+	})
+}
+
 // A heartbeat that lands while the read is under way, before the read applies the older value it
 // delivered for the same session, wins: the older value is fenced out, and it still keeps the
 // session through the sweep.
@@ -451,8 +472,10 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	// No TTL on the registry or on either bucket: the session the refresh reads is live however
-	// long the machine takes between its write and the answer.
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+	// long the machine takes between its write and the answer. The filler writes below go through
+	// the registry's legacy handle, which waits the registry's request wait
+	// (WithSessionRequestWait): until the test's give-up, not its 10 s default.
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -470,23 +493,9 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	t.Cleanup(r.StopWatch)
 	r.watcher.Start()
 	waitFollowing(t, r)
-	// With no probe, the watcher still finds the recreate below by itself once a record of the new
-	// bucket reaches it: nats.go moves the old ordered consumer onto the new stream, at the last
-	// sequence it delivered + 1, 5 to 20 s after the delete (it looks for activity every 10 s and
-	// resets at a look that finds none since the one before), and a record delivered then is checked
-	// against the bucket's stream, which starts a read of the new bucket (kvwatch confirmStream). The
-	// old consumer has delivered more records than the new bucket will hold, so it has nothing of the
-	// new bucket to deliver, and the Rewatch stays the only thing that moves the epoch however long
-	// the machine takes before it.
-	var last uint64
-	for range 20 {
-		last = putRaw(t, base.Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
-	}
-	waitFor(t, "the watcher to deliver every filler record", func() bool {
-		r.mu.RLock()
-		defer r.mu.RUnlock()
-		return r.cache.FenceFor(r.watcher.Epoch(), "ses_filler") >= last
-	})
+	// Even with no probe, the old consumer could find the recreate below by itself; filled first
+	// (deliverFiller), it cannot, and the Rewatch stays the only thing that moves the epoch.
+	deliverFiller(t, r)
 
 	js, err := client.Conn.JetStream()
 	if err != nil {
@@ -533,14 +542,19 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 // session would be gone. A read the fence drops still answers as Get would for its row: once the
 // row is past its TTL, it is not found.
 //
-// The recreated bucket has no maximum age of its own, so the server keeps the new session's record
-// however long the machine takes, and the registry reads a clock the test holds: the record is
-// within its TTL until the test moves that clock one TTL past the Created the server stamped on it.
+// Neither bucket has a maximum age of its own (agelessSessionBucket, and a recreate that names
+// none), so the server keeps the filler records the first bucket's watcher must deliver, and the
+// new session's record, however long the machine takes. The registry, which finds no age on its
+// bucket, expires its rows by the TTL it was opened with, on a clock the test holds: the record is
+// within that TTL until the test moves the clock one TTL past the Created the server stamped on it.
 func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
+	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
+	// deliverFiller writes through the registry's legacy handle, which waits the registry's request
+	// wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -548,32 +562,21 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r.watcher.End(ctx)
-	// Even with no stream probe, the ordered consumer can detect a recreated stream on reset at
-	// its last delivered sequence + 1. Waiting for the filler revisions below to be delivered
-	// advances the old consumer past the recreated bucket's sequences before the old bucket is
-	// deleted, so the watcher stays on epoch 0.
+	// No probe, and the old bucket filled below (deliverFiller), so nothing finds the recreate below
+	// while the test runs and the watcher stays on epoch 0.
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(r.StopWatch)
 	r.watcher.Start()
 	waitFollowing(t, r)
 
-	var finalRev uint64
-	for range 20 {
-		finalRev = putRaw(t, r.watcher.KV().Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
-	}
-	waitFor(t, "the watcher to deliver every filler record", func() bool {
-		r.mu.RLock()
-		defer r.mu.RUnlock()
-		_, epoch := r.watcher.Handle()
-		return r.cache.FenceFor(epoch, "ses_filler") >= finalRev
-	})
+	deliverFiller(t, r)
 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := r.Delete(context.Background(), "ses_a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -612,7 +615,9 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 	t.Parallel()
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
-	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionLiveWindow(time.Minute))
+	// recordCreated below reads through the registry's legacy handle, which waits the registry's
+	// request wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
+	r, held := holdingRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now), WithSessionLiveWindow(time.Minute), WithSessionRequestWait(untilGiveUp(t)))
 	if err := r.Put("ses_old", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -683,30 +688,16 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 // A session bucket recreated with another TTL expires its rows by its own: the read of the new
 // bucket adopts its MaxAge.
 //
-// Both TTLs are positive and ordered (firstTTL < maxAge), derived from what is left of a bounded
-// run (testwait.GiveUpAt and testwait.Now) so maxAge outlasts the bounded run and firstTTL is
-// strictly smaller even under a short -timeout such as 45 s; under -timeout 0 the test uses
-// finite fallbacks (1 m and 24 h). So the server keeps ses_long for as long as the test can run
-// and the read of the new bucket finds it however long the machine takes; the registry reads a
-// clock the test holds, and the expiry is checked at moments computed from the record's own
-// Created. What the row proves about MaxAge: the registry adopts the age the recreated bucket
-// carries as its TTL, and measures the row's deadline as that age past the record's Created, so
-// the row is live a millisecond before that deadline, past the first bucket's TTL, and gone a
-// millisecond after it. That the server itself drops the record at that age is the server's own
-// behaviour, which this row never measured.
+// The recreated bucket keeps ses_long for a day, so the read of the new bucket finds it however
+// long the machine takes; the registry reads a clock the test holds, and the expiry is checked at
+// moments computed from the record's own Created. What the row proves about MaxAge: the registry
+// adopts the age the recreated bucket carries as its TTL, and measures the row's deadline as that
+// age past the record's Created, so the row is live a millisecond before that deadline, past the
+// first bucket's TTL, and gone a millisecond after it. That the server itself drops the record at
+// that age is the server's own behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
-	// Finite fallbacks when the test binary has no deadline (-timeout 0).
-	firstTTL := time.Minute
-	maxAge := 24 * time.Hour
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		left := max(end.Sub(testwait.Now()), 0)
-		// maxAge is what is left of the bounded run plus a minute, so it outlasts the run, the 30 s
-		// cleanup margin past GiveUpAt included. firstTTL is half of what is left, held between a
-		// second and a minute, so it is positive and always below maxAge.
-		maxAge = left.Truncate(time.Second) + time.Minute
-		firstTTL = min(time.Minute, max(time.Second, left.Truncate(time.Second)/2))
-	}
+	const firstTTL, maxAge = time.Minute, 24 * time.Hour
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(firstTTL), WithSessionClock(clock.Now))
@@ -716,7 +707,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Cleanup(r.StopWatch)
 	waitFollowing(t, r)
 
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

@@ -57,7 +57,9 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	hold := testnats.StartHandshakeHold(t, uri)
 	// The first connection waits for JetStream to answer through the hold (testnats.Connect).
 	testnats.Connect(t, hold.URL()).Close()
-	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0))
+	// This connection's dial and handshake wait until the test's give-up (untilGiveUp), not
+	// nats.go's own two seconds (natsgo.Timeout).
+	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0), natsgo.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -134,10 +136,23 @@ func TestStopWatchIsFinal(t *testing.T) {
 	timers := clocktest.New(time.Now())
 	after := func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }
 	consumes := make(chan uint64, 1)
+	registry.mu.RLock()
 	previous := registry.watcher
+	registry.mu.RUnlock()
 	base := previous.KV()
 	previous.End(testwait.Context(t))
-	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: base.WatchHandle(), ids: consumes}, base.Streams()),
+	// The rebuilt watcher's jetstream handles are the test's own, whose requests with no deadline of
+	// their own, its consumer's create among them, wait until the test's give-up
+	// (jetstream.WithDefaultTimeout) rather than nats.go's own five seconds.
+	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
+	}
+	watch, err := streams.KeyValue(testwait.Context(t), bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the rebuilt watcher's bucket handle: %v", err)
+	}
+	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: watch, ids: consumes}, streams),
 		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after))
 	registry.mu.Lock()
 	registry.watcher = rebuilt

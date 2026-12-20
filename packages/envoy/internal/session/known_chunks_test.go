@@ -649,7 +649,11 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
-	kv, err := openKnownBucket(ctx, conn, 1, testwait.UntilGiveUp(t), testwait.UntilGiveUp(t))
+	opening, err := knownJetStream(conn, testwait.UntilGiveUp(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := openKnownBucket(ctx, conn, 1, opening, testwait.UntilGiveUp(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -347,7 +347,9 @@ func WithSessionLogger(log *slog.Logger) SessionRegistryOption {
 
 // WithSessionClock sets the registry's clock, time.Now by default: the time a heartbeat records,
 // and the time a row's expiry and a last-seen record's retention are measured against. Tests move
-// it past a session's TTL without waiting it out.
+// it past a session's TTL without waiting it out. The expiry timer stays on the wall clock: it
+// waits, in real time, the span from this clock's reading to the earliest deadline when it was
+// armed (armExpiryLocked), and a move of this clock does not re-arm it.
 func WithSessionClock(now func() time.Time) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.now = now }
 }

@@ -169,14 +169,6 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 		wg.Wait()
 	})
 	defer stopped()
-	// failed closes once a reader has reported a wrong answer, which ends the concurrent phase.
-	failed := make(chan struct{})
-	var failOnce sync.Once
-	fail := func(format string, args ...any) {
-		t.Helper()
-		t.Errorf(format, args...)
-		failOnce.Do(func() { close(failed) })
-	}
 	var began atomic.Int64
 	var passes [readers]atomic.Int64
 	var waves atomic.Int64
@@ -191,18 +183,18 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 				}
 				for i, id := range ids {
 					if entry, err := r.Get(id); err == nil && entry.Port != i+1 {
-						fail("Get(%s).Port = %d, want %d", id, entry.Port, i+1)
+						t.Errorf("Get(%s).Port = %d, want %d", id, entry.Port, i+1)
 						return
 					}
 					_ = r.LastSeen(id)
 				}
 				entries, err := r.List()
 				if err != nil || len(entries) > len(ids) {
-					fail("List = %d entries, %v; want at most %d", len(entries), err, len(ids))
+					t.Errorf("List = %d entries, %v; want at most %d", len(entries), err, len(ids))
 					return
 				}
 				if live := r.LiveCount(); live > len(ids) {
-					fail("LiveCount = %d, want at most %d", live, len(ids))
+					t.Errorf("LiveCount = %d, want at most %d", live, len(ids))
 					return
 				}
 				passes[reader].Add(1)
@@ -246,12 +238,7 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 		Waves         int64          // the writer's full waves over its ids
 	}
 	current := func() progress {
-		var p progress
-		select {
-		case <-failed:
-			p.Failed = true
-		default:
-		}
+		p := progress{Failed: t.Failed()}
 		for k := range passes {
 			p.Passes[k] = passes[k].Load()
 		}

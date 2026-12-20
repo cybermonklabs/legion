@@ -1,24 +1,11 @@
 kind: Fixed
 body: |-
-  The session reaper measures a pass's 5 s stored-message read budget, and cancels each
-  stored-message read at that pass-wide deadline, on one clock apart from the registry's record-age
-  clock. In production that clock is the real clock, so a pass reads as before; a test holds it, so
-  a slow server answer no longer spends the budget the test's counts depend on. The session
-  package's tests hold the clocks they judge record ages and expiry by and wait for facts, not fixed
-  spans: a known-session store's denied open is read by the one bucket lookup it sent, not by how
-  long it took; a registry opened over records already stored waits for a completed read before the
-  test reads them; the reaper tests' bucket reads wait on the registry's request wait and their
-  deletes and stream reads on the bus client's request wait; and the leader-refresh test's bucket
-  reads wait on the registry's request wait and its leader reads on the client's leader-read guard.
-  Each of those waits is set to the time left to the test's shared give-up, not its 10 s default.
-  The reaper's stored-count tests register a millisecond from a stamp the stream gave, once after
-  the last earlier message and once before the first later one, rather than between two 10 ms
-  pauses, and the registry's race test ends its concurrent phase once it has seen the expiry
-  callback remove a row, not after 300 ms. The registration, claim-refresh, handler and replicated
-  delete tests run their calls under the test's deadline with each request wait set to the shared
-  give-up and no TTL where no row judges an age, the stored-count forms test registers a millisecond
-  before the first counted message's stamp, and the final-stop test waits for the stopped watcher's
-  consume to return instead of 500 ms.
+  The session reaper takes the clock it measures a pass's 5 s stored-message read budget on from its
+  caller; production passes the real clock, so a pass reads as before, and a test holds it, so a slow
+  server answer no longer spends the budget the test's counts depend on. The session package's tests
+  hold the clocks they judge record ages and expiry by, and the converted tests wait for the facts
+  they check until the test's shared give-up, rather than for a fixed sleep, a fixed context or a
+  request's default wait.
 time: 2026-12-18T22:41:52Z
 custom:
     Issue: INFRA-8445

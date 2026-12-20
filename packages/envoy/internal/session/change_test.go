@@ -103,11 +103,8 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	}
 }
 
-// A lapse is reported to a callback that was already listening when it happened. The registry
-// reads a clock the test holds (heldClock), and the row is seeded with a deadline half a minute
-// past it; the test then stops the real expiry timer under r.mu before moving the clock past that
-// deadline, so neither the registry's own expiry timer nor anything else can remove the row before
-// or while PruneLapsed runs, and PruneLapsed alone finds and reports the lapse.
+// A lapse is reported to a callback that was already listening when it happened. With the expiry
+// timer stopped (quiesceExpiryTimer), the lapse reported is the one PruneLapsed found.
 func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	t.Parallel()
 	moved := &heldClock{now: time.Now()}
@@ -120,8 +117,6 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 		"ses_live":   {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(10 * time.Minute)},
 		"ses_lapsed": {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.Add(-6 * time.Minute).UnixMilli()}, expiresAt: now.Add(30 * time.Second)},
 	})
-	// Quiesce the real expiry timer before advancing the clock, so only PruneLapsed below can
-	// remove ses_lapsed and report its lapse.
 	quiesceExpiryTimer(t, r)
 	changes, _ := watchSessionChanges(t, r)
 	moved.advance(time.Minute)

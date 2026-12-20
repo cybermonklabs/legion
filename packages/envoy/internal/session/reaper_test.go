@@ -311,12 +311,13 @@ func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 // leaves it two or more from the other.
 const storedCountGap = 3 * time.Millisecond
 
-// storedCountCases are the two sides of a stored-message count's cutoff, the registration, which
-// the count compares with each message's stamp to the millisecond (storedWalk.firstAfter). Each
-// case registers a millisecond from a message the stream stamped: after-last-old in the millisecond
-// after the last message published before the registration, so a count that took that message in
-// is one too many, and before-first-counted in the millisecond before the first message published
-// after it, so a count that left that message out is one too few.
+// storedCountCases are the two sides of a stored-message count's cutoff, the registration: the
+// count takes a message whose stamp, in the stream's nanoseconds, is later than the start of the
+// registration's millisecond (storedWalk.firstAfter). after-last-old registers at the millisecond
+// after that of the last message published before the registration, whose stamp is then earlier,
+// so a count that took that message in is one too many; before-first-counted registers at the
+// millisecond before that of the first message published after it, whose stamp is then later, so a
+// count that left that message out is one too few.
 var storedCountCases = []struct {
 	name         string
 	registration func(lastOld, firstCounted time.Time) time.Time

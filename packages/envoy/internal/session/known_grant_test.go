@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -61,7 +62,11 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		return status, status == nats.RECONNECTING
 	})
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+	opening, err := knownJetStream(client.Conn, knownBucketOpenWait)
+	if err != nil {
+		t.Fatalf("build the open's JetStream context: %v", err)
+	}
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1, opening, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want %v or %v", err, bus.ErrReconnecting, bus.ErrRequestLostWithConnection)
 	}
 
@@ -88,10 +93,16 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // raw NATS connection, so the denied request times out instead of returning a permission refusal
 // immediately as a bus client's connection would.
 //
-// That the open made one attempt is read from the lookups the server refused, on a second store
-// whose retry is an hour away: the store below retries every 100 ms, and its retry's lookups would
-// race the count. The store's one log line is no count either, since a start writes it once
-// however many attempts it makes.
+// That the open returns within one attempt's wait is two facts, each read on a store of its own
+// whose retry is an hour away. That the open made one attempt is read from the lookups the server
+// refused the counted store: the store below retries every 100 ms, and its retry's lookups would
+// race the count. The store's one log line is no count either, since a start writes it once however
+// many attempts it makes. That the attempt waits knownBucketOpenWait, and not nats.go's own five
+// seconds, is read from a pull request that a store opened with no open wait of its own sends
+// through its start's attempt's JetStream context (withKnownSessionOpenings), on a server of its
+// own where the user is granted: nats.go expires that request at nine tenths of the time left to
+// the context's wait (fetchExpiry), so an expiry past nine tenths of knownBucketOpenWait is an
+// attempt that waits longer.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -129,6 +140,48 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	if lookups := refused.after(t, counting); lookups != 1 {
 		t.Fatalf("the open sent the bucket's lookup %d times, want once: the listener's start waits here before it opens /v1, and each lookup the server drops costs it the whole %s wait",
 			lookups, knownBucketOpenWait)
+	}
+
+	// The store's attempt is handed over before it sends anything, and what it then finds on its
+	// server does not matter: only its JetStream context is read.
+	if wait := knownSessionsDefaults().openWait; wait != knownBucketOpenWait {
+		t.Fatalf("a store opened with no open wait of its own gives each attempt %s, want knownBucketOpenWait's %s", wait, knownBucketOpenWait)
+	}
+	grantedURL := testnats.StartNkeyAuthorized(t, public)
+	granted, err := testnats.ConnectSeed(t, grantedURL, seed)
+	if err != nil {
+		t.Fatalf("connect as the user on a server that grants it everything: %v", err)
+	}
+	t.Cleanup(granted.Close)
+	openings := make(chan nats.JetStreamContext, 1)
+	defaulted, err := OpenKnownSessions(t.Context(), granted,
+		WithKnownSessionReplicas(1),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+		withKnownSessionRetry(time.Hour, time.Hour),
+		withKnownSessionOpenings(func(opening nats.JetStreamContext) {
+			select {
+			case openings <- opening:
+			default:
+			}
+		}))
+	if err != nil {
+		t.Fatalf("open the store with no open wait of its own: %v", err)
+	}
+	t.Cleanup(defaulted.StopWatch)
+	var opening nats.JetStreamContext
+	select {
+	case opening = <-openings:
+	default:
+		t.Fatal("the store's start made no attempt through a JetStream context of its own (withKnownSessionOpenings)")
+	}
+	fixture, err := testnats.ConnectSeed(t, grantedURL, seed)
+	if err != nil {
+		t.Fatalf("connect the fixture's connection: %v", err)
+	}
+	t.Cleanup(fixture.Close)
+	if expires, most := fetchExpiry(t, opening, fixture), knownBucketOpenWait*9/10; expires > most {
+		t.Fatalf("a pull request through the open's JetStream context expires in %s, want at most %s, nine tenths of knownBucketOpenWait's %s: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
+			expires, most, knownBucketOpenWait)
 	}
 
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -268,6 +321,67 @@ func (r *refusals) after(t testing.TB, conn *nats.Conn) int {
 	return r.lookups
 }
 
+// fetchExpiry is the expiry nats.go gave a pull request it sent through js, read from the request
+// itself: a Fetch that names no wait of its own expires its request at nine tenths of the time left
+// to the end of js's own wait (nats.MaxWait; nats.go's Subscription.Fetch), so the expiry is at
+// most nine tenths of that wait. The request asks a durable pull consumer of a stream made through
+// fixture, a connection of its own to js's server, which reads the request on a core subscription
+// to its subject. A Fetch can carry no expiry: one that a stall held past its wait's end sends
+// nothing, and one sent with no time left omits it. Each Fetch measures the same wait again, so
+// this waits for a request that carries an expiry, until the test's give-up.
+func fetchExpiry(t *testing.T, js nats.JetStreamContext, fixture *nats.Conn) time.Duration {
+	t.Helper()
+	const stream, consumer, subject = "KNOWN_OPEN_WAIT", "open-wait", "session.test.open-wait"
+	admin, err := fixture.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the fixture's JetStream context: %v", err)
+	}
+	if _, err := admin.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the stream the pull request reads: %v", err)
+	}
+	if _, err := admin.AddConsumer(stream, &nats.ConsumerConfig{Durable: consumer, AckPolicy: nats.AckExplicitPolicy}); err != nil {
+		t.Fatalf("create the durable pull consumer the request asks: %v", err)
+	}
+	requests := make(chan *nats.Msg, 16)
+	if _, err := fixture.ChanSubscribe("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+consumer, requests); err != nil {
+		t.Fatalf("subscribe to the consumer's pull requests: %v", err)
+	}
+	// Once the flush returns the server holds the subscription, so it sees the first request.
+	if err := fixture.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to the pull requests: %v", err)
+	}
+	// Bound to the fixture's consumer and not looked up, the subscription sends nothing through js
+	// itself: each request is a Fetch's.
+	pull, err := js.PullSubscribe(subject, "", nats.Bind(stream, consumer), nats.SkipConsumerLookup())
+	if err != nil {
+		t.Fatalf("bind a pull subscription through the JetStream context: %v", err)
+	}
+	type fetched struct {
+		Expires time.Duration
+		Fetch   error
+	}
+	return testwait.Until(t, "a pull request through the JetStream context that carries an expiry", func() (fetched, bool) {
+		// The stream holds no message, so each Fetch returns once its request's wait is out.
+		_, fetchErr := pull.Fetch(1)
+		for {
+			select {
+			case request := <-requests:
+				var body struct {
+					Expires time.Duration `json:"expires"`
+				}
+				if err := json.Unmarshal(request.Data, &body); err != nil {
+					t.Fatalf("decode the pull request %q: %v", request.Data, err)
+				}
+				if body.Expires > 0 {
+					return fetched{Expires: body.Expires, Fetch: fetchErr}, true
+				}
+			default:
+				return fetched{Fetch: fetchErr}, false
+			}
+		}
+	}).Expires
+}
+
 // A bucket opened after the start answers the records it already holds from the moment the store
 // reports it open. The store is what the send route reads to tell a session Envoy knows from one
 // it does not (cmd/listener/api.go, sendHandler) and what a publish counts its recipients
@@ -313,10 +427,9 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 
 	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
-	secondHeld := make(chan struct{})
-	releaseSecond := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseSecond) }) }
+	// The scan is held at its second entry, not its first, so the first is in the cache while it is
+	// held: a store that answered before its scan was whole would answer that record.
+	second := newGate(t)
 	var beforeMu sync.Mutex
 	beforeCalls := 0
 	known, err := OpenKnownSessions(t.Context(), conn,
@@ -327,30 +440,27 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 			beforeCalls++
 			hold := beforeCalls == 2
 			beforeMu.Unlock()
-			if !hold {
-				return
+			if hold {
+				second.pass(func() {})
 			}
-			close(secondHeld)
-			<-releaseSecond
 		})))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	t.Cleanup(release)
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open while its user may not open it")
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	testwait.Receive(t, "the late-opened watcher to hold the second scan entry before apply", secondHeld)
+	waitClosed(t, second.reached, "the late-opened watcher to hold the second scan entry before apply")
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open while its initial scan is still incomplete")
 	}
 	if answered := len(matchedIDs(known, topic)); answered != 0 {
 		t.Fatalf("the store answered %d records while its initial scan was still incomplete, want 0", answered)
 	}
-	release()
+	second.open()
 	waitFor(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", known.Opened)
 	if answered := len(matchedIDs(known, topic)); answered != records {
 		t.Fatalf("the store answered %d of the %d records the bucket holds at the moment it reported its bucket open; until its cache is filled a send to each of the other sessions is refused 404 no live session and a publish counts them for nothing",

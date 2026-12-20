@@ -42,10 +42,12 @@ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 // bucket as it is (bus.EnsureKeyValue) and, finding no TTL there, expires its rows by the TTL it
 // was opened with (WithSessionTTL), measured on its own clock alone: a test that holds that clock
 // (heldClock) decides when a row passes its deadline, and the server's real time decides nothing.
-// It returns the bucket, for a test that writes to it before a registry opens it.
+// It returns the bucket, for a test that writes to it before a registry opens it. The create and
+// every request through the bucket it returns wait until the test's give-up (testnats.MaxWait),
+// not nats.go's own five seconds.
 func agelessSessionBucket(t *testing.T, client *bus.Client) natsgo.KeyValue {
 	t.Helper()
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -270,7 +272,9 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	clock := &heldClock{now: time.Now()}
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now))
+	// recordCreated reads through the registry's legacy handle, which waits the registry's request
+	// wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -306,7 +310,9 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	clock := &heldClock{now: time.Now()}
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now))
+	// recordCreated reads through the registry's legacy handle, which waits the registry's request
+	// wait (WithSessionRequestWait): until the test's give-up, not its 10 s default.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(ttl), WithSessionClock(clock.Now), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}

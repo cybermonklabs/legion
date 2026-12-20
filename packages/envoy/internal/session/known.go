@@ -163,6 +163,9 @@ type knownSessionsOpts struct {
 	// touches are the sessions whose records the sweep touches (WithKnownSessionTouches), none
 	// unless the listener passes them.
 	touches KnownSessionTouches
+	// openings is handed each attempt's JetStream context (withKnownSessionOpenings), nil unless a
+	// test sets it.
+	openings func(nats.JetStreamContext)
 	// counters are WithKnownSessionCounters', none unless the listener passes them.
 	counters KnownSessionCounters
 	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
@@ -334,9 +337,11 @@ type KnownSessions struct {
 	// touches are the sessions whose records the sweep touches (touchDue), none unless the
 	// listener passed them (WithKnownSessionTouches).
 	touches KnownSessionTouches
-	// counters count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps
-	// the handle each attempt opens (WithKnownSessionBucketWrap); neither is set unless the
-	// listener or a test passed it.
+	// openings is handed each attempt's JetStream context (withKnownSessionOpenings), counters
+	// count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps the handle
+	// each attempt opens (WithKnownSessionBucketWrap); none is set unless the listener or a test
+	// passed it.
+	openings   func(nats.JetStreamContext)
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
 
@@ -431,6 +436,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		touches:      opts.touches,
+		openings:     opts.openings,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
 		topics:       store.NewTopicMatcher(),
