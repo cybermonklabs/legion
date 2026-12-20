@@ -169,6 +169,15 @@ func (h *Heads) attach(epoch, start uint64) {
 	h.epoch = epoch
 }
 
+// DetachEpoch deletes the durable consumer of the epoch attached last, as a restore retires the
+// source it replaces before writers resume: a restored ENVOY_NOTIFICATIONS, whose configuration
+// still names that consumer, takes nothing more through it, so only the next epoch's source
+// (AttachNextEpoch, AttachNextEpochAfterBucket) lands what the restore lost.
+func (h *Heads) DetachEpoch() {
+	h.t.Helper()
+	apiRequest(h.t, h.records.Conn, "$JS.API.CONSUMER.DELETE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(h.epoch), nil)
+}
+
 // AttachNextEpoch attaches the bucket's source of the epoch after the one attached last, from the
 // revision after the newest ENVOY_NOTIFICATIONS holds a head or sync record of, as a restore of
 // either stream attaches the next epoch's source: the source lands again the bucket's newest value
@@ -185,6 +194,17 @@ func (h *Heads) AttachNextEpoch() {
 		start = SourcedRevision(h.t, newest.Header) + 1
 	}
 	h.attach(h.epoch+1, start)
+}
+
+// AttachNextEpochAfterBucket attaches the bucket's source of the epoch after the one attached last,
+// from the revision after the bucket's last: the source lands only values written from now on.
+func (h *Heads) AttachNextEpochAfterBucket() {
+	h.t.Helper()
+	status, err := h.records.StreamStatus(testnats.Context(h.t), store.ContextRecordsStream, "")
+	if err != nil {
+		h.t.Fatalf("read %s: %v", store.ContextRecordsStream, err)
+	}
+	h.attach(h.epoch+1, status.LastSequence+1)
 }
 
 // apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
