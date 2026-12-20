@@ -1771,7 +1771,8 @@ step_test(
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line, run from the root: the edited-migrations command with `--base`, the commit
 # the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# through git. `env` runs the command by its runfiles path, which checkout.sh expands. Its data are
+# the command and the tree's files of the stores it compares (:edited_migration_files).
 # keep
 step_test(
     name = "edited_migrations",
@@ -1782,13 +1783,26 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        ":edited_migration_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
     env_inherit = ["LEGION_BASE_SHA"],
     tags = [
         "no-sandbox",
         "x86_64",
+    ],
+)
+
+# The directories of the stores edited-migrations compares in the tree (its stores: Dispatch's,
+# the broker's and the event store's), every file below each, which pgmigrate.Load reads.
+# keep
+tree_files(
+    name = "edited_migration_files",
+    srcs = [":tree"],
+    directories = [
+        "packages/envoy/internal/cipher/store/migrations",
+        "packages/envoy/internal/dispatch/store/migrations",
+        "packages/envoy/internal/dispatch/telemetry/schema",
     ],
 )
 
