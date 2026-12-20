@@ -36,7 +36,7 @@ var ErrRoleClaimContended = errors.New("the role's claim record changed under ev
 // last-claim-wins claim SetRole makes.
 type RoleClaimRequest struct {
 	// SessionID is the session the claim makes the holder of Role, and MachineID the machine
-	// its interest record is written for (UpsertWithin).
+	// its interest record is written for (mergeStoredRow).
 	SessionID string
 	MachineID string
 	// ClientInstanceID is the client instance of the claimant's own process, which the claim

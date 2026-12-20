@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func TestARegistrationEveryPlanOfWhichIsOutrunLeavesTheConsumerFilteredOnTheStor
 	rig.deps.consumers.beforeRegister = func() {
 		passes++
 		topic := fmt.Sprintf("notifications.dispatch.issue.OUTRUNFILTER-%d.>", passes)
-		if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+		if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 			t.Errorf("store %s under the registration's plan: %v", topic, err)
 		}
 	}
@@ -90,7 +91,7 @@ func TestARegistrationWhoseEntryWriteFailsLeavesTheConsumerFilteredOnTheStoredRo
 	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return refusingEntryKV{KeyValue: kv, before: func() {
 			once.Do(func() {
-				if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+				if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 					t.Errorf("store %s on the session's row: %v", added, err)
 				}
 			})
@@ -241,7 +242,7 @@ func TestARegistrationThisListenerDidNotAnswerSettlesOnTheRowStoredUnderItsWrite
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {
-			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+			if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 				t.Errorf("store %s on the session's row: %v", added, err)
 			}
 		})

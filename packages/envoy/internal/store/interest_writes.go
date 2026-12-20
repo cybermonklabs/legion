@@ -122,68 +122,34 @@ func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch 
 	}
 }
 
-// Upsert is UpsertWithin with no deadline of its own, for a caller that answers no request.
-func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
-	return r.UpsertWithin(context.Background(), item, topics)
-}
-
-// UpsertWithin merges topics into item.SessionID's interest record (mergeForUpsert) and writes it,
-// stamped with the registry's clock, each bucket call waiting no longer than ctx (bus.BoundedOn). It
-// returns the record as it now stands. A session with no record gets one, and a record this build
-// cannot decode (ErrMalformedInterest) is replaced by item and topics alone, which the registry logs
-// at WARN naming the session. No production writer creates or replaces a row this way: a
-// registration plans its row (PlanInterest, UpsertPlanned), and a role claim merges only into a
-// row the bucket holds (mergeStoredRow).
+// mergeStoredRow merges topics into item.SessionID's interest record (mergeForUpsert) and writes
+// it, stamped with the registry's clock, each bucket call waiting no longer than ctx
+// (bus.BoundedOn), for a writer that is not the session's registration: a role claim's merge of
+// its lane topic (SetRoleWithPrevious, restoreClaimTopic). It returns the record as it now stands.
+// It merges only into a row of the session the bucket holds and this build can decode. A session
+// whose key holds no row, and one whose row this build cannot decode, get nothing written, logged
+// at WARN naming the session and which of the two it is, because only the session's registration
+// writes that row (PlanInterest, UpsertPlanned): a row of the role topic alone stored here would
+// read as the session's row to cmd/listener's rebuild of the session's consumer filter, which
+// holds the filter over a missing or undecodable row and would narrow it to that topic instead. A
+// first read that finds no row is made again from the stream's leader before it is believed, as
+// removeInterestTopics does. Such a session is answered with no topics, under item's session and
+// machine, as an empty list rather than nil: the claim route answers that row as it stands, and
+// envoy-client's RoleSetWireSchema parses topics as a list and refuses null.
 //
 // The row it merges into is the one the bucket holds, read with its revision and layout (getLatest)
 // and never from the cache, and the write is one compare-and-swap at that revision
-// (putInterestAt), as an unsubscribe's is (removeInterestTopics). A role claim (mergeStoredRow,
-// through SetRoleWithPrevious) built from a cached row a write on another
-// listener has not reached would otherwise store that row back: every topic an unsubscribe
-// removed comes back into the record, and every topic a registration was answered 200 for since
-// is dropped from it, with nothing to put it there again. A refused write is another writer
-// storing the row between this read and it, so the row is read and built again, up to
+// (putInterestAt), as an unsubscribe's is (removeInterestTopics). A claim built from a cached row a
+// write on another listener has not reached would otherwise store that row back: every topic an
+// unsubscribe removed comes back into the record, and every topic a registration was answered 200
+// for since is dropped from it, with nothing to put it there again. A refused write is another
+// writer storing the row between this read and it, so the row is read and built again, up to
 // interestWriteAttempts times, past which the caller sees ErrInterestTopicsNotMerged and nothing
 // is stored. A write ctx abandoned may still land after this answer, and that is safe for the
 // reason an unsubscribe's is: it stores over the one revision it read, so it cannot undo a write
-// that landed after it.
-//
-// A heartbeat re-sends the same topics every 90 seconds, so UpsertWithin returns the current row
-// without writing when the encoding of merged equals that of the row it read, apart from
-// UpdatedAt, and the row is younger than InterestRefreshAge. The row judged is the row the write
-// would be fenced on, so the decision not to write is made against what the bucket holds. An
-// unchanged row is thus rewritten once per InterestRefreshAge, its UpdatedAt lags the session's
-// last heartbeat by less than that, and Reap adds InterestRefreshAge to its grace window
-// (InterestReapAllowance), so that lag never shortens a paused session's grace. A changed row is
-// written, and so is a record it cannot decode; any other failed read refuses the write
-// (mergeForUpsert). The session row (session.SessionRegistry.Put) is written on every heartbeat:
-// its bucket's MaxAge is the liveness clock, and NATS connect notices ($SYS) are not available to
-// replace it.
-//
-// It reads the claim of each controller notice lane's role itself (controllerLaneRoles), and a
-// read that did not answer refuses the write. A caller that already read those claims to decide
-// the same topics elsewhere, the listener's registration route filtering a session consumer,
-// plans once and writes that plan instead (PlanInterest, UpsertPlanned).
-func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string) (Interest, error) {
-	return r.mergeRow(ctx, item, topics, true)
-}
-
-// mergeStoredRow is UpsertWithin for a writer that is not the session's registration, a role
-// claim's merge of its lane topic (SetRoleWithPrevious, restoreClaimTopic): it merges only into a
-// row of the session the bucket holds and this build can decode. A session whose key holds no row,
-// and one whose row this build cannot decode, get nothing written, logged at WARN naming the session
-// and which of the two it is, because only the session's registration writes that row: a row of the
-// role topic alone stored here would read as the session's row to cmd/listener's rebuild of the
-// session's consumer filter, which holds the filter over a missing or undecodable row and would
-// narrow it to that topic instead. A first read that finds no row is made again from the stream's
-// leader before it is believed, as removeInterestTopics does. Such a session is answered with no
-// topics, under item's session and machine.
+// that landed after it. It reads the claim of each controller notice lane's role itself
+// (controllerLaneRoles), and a read that did not answer refuses the write.
 func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []string) (Interest, error) {
-	return r.mergeRow(ctx, item, topics, false)
-}
-
-// mergeRow is UpsertWithin, and mergeStoredRow where creates is false.
-func (r *Registry) mergeRow(ctx context.Context, item Interest, topics []string, creates bool) (Interest, error) {
 	for attempt := range interestWriteAttempts {
 		// A retry follows a write the bucket refused at the revision the last read reported, so it
 		// reads the row from the stream's leader (readLeader): a record the server wrote, which a
@@ -194,23 +160,21 @@ func (r *Registry) mergeRow(ctx context.Context, item Interest, topics []string,
 			read = readLeader
 		}
 		cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
-		if !creates {
-			absent := errors.Is(getErr, nats.ErrKeyNotFound)
-			if absent && read != readLeader {
-				continue
+		absent := errors.Is(getErr, nats.ErrKeyNotFound)
+		if absent && read != readLeader {
+			continue
+		}
+		if absent || errors.Is(getErr, ErrMalformedInterest) {
+			row := "absent"
+			if !absent {
+				row = "undecodable"
 			}
-			if absent || errors.Is(getErr, ErrMalformedInterest) {
-				row := "absent"
-				if !absent {
-					row = "undecodable"
-				}
-				r.logger().Warn("registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row",
-					slog.String("session_id", item.SessionID),
-					slog.String("row", row),
-					slog.Any("topics", topics),
-				)
-				return Interest{SessionID: item.SessionID, MachineID: item.MachineID, Topics: []string{}}, nil
-			}
+			r.logger().Warn("registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row",
+				slog.String("session_id", item.SessionID),
+				slog.String("row", row),
+				slog.Any("topics", topics),
+			)
+			return Interest{SessionID: item.SessionID, MachineID: item.MachineID, Topics: []string{}}, nil
 		}
 		roles, err := r.controllerLaneRoles(ctx, item.SessionID, cur.Topics, item.Topics, topics)
 		if err != nil {
@@ -295,9 +259,19 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 // Nothing is stored for a refused write, so the row keeps whatever the write that won it holds.
 var ErrInterestPlanConflict = errors.New("the interest record changed under the plan of this registration")
 
-// UpsertPlanned is UpsertWithin for a caller holding a plan (PlanInterest): it writes the row
-// that plan decided, under the roles that decided it, rather than reading the session's roles
-// again.
+// UpsertPlanned writes the interest row a registration's plan decided (PlanInterest), stamped with
+// the registry's clock, under the roles that decided it rather than reading the session's roles
+// again, and returns the row as it now stands. It is the one write that creates a session's row,
+// or replaces one this build cannot decode, which the registry logs at WARN naming the session.
+//
+// A heartbeat re-sends the same topics every 90 seconds, so it returns the current row without
+// writing when the encoding of the merged row equals that of the row it read, apart from
+// UpdatedAt, and the row is younger than InterestRefreshAge (interestRow). An unchanged row is thus
+// rewritten once per InterestRefreshAge, its UpdatedAt lags the session's last heartbeat by less
+// than that, and Reap adds InterestRefreshAge to its grace window (InterestReapAllowance), so that
+// lag never shortens a paused session's grace. The session row (session.SessionRegistry.Put) is
+// written on every heartbeat: its bucket's MaxAge is the liveness clock, and NATS connect notices
+// ($SYS) are not available to replace it.
 //
 // The write is one compare-and-swap at the revision the plan read (putInterestAt), because
 // seconds pass between the plan and this call - the listener's registration route creates or
@@ -354,7 +328,7 @@ func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan Intere
 // carry the write into that session's row (ErrInterestUnbound).
 //
 // It is the whole of what a merging write and a planned write do once their row is read
-// (UpsertWithin, UpsertPlanned): the heartbeat skip, which answers cur and writes nothing, the
+// (mergeStoredRow, UpsertPlanned): the heartbeat skip, which answers cur and writes nothing, the
 // compare-and-swap at the read's revision (putInterestAt), which deletes the chunks of cur's
 // layout once it lands, and the cache of what it stored (recordInterest). The two differ in their
 // answer to a write the bucket refused, and that is what the bool leaves them: a merging write
@@ -382,7 +356,7 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 
 // interestRow is the row a write of item under plan over the row cur that getErr reports the read
 // of stores, and its encoding, or unchanged when the bucket already holds that row young enough
-// to leave alone (the heartbeat skip of UpsertWithin and UpsertPlanned). cur is the row of the
+// to leave alone (the heartbeat skip of UpsertPlanned and mergeStoredRow). cur is the row of the
 // read the write is fenced on, so the decision not to write is made against the row the fence
 // would judge.
 func (r *Registry) interestRow(cur Interest, getErr error, item Interest, plan InterestPlan) (merged Interest, buf []byte, unchanged bool, err error) {
@@ -801,7 +775,7 @@ func topicsExcept(topics, kept []string) []string {
 
 // interestWriteAttempts bounds the times a writer of an interest row builds that row again after
 // the bucket refused the write or delete it built: an unsubscribe's (removeInterestTopics) and a
-// role claim's (UpsertWithin). Each refusal is another writer storing the session's row between
+// role claim's (mergeStoredRow). Each refusal is another writer storing the session's row between
 // that call's read and its write, which only a registration, a role claim or an unsubscribe of
 // the same session does; three attempts cover a burst of those and still end, rather than
 // letting one writer spin against another that keeps winning. The registration's loop is
@@ -818,7 +792,7 @@ const interestWriteAttempts = 3
 // removes the topics from the row that won.
 var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under every attempt to remove topics from it")
 
-// ErrInterestTopicsNotMerged is the same for a write that merges topics in (UpsertWithin): every
+// ErrInterestTopicsNotMerged is the same for a write that merges topics in (mergeStoredRow): every
 // attempt built the row from the newest row the bucket held and was refused it. Nothing is
 // stored, so the record holds what the writer that won it stored and none of the topics this
 // call asked to add. Its one production caller is a role claim (SetRoleWithPrevious), which

@@ -254,6 +254,10 @@ type takeoverFaultSet struct {
 	// floorRead, when it returns an error, is the answer of a pass's read of the previous
 	// holder's floor in place of the read.
 	floorRead func(previous string) error
+	// mailCheckRead runs before each read of the replaced session's subject that a pending pass's
+	// mail check makes (handoverUnread), under the check's context and with that session; an error
+	// is the read's answer in place of the read.
+	mailCheckRead func(ctx context.Context, previous string) error
 	// relayClaimRead and relayCopy, when they return an error, are the answer of the session
 	// relay's claim read and of its copy of a frame in place of either.
 	relayClaimRead func(role string) error
@@ -616,13 +620,15 @@ type takeoverPassResult struct {
 // So it does while the known-session bucket holds no record of the replaced session (passPending),
 // since no record then shows which principal that session registered as; such a pass tells the
 // successor that the handover is pending, in one notice for each pair, and, where that session's
-// subject holds a message the pass would copy, logs handoverPendingLine at ERROR and counts it
-// (handoverPending), until a record of the replaced session comes back: one naming the
-// successor's principal lets the next pass copy, and one naming another refuses it. Both rules are
-// one gate (handoverFence), judged at the start and again as the last step before each copy, after
-// the beforeCopy seam, each read from the leader the registration lands on, so a registration that
-// lands while the pass runs, through this listener or another one, ends it before its next copy;
-// such a pass sets the record back as the start does (setBack).
+// subject holds a message the pass would copy or the check for one ran out of time, logs
+// handoverPendingLine at ERROR and counts it (handoverPending), until a record of the replaced
+// session comes back - one naming the successor's principal lets the next pass copy, and one
+// naming another refuses it - or the record's life ends: the pass that finishes the record tells
+// and pages nobody. Both rules are one gate (handoverFence), judged at the start and again as the
+// last step before each copy, after the beforeCopy seam, each read from the leader the
+// registration lands on, so a registration that lands while the pass runs, through this listener
+// or another one, ends it before its next copy; such a pass sets the record back as the start
+// does (setBack).
 //
 // Third, it copies more of the replaced session's subject (takenFrame): a role message of any role
 // goes to that role's kept lane, for the role's next live holder, a drain of each such lane
@@ -648,7 +654,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	started := cfg.now()
 	life, lifeFrom := takeoverRecordLife, time.UnixMilli(record.ClaimedAt)
 	if handover {
-		life, lifeFrom = handoverRecordLife, time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+		life, lifeFrom = handoverRecordLife, takeoverBase(record)
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	result := takeoverPassResult{record: stored}
@@ -675,7 +681,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	// state. It is written when that changed it, or once its last write is takeoverRecordRefresh
 	// old, with the time a waiting pass found the holder or the live session (HolderSeenAt); a
 	// handover pass logs what it copied before it stopped, and a refusal it writes; and a pending
-	// one tells the successor and pages (handoverPending), whose failure is the pass's error.
+	// one that does not finish the record tells the successor and pages (handoverPending), whose
+	// failure is the pass's error.
 	setBack := func(verdict passVerdict, copied, handed int) (takeoverPassResult, error) {
 		writes := true
 		switch {
@@ -703,7 +710,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Bool("finished", record.Finished))
 		}
 		var pending error
-		if verdict == passPending {
+		if verdict == passPending && !record.Finished {
 			pending = handoverPending(ctx, cfg, record, successor, started, lifeFrom.Add(life))
 		}
 		if !writes {
@@ -749,7 +756,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
-	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+	base := takeoverBase(record)
 	next := record.Next
 	if next == 0 {
 		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
@@ -799,10 +806,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
 		}
-		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
-		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
-			kind = takenNone
-		}
+		frame, kind := takenMessage(message, record, handover, base)
 		if kind == takenNone {
 			next = message.Sequence + 1
 			continue
@@ -867,7 +871,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 
 // passVerdict is what a pass of a takeover record does, read at its start and, for a handover
 // record, again before each copy (handoverFence.judge): copy, or copy nothing more and set the
-// record back (runTakeoverPass's setBack).
+// record back (runTakeoverPass's setBack). The claim route's rule answers a claim that names the
+// session it replaces in it too (handoverRefusal): passCopies or passPending, for which it writes
+// the handover record, or passRefused, for which it writes none; never passWaits.
 type passVerdict uint8
 
 const (
@@ -883,40 +889,64 @@ const (
 	passRefused
 	// passPending: the known-session bucket holds no record of a handover's replaced session, so
 	// no record shows the two sessions register as one principal. The record copies nothing while
-	// that holds, as for passRefused, and its hour does not move; the pass tells the successor,
-	// and pages where the replaced session holds a message the pass would copy (handoverPending).
+	// that holds, as for passRefused, and its hour does not move; a pass that does not finish the
+	// record tells the successor, and pages where the replaced session holds a message the pass
+	// would copy (handoverPending).
 	passPending
 )
 
+// takeoverBase is record's base time: the claim's time, or the last time a pass found the previous
+// holder holding the role, or a handover's replaced session live (HolderSeenAt), where that is
+// later. A pass copies a role message stored within its keep window before it or later
+// (takenMessage), and a handover record's life runs from it.
+func takeoverBase(record bus.TakeoverRecord) time.Time {
+	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+}
+
+// floorStart is where a read of previous's own agent subject from the floor of previous's session
+// consumer starts: the sequence after that floor, or after the floor the listener recorded when it
+// deleted that consumer (bus.Client.SessionReadFloor), with known set; and with neither, 1, the
+// subject's first message, where a handover's pass starts once it has missed the floor
+// (takeoverStart) and a pending pass's mail check starts (handoverUnread).
+func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous string) (uint64, bool, error) {
+	floor, known, err := cfg.client.SessionReadFloor(ctx, previous)
+	switch {
+	case err != nil:
+		return 0, false, fmt.Errorf("read the floor of %s's session consumer: %w", previous, err)
+	case !known:
+		return 1, false, nil
+	}
+	return floor + 1, true, nil
+}
+
 // takeoverStart is where a record's first pass reads the previous holder's subject from: the
 // sequence after the floor of its session consumer, or after the floor the listener recorded when
-// it deleted that consumer (bus.Client.SessionReadFloor). With neither, missed is set on a record
-// whose earlier pass did not miss yet, so the pass ends and the next one reads the consumer again;
-// and on one that did, the start is the first message stored at or after since on the subject (a
-// stored-message read by start time), or for a handover the first message the stream holds on the
-// subject at all, or 0 for a subject that holds none: the floor is unknown, and eligible
-// messages the previous holder already read may be copied too.
+// it deleted that consumer (floorStart). With neither, missed is set on a record whose earlier pass
+// did not miss yet, so the pass ends and the next one reads the consumer again; and on one that
+// did, the start is the first message stored at or after since on the subject (a stored-message
+// read by start time), or for a handover the first message the stream holds on the subject at
+// all, or 0 for a subject that holds none: the floor is unknown, and eligible messages the
+// previous holder already read may be copied too.
 func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
 			return 0, false, err
 		}
 	}
-	floor, known, err := cfg.client.SessionReadFloor(ctx, record.Previous)
-	if err != nil {
-		return 0, false, fmt.Errorf("read the floor of %s's session consumer: %w", record.Previous, err)
-	}
-	if known {
-		return floor + 1, false, nil
-	}
-	if !record.FloorMissed {
+	next, known, err := floorStart(ctx, cfg, record.Previous)
+	switch {
+	case err != nil:
+		return 0, false, err
+	case known:
+		return next, false, nil
+	case !record.FloorMissed:
 		return 0, true, nil
 	}
 	var first bus.StoredMessage
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, 1)
+		first, err = cfg.client.NextStoredMessage(ctx, agent, next)
 	} else {
 		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
 	}
@@ -995,6 +1025,20 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 		return frame, takenDirectCopy
 	}
 	return roleFrame{}, takenNone
+}
+
+// takenMessage is what a pass of record, a handover record where handover is set, does with
+// message, read from the previous session's own agent subject: takenFrame's judgement, except
+// that a role message stored more than its keep window (keptCopyWindow) before base, the record's
+// base time (takeoverBase), is copied nowhere. A pass copies by it (runTakeoverPass), and a
+// pending pass's mail check counts by it (handoverUnread), so the check pages for what a pass
+// would copy and nothing else.
+func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
+	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
+	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+		return roleFrame{}, takenNone
+	}
+	return frame, kind
 }
 
 // keepTakenRoleFrame copies item, the frame stored at seq on a session's own subject, to role's

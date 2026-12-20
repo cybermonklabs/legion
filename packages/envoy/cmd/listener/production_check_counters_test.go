@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -245,7 +246,7 @@ func requireCounterLayout(t *testing.T, kv nats.KeyValue, id string, chunked boo
 
 func (r *productionCounterRig) seedInterest(t *testing.T, chunked bool) {
 	t.Helper()
-	if _, err := r.harness.registry.Upsert(store.Interest{SessionID: "ses_counter", MachineID: "test-machine", Dir: "/work/counter"}, counterTopics(chunked)); err != nil {
+	if _, err := storetest.Upsert(r.harness.registry, store.Interest{SessionID: "ses_counter", MachineID: "test-machine", Dir: "/work/counter"}, counterTopics(chunked)); err != nil {
 		t.Fatal(err)
 	}
 	requireCounterLayout(t, r.interests, "ses_counter", chunked)

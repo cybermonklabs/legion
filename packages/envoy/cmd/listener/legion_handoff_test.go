@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -708,7 +709,7 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 
-	if _, err := harness.registry.Upsert(store.Interest{
+	if _, err := storetest.Upsert(harness.registry, store.Interest{
 		SessionID: sessionID, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204",
 	}, nil); err != nil {
 		t.Fatalf("record the interest row the stopped session left: %v", err)

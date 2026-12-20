@@ -279,7 +279,7 @@ func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 // the bucket holds no row for (nats.ErrKeyNotFound) answers errInterestRowAbsent at revision 0, and
 // a row this build cannot decode (store.ErrMalformedInterest) answers errInterestRowUndecodable at
 // its own revision. A rebuild of the session consumer's filter judges that answer
-// (holdForMissingRow), and the fence's read after a write takes the revision it carries
+// (readRebuildRow), and the fence's read after a write takes the revision it carries
 // (fenceFilterWrite). Every other failure is the caller's to answer for, and carries no revision.
 //
 // The row is read from the bucket and never from the cache (store.Registry.RefreshAt): a caller
@@ -415,16 +415,16 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // and ends the fence, there being no consumer for a filter of any row to stand on
 // (filterWriteSettled). after names what the write follows, for the log.
 //
-// A row it found missing holds the pass (holdForMissingRow, which logs it) where the session is
-// not gone: it sends nothing and ends the fence (filterWriteNotMade), so the filter the consumer
-// has stands. Where the session is gone it sends nothing either and ends the fence with nothing
-// left to judge (filterWriteSettled). A row it could not read, or whose topics it could not judge
-// (storedRowFilter), is a pass that planned nothing, and a call the server refused one that sent
-// nothing: each leaves what the pass before it left and ends the fence (filterWriteNotMade). A
-// call whose answer did not come back may have set this row's filter, so it is the fence's to
-// judge like one that answered (filterWriteLanded, consumerCallAnswered). The read's, the
-// judgement's or the call's failure, which it logs, is its third answer, nil for a pass that met
-// none (storedFilterWrite). A request that sent nothing because its connection was down
+// A row it found missing holds the pass (readRebuildRow, holdForMissingRow, which logs it) where
+// the session is not gone: it sends nothing and ends the fence (filterWriteNotMade), so the filter
+// the consumer has stands. Where the session is gone it sends nothing either and ends the fence
+// with nothing left to judge (filterWriteSettled). A row it could not read, or whose topics it
+// could not judge (storedRowFilter), is a pass that planned nothing, and a call the server refused
+// one that sent nothing: each leaves what the pass before it left and ends the fence
+// (filterWriteNotMade). A call whose answer did not come back may have set this row's filter, so
+// it is the fence's to judge like one that answered (filterWriteLanded, consumerCallAnswered). The
+// read's, the judgement's or the call's failure, which it logs, is its third answer, nil for a pass
+// that met none (storedFilterWrite). A request that sent nothing because its connection was down
 // (bus.RequestUnsent) is no failure it logs: the pass made nothing, and its caller makes the fence
 // again once the connection is back (storedFilterWrite's relockAfterReconnect, and the relay's
 // restart after settleFilter).
@@ -432,20 +432,18 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) (uint64, filterWriteOutcome, error) {
-	topics, revision, err := storedTopics(ctx, registry, sessionID)
-	if errors.Is(err, errInterestRowMissing) {
-		topics, revision, err = m.holdForMissingRow(ctx, registry, sessions, sessionID, after)
-	}
+	topics, revision, read, err := m.readRebuildRow(ctx, registry, sessions, sessionID, after, false)
 	switch {
-	case errors.Is(err, errInterestRowSessionGone):
-		return 0, filterWriteSettled, nil
-	case bus.RequestUnsent(err) || errors.Is(err, errInterestRowHeld):
+	case bus.RequestUnsent(err):
 		return 0, filterWriteNotMade, err
-	}
-	if err != nil {
+	case err != nil:
 		m.logger.Warn("session consumer filter left unchanged: the session's interests could not be read",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
+	case read == rebuildSessionGone:
+		return 0, filterWriteSettled, nil
+	case read == rebuildHeld:
+		return 0, filterWriteNotMade, nil
 	}
 	if m.afterStoredRowRead != nil {
 		m.afterStoredRowRead()

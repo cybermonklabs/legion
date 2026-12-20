@@ -166,7 +166,7 @@ func Remove(item Interest, topics []string) Interest {
 // the row names, which delivers it to that row's session, so such a topic would hand that session
 // messages meant for another session or for another project's controller. The listener refuses
 // one at /v1/interests/subscribe; this drops one a row stored before that guard held, and one
-// whose role the session has since lost, so every write of a row (Upsert, Remove) cleans it.
+// whose role the session has since lost, so every write of a row (UpsertPlanned, mergeStoredRow, Remove) cleans it.
 // roles is what the session holds now, as each controller role's claim record says
 // (Registry.controllerLaneRoles). sessionID is the row's key, not the session_id its stored value
 // names. It filters topics in place, so callers pass a slice they own (Merge's and Remove's

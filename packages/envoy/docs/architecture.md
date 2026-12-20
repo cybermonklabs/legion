@@ -545,7 +545,7 @@ error a claim joins from several is one only when every part of it is. A write s
 the connection when the budget ended was never sent and never lands. A write the budget abandoned
 after it was sent may still land after the 503: a put rewrites the record the caller's retry
 writes again, and a delete or a claim is conditional on the revision it read
-(`store.Registry.UpsertWithin`, `Remove`, `SetRoleWithPrevious`, `session.SessionRegistry.PutWithin`
+(`store.Registry.UpsertPlanned`, `Remove`, `SetRoleWithPrevious`, `session.SessionRegistry.PutWithin`
 and `Delete` say why each is safe). A registration's known-session record write is the one store
 write outside that budget: it comes last, on a bound of its own of one second, so a registration
 answers within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`), but for two gaps: each

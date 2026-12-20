@@ -3341,11 +3341,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
-			// envoy-client's RoleSetWireSchema parses topics as a list and refuses null, which a
-			// claimant with no interest row of its own would otherwise be answered.
-			if item.Topics == nil {
-				item.Topics = []string{}
-			}
 			answer := roleSetResponse{Interest: item}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}

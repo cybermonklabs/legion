@@ -359,14 +359,13 @@ func TestACopiedOrBorrowedManifestLeavesTheOwnersChunksAlone(t *testing.T) {
 // generation the manifest names. An exact copy joins into the owner's record, which names the owner
 // (ErrInterestUnbound); a manifest naming only the owner's first chunks joins into bytes that are no
 // record (ErrMalformedInterest). Neither is a row of the copy's session, so a bucket read answers both
-// with no layout (decodeEntry) and no write over them, merging or planned, and no unsubscribe deletes
-// a chunk they name, and neither does the deregistration's delete, fenced on the revision that read
+// with no layout (decodeEntry), and no planned write over them and no unsubscribe deletes a chunk
+// they name, and neither does the deregistration's delete, fenced on the revision that read
 // answered with that same lack of a layout (deleteInterestAt). Each path's own outcome is checked
-// too: the merging and the planned write answer, and store, the copy's session's own one-topic row,
-// the unsubscribe leaves the record it cannot decode as it is, and the deregistration deletes it. The
-// merging and the planned write once
-// took the joined layout as the one they replaced and, once their head landed, deleted the owner's
-// live chunks, after which every read of the owner answered a damaged record. The control is the
+// too: the planned write answers, and stores, the copy's session's own one-topic row, the
+// unsubscribe leaves the record it cannot decode as it is, and the deregistration deletes it. A
+// write that took the joined layout as the one it replaced would delete the owner's live chunks
+// once its head landed, after which every read of the owner would answer a damaged record. The control is the
 // owner's record read whole, and every chunk its manifest names in the bucket, before the manifest is
 // written over.
 func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *testing.T) {
@@ -381,10 +380,6 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 	copyTopics := []string{"notifications.team.copy"}
 	// Each path answers the row it wrote, or none for a path that writes no row.
 	paths := map[string]func(t *testing.T, writer *Registry) (*Interest, error){
-		"upsert": func(_ *testing.T, writer *Registry) (*Interest, error) {
-			row, err := writer.Upsert(copyRow, copyTopics)
-			return &row, err
-		},
 		"planned": func(t *testing.T, writer *Registry) (*Interest, error) {
 			plan, err := writer.PlanInterest(t.Context(), copyRow.SessionID, copyTopics)
 			if err != nil {
@@ -451,12 +446,12 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 
 // requireCopyRow fails t unless the bucket holds, under sessionID, what path left there over
 // manifest, a record this build cannot decode: the session's own row holding only topics after a
-// merging or a planned write (read through reg from the bucket), manifest itself after an
+// planned write (read through reg from the bucket), manifest itself after an
 // unsubscribe, which leaves such a record as it is, and nothing after the deregistration.
 func requireCopyRow(t *testing.T, reg *Registry, kv natsgo.KeyValue, path string, manifest []byte, sessionID string, topics []string) {
 	t.Helper()
 	switch path {
-	case "upsert", "planned":
+	case "planned":
 		row, _, err := reg.RefreshAt(t.Context(), sessionID)
 		if err != nil || row.SessionID != sessionID || !slices.Equal(row.Topics, topics) {
 			t.Fatalf("after the %s %s's stored row reads %+v (%v), want its own row holding only %v", path, sessionID, row, err, topics)

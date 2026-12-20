@@ -62,16 +62,13 @@ func registerPlanned(ctx context.Context, r *Registry, item Interest, topics []s
 	return Interest{}, err
 }
 
-// rowWrites are the two writes that store a session's own row: the registration's planned write
-// and the merging write a role claim makes. suffix names each one's sessions apart.
+// rowWrites are the writes that store a session's own row: the registration's planned write, the
+// one write that creates or replaces a row (UpsertPlanned). suffix names each one's sessions apart.
 var rowWrites = []struct {
 	name, suffix string
 	write        func(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error)
 }{
 	{"the registration's planned write", "planned", registerPlanned},
-	{"the merging write", "merged", func(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error) {
-		return r.UpsertWithin(ctx, item, topics)
-	}},
 }
 
 // requireOwnRow fails the test unless row is sessionID's own, on edge-a, holding the PRIV topic
@@ -96,7 +93,7 @@ func TestAnInterestRowNamingAnotherKeyIsReplacedNotMerged(t *testing.T) {
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
 	for _, write := range rowWrites {
-		// Sequential: both writes go through the parent's registry, each over keys of its own.
+		// Sequential: each write goes through the parent's registry, over keys of its own.
 		t.Run(write.name, func(t *testing.T) {
 			source, victim := "ses_pub_"+write.suffix, "ses_priv_"+write.suffix
 			if _, err := reg.Upsert(Interest{SessionID: source, MachineID: "shared-a", Dir: "/pub"}, []string{bindingPubTopic}); err != nil {
@@ -222,7 +219,7 @@ func TestAJetStreamAnswerAtAnInterestKeyIsHealedByTheNextWrite(t *testing.T) {
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
 	for _, write := range rowWrites {
-		// Sequential: both writes go through the parent's registry, each over keys of its own.
+		// Sequential: each write goes through the parent's registry, over keys of its own.
 		t.Run(write.name, func(t *testing.T) {
 			victim := "ses_priv_" + write.suffix
 			if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {

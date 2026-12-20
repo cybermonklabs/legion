@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -118,7 +120,7 @@ var heldRebuildCases = []heldRebuildCase{
 				}
 				return
 			}
-			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{heldFollowed}); err != nil {
+			if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{heldFollowed}); err != nil {
 				t.Errorf("store %s's row past the registration's plan: %v", sessionID, err)
 			}
 			lose()
@@ -170,7 +172,9 @@ const (
 // registration - stores the row. A filter rebuilt from the missing row keeps the agent subject
 // alone: the restart's pull then moves the consumer past the messages stored before and during
 // the hold, and the pulling relay is offered nothing of the topic. A role claim made while the row
-// is missing writes no row, so every writer still holds after it.
+// is missing writes no row, so every writer still holds after it. A relay restart of a held session
+// reads the row from the interest bucket's leader, so a copy that lags the leader and still answers
+// the lost row ends no hold.
 func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 	t.Parallel()
 	t.Run("a fresh listener serves the series at 0", func(t *testing.T) {
@@ -208,6 +212,10 @@ func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 			requireClaimLeavesTheHold(t, cause.name, cause.cause, cause.lose)
 		})
 	}
+	t.Run("a relay restart of a held session whose bucket copy lags its leader", func(t *testing.T) {
+		t.Parallel()
+		requireLaggingCopyLeavesTheHold(t)
+	})
 }
 
 // requireRestartHeld is a relay restart's case: no pull while held, and no followed-topic message
@@ -349,6 +357,129 @@ func requireClaimLeavesTheHold(t *testing.T, name, cause string, loseRow func(*t
 	if message, err := pull.Next(testwait.Context(t)); err != nil || message.StreamSeq != before {
 		t.Fatalf("the pull after the heartbeat delivered %+v (%v), want the followed-topic message at %d", message, err, before)
 	}
+}
+
+// requireLaggingCopyLeavesTheHold is the case of a held session whose interest bucket copy lags
+// its leader: a direct get still answers the row the leader no longer holds. Each relay restart of
+// the session after that, through each of its three consumer calls, reads the row from the leader
+// and holds: it makes no consumer call and no pull, and the listener still holds the session. A
+// restart that read the copy would build its filter from the lost row, pull, and drop the session
+// from the held set while the row is missing.
+func requireLaggingCopyLeavesTheHold(t *testing.T) {
+	t.Helper()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	counted, held := heldMetrics(t, rig.sessionConsumerRig)
+	const sessionID = "ses_held_copy_lags_its_leader"
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", heldFollowed))
+	var restarts []heldRebuildCase
+	var runs []*relayRun
+	for _, writer := range heldRebuildCases {
+		if writer.restart {
+			restarts = append(restarts, writer)
+			runs = append(runs, writer.prepare(t, rig, sessionID))
+		}
+	}
+	filter := rig.filters(t, sessionID)
+	before := rig.store(t, heldMessage)
+	rig.awaitPending(t, sessionID, 1)
+	stale, err := interestBucket(t, rig.sessionConsumerRig).Get(sessionID)
+	if err != nil {
+		t.Fatalf("read %s's interest row before it is lost: %v", sessionID, err)
+	}
+	deleted := missingRowCauses[0]
+	deleted.lose(t, rig.sessionConsumerRig, sessionID)
+	ctx := testwait.Context(t)
+	if _, pull, outcome := rig.relays.restart(ctx, &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}); pull != nil {
+		pull.Stop()
+		t.Fatalf("the restart over the %s row pulled, outcome %v, want it held", deleted.name, outcome)
+	}
+	if got := held(); got != 1 {
+		t.Fatalf("the listener serves %d sessions held after the restart over the %s row, want 1", got, deleted.name)
+	}
+
+	holdInterestCopyAt(t, rig.harness.registry, stale)
+	if row, _, err := rig.harness.registry.RefreshAt(ctx, sessionID); err != nil || !slices.Contains(row.Topics, heldFollowed) {
+		t.Fatalf("UNKNOWN: a direct get of %s's row answers %+v, %v, not the row the copy behind holds, so the case tests nothing", sessionID, row, err)
+	}
+	if _, _, err := rig.harness.registry.RefreshAtLeader(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("UNKNOWN: the leader's read of %s's row answers %v, not that it holds none, so the case tests nothing", sessionID, err)
+	}
+
+	calls := countConsumerCalls(rig, sessionID)
+	for i, writer := range restarts {
+		was := counted(writer.writer, deleted.cause)
+		_, pull, outcome := rig.relays.restart(ctx, runs[i])
+		if pull != nil {
+			pull.Stop()
+			t.Errorf("the %s of the held session over a copy behind its leader started a pull, want none", writer.name)
+		}
+		if outcome != relayRetry {
+			t.Errorf("the %s of the held session over a copy behind its leader answered %v, want relayRetry", writer.name, outcome)
+		}
+		if got := held(); got != 1 {
+			t.Errorf("after the %s over a copy behind its leader the listener serves %d sessions held, want 1", writer.name, got)
+		}
+		if got := counted(writer.writer, deleted.cause); got <= was {
+			t.Errorf("the %s over a copy behind its leader left the held-rebuild count for writer %q and cause %q at %d, want it risen", writer.name, writer.writer, deleted.cause, got)
+		}
+	}
+	if made := calls(); len(made) != 0 {
+		t.Errorf("the restarts of the held session over a copy behind its leader made consumer calls %v, want none", made)
+	}
+	if got := rig.filters(t, sessionID); !slices.Equal(got, filter) {
+		t.Errorf("the restarts over a copy behind its leader left the filter %v, want the %v it had", got, filter)
+	}
+	requireNothingPulled(t, rig, sessionID, before)
+}
+
+// The minute's re-check keeps a session that a writer holds again after the re-check's own read.
+// The re-check reads the held session's row from the interest bucket's leader and finds it stored,
+// a heartbeat wrote it; before the re-check acts on that read the row is lost again and a repair
+// of the session's consumer holds. The session stays held, as that hold stands, and the next
+// re-check after a heartbeat drops it. A re-check that dropped every session its read found stored
+// would leave the gauge at 0 while the repair's hold stands.
+func TestTheRecheckKeepsASessionHeldAgainAfterItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	_, held := heldMetrics(t, rig.sessionConsumerRig)
+	const sessionID = "ses_held_again_after_the_recheck_read"
+	heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
+	rig.subscribe(t, heartbeat)
+	bucket := interestBucket(t, rig.sessionConsumerRig)
+	// hold may run on the goroutine of the re-check's bounded read, so it fails the case with
+	// Errorf alone.
+	hold := func() {
+		if err := bucket.Delete(sessionID); err != nil {
+			t.Errorf("delete %s's interest row: %v", sessionID, err)
+			return
+		}
+		if err := repairConsumer(t, rig, sessionID); err != nil {
+			t.Errorf("repair %s's consumer over its deleted row: %v", sessionID, err)
+		}
+	}
+	hold()
+	if got := held(); got != 1 {
+		t.Fatalf("the listener serves %d sessions held after the repair over the deleted row, want 1", got)
+	}
+	rig.subscribe(t, heartbeat)
+	requireRowStoredAgain(t, rig, sessionID)
+
+	var heldAgain atomic.Bool
+	runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+		hold()
+		heldAgain.Store(true)
+	})
+	recheckHeld(t, rig.sessionConsumerRig)
+	if !heldAgain.Load() {
+		t.Fatalf("UNKNOWN: the re-check made no read of %s's row from the interest bucket's leader, so nothing held it again after that read", sessionID)
+	}
+	if got := held(); got != 1 {
+		t.Errorf("the re-check whose read found the row stored, with the row lost and the session held again after that read, left the listener serving %d sessions held, want 1", got)
+	}
+	requireHeldLine(t, rig.sessionConsumerRig, sessionID, repairWriter(repairAfterRegistration), rowAbsent)
+
+	rig.subscribe(t, heartbeat)
+	requireRowStored(t, rig, sessionID, held)
 }
 
 // requireHeldRebuild fails the row unless the writer's rebuild held: the filter is the one before
@@ -567,37 +698,48 @@ func TestASessionThatFollowsNothingOrIsGoneIsNeverHeld(t *testing.T) {
 				t.Fatalf("delete %s's interest row: %v", sessionID, err)
 			}
 
-			name, _ := bus.SessionConsumerName(sessionID)
-			var mu sync.Mutex
-			var calls []string
-			count := func(what string) func(string) error {
-				return func(consumer string) error {
-					if consumer == name {
-						mu.Lock()
-						calls = append(calls, what)
-						mu.Unlock()
-					}
-					return nil
-				}
-			}
-			consumers := rig.deps.consumers.consumers
-			consumers.SetInfoFault(count("read"))
-			consumers.SetCreateFault(count("create"))
+			calls := countConsumerCalls(rig, sessionID)
 			if _, pull, _ := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}); pull != nil {
 				pull.Stop()
 				t.Errorf("the restart of gone %s pulled, want nothing", sessionID)
 			}
 			_ = repairConsumer(t, rig, sessionID)
 			narrowFormerHolder(testwait.Context(t), rig.deps, rig.harness.config.logger, contracts.ControllerRoleToken("heldgone"), "ses_gone_claimant", sessionID)
-			consumers.SetInfoFault(nil)
-			consumers.SetCreateFault(nil)
-			mu.Lock()
-			defer mu.Unlock()
-			if len(calls) != 0 {
-				t.Errorf("the restart, repair and narrowing of gone %s made consumer calls %v, want none", sessionID, calls)
+			if made := calls(); len(made) != 0 {
+				t.Errorf("the restart, repair and narrowing of gone %s made consumer calls %v, want none", sessionID, made)
 			}
 			requireNeverHeld(t, rig.sessionConsumerRig, sessionID, "restart, repair and narrowing", counted, held)
 		})
+	}
+}
+
+// countConsumerCalls counts each read and create of sessionID's consumer that rig's listener sends
+// from now on, and returns the func that stops the count and answers the calls it counted. A
+// delete is not counted: a clean stop's own delete of the consumer runs after the stop is answered
+// (deleteAfterAnswer), whatever a rebuild after the stop does.
+func countConsumerCalls(rig *relayRig, sessionID string) func() []string {
+	name, _ := bus.SessionConsumerName(sessionID)
+	var mu sync.Mutex
+	var calls []string
+	count := func(what string) func(string) error {
+		return func(consumer string) error {
+			if consumer == name {
+				mu.Lock()
+				calls = append(calls, what)
+				mu.Unlock()
+			}
+			return nil
+		}
+	}
+	consumers := rig.deps.consumers.consumers
+	consumers.SetInfoFault(count("read"))
+	consumers.SetCreateFault(count("create"))
+	return func() []string {
+		consumers.SetInfoFault(nil)
+		consumers.SetCreateFault(nil)
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
 	}
 }
 

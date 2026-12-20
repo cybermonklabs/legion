@@ -15,22 +15,24 @@ body: |-
   interest row is missing` at ERROR, counts
   `envoy_listener_interest_row_held_total{writer,cause}`, and holds the session in
   `envoy_listener_interest_rows_held` until a re-check each minute finds its row stored or the
-  session gone, or a relay restart builds its filter from a stored row, logging the line again
-  each minute meanwhile; a held relay restart retries until the session's next registration writes
-  the row. A rebuild over a gone session's missing row sends nothing. A role claim that names a
-  replaced session with no known-session record no longer refuses the handover: it writes the
-  handover record and answers that the handover is pending, and the record's passes copy nothing
-  until a record shows that both sessions register as one principal. The first such pass sends the
-  session that replaced it one message from Envoy saying the handover is pending; each pass that
-  finds mail of the replaced session a pass would copy, however many messages no pass copies stand
-  before it, logs `listener held a handover: the replaced session has no known-session record` at
-  ERROR, naming when the handover record ends (`record_ends_at`), and counts
-  `envoy_listener_handovers_pending_total`. The AWS listener gains the `interest-row-held` and
-  `handover-pending` alarms. During the rolling release a listener of the earlier build still
-  deletes the row at a deregistration (an unsubscribe of every topic, or `DELETE
-  /v1/interests/<session_id>`), so a session such a listener deregistered holds its rebuilds and
-  raises the alarm on a listener of this build until its next registration writes the row, or, for
-  a session that stopped with no clean stop, until it is gone.
+  session gone, or a relay restart of the session finds its row stored on the interest bucket's
+  leader, logging the line again each minute meanwhile; a held relay restart retries until the
+  session's next registration writes the row. A rebuild over a gone session's missing row sends
+  nothing. A role claim that names a replaced session with no known-session record no longer
+  refuses the handover: it writes the handover record and answers that the handover is pending,
+  and the record's passes copy nothing until a record shows that both sessions register as one
+  principal. The first such pass sends the session that replaced it one message from Envoy saying
+  the handover is pending and when the handover record ends; each pass that finds mail of the
+  replaced session a pass would copy, however many messages no pass copies stand before it, or
+  whose check for that mail runs out of time, logs `listener held a handover: the replaced session
+  has no known-session record` at ERROR, naming when the handover record ends (`record_ends_at`)
+  and whether the check found mail or did not finish (`mail_check`), and counts
+  `envoy_listener_handovers_pending_total`; the pass that ends the record pages nothing. The AWS
+  listener gains the `interest-row-held` and `handover-pending` alarms. During the rolling release
+  a listener of the earlier build still deletes the row at a deregistration (an unsubscribe of
+  every topic, or `DELETE /v1/interests/<session_id>`), so a session such a listener deregistered
+  holds its rebuilds and raises the alarm on a listener of this build until its next registration
+  writes the row, or, for a session that stopped with no clean stop, until it is gone.
 time: 2026-12-20T11:30:00Z
 custom:
     Issue: INFRA-9352

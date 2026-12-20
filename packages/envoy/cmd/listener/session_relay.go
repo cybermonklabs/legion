@@ -1958,10 +1958,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// read made while the main connection is down answers the loss at once, unsent, and the
 		// relay's loop waits for the connection holding nothing (storedFilterFailed).
 		locked := bus.WithLockHeld(callCtx)
-		filter, _, err := m.storedFilter(locked, sessionID)
-		if err != nil {
+		filter, _, read, err := m.storedFilter(locked, sessionID)
+		if err != nil || read != rebuildStored {
 			unlock()
-			return m.storedFilterFailed(run, err)
+			return m.storedFilterFailed(run, read, err)
 		}
 		// A keep sends no call at all (bus.SessionConsumers.KeepListed): nothing of this filter
 		// lands on the server, so there is nothing for a fence to hold. A restart the row moved
@@ -2053,10 +2053,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// unsent, rather than waiting for the connection with both held, and the relay's loop waits for
 	// it holding neither (storedFilterFailed, relayReconnected).
 	locked := bus.WithLockHeld(callCtx)
-	filter, revision, err := m.storedFilter(locked, sessionID)
-	if err != nil {
+	filter, revision, read, err := m.storedFilter(locked, sessionID)
+	if err != nil || read != rebuildStored {
 		unlock()
-		return m.storedFilterFailed(run, err)
+		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
 	if run.lost != nil {
@@ -2141,16 +2141,17 @@ func relayRestartCallBudget() time.Duration {
 }
 
 // storedFilter is the filter of sessionID's consumer for its stored interest topics, with the KV
-// revision of the interest row it was built from, read within ctx under the session's lock, which
-// the caller holds; or the error of the read or of the judgement that failed, which it logs unless
-// its connection was lost (storedFilterFailed). A row missing while the session is not gone is
-// errInterestRowHeld (holdForMissingRow, which logs it): the restart sends no consumer call and
-// starts no pull, and retries on its backoff and at the session's next registration, which writes
-// the row (relayRetry). A row missing for a gone session is errInterestRowSessionGone, on which
-// the restart sends nothing either and the relay waits for the session's next registration
-// (relayEnded). A restart that builds its filter from a stored row drops the session from the set
-// of held sessions (interestRowsHeld) at once, rather than at the minute's re-check, since the
-// row it held for is there again.
+// revision of the interest row it was built from and rebuildStored, read as the relay's restart
+// reads it (readRebuildRow) within ctx under the session's lock, which the caller holds. A row
+// missing while the session is not gone is rebuildHeld (holdForMissingRow, which logs it): the
+// restart sends no consumer call and starts no pull, and retries on its backoff and at the
+// session's next registration, which writes the row (relayRetry). A row missing for a gone session
+// is rebuildSessionGone, on which the restart sends nothing either and the relay waits for the
+// session's next registration (relayEnded). A session this listener holds is read from the
+// leaders alone, and leaves the set of held sessions (interestRowsHeld) only where the interest
+// bucket's leader holds its row (readRebuildRow). A read or a judgement that failed is
+// rebuildUnread beside its error, which it logs unless its connection was lost
+// (storedFilterFailed).
 //
 // The row is read from the bucket and not from the watched cache (storedTopics): a registration
 // on another listener may have added a topic this listener's watch has not delivered
@@ -2161,20 +2162,20 @@ func relayRestartCallBudget() time.Duration {
 // The session-consumer connection reconnects on its own, so the restart its reconnect starts can
 // come while the main connection is still reconnecting. The restart marks ctx as made under the
 // session's lock (bus.WithLockHeld), so a read made then sends nothing and answers the loss at once
-// (bus.BoundedOn, through storedTopics' RefreshAt) rather than waiting for the main connection with
-// the lock and the turn held, and the relay's loop waits for it holding neither
+// (bus.BoundedOn, through the registry's reads of the row) rather than waiting for the main
+// connection with the lock and the turn held, and the relay's loop waits for it holding neither
 // (storedFilterFailed). A read whose reply the main connection's drop lost ends at the drop
 // (bus.ErrRequestLostWithConnection).
-func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, error) {
-	topics, revision, err := storedTopics(ctx, m.registry, sessionID)
-	if errors.Is(err, errInterestRowMissing) {
-		topics, revision, err = m.delivery.holdForMissingRow(ctx, m.registry, m.sessions, sessionID, filterAfterRestart)
-	}
+func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
+	topics, revision, read, err := m.delivery.readRebuildRow(ctx, m.registry, m.sessions, sessionID, filterAfterRestart, true)
 	if err != nil {
-		if !errors.Is(err, bus.ErrRequestLostWithConnection) && !errors.Is(err, errInterestRowHeld) && !errors.Is(err, errInterestRowSessionGone) {
+		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not read the session's interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		return nil, 0, err
+		return nil, 0, rebuildUnread, err
+	}
+	if read != rebuildStored {
+		return nil, 0, read, nil
 	}
 	if m.delivery.afterStoredRowRead != nil {
 		m.delivery.afterStoredRowRead()
@@ -2184,24 +2185,41 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 			m.logger.Warn("session relay could not filter the session's stored interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		return nil, 0, err
+		return nil, 0, rebuildUnread, err
 	}
-	m.delivery.rowsHeld.drop(sessionID)
-	return filtered, revision, nil
+	return filtered, revision, rebuildStored, nil
 }
 
-// storedFilterFailed is the outcome of a restart whose read of the session's interests failed with
-// err (storedFilter), once it has released the session's lock: relayReconnected when the read's
+// storedFilterFailed is the outcome of a restart whose read of the session's interests built no
+// filter (storedFilter), once it has released the session's lock: relayReconnected when the read's
 // connection was lost, relayEnded for a gone session whose row is missing, and relayRetry, which
 // storedFilter or holdForMissingRow has logged, otherwise.
-func (m *sessionRelays) storedFilterFailed(run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
+func (m *sessionRelays) storedFilterFailed(run *relayRun, read rebuildRead, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	switch {
 	case errors.Is(err, bus.ErrRequestLostWithConnection):
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "read the session's interests", err, true)
-	case errors.Is(err, errInterestRowSessionGone):
+	case read == rebuildSessionGone:
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	return bus.SessionConsumerStart{}, nil, relayRetry
+}
+
+// probedFilter is the filter of sessionID's consumer for its stored interest row, read as a relay
+// restart reads the row of a session this listener does not hold (storedTopics), for the probe of
+// a paused relay (probeNATS), which writes no filter and only compares this one with the filter
+// its run restarted on. The probe is no rebuild: a row missing is a read that failed, on which the
+// relay stays paused, and the probe neither holds the session, nor counts or logs a hold, nor
+// drops the session from the set of held sessions (interestRowsHeld). A failure other than a lost
+// connection is logged.
+func (m *sessionRelays) probedFilter(ctx context.Context, sessionID string) ([]string, error) {
+	topics, _, err := storedTopics(ctx, m.registry, sessionID)
+	if err == nil {
+		topics, err = m.delivery.storedRowFilter(ctx, m.registry, sessionID, topics)
+	}
+	if err != nil && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		m.logger.Warn("session relay stays paused: its probe could not read the session's interests", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	return topics, err
 }
 
 // connectionLost records err, a request of run whose connection was lost while it did what doing
@@ -2460,8 +2478,8 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 // stands (probeMismatch), the consumer's or the stored filter is no longer the one the run last
 // restarted on (relayRun.filter), the edge withholds the message, a role takeover handles it, or
 // its frame cannot be published. A read that fails without answering (probeUnknown), and a stored
-// filter that cannot be read, send nothing and pause again: the backoff, or the next
-// registration, probes again.
+// filter that cannot be read, a missing interest row among them (probedFilter), send nothing and
+// pause again: the backoff, or the next registration, probes again.
 func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool) relayOutcome {
 	rewind := func(cause relayRewindCause) relayOutcome {
 		m.logRewind(run.sessionID, cause)
@@ -2509,7 +2527,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
 		return rewind(filterChanged)
 	}
-	filter, _, err := m.storedFilter(locked, run.sessionID)
+	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused
 	}

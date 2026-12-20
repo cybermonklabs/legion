@@ -279,7 +279,9 @@ type sessionDelivery struct {
 	// interestRowHeld counts the rebuilds of a session consumer's filter held because the
 	// session's interest row was missing while the session was not gone
 	// (envoy_listener_interest_row_held_total, holdForMissingRow), by writer and cause, and
-	// rowsHeld is the sessions held now, which the minute's re-check empties (recheckHeldRows).
+	// rowsHeld is the sessions held now, which a session leaves once a read from the leaders shows
+	// its hold ended: the minute's re-check (recheckHeldRows), or a relay restart's read of its row
+	// from the interest bucket's leader (readRebuildRow).
 	interestRowHeld *metrics.Counter
 	rowsHeld        interestRowsHeld
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
@@ -792,20 +794,16 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 	case entry.Delivery != session.DeliveryConsumer:
 		return registeredConsumer{}, registeredNoConsumerDelivery, nil
 	}
-	topics, revision, err := storedTopics(ctx, d.registry, sessionID)
-	if errors.Is(err, errInterestRowMissing) {
-		topics, revision, err = m.holdForMissingRow(ctx, d.registry, d.sessions, sessionID, repairWriter(after))
-	}
+	topics, revision, read, err := m.readRebuildRow(ctx, d.registry, d.sessions, sessionID, repairWriter(after), false)
 	switch {
-	case errors.Is(err, errInterestRowSessionGone):
-		return registeredConsumer{}, registeredRecordGone, nil
-	case errors.Is(err, errInterestRowHeld):
-		return registeredConsumer{}, registeredReadFailed, nil
-	}
-	if err != nil {
+	case err != nil:
 		m.logger.Warn("listener could not read the topics of a session whose consumer it is repairing",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
+	case read == rebuildSessionGone:
+		return registeredConsumer{}, registeredRecordGone, nil
+	case read == rebuildHeld:
+		return registeredConsumer{}, registeredReadFailed, nil
 	}
 	start := entry.ConsumerStart
 	if ackFloor > 0 {

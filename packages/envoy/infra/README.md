@@ -4151,17 +4151,20 @@ listener runs, or `the known-session bucket is not open ...` with `bucket is mis
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
 `<N>-interest-row-held` stays raised while the listener holds any session: it logs the line at the
-held rebuild and again each minute for each session it still holds, and a re-check each minute
-from the buckets' leaders drops a session once its row is stored or the session is gone. Read the
-session's registration errors and the interest bucket's health.
+held rebuild and again each minute for each session it still holds. A re-check each minute drops a
+session once the buckets' leaders show its row stored or the session gone, and a relay restart of
+the session drops it once the interest bucket's leader shows its row stored. Read the session's
+registration errors and the interest bucket's health.
 Holds across many sessions at once mean `envoy_interests` lost rows (a restore, an expiry,
 damage). During a rolling release a listener of the earlier build still deletes a session's row at
 a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
-finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id` and
-`record_ends_at`, when the handover record ends. Find why `envoy_known_sessions` lost the
+finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
+`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`; a pass whose
+check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since
+mail may wait. Find why `envoy_known_sessions` lost the
 replaced session's record, and write no known-session record by hand: nothing verifies that a
 written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's

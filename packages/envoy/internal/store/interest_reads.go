@@ -113,7 +113,7 @@ const (
 	readBucket
 	// readLeader reads the key's newest message from the stream's leader, markers and the headers
 	// the stream stored with it included (bus.KeyValue.NewestFromLeader): the read a write makes
-	// again after the bucket refused it at the revision a direct get reported (UpsertWithin,
+	// again after the bucket refused it at the revision a direct get reported (mergeStoredRow,
 	// PlanInterestAfterConflict, removeInterestTopics).
 	readLeader
 )
@@ -172,7 +172,7 @@ func (r *Registry) readRow(ctx context.Context, sessionID string, read interestR
 }
 
 // getLatest is readRow for a caller that plans a write over what it read, a record it found
-// missing included (UpsertWithin, PlanInterest, UpsertPlanned): a bucket read that finds no record
+// missing included (mergeStoredRow, PlanInterest, UpsertPlanned): a bucket read that finds no record
 // answers a revision beside nats.ErrKeyNotFound. GetLatest's (bus.KeyValue.GetLatest) is a delete
 // or purge marker's for a record one ended, and 0 for a session whose key holds no entry at all;
 // latestStored's leader read, made where GetLatest found a value that is no row of the session's,

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -111,7 +112,7 @@ func registeredSubjects(sessionID string, topics []string) []string {
 // registerInterest subscribes interest in the KV store (envoy_interests bucket).
 func (env *testEnv) registerInterest(sessionID string, topics []string) {
 	env.t.Helper()
-	if _, err := env.registry.Upsert(store.Interest{
+	if _, err := storetest.Upsert(env.registry, store.Interest{
 		SessionID: sessionID,
 		MachineID: "test-machine",
 		Dir:       "/test",

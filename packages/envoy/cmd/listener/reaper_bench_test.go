@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,7 +96,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 					}
 					continue
 				}
-				if _, err := registry.Upsert(store.Interest{
+				if _, err := storetest.Upsert(registry, store.Interest{
 					SessionID: id,
 					MachineID: "bench-machine",
 					Dir:       "/bench/" + id,

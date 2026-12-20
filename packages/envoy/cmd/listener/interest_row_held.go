@@ -1,5 +1,7 @@
 // The hold a rebuild of a session consumer's filter takes when the session's interest row is
-// missing, and the set of sessions this listener holds so, which a re-check each minute empties.
+// missing, and the set of sessions this listener holds so, which a session leaves once a read from
+// the leaders shows its hold ended: the minute's re-check, or a relay restart's read of its row
+// from the interest bucket's leader.
 
 package main
 
@@ -49,10 +51,23 @@ var (
 	errInterestRowMissing     = errors.New("the session's interest row is missing")
 	errInterestRowAbsent      = fmt.Errorf("%w: the bucket holds no row for the session", errInterestRowMissing)
 	errInterestRowUndecodable = fmt.Errorf("%w: the bucket holds a row for the session that this build cannot decode", errInterestRowMissing)
-	// errInterestRowHeld is a rebuild holdForMissingRow held, and errInterestRowSessionGone one
-	// it found the session of gone: neither sends a consumer call or starts a pull.
-	errInterestRowHeld        = errors.New("the rebuild of the session consumer's filter is held: the session's interest row is missing and the session is not gone")
-	errInterestRowSessionGone = errors.New("the session is gone and its interest row is missing, so its consumer's filter is not rebuilt")
+)
+
+// rebuildRead is what a rebuild of a session consumer's filter found when it read the session's
+// interest row (readRebuildRow).
+type rebuildRead int
+
+const (
+	// rebuildUnread is a read that did not answer: the error beside it says why.
+	rebuildUnread rebuildRead = iota
+	// rebuildStored is a stored row, whose topics the rebuild builds its filter from.
+	rebuildStored
+	// rebuildHeld is a row missing while the session is not gone (holdForMissingRow): the rebuild
+	// sends no consumer call and starts no pull, so the filter the consumer has stands.
+	rebuildHeld
+	// rebuildSessionGone is a row missing for a gone session: the rebuild sends no consumer call
+	// either, and holds nothing.
+	rebuildSessionGone
 )
 
 // repairWriter is the writer a repair of a session's consumer names in a hold, after the act it
@@ -77,11 +92,45 @@ func serveInterestRowHeld(met *metrics.Registry, delivery *sessionDelivery) {
 			delivery.interestRowHeld.Declare([2]string{"writer", writer}, [2]string{"cause", cause})
 		}
 	}
-	met.NewGaugeFunc(interestRowsHeldMetric, "Sessions this listener holds a rebuild of the consumer filter for because each one's interest row is missing while the session is not gone (envoy_listener_interest_row_held_total); a re-check each minute from the buckets' leaders drops a session once its row is stored or it is gone", delivery.rowsHeld.count)
+	met.NewGaugeFunc(interestRowsHeldMetric, "Sessions this listener holds a rebuild of the consumer filter for because each one's interest row is missing while the session is not gone (envoy_listener_interest_row_held_total); a session leaves once a read from the buckets' leaders shows its hold ended: the re-check each minute, once its row is stored or it is gone, or a relay restart of the session, once its read of the row from the interest bucket's leader finds the row stored", delivery.rowsHeld.count)
+}
+
+// readRebuildRow reads sessionID's interest row for a rebuild of its consumer's filter, which
+// writer names, and answers what it found (rebuildRead): rebuildStored with the row's topics and
+// revision, rebuildHeld or rebuildSessionGone, or rebuildUnread beside the error of a read that did
+// not answer, which each caller logs as its own. The row is read from the bucket and never from the
+// cache (storedTopics), and a row found missing is judged from the leaders (holdForMissingRow).
+//
+// restart says the rebuild is the relay's restart, the one rebuild that pulls. Its read of a
+// session this listener holds (interestRowsHeld) skips that first read: a copy one write behind
+// the interest bucket's leader can still answer the row the leader lost, and a restart that built
+// its filter from that copy would pull and end the hold while the row is missing. So it reads the
+// row from the leaders alone (holdForMissingRow), holds again where the leader has no row, and
+// drops the session where it has one, unless a hold came after the read began
+// (interestRowsHeld.drop).
+func (m *sessionDelivery) readRebuildRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string, restart bool) ([]string, uint64, rebuildRead, error) {
+	if restart {
+		if generation, held := m.rowsHeld.held(sessionID); held {
+			topics, revision, read, err := m.holdForMissingRow(ctx, registry, sessions, sessionID, writer)
+			if read == rebuildStored {
+				m.rowsHeld.drop(sessionID, generation)
+			}
+			return topics, revision, read, err
+		}
+	}
+	topics, revision, err := storedTopics(ctx, registry, sessionID)
+	switch {
+	case errors.Is(err, errInterestRowMissing):
+		return m.holdForMissingRow(ctx, registry, sessions, sessionID, writer)
+	case err != nil:
+		return nil, 0, rebuildUnread, err
+	}
+	return topics, revision, rebuildStored, nil
 }
 
 // holdForMissingRow judges a rebuild of sessionID's consumer filter whose read of the interest row
-// found it missing (errInterestRowMissing); writer names the rebuild, for the line and the count.
+// found it missing (errInterestRowMissing), or a relay restart of a session this listener holds
+// (readRebuildRow); writer names the rebuild, for the line and the count.
 // A removal that empties a session's row stores the row with no topics, and only the reaper deletes
 // the row of a session that is gone, save a row this build cannot decode, which a removal of every
 // topic deletes. So a row missing while the session is not gone is a row the bucket lost - an
@@ -90,29 +139,33 @@ func serveInterestRowHeld(met *metrics.Registry, delivery *sessionDelivery) {
 // move the consumer past every message of the topics the session follows.
 //
 // It reads the session as the reapers read it (liveSessionEntry with notGone, the leader of the
-// session bucket answering where the cache holds no record that is not gone), then the row again
+// session bucket answering where the cache holds no record that is not gone), then the row
 // from the interest bucket's leader, so a copy behind either leader decides nothing: a
 // registration stores its row before its record (registerPass), so a row still missing after a
-// session that is not gone is a row lost. It answers errInterestRowSessionGone for a gone session,
-// and the row's topics and revision where the leader holds a row after all. Otherwise it holds:
-// it logs interestRowHeldLine at ERROR, counts the hold, puts the session in the set the re-check
-// reads (recheckHeldRows), and answers errInterestRowHeld, on which the caller sends no consumer
-// call and starts no pull, so the filter the consumer has stands until the session's next
-// registration writes the row and the filter of it. A read that did not answer is its error.
-func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) ([]string, uint64, error) {
+// session that is not gone is a row lost. It answers rebuildSessionGone for a gone session, and
+// rebuildStored with the row's topics and revision where the leader holds a row. Otherwise it
+// holds: it logs interestRowHeldLine at ERROR, counts the hold, puts the session in the set the
+// re-check reads (recheckHeldRows) under a new generation of its hold (interestRowsHeld.add), and
+// answers rebuildHeld, on which the caller sends no consumer call and starts no pull, so the
+// filter the consumer has stands until the session's next registration writes the row and the
+// filter of it. A read that did not answer is rebuildUnread beside its error.
+func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) ([]string, uint64, rebuildRead, error) {
 	if gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil {
-		return nil, 0, fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
+		return nil, 0, rebuildUnread, fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
 	} else if gone {
-		return nil, 0, errInterestRowSessionGone
+		return nil, 0, rebuildSessionGone, nil
 	}
 	topics, revision, cause, err := missingRowFromLeader(ctx, registry, sessionID)
-	if err != nil || cause == "" {
-		return topics, revision, err
+	switch {
+	case err != nil:
+		return nil, 0, rebuildUnread, err
+	case cause == "":
+		return topics, revision, rebuildStored, nil
 	}
 	m.logger.Error(interestRowHeldLine, slog.String("session_id", sessionID), slog.String("writer", writer), slog.String("cause", cause))
 	m.interestRowHeld.Inc([2]string{"writer", writer}, [2]string{"cause", cause})
-	m.rowsHeld.add(sessionID, heldRow{writer: writer, cause: cause})
-	return nil, 0, errInterestRowHeld
+	m.rowsHeld.add(sessionID, writer, cause)
+	return nil, 0, rebuildHeld, nil
 }
 
 // sessionGone reports whether sessionID is gone (session.Gone), read as the reapers read it
@@ -144,34 +197,57 @@ func missingRowFromLeader(ctx context.Context, registry *store.Registry, session
 	return nil, 0, "", err
 }
 
-// heldRow is what a held session's hold named: the writer that held it first and the cause.
-type heldRow struct{ writer, cause string }
+// heldRow is what a held session's hold named: the writer that held it first and the cause, and the
+// generation of the hold that held it last (interestRowsHeld.add).
+type heldRow struct {
+	writer, cause string
+	generation    uint64
+}
 
 // interestRowsHeld is the sessions this listener holds a rebuild of the consumer filter for
-// (holdForMissingRow), which envoy_listener_interest_rows_held counts. A session leaves it at the
-// re-check (recheckHeldRows), once its row is stored or the session is gone, and at a relay restart
-// that builds its filter from a stored row (sessionRelays.storedFilter); a later hold of a session
-// already held keeps the first hold's writer and cause.
+// (holdForMissingRow), which envoy_listener_interest_rows_held counts. A session leaves it only once
+// a read from the leaders shows its hold ended: the minute's re-check (recheckHeldRows), once its
+// row is stored or the session is gone, and a relay restart of the session (readRebuildRow), once
+// its row is stored. Each hold takes a new generation, a hold of a session already held included,
+// which keeps the first hold's writer and cause. A drop names the generation its read began under,
+// so a hold that came after that read began, which the read could not see, keeps the session held.
 type interestRowsHeld struct {
 	mu   sync.Mutex
 	rows map[string]heldRow
+	// holds is the generation the latest hold took.
+	holds uint64
 }
 
-func (h *interestRowsHeld) add(sessionID string, row heldRow) {
+func (h *interestRowsHeld) add(sessionID, writer, cause string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.rows == nil {
 		h.rows = map[string]heldRow{}
 	}
-	if _, held := h.rows[sessionID]; !held {
-		h.rows[sessionID] = row
+	row, held := h.rows[sessionID]
+	if !held {
+		row = heldRow{writer: writer, cause: cause}
 	}
+	h.holds++
+	row.generation = h.holds
+	h.rows[sessionID] = row
 }
 
-func (h *interestRowsHeld) drop(sessionID string) {
+// held answers the generation of sessionID's hold, and whether this listener holds the session.
+func (h *interestRowsHeld) held(sessionID string) (uint64, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.rows, sessionID)
+	row, held := h.rows[sessionID]
+	return row.generation, held
+}
+
+// drop removes sessionID while generation is still its hold's.
+func (h *interestRowsHeld) drop(sessionID string, generation uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if row, held := h.rows[sessionID]; held && row.generation == generation {
+		delete(h.rows, sessionID)
+	}
 }
 
 func (h *interestRowsHeld) count() int64 {
@@ -189,10 +265,11 @@ func (h *interestRowsHeld) snapshot() map[string]heldRow {
 // recheckHeldRows is the minute's re-check of the sessions this listener holds
 // (interestRowsHeld): each one is read again, the session as holdForMissingRow reads it and the
 // row from the interest bucket's leader, and leaves the set once its row is stored - a
-// registration wrote it - or the session is gone. Each session still held, one whose read did not
-// answer among them, logs interestRowHeldLine at ERROR again, so the alarm on that line stays
-// raised while any session is held; the count of holds does not rise, since no rebuild was held.
-// Each read waits no longer than roleHolderReadBound on the delivery's clock.
+// registration wrote it - or the session is gone, unless a hold came after the set was read here
+// (interestRowsHeld.drop). Each session still held, one whose read did not answer among them, logs
+// interestRowHeldLine at ERROR again, so the alarm on that line stays raised while any session is
+// held; the count of holds does not rise, since no rebuild was held. Each read waits no longer than
+// roleHolderReadBound on the delivery's clock.
 func (m *sessionDelivery) recheckHeldRows(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry) {
 	for sessionID, row := range m.rowsHeld.snapshot() {
 		if ctx.Err() != nil {
@@ -202,7 +279,7 @@ func (m *sessionDelivery) recheckHeldRows(ctx context.Context, registry *store.R
 			m.logger.Error(interestRowHeldLine, slog.String("session_id", sessionID), slog.String("writer", row.writer), slog.String("cause", row.cause))
 			continue
 		}
-		m.rowsHeld.drop(sessionID)
+		m.rowsHeld.drop(sessionID, row.generation)
 	}
 }
 

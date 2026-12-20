@@ -226,8 +226,9 @@ var ListenerLogSignals = []LogSignal{
 		// row: the ERROR a rebuild logs when the session's row is missing while the session is not
 		// gone (cmd/listener/interest_row_held.go, interestRowHeldLine). The listener logs it at
 		// the held rebuild and again each minute for each session it still holds, until a re-check
-		// from the buckets' leaders finds the row stored or the session gone, so the alarm stays
-		// raised while any session is held.
+		// from the buckets' leaders finds the row stored or the session gone, or a relay restart of
+		// the session finds the row stored on the interest bucket's leader, so the alarm stays raised
+		// while any session is held.
 		alarm:  "interest-row-held",
 		metric: "InterestRowsHeld",
 		filters: []struct{ name, pattern string }{
@@ -248,8 +249,8 @@ var ListenerLogSignals = []LogSignal{
 		// A role handover a listener held because the replaced session has no known-session
 		// record while its subject holds unread messages: the ERROR a handover pass logs
 		// (cmd/listener/role_handover.go, handoverPendingLine) at each five-minute pass that finds
-		// the mail waiting (cmd/listener/role_takeover.go), so the alarm stays raised while the
-		// handover is pending.
+		// the mail waiting, or whose check for it did not finish in time
+		// (cmd/listener/role_takeover.go), so the alarm stays raised while the handover is pending.
 		alarm:  "handover-pending",
 		metric: "HandoversPending",
 		filters: []struct{ name, pattern string }{
@@ -258,13 +259,13 @@ var ListenerLogSignals = []LogSignal{
 		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
 			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
 			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
-			"principal, so the messages wait, copying nothing, until the handover record ends after the " +
-			"stream's retention or the replaced session registers again as the successor's principal; the " +
-			"successor was told once. Each five-minute pass that finds mail waiting logs the line again, so " +
-			"the alarm stays raised while the handover is pending. Find why envoy_known_sessions lost the " +
-			"record, and write no known-session record by hand: nothing verifies that a written copy is the " +
-			"session's last registration. Read %s for the line's role, previous_session_id, session_id and " +
-			"record_ends_at (when the handover record ends).",
+			"principal, so the messages wait, copying nothing, until the handover record ends or the " +
+			"replaced session registers again as the successor's principal; the successor was told once. " +
+			"Each five-minute pass that finds mail logs the line again, so the alarm stays raised; " +
+			"mail_check \"did not finish\" means the pass could not read the subject in time, so mail may " +
+			"wait. Find why envoy_known_sessions lost the record, and write no known-session record by " +
+			"hand: nothing verifies that a written copy is the session's last registration. Read %s for " +
+			"the line's role, previous_session_id, session_id, record_ends_at and mail_check.",
 	},
 }
 
