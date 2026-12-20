@@ -95,15 +95,11 @@ const oldSchemaScale = 0.001
 
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
 // the head's: their trigger functions, whose triggers go with them, and their three tables. First
-// it drops what 20261213152844 made on top of them, so the schema holds none of that either: its
-// tables, search_items_bm25_counts, whose foreign key would refuse the drop of search_items, and
-// search_items_bm25_fill, and its search_items_bm25_* functions, whose triggers go with them. A
-// test process has no checkout of that release to migrate from.
+// it drops search_items_bm25_config, the one function of 20261213152844 left on top of them, so
+// the schema holds none of that either. A test process has no checkout of that release to
+// migrate from.
 const dropBeforeSearchTable = `
-	drop table search_items_bm25_counts, search_items_bm25_fill;
-	drop function search_items_bm25_counts_write, search_items_bm25_chunks, search_items_bm25_min_bytes,
-	              search_items_bm25_index_matches, search_items_bm25_fingerprint,
-	              search_items_bm25_read_config, search_items_bm25_config cascade;
+	drop function search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
@@ -1772,15 +1768,16 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
-// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
-// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
-// over the relations out of a finding of a lens: 29 arms. Seven arms answer only the rows of their
-// table that name no node, and the seed names the node of every row it writes to those tables
-// (writeAsks for the asks and their followers): the four over comments, document blocks and block
-// references (armEmptyHere) answer nothing here, and the asks arms of anchored_to and owned_by and
-// the ask_followers arm of followed_by answer the rows leaveAsksUnmarked clears, as a process of
-// the release before wrote them.
+// 20261126050007_graph_edges_store_class_last keeps that list, with 20261125163553's tests on the
+// asks and ask_followers arms, 20261120122700's filter of the tuple arm and 20261126050002's class
+// `store` in it, and adds 20261126050002's arm over the relations out of a finding of a lens: 29
+// arms. 20261218043224_graph_edges_block_ref_probe_by_source, the last migration to restate
+// graph_edges, keeps those 29 and changes one probe of the tuple arm. Seven arms answer only the
+// rows of their table that name no node, and the seed names the node of every row it writes to
+// those tables (writeAsks for the asks and their followers): the four over comments, document
+// blocks and block references (armEmptyHere) answer nothing here, and the asks arms of
+// anchored_to and owned_by and the ask_followers arm of followed_by answer the rows
+// leaveAsksUnmarked clears, as a process of the release before wrote them.
 const graphArmCount = 29
 
 var (
@@ -1819,7 +1816,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261218043224, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}

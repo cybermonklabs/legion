@@ -119,7 +119,8 @@ func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
 	r.to = target
 }
 
-// Sent is how many sends of its subject the client has made since the relay was armed.
+// Sent is how many sends of its subject the client has made since the relay started, or since the
+// last call that counts them from itself (Arm, PassThenDrop, HoldNext, Misdirect).
 func (r *UnansweredRelay) Sent() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

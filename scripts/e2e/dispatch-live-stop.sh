@@ -79,6 +79,8 @@ timeout_hook=
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 nats_pid='' listener_pid='' dispatch_pid='' old_dispatch_pid='' no_responder_dispatch_pid='' model_pid='' database_created=''
 cleanup() {
@@ -156,12 +158,14 @@ database=legion_e2e_live_stop_$$_${work##*.}
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" 'the run creates and drops a database there' || fail "$database_url"
 if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
-  # Resolve the checkout's Go toolchain, then bypass mise so the install honors GOBIN.
+  # The checkout's Go toolchain, resolved under the caller's HOME with none of that HOME's go
+  # settings (GOENV=off), first on PATH for the build.
   (
     cd -- "$root" &&
       build_environment &&
       nats_goroot=$(HOME="$tool_home" GOENV=off go env GOROOT) &&
-      GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.1
+      PATH=$nats_goroot/bin:$PATH &&
+      build_nats_server "$root/packages/envoy" v2.15.4 "$work/bin/nats-server"
   ) >"$evidence/logs/build-nats.log" 2>&1 ||
     fail 'nats-server did not build; see build-nats.log or set LEGION_E2E_NATS_BIN'
 fi

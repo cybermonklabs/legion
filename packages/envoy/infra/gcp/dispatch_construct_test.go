@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,6 +416,89 @@ func TestConstructTakesAnExistingDatabaseInstanceFromAnotherResource(t *testing.
 	inputs["existingDatabaseInstance"] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
 	_, err = constructDispatchOnMocks(t, preview, inputs)
 	require.NoError(t, err)
+}
+
+// databasePassword is a secret Pulumi Input, typically another program's output that holds the
+// password of the login it made on its instance: it reaches the plugin as that resource's secret
+// output, DATABASE_URL carries it, the Secret that holds DATABASE_URL waits for the resource it
+// came from, and no child holds it outside a secret. In a preview it may be unknown, and the
+// component previews (packages/envoy/infra/AGENTS.md, "Writing a component").
+func TestConstructTakesADatabasePasswordFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	inputs["databaseName"] = property.New(exampleDatabaseName)
+	inputs["databaseUser"] = property.New(exampleDatabaseUser)
+	inputs["databasePassword"] = property.New(exampleDatabasePassword).WithSecret(true).WithDependencies([]resource.URN{upstream})
+	m, response, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+
+	require.Equal(t, databaseConnection{
+		user: exampleDatabaseUser, password: exampleDatabasePassword, host: "127.0.0.1", port: 5432, database: exampleDatabaseName,
+	}, dispatchDatabaseConfig(t, m))
+	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-dispatch")
+	require.Contains(t, secret.RPC.GetDependencies(), string(upstream),
+		"the Secret holding DATABASE_URL waits for the resource the password came from")
+	// The walk below sees the password where a child holds it: allStrings finds it in the Secret,
+	// so plainStrings, which skips what is secret, finding it nowhere means no child holds it in
+	// the clear.
+	require.True(t, slices.ContainsFunc(allStrings(resource.NewProperty(secret.Inputs)), func(s string) bool {
+		return strings.Contains(s, exampleDatabasePassword)
+	}), "the Secret holds the password")
+	for _, r := range m.Registrations() {
+		for _, s := range plainStrings(resource.NewProperty(r.Inputs)) {
+			require.NotContains(t, s, exampleDatabasePassword, "%s %s holds the password outside a secret", r.Type, r.Name)
+		}
+	}
+	for _, s := range plainStrings(resource.NewProperty(resource.ToResourcePropertyMap(response.State))) {
+		require.NotContains(t, s, exampleDatabasePassword, "an output holds the password outside a secret")
+	}
+
+	preview := newMocks()
+	preview.Preview = true
+	inputs = dispatchConstructBaseInputs()
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	inputs["databasePassword"] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	_, err = constructDispatchOnMocks(t, preview, inputs)
+	require.NoError(t, err)
+}
+
+// A databasePassword holding an nkey seed, as another resource's secret output, is refused once it
+// resolves, naming the input and never the value, and no child holds it, plainly or as a secret.
+func TestConstructRefusesASeedInTheDatabasePassword(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	inputs := dispatchConstructBaseInputs()
+	inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+	inputs["databasePassword"] = property.New(strings.ToLower(seed)).WithSecret(true).WithDependencies([]resource.URN{upstream})
+	m, _, err := constructDispatch(t, inputs, false)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: databasePassword holds an nkey seed (not echoed)")
+	require.NotContains(t, strings.ToUpper(err.Error()), seed)
+	for _, r := range m.Registrations() {
+		for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
+			require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
+		}
+	}
+}
+
+// existingNetwork, databaseName and databaseUser are plain strings: Construct refuses another
+// resource's output there, as it does for every plain input, before anything registers.
+func TestConstructRefusesTheDatabaseNamesAndTheNetworkFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	for input, value := range map[string]string{
+		"existingNetwork": exampleExistingNetwork,
+		"databaseName":    exampleDatabaseName,
+		"databaseUser":    exampleDatabaseUser,
+	} {
+		t.Run(input, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["existingDatabaseInstance"] = property.New(replicaConnectionName)
+			inputs[input] = property.New(value).WithDependencies([]resource.URN{upstream})
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, input)
+			require.Empty(t, m.Types())
+		})
+	}
 }
 
 // dispatchConstructBaseInputs is dispatchConstructInputs with the required Inputs set plainly.

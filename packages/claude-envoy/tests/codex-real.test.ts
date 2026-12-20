@@ -32,7 +32,7 @@ import {
   codexSessionRecordFile,
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { transcriptEvents } from "../src/codex/codex-transcript"
+import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -57,6 +57,7 @@ import {
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
 
+const readLine = transcriptReader()
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -69,6 +70,14 @@ const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const processLog = join(root, "take-processes.jsonl")
 const WAIT_MS = 60_000
+/** Codex's wait for the plugin's required MCP server before a turn's first request: half of a
+ *  run's WAIT_MS, so a server that never starts ends codex with its own error inside the run's
+ *  bound, and a server that starts in time leaves the turn the other half. */
+const MCP_STARTUP_SEC = WAIT_MS / 2000
+/** How a spawned Codex ended: its exit code, or the signal that killed it, as Bun's spawn
+ *  `timeout` does, which leaves `exitCode` null; null while it runs. */
+const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
+  child.exitCode ?? child.signalCode
 /** What the plugin's MCP server answers an Envoy tool call while Envoy is off for the session. It
  *  gives that answer only once its start has removed the lines waiting in the session's inbox
  *  (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), and before then answers that the
@@ -236,26 +245,21 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       }),
     )
     const released = process.env["LEGION_TEST_CODEX_PLUGIN_DIR"]
+    const pluginDir = join(market, "plugins", "codex-envoy")
+    const manifest = join(pluginDir, ".codex-plugin", "plugin.json")
     if (released === undefined) {
       const build = Bun.spawnSync(
-        [
-          process.execPath,
-          "scripts/build.ts",
-          "--codex-out",
-          join(market, "plugins", "codex-envoy"),
-        ],
+        [process.execPath, "scripts/build.ts", "--codex-out", pluginDir],
         { cwd: packageRoot, stderr: "pipe" },
       )
       if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
       // Observe the actual built entries in their real host-spawned processes. The launcher
       // logs only process ids/times, then loads the unmodified entry with its original argv.
       const launcher = join(import.meta.dir, "real-answers-process.ts")
-      const built = join(market, "plugins", "codex-envoy")
-      const manifest = join(built, ".codex-plugin", "plugin.json")
       const definition = JSON.parse(readFileSync(manifest, "utf8"))
       definition.mcpServers.envoy.args.unshift(launcher, processLog)
       writeFileSync(manifest, JSON.stringify(definition))
-      const hooks = join(built, "hooks", "hooks.json")
+      const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
       // The shipped PostToolUse command, run through the launcher: `bun <entry>` becomes
       // `bun <launcher> <log> <entry>`.
@@ -266,10 +270,21 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       postToolUse.command = `bun "${launcher}" "${processLog}" ${shipped[1]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
-      // Codex resolves local sources inside the marketplace. Stage the unmodified release
-      // there, rather than an absolute source path its marketplace lookup does not admit.
-      cpSync(released, join(market, "plugins", "codex-envoy"), { recursive: true })
+      // Codex resolves local sources inside the marketplace. Stage the release there, rather than
+      // an absolute source path its marketplace lookup does not admit; its entries stay unmodified.
+      cpSync(released, pluginDir, { recursive: true })
     }
+    // Codex 0.171.0 starts a plugin's MCP server beside the turn, waits at most 1 s for a server
+    // that is not required (`mcp_optional_startup_grace_ms`), and sends the turn's first request
+    // with the servers that have started by then. On a loaded machine the plugin's server had not,
+    // so the stand-in saw no envoy_whoami to call, answered with text, and the turn ended before the
+    // plugin said Envoy is off. A required server is one Codex waits for before the first request,
+    // up to its startup timeout, and ends the run with its own error if the server has not
+    // started by then, so every request lists the plugin's tools.
+    const plugin = JSON.parse(readFileSync(manifest, "utf8"))
+    plugin.mcpServers.envoy.required = true
+    plugin.mcpServers.envoy.startup_timeout_sec = MCP_STARTUP_SEC
+    writeFileSync(manifest, JSON.stringify(plugin))
     for (const argv of [
       ["plugin", "marketplace", "add", market],
       ["plugin", "add", "codex-envoy@legion-test"],
@@ -311,6 +326,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       ],
       { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
     )
+    const stderr = new Response(exec.stderr).text()
     // A row that ends before its line is in lets the held call go and leaves no codex running.
     onTestFinished(() => {
       published = undefined
@@ -322,10 +338,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     // record the hook wrote before codex ended counts, and a codex that ended with none written
     // ends the wait at once.
     const record = await until("the SessionStart hook's session record", async () => {
-      const ended = exec.exitCode ?? exec.signalCode
+      const ended = endOf(exec)
       const written = await processRecord(exec.pid)
       if (written === undefined && ended !== null)
-        throw new Error(`codex exec ended (${ended}) before SessionStart recorded the session`)
+        throw new Error(
+          `codex exec ended (${ended}) before SessionStart recorded the session\n${await stderr}`,
+        )
       return written
     })
     expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
@@ -335,10 +353,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
     await until(
       "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
-      () => {
-        const ended = exec.exitCode ?? exec.signalCode
+      async () => {
+        const ended = endOf(exec)
         if (ended !== null)
-          throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
+          throw new Error(
+            `codex exec ended (${ended}) before the plugin said Envoy is off\n${await stderr}`,
+          )
         return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
       },
     )
@@ -588,9 +608,10 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
               const record = await until(
                 `SessionStart record for real Codex PID ${child.pid}`,
                 async () => {
-                  if (child.exitCode !== null)
+                  const ended = endOf(child)
+                  if (ended !== null)
                     throw new Error(
-                      `Codex exited before SessionStart record (${child.exitCode})\\n${await stdout}\\n${await stderr}`,
+                      `Codex exited before SessionStart record (${ended})\n${await stdout}\n${await stderr}`,
                     )
                   return processRecord(child.pid)
                 },
@@ -966,14 +987,14 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
         terminal.close()
       })
       const record = await until("the real terminal's SessionStart record", async () => {
-        if (child.exitCode !== null)
-          throw new Error(`Codex TUI exited ${child.exitCode}: ${screen}`)
+        const ended = endOf(child)
+        if (ended !== null) throw new Error(`Codex TUI exited ${ended}: ${screen}`)
         return processRecord(child.pid)
       })
       setup.bindSession(record.session_id)
       const transcript = record.transcript_path as string
       await until("the initial terminal turn's task_complete", async () => {
-        if (child.exitCode !== null) throw new Error(`Codex TUI exited: ${screen}`)
+        if (endOf(child) !== null) throw new Error(`Codex TUI exited: ${screen}`)
         const text = await readFile(transcript, "utf8")
         return requests.length > from && text.includes('"task_complete"') ? true : undefined
       })
@@ -1008,7 +1029,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       await until("the idle queue's actual UserMessage take in the transcript", async () =>
         (await readFile(transcript, "utf8"))
           .split("\n")
-          .flatMap((line) => transcriptEvents(line))
+          .flatMap((line) => readLine(line))
           .find((event) => event.kind === "user" && event.text.includes(idle.body)),
       )
       await relay.hold(swept).release()
@@ -1022,7 +1043,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       await until("the end-turn queue's actual UserMessage take in the transcript", async () =>
         (await readFile(transcript, "utf8"))
           .split("\n")
-          .flatMap((line) => transcriptEvents(line))
+          .flatMap((line) => readLine(line))
           .find((event) => event.kind === "user" && event.text.includes(swept.body)),
       )
       expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
@@ -1145,7 +1166,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       const name = await waitingItem(setup.session, send.id)
       const events = (await readFile(record.transcript_path as string, "utf8"))
         .split("\n")
-        .flatMap((line) => transcriptEvents(line))
+        .flatMap((line) => readLine(line))
       expect(
         events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
       ).toEqual([])
@@ -1380,8 +1401,10 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
             child.kill()
             await child.exited
           })
-          await until("the separate Codex cleanup session's provider request", () => {
-            if (child.exitCode !== null) throw new Error(`cleanup session exited ${child.exitCode}`)
+          await until("the separate Codex cleanup session's provider request", async () => {
+            const ended = endOf(child)
+            if (ended !== null)
+              throw new Error(`cleanup session exited ${ended}\n${await stdout}\n${await stderr}`)
             return requests[from]
           })
           await until(`production cleanup to remove ${gone}`, async () =>

@@ -688,10 +688,48 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role 
 		return "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
+		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
 	}
 	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
 	return pr.HeadSHA, base, err
+}
+
+// firstMessageKeepEnds is when the keep of the first message that gave c its claim ends
+// (supervise.Deps.FirstMessageKeepEnds): firstMessageKeepBound after the first-message start
+// (record.SuperviseRequest.FirstMessage) was queued, where that start is c's newest
+// (supervise.Claim.LastStartRow), of the run c's issue stands in, and still queued: the outbox holds
+// it until its message starts a turn of the claim or the keep ends (awaitFirstMessageTurn), so
+// while it is queued the claim's launch is that start's, before the role's step, whose start runs
+// behind it (record's outboxInOrder). The zero time answers every other claim: one no start gave,
+// one whose newest start is a step's, a production check's look or any other start, one whose
+// first-message start has finished, and one whose issue has left that start's run, a next change
+// among them (record.RunKey). The bound is measured from the row's created_at, as the outbox
+// measures it.
+func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.Claim) (time.Time, error) {
+	var ends time.Time
+	if c.LastStartRow == 0 {
+		return ends, nil
+	}
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		run, err := w.records.RoleRun(ctx, tx, c.Token, *issue, c.Role)
+		if err != nil {
+			return err
+		}
+		for _, queued := range run.Queued {
+			if queued.ID == c.LastStartRow && queued.Request.Op == "start" && queued.Request.FirstMessage {
+				ends = queued.QueuedAt.Add(firstMessageKeepBound)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
+	}
+	return ends, nil
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries
@@ -848,14 +886,13 @@ func (s specs) issueTrailer(repository ghrepo.Repository, issue string) string {
 	return ""
 }
 
-// stallLimitVariables are the seven numbers a Legion session's turn runs on, in name order: how
+// stallLimitVariables are the six numbers a Legion session's turn runs on, in name order: how
 // many delivered reminders in a row change nothing before the architect is told, the bound for a
 // tool call no deadline judges, the grace over the deadline a call itself declared, how long the
-// worker waits for a reminder after a settle, how long after a resume on an open phase, the gap
-// between the recovery ladder's steps, and how long a reply that said what it waits on buys. A
-// session told none of them runs on the defaults its plugin holds
-// (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones its own
-// environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
+// worker waits for a reminder after a settle, how long after a resume on an open phase, and the
+// gap between the recovery ladder's steps. A session told none of them runs on the defaults its
+// plugin holds (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones
+// its own environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
 // (runtime/tmux's panePairs) and a pod launcher's start command (runtime/sandbox's
 // mainEnvironment) — so SpawnSpec, after its fork, is the one seam that serves them all, the
 // controller's launch among them.
@@ -866,7 +903,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_REMINDER_MS",
 	"LEGION_STALL_RESUME_MS",
 	"LEGION_STALL_STEP_MS",
-	"LEGION_STALL_WAITING_MS",
 }
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,

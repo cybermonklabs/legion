@@ -470,7 +470,8 @@ func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string
 // nats.ErrNoResponders.
 //
 // Its wait for the reply ends at the loss the connection's own life reads, with no client to
-// compare: nats.go's report of the connection reconnecting, disconnected or closed (lifeOf), which
+// compare: nats.go's report of the connection reconnecting (not a failed reconnect handshake's),
+// disconnected or closed (lifeOf), which
 // the drop before a reconnect in place and a ForceReconnect make too, and nats.go's close answer of
 // the wait read once its life has ended, or while it is not connected or has reconnected since the
 // watch began (closedUnder, which reads its status and its reconnect count). It answers

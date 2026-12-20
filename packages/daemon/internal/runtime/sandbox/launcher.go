@@ -17,10 +17,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -39,6 +39,13 @@ const (
 type LeakCheckReader interface {
 	Get(ctx context.Context, tag string) (leakguard.Served, error)
 }
+
+// LeakCheck is this runtime's reader of the shared public leak check (Options.LeakCheck), nil for a
+// deployment that names no check and for a daemon with no GitHub App to read it with. The answer
+// loop's gh tool is to install its own copy through it, held to the same manifest digest
+// (Options.LeakCheckSetting), so that copy and the one a pod's launcher is pushed at the same tag
+// are one read (leakguard.Source keeps one copy per tag).
+func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
 type launchers struct {
 	mu       sync.Mutex
@@ -936,7 +943,7 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			if err == nil {
 				break
 			}
-			if !apierrors.IsConflict(err) || retried {
+			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 				return fmt.Errorf("bind launcher secret %s to pod UID: %w", name, err)
 			}
 			if secret, err = read(); err != nil {
@@ -983,7 +990,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			return unboundLaunchers, nil
 		case err != nil:
 			return "", fmt.Errorf("read launcher secret %s: %w", name, err)

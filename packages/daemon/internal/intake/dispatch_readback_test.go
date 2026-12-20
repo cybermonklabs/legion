@@ -341,7 +341,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			} else {
 				missing.ReadDispatchProjectEvent = nil
 			}
-			if _, err := OpenConsumers(ctx, js, pool, missing); err == nil || !strings.Contains(err.Error(), field) {
+			if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), missing); err == nil || !strings.Contains(err.Error(), field) {
 				t.Errorf("OpenConsumers without %s = %v, want a refusal naming that field", field, err)
 			}
 			if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
@@ -349,7 +349,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			}
 		})
 	}
-	if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
+	if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec); err != nil {
 		t.Errorf("OpenConsumers of the same spec with a reader: %v, want the consumers opened", err)
 	}
 	if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); err != nil {

@@ -26,7 +26,6 @@ jobs:
           sparse-checkout: |
             .github
             bazel
-            .dispatch
           persist-credentials: false
 
       # why: .github/ci-notes/workflow-files.md#what-the-check-step-measures-and-with-which-copy-of-the-check

@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -287,7 +288,8 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
 // the mint, or a session's release of a name the airlock holds back, which mints the value only to
-// learn its slots. form is the value form of the GitHub profile the name is served as, which
+// learn its slots. It is never handed a scope's token (scope_tokens.go), which other releases hand
+// out. form is the value form of the GitHub profile the name is served as, which
 // says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
 // name of any other type. It runs to a bound of its own
@@ -428,8 +430,20 @@ type Machine struct {
 	Minters map[string]Minter
 	// GiveBacks maps a policy type whose minted value the upstream can take back to its GiveBack,
 	// which a release calls for each such value it read and hands to nobody (giveBack, heldBack,
-	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse.
+	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse. A
+	// scope's token (scopeTokens) is never given back, since other releases hand it out.
 	GiveBacks map[string]GiveBack
+	// ScopeTokenReleases counts each release a scope's token served (scope_tokens.go), by the
+	// profile and the outcome: hit for a release served the token this machine held, miss for one
+	// that minted it (NewScopeTokenReleases). nil counts nothing.
+	ScopeTokenReleases *metrics.Counter
+	// ScopeTokenCheck asks GitHub whether a scope's token it refused still works
+	// (secrets.GitHubApp.TokenLive): ScopeTokenRefused drops the token only once it answers that
+	// the token ended. nil drops none.
+	ScopeTokenCheck func(ctx context.Context, token string) (live bool, err error)
+	// ScopeTokenChecks counts each ScopeTokenCheck call by its result (NewScopeTokenChecks). nil
+	// counts nothing.
+	ScopeTokenChecks *metrics.Counter
 	// AirlockProxyURL is BROKER_AIRLOCK_PROXY_URL, the URL a command reaches that port at, and
 	// ProxyRoots the PEM roots a command trusts it by (proxy.Authority.ReleaseRoots: the root of
 	// the proxy's own chain and BROKER_PROXY_RELEASE_ROOTS_FILE's), read at each release since a
@@ -541,6 +555,10 @@ type Machine struct {
 	// process starts with none.
 	permissionsLeftOutMu sync.Mutex
 	permissionsLeftOut   map[string]map[string][]string
+	// scopeTokens is the GitHub installation token this machine holds for each scope a release of
+	// an airlock name of a value-token profile minted, which every such release of the scope is
+	// served while it lives (scope_tokens.go).
+	scopeTokens scopeTokens
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
 	// deterministically move the request to another enrollment in that window, which is where an

@@ -32,7 +32,6 @@ go_library(
         "relay.go",
         "replicating_write.go",
         "reply_hold.go",
-        "replyprefix.go",
         "responsetimer.go",
         "routed_subscription.go",
         "serverwrite.go",
@@ -176,9 +175,9 @@ go_test(
         "proxy_test.go",
         "relay_test.go",
         "reply_test.go",
-        "replyprefix_test.go",
         "responsetimer_test.go",
         "routes_settled_test.go",
+        "server_version_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
         "start_wait_test.go",
@@ -188,7 +187,12 @@ go_test(
         "stream_delete_cleanup_test.go",
         "update_stream_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # TestTheTestsRunTheClusteredHubsServerVersion reads HubImage's row of the CI images and
+        # the go.mod of packages/envoy and packages/envoy/infra.
+        "//:.github/ci-images.yaml",  # keep
+        "//:go_work",  # keep
+    ],
     deadline = 1800,  # keep
     embed = [":testnats"],
     race = "on",  # keep
@@ -197,6 +201,8 @@ go_test(
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
@@ -204,7 +210,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -214,7 +219,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -224,7 +228,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -234,7 +237,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -244,7 +246,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -254,7 +255,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -264,7 +264,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -274,7 +273,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -284,7 +282,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -294,7 +291,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -304,7 +300,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -323,6 +318,18 @@ go_tagged_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 

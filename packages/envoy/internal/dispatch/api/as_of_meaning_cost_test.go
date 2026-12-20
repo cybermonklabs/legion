@@ -1491,11 +1491,11 @@ type asOfSyntheticWindowKind struct {
 	window func(owner, number int, random *rand.Rand) asOfSyntheticWindow
 }
 
-// windowKinds is the windows of each kind the arms read, spread evenly over the items of that kind:
+// windowKinds is the corpus's windows of each indexed kind, spread evenly over the items of that kind:
 // the i-th window of a kind is the item i modulo the items' count, so each item holds as many as
 // any other, give or take one, and an issue holds one. A window's id is the shape the indexer
-// writes and the arms parse: an issue's key; a document's id and the id of the block the window
-// starts at; an item's owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
+// writes: an issue's key; a document's id and the id of the block the window starts at; an item's
+// owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
 func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	documents := c.documentsOfKindDoc()
 	item := func(kind refs.ItemKind, post asOfSyntheticPost, number int) asOfSyntheticWindow {

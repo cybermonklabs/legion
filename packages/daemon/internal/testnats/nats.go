@@ -281,8 +281,8 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		// every message the test published before creating it: the "1 messages of history
 		// pending, want 0" of intake's TestAFreshConsumerStartsAtTheNextMessage, run after a test
 		// that made the same durables. nats-server 2.10.29 does the same (consumer.go:962-965,
-		// 4945-4947, 5280-5281), and v2.15.3, the pool's Release, holds each function cited here
-		// unchanged from v2.15.1, at other lines.
+		// 4945-4947, 5280-5281), and v2.15.3 holds each function cited here unchanged from
+		// v2.15.1, at other lines.
 		//
 		// A consumer delete removes the consumer's directory before it answers (jetstream_api.go:
 		// 5835 answers after obs.delete(), which reaches consumer.go:6887's store.Delete(),
@@ -742,27 +742,21 @@ func Empty(t testing.TB, url string) {
 }
 
 // CreateStream creates the stream config describes on js, a client of the pooled server emptied
-// for t, and returns it. On a legacy server it makes one create, and any error fails the test at
-// once, so a test that fails reports the server's own answer. On an in-process pooled server it
-// retries only the stream-store failure described below (retryStreamStoreFailure).
+// for t, and returns it. It makes one create, and any error fails the test at once, so a test that
+// fails reports the server's own answer.
 //
 // A nats-server older than 2.15.3 can answer a stream delete with a removal of the account's
 // directories still to run: v2.15.1's (*stream).stop starts a goroutine that removes the account's
 // streams directory once it is empty, and then the account's directory
 // (server/stream.go:8926-8931), and a create that comes before that goroutine has run can lose its
-// directory to it and be answered "error creating store for stream", err_code 10049. v2.15.3's
-// (*stream).stop does not remove the account's directories: it calls store.Delete(false)
-// (server/stream.go:9022-9035), and fileStore.Delete renames the deleted store to streams/.<name>
-// and removes that renamed store in the background (server/filestore.go:12284-12295). Release and
-// every external server the pool takes is 2.15.3 or later (the reset refuses an older one,
+// directory to it and be answered "error creating store for stream", err_code 10049. From v2.15.3
+// (*stream).stop does not remove the account's directories: v2.15.4's calls store.Delete(false)
+// (server/stream.go:9005-9011), and fileStore.Delete renames the deleted store to streams/.<name>
+// and removes that renamed store in the background. Release, the server the in-process pool links,
+// and every external server the pool takes are 2.15.3 or later (the reset refuses an older one,
 // refuseOlderServer), so a create here does not race a removal of the account's directories. It
 // can come while a renamed store's removal still runs, and the purge in empty accounts for what
 // that removal can leave behind.
-//
-// The linked in-process server is v2.15.1 and still has that account-directory removal. Its
-// create is retried on exactly error code 10049 and description "error creating store for stream",
-// every 50 ms for up to createTimeout, as no API says when that removal has run. Every other error
-// fails at once.
 //
 // The stream the create answers is read once and must be empty; the purge in empty says how a
 // create can come back holding an earlier stream's store. A stream handed to a test holding an
@@ -770,17 +764,7 @@ func Empty(t testing.TB, url string) {
 // instead of surfacing as a count the test reads later.
 func CreateStream(t testing.TB, js jetstream.JetStream, config jetstream.StreamConfig) jetstream.Stream {
 	t.Helper()
-	var stream jetstream.Stream
-	var err error
-	if s := heldBy(t); s != nil && s.inProcess != nil {
-		err = retryStreamStoreFailure(func() error {
-			var createErr error
-			stream, createErr = js.CreateStream(t.Context(), config)
-			return createErr
-		})
-	} else {
-		stream, err = js.CreateStream(t.Context(), config)
-	}
+	stream, err := js.CreateStream(t.Context(), config)
 	if err != nil {
 		t.Fatalf("create stream %s: %v", config.Name, err)
 	}
@@ -836,29 +820,6 @@ func assertCreatedEmpty(t testing.TB, stream jetstream.Stream, name string) {
 	}
 	t.Fatalf("stream %s is not empty at its create, holding %s (most probably the store of a stream of this name that a delete left in place; the purge in empty says how that happens)",
 		name, strings.Join(held, "; "))
-}
-
-// nats-server answers a stream create it could not make a file store for with streamStoreFailed,
-// under the stream-create error code; an in-process pooled create retries it up to createTimeout.
-const (
-	streamStoreFailed     = "error creating store for stream"
-	streamCreateErrorCode = jetstream.ErrorCode(10049)
-	createTimeout         = 10 * time.Second
-)
-
-// retryStreamStoreFailure runs create again while it fails with the server's stream store
-// failure, for up to createTimeout, and returns its last error.
-func retryStreamStoreFailure(create func() error) error {
-	deadline := time.Now().Add(createTimeout)
-	for {
-		err := create()
-		var apiErr *jetstream.APIError
-		storeFailed := errors.As(err, &apiErr) && apiErr.ErrorCode == streamCreateErrorCode && apiErr.Description == streamStoreFailed
-		if !storeFailed || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 // NkeyUser is one nkey user a server admits: its public key, and the server's permissions block for

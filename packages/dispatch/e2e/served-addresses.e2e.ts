@@ -5,11 +5,11 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
@@ -74,6 +74,22 @@ const heldPortScript = fileURLToPath(
   new URL("../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
+/** The name of the rig's directory, before `mkdtemp`'s six random characters. */
+const rigPrefix = "served-addresses-";
+/** The port keeper's unix socket in the rig's directory. */
+const keeperSocket = "server.sock";
+
+/** Makes the rig's directory and returns its path. It holds the port keeper's socket, so it is made
+ *  under TMPDIR when that socket's path fits there and under /tmp otherwise, which says so
+ *  (`socketRoot`): `held-port.py` is Python, which refuses a socket path past the 107 bytes Linux
+ *  holds ("AF_UNIX path too long", `socketPathRefusal`), and a long TMPDIR passes it. The rig
+ *  removes it. */
+function rigDirectory(): string {
+  const root = socketRoot("served-addresses.e2e.ts's port keeper", (root) =>
+    socketPathRefusal(join(root, `${rigPrefix}XXXXXX`, keeperSocket))
+  );
+  return mkdtempSync(join(root, rigPrefix));
+}
 
 /** How many of a process's last lines a refusal quotes. */
 const tailLines = 20;
@@ -151,10 +167,10 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     // biome-ignore lint/correctness/noEmptyPattern: the rig takes no other fixture.
     async ({}, use) => {
       const supervisor = new Supervisor();
-      const dir = mkdtempSync(join(tmpdir(), "served-addresses-"));
+      const dir = rigDirectory();
       try {
         const portFile = join(dir, "server.port");
-        const keeper = join(dir, "server.sock");
+        const keeper = join(dir, keeperSocket);
         const kept = supervisor.startPiped(
           "the port keeper",
           ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", keeper],

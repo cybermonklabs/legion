@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -424,8 +425,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch:               credential,
-		ControllerOnlyExchange: cfg.ControllerOnlyExchange,
+		Dispatch: credential,
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -555,8 +555,7 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
 // machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
-// every role's, or under controller_only_exchange the controller's alone
-// (supervise.Deps.ControllerOnlyExchange); unset, the Registrar is nil and no registration is ever
+// every role's; unset, the Registrar is nil and no registration is ever
 // made. The client itself is returned too, read-only, so the state route can show the login's
 // current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
 // is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
@@ -710,7 +709,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
+		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
 		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
@@ -813,8 +812,8 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 // runs in, both the session's and never the report's. The runtime's ordered kill-report worker
 // calls it under a bounded context and retries an error independently of the launcher connection.
 // Each launcher's worker runs beside the others and the daemon's own loops, so each attempt
-// applies under a hold mark of its own (store.ForConcurrentWorker): this is a fact source, and a
-// fact source marks its context where it starts (store.ErrNestedAcquire).
+// applies under a hold mark of its own (pg.Worker): this is a fact source, and a fact source
+// marks its context where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is the kill's own identity, the guard's id and its sequence
 // (memoryGuardKillEventID), and never the daemon's receipt: a launcher that wrote a report on a
@@ -839,7 +838,7 @@ func (m *memoryGuardKills) controllerKilled(ctx context.Context, token claim.Tok
 }
 
 // apply applies fact, the intake fact of report, under the kill's own event id
-// (memoryGuardKillEventID) and a hold mark of its own (store.ForConcurrentWorker), which is what
+// (memoryGuardKillEventID) and a hold mark of its own (pg.Worker), which is what
 // killed and controllerKilled share. An apply that fails names the kill's pod in its error: owner
 // is whose pod podUID is, an issue's key or `the controller`.
 func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMemoryKill, fact intake.Fact, owner, podUID string) error {
@@ -852,7 +851,7 @@ func (m *memoryGuardKills) apply(ctx context.Context, report shimwire.LauncherMe
 		// attempt with the report's identity (sandbox's memoryKilled) while it retries.
 		return errMemoryGuardKillsUnbound
 	}
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassSupervise), m.pool, "launcher", memoryGuardKillEventID(report), fact, m.handlers...); err != nil {
 		return fmt.Errorf("apply the memory guard's kill of pid %d in %s's pod %s: %w", report.PID, owner, podUID, err)
 	}
 	return nil
@@ -898,8 +897,8 @@ func (v *volumeTrimReports) bind(pool *store.Pool, handlers []intake.Handler) {
 // next sweep that ends above the low mark reports the volume again, and a dropped report of a
 // trimmer that switched itself off is not sent again. Every launcher's frame loop runs beside
 // the others and beside the daemon's own loops, so each report applies under a hold mark of its
-// own (store.ForConcurrentWorker): this is a fact source, and a fact source marks its context
-// where it starts (store.ErrNestedAcquire).
+// own (pg.Worker): this is a fact source, and a fact source marks its context
+// where it starts (poolguard.ErrNestedAcquire).
 //
 // The event id is unique per report and never per sweep: nothing in the frame numbers a report,
 // and ApplyFact applies one id exactly once — an id built from the report's own contents would
@@ -925,7 +924,7 @@ func (v *volumeTrimReports) report(ctx context.Context, issue, podUID string, re
 		Faults: report.Faults, FaultsOmitted: report.FaultsOmitted, SwitchedOff: report.SwitchedOff,
 	}}
 	eventID := fmt.Sprintf("volume-near-full:%s:%s:%s:%d:%s", issue, podUID, report.Trimmer, report.Episode, rand.Text())
-	if _, err := intake.ApplyFact(store.ForConcurrentWorker(ctx), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
+	if _, err := intake.ApplyFact(pg.Worker(ctx, pg.ClassSupervise), v.pool, "launcher", eventID, fact, v.handlers...); err != nil {
 		return fmt.Errorf("apply the volume report of %s's pod %s: %w", issue, podUID, err)
 	}
 	return nil

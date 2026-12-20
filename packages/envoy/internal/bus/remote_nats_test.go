@@ -61,11 +61,10 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	}
 }
 
-// Owning the stream is no exemption from saying which machine's NATS this is. Nothing separates
-// the deployed Dispatch from the same binary run out of a checkout - both read envoy.natsUrls from
-// the user envoy.json (${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json), which on an agent machine
-// names production - so a bare envoy-dispatch would otherwise reconcile production's stream
-// before its own database check failed. Each deployment sets the variable instead.
+// Owning the stream is no exemption from saying which machine's NATS this is.
+// A shared listener or the provisioning fixture reaches another machine's NATS only when the run
+// sets bus.AllowRemoteEnvVar, so an owning connect from a checkout cannot change production's
+// stream by accident.
 func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
 	// (bus.AllowRemoteEnvVar).

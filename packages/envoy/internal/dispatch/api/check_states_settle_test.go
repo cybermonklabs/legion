@@ -3,8 +3,9 @@
 // written before it, and after its hub's next LISTEN a mark written while the hub had no
 // connection; it rests with no timer while nothing is owed, and sets its timer to the due time of
 // the earliest mark held for later, whichever process left it; a mark that falls due while a pass
-// runs earns the next pass; and a pass with no mark reads no CI record. The rig is
-// check_states_test.go's.
+// runs earns the next pass; a pass publishes, with no mark left, the state a release that withholds
+// the event stored while it held the issue's lease; and a pass with no mark reads no CI record. The
+// rig is check_states_test.go's.
 package api
 
 import (
@@ -19,10 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes: two settlers, A and B, as
@@ -36,13 +39,13 @@ import (
 // mark has the lower id, A's first round reads the mark of k2 alone and its second the mark of
 // writer 3, which the first round left. Each of these is asserted after the step's stored-state
 // comparison, so a fault that changes the step's events still fails at its events first. It fails
-// at main, which has no settler.
+// at a settler that appends no check.state_changed.
 func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	a, b := rig.settler, rig.newSettler(t, "check states of a second process")
-	settleOwedBy(t, rig.database, rig.stored, b)
-	ctx := store.WithTransactionTracking(t.Context())
+	settleOwedBy(t, rig.database, b)
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	var k1 []checkStatesEvent
 	// computes counts A's computes; read holds the ids of the marks each of A's rounds read. The
 	// hooks run on A's goroutine, and the test reads both once A's settle has answered.
@@ -74,14 +77,14 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		computes.Add(1)
 		hold.hook(issue)
 	}
-	after := rig.stored.mark()
+	after := lastEventID(t, rig.database)
 	settled := make(chan [3]bool, 1)
 	go func() {
 		ran, failed, owed := a.settle(ctx, rig.issue)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	hold.await(t, "A's settle")
-	if events := rig.stored.after(after); len(events) != 0 {
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 		t.Fatalf("step 2: A published %v while it was held after its compute, want nothing before its release", eventLines(events))
 	}
 	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != "no" || row.reason != "no_result" {
@@ -100,7 +103,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	a.hooks.afterCompute = nil
 	// The retraction committed before A was released, so the yes A publishes first is the state A
 	// computed before it was held, from writer 1's pass.
-	step := eventsOfCheck(rig.stored.after(after), "k1", eachHeadH1)
+	step := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k1", eachHeadH1)
 	wantEvents(t, "step 2", step, stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k1", eachHeadH1, "no", "no_result"})
 	k1 = append(k1, step...)
 	wantPublishedIsComputed(t, "step 2", rig, "k1", eachHeadH1)
@@ -181,13 +184,13 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		computes.Add(1)
 		hold.hook(issue)
 	}
-	after = rig.stored.mark()
+	after = lastEventID(t, rig.database)
 	go func() {
 		ran, failed, owed := a.settle(ctx, rig.issue)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	hold.await(t, "A's settle of k2")
-	if events := rig.stored.after(after); len(events) != 0 {
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 		t.Fatalf("step 5: A published %v while it was held after its compute, want nothing before its release", eventLines(events))
 	}
 	if err := writer3.Commit(context.Background()); err != nil {
@@ -198,7 +201,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("A's settle in step 5 answered ran, failed, owed = %v, want a settle that ran and left nothing", outcome)
 	}
 	a.hooks.afterMarks, a.hooks.afterCompute = nil, nil
-	events := rig.stored.after(after)
+	events := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "step 5", events, stateWant{"k2", eachHeadH1, "yes", ""}, stateWant{"k1", eachHeadH1, "no", "fail"})
 	k1 = append(k1, eventsOfCheck(events, "k1", eachHeadH1)...)
 	wantPublishedIsComputed(t, "step 5", rig, "k1", eachHeadH1)
@@ -351,16 +354,16 @@ func startIdleHubbedLoop(t *testing.T, rig *checkStatesRig) (*checkStatesHub, *l
 // runs it (Background.RunCheckStates), on the production schedule, with a wake that nothing
 // signals, and starts after the tester's fail of k1 at H1, as a process starts after another
 // stopped with a mark owed, or before its hub listens. Its first report is its attempt at start;
-// that pass stores k1 at H1, no for fail, and leaves no mark; and the loop then rests with no
-// timer, since nothing is owed and no mark is held for later. It fails at main, whose idle loop
-// arms its timer a second on, a period. Without duty.RunWoken's pass at start, the loop's first
+// that pass publishes k1 at H1, no for fail, and leaves no mark; and the loop then rests with no
+// timer, since nothing is owed and no mark is held for later. It fails at a loop that, idle, arms
+// its timer a second on, a period. Without duty.RunWoken's pass at start, the loop's first
 // report is a rest, and the mark stays owed.
 func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
-	after := rig.stored.mark()
+	after := lastEventID(t, rig.database)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
 	loop := runServedCheckStatesLoop(t, rig, make(chan struct{}))
 	if start := testwait.Next(t, "the loop's attempt at start", &loop.reports, anyLoopReport); !start.armed {
@@ -370,7 +373,7 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	if rest := testwait.Next(t, "the loop's wait after its pass at start", &loop.reports, anyLoopReport); rest.armed {
 		t.Fatalf("after its pass at start the loop armed its timer for %s on, want no timer: nothing is owed and no mark is held for later", rest.at.Sub(rest.made))
 	}
-	wantEvents(t, "the pass at start", rig.stored.after(after), stateWant{"k1", eachHeadH1, "no", "fail"})
+	wantEvents(t, "the pass at start", checkStateEventsAfter(t, rig.database, after), stateWant{"k1", eachHeadH1, "no", "fail"})
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("the pass at start left %d marks of %s", left, rig.issue)
 	}
@@ -382,8 +385,8 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 // hub's connection is then ended, and while the hub has none the tester records a fail of k1 at
 // H1: its mark is due, its notification reaches no process, and the loop reports nothing, so it
 // runs no pass. Once the hub listens on a new connection, the loop runs one pass and rests again;
-// that pass has stored k1 at H1, no for fail, and left no mark, with no other write. It fails
-// at main, whose idle loop arms its timer a second on, a period. Without the hub's signal after a
+// that pass has published k1 at H1, no for fail, and left no mark, with no other write. It fails
+// at a loop that, idle, arms its timer a second on, a period. Without the hub's signal after a
 // LISTEN on a new connection (pglisten.Hub's onConnected), and with no periodic pass, the loop
 // runs no pass after the reconnect and the mark stays owed.
 func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN(t *testing.T) {
@@ -395,7 +398,7 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 
 	hub.disconnect(t, rig.database)
 	reported := loop.count.Load()
-	after := rig.stored.mark()
+	after := lastEventID(t, rig.database)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
 	if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
 		t.Fatalf("the tester's fail left no due mark of %s", rig.issue)
@@ -406,7 +409,7 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 
 	hub.reconnect(t)
 	testwait.Next(t, "the loop to rest after the pass the hub's new LISTEN earned", &loop.reports, func(report loopReport) bool { return !report.armed })
-	wantEvents(t, "the pass after the new LISTEN", rig.stored.after(after), stateWant{"k1", eachHeadH1, "no", "fail"})
+	wantEvents(t, "the pass after the new LISTEN", checkStateEventsAfter(t, rig.database, after), stateWant{"k1", eachHeadH1, "no", "fail"})
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("the pass after the new LISTEN left %d marks of %s", left, rig.issue)
 	}
@@ -415,15 +418,15 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) In a process that runs no CI
 // reconcile pass, a write marks the issue once a webhook's success of k3's job is in the CI record
-// of H1: the loop's settle stores k3 yes and leaves one mark due a second after the record
+// of H1: the loop's settle publishes k3 yes and leaves one mark due a second after the record
 // leaves the bucket, an hour on (recordCIExpiry), and the loop arms its timer for that mark's due
 // time, not a period on. (b) A mark due 5 minutes on is inserted as another process's settle
 // leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
 // (c) With its timer armed for a mark due 10 minutes on, the loop is woken by a mark due 5
 // minutes on and moves its timer earlier, to the new mark's due time: the earliest of the marks
-// held, read while a later timer stands. Each fails at main, whose idle loop arms its timer a
-// second on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
+// held, read while a later timer stands. Each fails at a loop that, idle, arms its timer a second
+// on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
 // (c)'s loops never wake; with the latest due time read in place of the earliest, (c)'s loop
 // keeps its timer for the later mark.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
@@ -459,11 +462,11 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		}
 		_, loop := startIdleHubbedLoop(t, rig)
 		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
-		after := rig.stored.mark()
+		after := lastEventID(t, rig.database)
 		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
 		rig.owe(t, rig.issue)
-		testwait.Until(t, "the loop's settle to store k3 at H1 yes", func() ([]string, bool) {
-			events := eventsOfCheck(rig.stored.after(after), "k3", eachHeadH1)
+		testwait.Until(t, "the loop's settle to publish k3 at H1 yes", func() ([]string, bool) {
+			events := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1)
 			return eventLines(events), len(events) == 1 && events[0].state() == "yes"
 		})
 		marks := marksHeld(t, rig.database, rig.issue)
@@ -517,8 +520,8 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 // falls due while the pass settles the rig's issue, after the pass has read which issues hold a
 // due mark: the hook moves its due time to the past with no insert, so nothing notifies, as the
 // clock reaching a due time does. The pass answers a next pass no later than now, so the loop runs
-// one after the least gap. It fails at main, whose pass reads the next due time of the marks not
-// due yet alone and answers a pass a period on; with the read limited so and no period, the pass
+// one after the least gap. It fails at a pass that reads the next due time of the marks not due
+// yet alone and answers a pass a period on; with the read limited so and no period, the pass
 // answers no next pass at all and the second issue's mark is never settled.
 func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	t.Parallel()
@@ -533,7 +536,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 			rig.exec(t, `update check_states_owed set due_at = now() - interval '1 millisecond' where issue_key = $1`, second)
 		}
 	}
-	next := rig.settler.pass(store.WithTransactionTracking(t.Context()))
+	next := rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
 	if left := marksOf(t, rig.database, rig.issue); left != 0 {
 		t.Fatalf("the pass left %d marks of %s, want its settle to have deleted them", left, rig.issue)
 	}
@@ -542,6 +545,57 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	}
 	if next.IsZero() || next.After(time.Now()) {
 		t.Fatalf("the pass answers its next pass at %v, want no later than now: a mark of %s fell due while it ran", next, second)
+	}
+}
+
+// TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease: a release that
+// withholds check.state_changed settles beside this one during a rolling deploy. The tester's fail
+// of k1 at H1 marks ACME-1 owed, and that release's settle takes ACME-1's lease first: while it
+// holds the lease, it stores k1 at H1 no for fail naming no event (event_seq 0) and deletes the
+// mark. A pass of this release's settler made then skips ACME-1, publishes nothing and answers its
+// next pass no later than the least gap on. Once the lease is given back, that next pass, with no
+// mark left, publishes k1 at H1 no for fail, once; k1's row names its event, the other rows keep
+// theirs, and ACME-1 owes no mark. It fails at a settler that settles only the issues that hold a
+// due mark: its next pass finds no issue, and the fail is never published.
+func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	seqs := storedSeqs(t, rig, eachHeadH1)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
+	if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+		t.Fatalf("the tester's fail left no due mark of %s", rig.issue)
+	}
+	leases, err := rig.callers.For("a settle of a release that withholds the event")
+	if err != nil {
+		t.Fatalf("reserve the withholding settle's lease connection: %v", err)
+	}
+	after := lastEventID(t, rig.database)
+	var next time.Time
+	held := duty.Exclusive(ctx, nil, leases, checkStatesLeasePrefix+rig.issue, time.Time{}, 0, func(context.Context) {
+		rig.exec(t, `update check_states set state = 'no', reason = 'fail', roles = '{tester}', event_seq = 0
+			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k1'`, rig.issue, ciJobRepository, eachHeadH1)
+		rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+		next = rig.settler.pass(ctx)
+	})
+	if !held {
+		t.Fatalf("the withholding settle did not take the lease of %s", rig.issue)
+	}
+	if next.IsZero() || time.Until(next) > checkStatesTestSchedule.minGap {
+		t.Fatalf("the pass made while another process held the lease of %s answers its next pass at %v, want no later than %s on", rig.issue, next, checkStatesTestSchedule.minGap)
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Fatalf("the pass made while another process held the lease of %s published %v, want nothing", rig.issue, eventLines(events))
+	}
+	rig.settler.pass(ctx)
+	published := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass after the lease was given back", published, stateWant{"k1", eachHeadH1, "no", "fail"})
+	seqs["k1"] = published[0].Seq
+	wantStoredSeqs(t, "after the pass", rig, eachHeadH1, seqs)
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the pass left %d marks of %s, want none", left, rig.issue)
 	}
 }
 
@@ -560,7 +614,7 @@ func (c *countingCIRecords) Head(ctx context.Context, owner, repo, number, sha s
 
 // TestTheSettlerReadsNoCIRecordWithoutAMark: a settle of an issue whose head carries k3, a check CI
 // proves, reads the head's record; then ten passes with no mark read none, so the settler polls
-// no record. It fails at main, which has no settler.
+// no record. It fails at a settler that appends no check.state_changed.
 func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -575,7 +629,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
 	}
 	counting.reads.Store(0)
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	for range 10 {
 		rig.settler.pass(ctx)
 	}

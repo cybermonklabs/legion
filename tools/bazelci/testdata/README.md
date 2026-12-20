@@ -59,7 +59,7 @@ The native shapes use these commands, after the common flags below:
 The Playwright captures install `@playwright/test@1.64.1` in a scratch directory and run the copied spec with `bunx playwright test --reporter=json`, `PLAYWRIGHT_JSON_OUTPUT_FILE` and an empty marker directory.
 Neither spec opens a browser.
 
-Without `--bazel` or `--bazel-remote`, the capture runs the pinned Go tools through `go run`.
+Without `--bazel` or `--bazel-remote`, the capture fetches that tool's release with `.github/scripts/fetch-ci-tool.sh`, which reads the `bazelisk` or `bazel-remote` row of `.github/ci-tools.yaml` for the machine and holds the binary to that row's sha256, into its scratch directory and runs it.
 The Bazel captures end with `bazel shutdown`.
 Every Bazel command has `--output_user_root=… --host_jvm_args=-Xmx1536m` and an environment of `PATH`, `HOME`, `USER` and `TMPDIR` plus the explicit tool settings, because build events record the client environment.
 Invocations use `--jobs=1 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048`, `--nozip_undeclared_test_outputs` and `--nobuild_event_json_file_path_conversion`.
@@ -82,7 +82,7 @@ The local bazel-remote uses uncompressed storage and loopback ports 19092 (gRPC)
 | `artifacts/<case>/results/` | Captured results from the retired collector: `executed`, `served`, `sharded`, `retry` and uncached `audit`. They preserve manifest, UUID and report-association compatibility coverage. The served case is a remote hit of the executed case. |
 | `artifacts/{executed,served,audit}/cache/invocation-id.txt` | Captured UUIDs retained for the readers' association checks. The audit cache originally held its UUID alone, with no action digest or disk-cache payload. All other writer-only cache files are removed. |
 | `artifacts/served-proof.txt` | Each served report compared with the executed report by bytes and SHA-256. |
-| `uploads/<case>/results/` | Captured `build`, `browser-retry`, `flip-pass`, `flip-fail` and `daily-fail` invocations. Ran, input-key diff and Playwright reader tests still use them. Their writer-only cache payloads are removed. |
+| `uploads/<case>/results/` | Captured `build`, `browser-retry`, `flip-pass`, `flip-fail` and `daily-fail` invocations. Ran, input-key diff, daily and Playwright reader tests still use them. Their writer-only cache payloads are removed. |
 
 The artifact and upload captures originally used the retired `bep.Bundle` collector after real Bazel invocations at head `d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd`.
 Their `command.txt` files describe that historical collection, not commands available today.

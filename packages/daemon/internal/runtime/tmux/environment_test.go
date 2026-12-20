@@ -15,6 +15,7 @@ import (
 // `NAME=`, continuation lines reading `HOME;=x` and `key = value`, and a value that contains
 // the escaped text `"; export HOME;`.
 func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		dump    string
@@ -110,6 +111,7 @@ func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 // Anything else is refused naming the table and the byte offset, never the text there — which is
 // a value (tmux.test.ts:214-252).
 func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		dump  string
 		table envTable
@@ -157,6 +159,7 @@ func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T)
 // so a value read from that dump is not the value, and the scrub would set it on the server as
 // the daemon's own.
 func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		fixture string
 		table   envTable
@@ -225,6 +228,7 @@ const bazelRlocation = "() {  caller 0 | { \n read LINE SUB FILE;\n echo \"ERROR
 // before it, so on a CI runner whose tmux is 3.4 the scrub found the function at a value that was
 // not the daemon's, set it, and refused the table it read back.
 func TestParseShellEnvironmentReadsEachEscapeAsTmux34And35aPrintIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, v35a, v34, want string
 	}{

@@ -109,7 +109,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
 			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
 		}
-		held, _, err := engine.reviewersClaim(ctx, tx, scope)
+		held, err := engine.reviewersClaim(ctx, tx, scope)
 		if err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			}
 			return nil
 		})
-		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		sentTheEntry(t, pool, "the boot")
@@ -229,7 +229,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			pool := seed(t, "ready", "")
 			fact := intake.WorkerSilent{Issue: entryIssue, Role: claim.RoleTester, Claim: tc.swept, Generation: 1,
 				LastStep: silenceStep(), Bound: time.Minute}
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "silence:"+string(tc.swept), fact,
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "silence:"+string(tc.swept), fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the silence of %s: %v", tc.swept, err)
 			}
@@ -245,7 +245,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {
 		pool := seed(t, "ready", "")
-		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
@@ -258,7 +258,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	// all, the ready would be taken as the step's worker's and sent the entry.
 	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
 		pool := seed(t, "ready", "")
-		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester-own:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester-own:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)

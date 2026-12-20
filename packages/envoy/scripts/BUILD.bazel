@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -314,6 +314,23 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+harness_test(
+    name = "telemetry_rig_test",
+    src = "telemetry-rig.test.sh",
+    data = [":files"],
+)
+
+# Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
+# and store files; no NATS server, ClickHouse or network).
+harness_test(
+    name = "clickhouse_identity_rig_test",
+    src = "clickhouse-identity-rig.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # The no-database API skip check, exercised against passing, skipped and unreadable reports.
 harness_test(
     name = "api_no_database_skips_test",
@@ -533,6 +550,8 @@ filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
@@ -586,18 +605,18 @@ exports_files(
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
 # whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
 # packages' own files, whose odatrace files no default build compiles) and the hooks.
-# A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
-# runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
-# the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
+# A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
+# clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
+# refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
-# session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
-# listener durable's (cmd/listener), and the linked run also the consumer remake's row
-# (internal/topology), under the 10-minute GO_TEST_TIMEOUT each of those targets sets (env):
-# every row of internal/bus and consumernames runs on one copy, an R1 cluster and R3, and
-# internal/bus, the longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute
-# package deadline fits the target's 900-second bound when compilation and listing take at most
-# five minutes; on an empty Go cache
+# envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
+# rows (internal/bus), the naming protocol's rows (consumernames), the listener durable's
+# (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
+# (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
+# internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
+# longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
+# the target's 900-second bound when compilation and listing take at most five minutes; on an empty
+# Go cache
 # the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
 # end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
@@ -614,34 +633,6 @@ harness_test(
     args = [
         "-C",
         "packages/daemon",
-        "./internal/testnats/",
-    ],
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
-# keep
-harness_test(
-    name = "forced_order_daemon_v2_15_3_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/daemon",
-        "-server",
-        "2.15.3",
         "./internal/testnats/",
     ],
     checkout = True,
@@ -688,40 +679,6 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
-    ],
-    deadline = 900,
-    env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-harness_test(
-    name = "forced_order_v2_15_3_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-server",
-        "2.15.3",
-        "./internal/testnats/hooktest/",
-        "./internal/bus/",
-        "./consumernames/",
-        "./cmd/listener/",
-    ],
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/consumernames:all_files",
-        "//packages/envoy/internal/bus:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
@@ -834,7 +791,7 @@ go_srcs(
 # What the count-filters HTTP driver (count-filters/) reads: its files, the Dispatch stack
 # launcher of envoy-client's test support (count-filters/run.ts starts startDispatchStack), the
 # dashboard's sources whose count rules count-filters/count-filters.ts imports, with what they
-# import, and the contracts' Dispatch API modules, which GEN_API writes in the copy first.
+# import, and the contracts' Dispatch API modules, which the copy holds (API_GENERATED).
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
@@ -849,7 +806,6 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
-    before = GEN_API,
     command = [
         "bun",
         "x",
@@ -861,6 +817,7 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     deadline = 900,
     directory = "",
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
@@ -874,7 +831,6 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
-    before = GEN_API,
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -886,6 +842,7 @@ bun_script_test(
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     tags = [
         "no-sandbox",
         "requires-network",

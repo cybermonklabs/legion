@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // claimIndex is an index of claims that the daemon builds while it serves (Store.BuildClaimIndexes)
@@ -44,7 +46,7 @@ var claimIndexes = []claimIndex{{
 }}
 
 // ErrClaimIndexBuildHeld is what BuildClaimIndexes answers, having built nothing, where another
-// session holds claimIndexBuildLock: another daemon's builder, or the backend of a daemon killed in
+// session holds the build's key (pg.KeyClaimIndexBuild): another daemon's builder, or the backend of a daemon killed in
 // mid-build, which builds on to the build's end and holds the key until it ends.
 var ErrClaimIndexBuildHeld = errors.New("store: another session holds the claim index build's advisory key, so this attempt builds nothing")
 
@@ -79,7 +81,7 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 // pgx's ConnConfig.Copy keeps the pool's, and closes it when it returns: a build can wait for
 // hours, and a pooled connection held that long is one the claim writes and reads share. On it:
 //
-//  1. It takes claimIndexBuildLock, session-level, with pg_try_advisory_lock. Where another session
+//  1. It takes pg.KeyClaimIndexBuild, session-level, with pg_try_advisory_lock. Where another session
 //     holds it, it builds nothing and answers ErrClaimIndexBuildHeld; it never waits for the key.
 //  2. It sets statement_timeout and lock_timeout to 0 on the session, and transaction_timeout too
 //     where the server has that setting, through pg_settings, so a server before PostgreSQL 17
@@ -115,8 +117,8 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	took, err := ReadOnly(ctx, conn, "store: take the claim index build's key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var took bool
-		if err := tx.QueryRow(ctx, "select pg_try_advisory_lock($1)", claimIndexBuildLock).Scan(&took); err != nil {
+		took, err := pg.TryLock(ctx, tx, pg.KeyClaimIndexBuild)
+		if err != nil {
 			return false, fmt.Errorf("store: take the claim index build's key: %w", err)
 		}
 		return took, nil
@@ -132,7 +134,7 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	// fails leaves the key to the close: the server frees it as the session ends.
 	defer func() {
 		_, _ = ReadOnly(ctx, conn, "store: free the claim index build's key", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
-			_, err := tx.Exec(ctx, "select pg_advisory_unlock($1)", claimIndexBuildLock)
+			_, err := pg.Unlock(ctx, tx, pg.KeyClaimIndexBuild)
 			return struct{}{}, err
 		})
 	}()

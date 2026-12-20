@@ -39,7 +39,7 @@ const (
 // TestAnIntakeClientWritesWithProductionsWriteDeadline pins), through a link (testnats.HandshakeHold),
 // and first requires that the deadline in force is that one, from the holder's own NATS connection
 // (its Opts.FlusherTimeout, which the option sets). Two messages are handled before the freeze. The
-// link then freezes with a write of nats.go's own stalled in the holder's socket (HoldStalledWrite),
+// link then freezes with a write of nats.go's own parked in the holder's socket (FreezeWrite),
 // and a third message is published while it is frozen: the server pushes it to the frozen socket,
 // which never hands it to the holder. The row waits for the write to end, so the connection is no
 // longer connected, and requires that what ended it was the write deadline, by its cause: the error
@@ -62,12 +62,10 @@ const (
 // of a minute (DefaultFlusherTimeout), and the row fails by name at its first check, the deadline in
 // force.
 func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *testing.T) {
-	// Parallel: no verdict reads a clock, and production's 5 s deadline leaves HoldStalledWrite room
-	// to prove the write stalled for good (each of its tries reads every goroutine's stack and the
-	// kernel's account of the sockets) before the deadline ends it, with the package's other tests
-	// running beside it.
+	// Parallel: no verdict reads a clock. The freeze reads no proof that the write is stalled for
+	// good (FreezeWrite rather than HoldStalledWrite): on a loaded runner that proof took longer than
+	// the 5 s deadline, which then ended the write before the proof did, and no write parked again.
 	t.Parallel()
-	testnats.RequireSocketQueues(t)
 	tuning := tuningFor(t)
 	tuning.messageTimeout, tuning.ackLanding = frozenWriteMessageTimeout, frozenWriteAckLanding
 	pool, ctx := deliveryTestPool(t)
@@ -119,7 +117,10 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 			reported(nc, err)
 		}
 	})
-	thaw := link.HoldStalledWrite(t, conn)
+	frozen := link.FreezeWrite(t, conn)
+	if t.Failed() {
+		return
+	}
 	publishMergedPullRequest(t, publisher, numbers[2])
 	// The read waits for nats.go's lock, which the frozen write holds, so it runs on a goroutine of
 	// its own, through the shared wait's form for a helper, and the row waits for its answer.
@@ -134,7 +135,7 @@ func TestAWriteFrozenPastTheIntakesWriteDeadlineReconnectsAndLosesNoMessage(t *t
 	if err := testwait.Receive(t, "nats.go's report of the frozen write's disconnect (DisconnectedErrCB)", disconnected); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the holder's connection disconnected with %v, want the write deadline's error (os.ErrDeadlineExceeded): its frozen write ended by another cause than the deadline", err)
 	}
-	thaw()
+	frozen.Thaw()
 	waitFor(t, func() bool { return reconnected.Load() >= 1 && conn.IsConnected() }, func() string {
 		return fmt.Sprintf("the holder's connection did not reconnect once the link thawed: nats.go reported %d reconnect(s) done (ReconnectedCB), and the connection reads %s",
 			reconnected.Load(), conn.Status())

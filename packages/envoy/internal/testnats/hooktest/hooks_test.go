@@ -331,7 +331,7 @@ func TestForcedOrderAStopReleasesTheHoldOnItsServer(t *testing.T) {
 	}
 	hooks.Await(t, testnats.ServerDown, testnats.OnServer(srv))
 	// The stop ends the held request: nats.go answers it with an error when the server closes the
-	// connection ("nats: connection closed" on v2.15.1). A request the stop left waiting is ended by
+	// connection ("nats: connection closed" on v2.15.4). A request the stop left waiting is ended by
 	// whichever comes first of two ends at the same moment, the test's deadline less testwait's
 	// margin: Receive gives up there and fails the row naming this wait, or the request's own context
 	// (testwait.Context) ends and the row fails below as a timeout. Either way the row fails.
@@ -360,8 +360,7 @@ func TestForcedOrderAStopReleasesTheHoldOnItsServer(t *testing.T) {
 // must still park. The test delays the first report until the second call has returned, then
 // restarts the server on its store and holds a request on it. Before the harness kept its
 // shutdown state by run, the late report marked the store stopping for good and the request was
-// answered through the armed hold. On v2.15.1 and v2.15.3 Shutdown reports once, and the test
-// checks that.
+// answered through the armed hold. On v2.15.4 Shutdown reports once, and the test checks that.
 func TestForcedOrderALateShutdownOfAnEndedRunHoldsNothing(t *testing.T) {
 	store := t.TempDir()
 	start := func() *natsserver.Server {
@@ -772,7 +771,7 @@ func TestForcedOrderHoldsACommittedEntryBeforeItsLeaderStoresIt(t *testing.T) {
 }
 
 // A point no row above holds at is held to the same contract: msgget.timeSelected, the sequence a
-// message get by start_time chose (v2.15.1 and v2.15.3: 2.10.29's message get takes no start_time).
+// message get by start_time chose (v2.15.4: 2.10.29's message get takes no start_time).
 // Its event names its server, its store and its stream, so OnServer and Stream take it and the
 // server's Stop releases the goroutine it parks. Before it carried its server and store, the
 // hold was never reached on the server, and without OnServer it parked an API worker that the

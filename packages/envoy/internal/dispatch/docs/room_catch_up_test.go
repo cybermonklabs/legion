@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A room this process holds for a document another process writes follows that write: the write
@@ -605,7 +606,7 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 // each wait read off the room's armed retry after the one before it came due, so a wrong first
 // wait or ceiling fails it. Nothing else comes back for the room, and a read that goes on failing
 // must not be re-run as fast as the lane loops. The reads fail here the way a pool refuses a
-// second connection under a transaction (store.ErrNestedAcquire). Once the reads answer again the
+// second connection under a transaction (poolguard.ErrNestedAcquire). Once the reads answer again the
 // wake catches the room up.
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()
@@ -615,7 +616,7 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	catchUps.now = func() time.Time { return now }
 	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
 
-	blind, release := store.HoldsConnection(context.Background())
+	blind, release := poolguard.HoldsConnection(context.Background())
 	defer release()
 	catchUps.catchUp(blind, pair.artifactID)
 	want := []time.Duration{
