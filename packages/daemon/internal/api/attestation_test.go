@@ -91,6 +91,11 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 				return err
 			}
 		}
+		// The issue seed's default task goes with its run, so C is the plan's one task that no
+		// task needs, as intake requires (record.HoldPlanSinks).
+		if err := records.DeleteTasks(ctx, tx, key, 1, []string{plan.DefaultTask}); err != nil {
+			return err
+		}
 		started := time.Now()
 		start := func(id string, role claim.Role, token claim.Token, position int, entry string) (record.Run, error) {
 			return records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.RunStart{
