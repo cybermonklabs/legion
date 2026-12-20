@@ -1482,15 +1482,12 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
 // step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
 // the issue written where its tasks put it (putScope), and child-closed to the architect above a
-// child. It retires nobody: the linger's own rows suspended every claim of the member but the ones
-// it spared, and the tree's close retires every member's claims. A member's pod it suspends where
-// nothing still works in it (lingeringMemberPodFree): the linger queued that suspension only for a
-// member it spared no claim of (beginLinger), and it spared the worker of the production check
-// such a member waits for in verifying, whose close there closed that claim and deleted nothing of
-// the pod (checkClosed), as a running tree's child's leave suspends it after such a close. Nothing
-// else takes that pod before the tree's close at the linger's end: no idle pass lists a done
-// member of a lingering tree whose claims have all stopped (store's IdlePods, UnownedPods and
-// LeftPods), so a pod a look woke would stand there with nobody in it.
+// child. It retires nobody and suspends nothing. The linger's own rows suspended every claim of
+// the member but the ones it spared, and queued the pod's suspension for a member it spared none
+// of (beginLinger). The close of the last check it spared a worker for queues it when that close
+// retires the worker (checkClosed), and so does the end of a retro whose agent it spared
+// (finishRetroAfterClose): a member closes on its checks only once each check has closed. The
+// tree's close retires every member's claims.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
@@ -1513,36 +1510,7 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
-	free, err := e.lingeringMemberPodFree(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	if free {
-		root, err := e.store.Issue(ctx, tx, issue.Tree)
-		if err != nil {
-			return err
-		}
-		if root == nil {
-			return fmt.Errorf("close %s on its checks: its tree root %s is not recorded", issue.Key, issue.Tree)
-		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
-			return err
-		}
-	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
-}
-
-// lingeringMemberPodFree is whether nothing still works in the pod of issue, a member of a
-// lingering tree that closed on its checks (closeLingeringMember): no production check of it is
-// open, whose close writes the suspension (checkClosed), and no retro after a close of it is open,
-// whose end writes it (stopIssueAfterRetro).
-func (e *Engine) lingeringMemberPodFree(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil || len(checks) > 0 {
-		return false, err
-	}
-	retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
-	return retro == nil, err
 }
 
 // judgeEachOnChecks judges, on the controller's tick and at boot, each of issues whose checks

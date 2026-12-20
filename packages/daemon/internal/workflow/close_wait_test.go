@@ -789,42 +789,6 @@ func TestAChildThatClosesOnItsChecksIsSuspendedOnce(t *testing.T) {
 	}
 }
 
-// A member of a lingering tree that waits in verifying for its production check has its pod
-// suspended at its close on its checks. The linger spared the check's worker, so it queued no
-// suspension of the member's pod (beginLinger), and the check's close in verifying closed that
-// worker's claim and deleted nothing of the pod (checkClosed), as it does in a running tree, where
-// the child's leave then writes the one suspension. No idle pass lists a done member of a
-// lingering tree whose claims have all stopped, so without the close's suspension the pod a look
-// woke stood with nobody in it until the tree's close at the linger's end. The controls are the
-// check's close in verifying, which still queues no suspension, and the running tree's child
-// (TestAChildThatClosesOnItsChecksIsSuspendedOnce), whose close still queues exactly one.
-func TestAMemberOfALingeringTreeIsSuspendedAtItsCloseOnItsChecks(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	until := rig.now.Add(72 * time.Hour)
-	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	rig.mergeChild()
-	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
-	if check := rig.check(waitChild); !check.Open() {
-		t.Fatalf("the member's check after its first read = %+v, want it open", check)
-	}
-	rig.report(waitChild, 1, "pass", "the check passed in production", nil)
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
-		t.Fatalf("the member's suspensions at its check's close in verifying = %+v, want none", got)
-	}
-	if closed := superviseRequests(t, rig.pool, "issue_close"); closed[waitChild+"/"+string(claim.RoleTester)] != 1 {
-		t.Fatalf("issue_close rows at the check's close = %v, want the tester's claim closed once", closed)
-	}
-	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
-	closedOnChecks(t, rig, waitChild)
-	if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 1 {
-		t.Fatalf("the member's suspensions after its close on its checks = %+v, want one: nothing else takes its pod before the linger ends", got)
-	}
-}
-
 // A store that a release before left with an issue in merging, its pull request merged and a child
 // running beneath it: the boot moves it into verifying, writes its merge snapshot from the merged
 // row, and reads its checks.
