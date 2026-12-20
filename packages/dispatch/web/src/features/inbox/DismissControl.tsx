@@ -10,9 +10,9 @@ import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";
 /** What a thread row's Dismiss does, as the Inbox hands it to the three surfaces that draw one:
  *  the short row, the reading column's head and the card. */
 export interface RowDismiss {
-  /** Takes the row out of the view it is drawn in: out of the Inbox, or - in the Dismissed view -
-   *  back into it. The row carries what the page drew in it, which the control reads off the row
-   *  it is drawn on, so a press names what the reader was shown. */
+  /** Takes the row out of the view it is drawn in: out of the Inbox, or - in Done - back into
+   *  it. The row carries what the page drew in it, which the control reads off the row it is
+   *  drawn on, so a press names what the reader was shown. */
   dismiss: (row: InboxDismissRow) => void;
   /** The row ids whose own press is still out. */
   pending: ReadonlySet<string>;
@@ -30,7 +30,7 @@ export interface RowDismiss {
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
 /**
- * A thread row's **Dismiss**, which takes it out of the Inbox - or, in the Dismissed view, the
+ * A thread row's **Dismiss**, which takes it out of the Inbox - or, in Done, the
  * **Move to Inbox** that puts it back. An Ask or an Approval row draws none: a question leaves the
  * Inbox by being answered or snoozed.
  *
@@ -68,7 +68,7 @@ export function DismissControl({
   const dismiss = useContext(RowDismissContext);
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
-  const restoring = dismiss.show === "dismissed";
+  const restoring = dismiss.show === "done";
   const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);
   const press = heldPress(live, () => dismiss.dismiss(named));

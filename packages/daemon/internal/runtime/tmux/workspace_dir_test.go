@@ -15,6 +15,7 @@ import (
 // pane's shell command names as the worker shim's `--dir` (shimShellCommand), for a repository's
 // provisioned workspace and for a configuration with no repository alike.
 func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}
 	for name, repository := range map[string]ghrepo.Repository{

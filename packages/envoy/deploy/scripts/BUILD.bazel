@@ -72,5 +72,13 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["compose-2.12.2_test.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()

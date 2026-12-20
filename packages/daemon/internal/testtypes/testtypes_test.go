@@ -14,6 +14,7 @@ import (
 // would hold the daemon to code it never runs. Each of the two here declares A again, so reading
 // either one fails the check on the redeclaration rather than passing unseen.
 func TestCheckPackageReadsTheFilesTheBuildCompilesAndNoOther(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for name, source := range map[string]string{
 		"a.go":      "package p\n\nconst A = 1\n",

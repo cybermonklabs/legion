@@ -14,7 +14,7 @@ import (
 )
 
 // Check runs and commit statuses are independent producers of the same name. The window can
-// admit all these heads, but the bot requires every producer of a readiness check to succeed.
+// admit all these heads, but the bot requires every producer of a ruleset check to succeed.
 func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -22,20 +22,20 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 		reason                                mergebot.LeftOutReason
 		check                                 string
 	}{
-		{"ci-ok success beside pending ci-ok status", "ci-ok", "success", "ci-ok", "pending", mergebot.LeftOutCIOKNotPassed, ""},
-		{"ci-ok success beside failed ci-ok status", "ci-ok", "success", "ci-ok", "failure", mergebot.LeftOutCIOKNotPassed, ""},
+		{"lint success beside pending lint status", "lint", "success", "lint", "pending", mergebot.LeftOutCheckNotPassed, "lint"},
+		{"lint success beside failed lint status", "lint", "success", "lint", "failure", mergebot.LeftOutCheckNotPassed, "lint"},
 		{"skipped required run beside successful status", "lint", "skipped", "lint", "success", mergebot.LeftOutCheckNotPassed, "lint"},
 		{"neutral required run beside successful status", "lint", "neutral", "lint", "success", mergebot.LeftOutCheckNotPassed, "lint"},
 		{"distinct successful names remain ready", "lint", "success", "legacy", "success", "", ""},
 		{"distinct pending status leaves head ready", "lint", "success", "legacy", "pending", "", ""},
 		{"distinct failed status leaves head ready", "lint", "success", "legacy", "failure", "", ""},
-		{"same-name successes remain ready", "ci-ok", "success", "ci-ok", "success", "", ""},
+		{"same-name successes remain ready", "lint", "success", "lint", "success", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			requireDatabaseInCI(t)
 			w := newBotWindow(t, mergebot.ModePrint)
-			// ci-ok is a bot readiness fact, not a required window check after cutover.
+			// lint is the ruleset's one check, which the bot requires at the head.
 			w.h.Exec(`update merge_window_repositories set required_checks = $1 where repo = $2`, []string{"lint"}, mergewindowtest.Repo)
 			state, present, err := w.h.CI.Head(t.Context(), "o", "r", "1", w.head)
 			if err != nil || !present {
@@ -71,8 +71,8 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			}
 			w.h.Pass()
 			w.requireHooked(t, "mixed-producer judgement", 1)
-			if len(snapshot.PullRequests) != 1 || slices.Contains(snapshot.RequiredChecks, mergebot.CIOKCheck) {
-				t.Fatalf("fixture must have one head and ci-ok outside the required set: %+v", snapshot)
+			if len(snapshot.PullRequests) != 1 || !slices.Equal(snapshot.RequiredChecks, []string{"lint"}) {
+				t.Fatalf("fixture must have one head and lint alone required: %+v", snapshot)
 			}
 			if len(evaluation.Admissions) != 1 || evaluation.Admissions[0].Kind != mergewindow.Free {
 				t.Fatalf("the window must admit this head so the bot's strict rule is tested: %+v", evaluation.Admissions)

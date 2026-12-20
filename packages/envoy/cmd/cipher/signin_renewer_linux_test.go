@@ -6,8 +6,8 @@
 // Before the sign-in renewer, nothing renewed a sign-in's enrollment, so its lease lapsed after
 // BROKER_LEASE_SECONDS whatever it held: the sweep then revoked a grant a person had approved and
 // cancelled a request still waiting for one. They skip without BROKER_TEST_DATABASE_URL, as every
-// rig test does. Linux-only: each test finds the renewers it started through /proc, and stops them
-// by their own pid when it ends.
+// rig test does. Linux-only: each test reads the renewers it started through /proc, each by the pid
+// it names in the renewal directory, and stops them by their own pid when it ends.
 package main
 
 import (
@@ -16,23 +16,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,329 +41,44 @@ import (
 // several leases on a rig of their own, so they run beside each other, and the test takes about as
 // long as its longest row.
 //
-// The margin: the first lease starts at the update in newRenewalRig, so the first command, the
-// start of the two-process renewer and its first renewal fit in one lease while the other rows run
-// at once. After a failed renewal the renewer waits 2 s whatever the lease
-// (internal/cipher/leasetime/leasetime.go), so one failed renewal lapses a 2 s lease. A command of
-// TestCommandsAtOnceKeepOneRenewer comes each half lease plus a round of eight commands, and the
-// renewer stops once nothing has used the sign-in for a lease. The waits (testwait.Until) ask
-// every 10 ms, and several rows scan /proc and ask Postgres at that pace at once.
+// The margin: the sign-in's first enrollment holds setupLease until a renewer first renews it, so
+// no setup a loaded machine stretches counts against renewalLease. After a failed renewal the
+// renewer waits 2 s whatever the lease (internal/cipher/leasetime/leasetime.go), so one failed
+// renewal lapses a 2 s lease. The waits (testwait.Until) ask every 10 ms, and several rows read
+// the renewers each sign-in records and ask Postgres at that pace at once.
 //
 // Run 20 times each in one go test on 4 CPUs, and then beside envoy-go leg 2's packages as CI ran
 // them, these tests failed twice at 2 s: in one run in 20 the request_cancelled row lapsed its first
 // lease before the renewer's first renewal, and in one run in 20 of TestCommandsAtOnceKeepOneRenewer
-// a round of eight commands outlasted the half lease left, so the renewer stopped as unused. So the
-// lease is 3 s.
+// a round of eight commands outlasted the half lease left, so the renewer stopped as unused (that
+// row now holds a grant, grantNow). So the lease is 3 s.
 const renewalLease = 3 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
-// whose bound is two leases plus a slack of a third of a lease, one renewer cycle. 5 s is the lease
-// at which this bound has held under load, in CI and in the stress runs beside renewalLease's rows,
-// with a slack of about 1.7 s. At renewalLease the slack would be 1 s, at a lease no run has
-// measured.
+// whose bound is two leases from the row's use plus a slack of a third of a lease for the last
+// renewal's own call. At 5 s that slack is about 1.7 s; at renewalLease it would be 1 s.
 const idleLease = 5 * time.Second
+
+// setupLease is the first lease of the sign-in's enrollment, which newRenewalRig gives it, until a
+// renewer has renewed it. A renewalLease that runs from the enrollment's making counts all that
+// comes before that renewal: the first commands, the start of the two-process renewer and the
+// waits for it. A loaded machine stretches that past renewalLease: the first command then finds
+// the enrollment ended, or the renewer's first renewal is refused for good, the renewer exits 76,
+// and the wait for it gives up at the test binary's deadline. No setup outlasts an hour, the
+// lease InsertSession itself writes. A row that relies on the lease lapsing without a renewer
+// waits for the renewer's renewal first (waitRenewed), which gives the rig's lease, so from then
+// on only the renewer keeps it live. A row that kills the renewer (killRenewer) or holds it
+// (holdProcess) gives it again, so the kill, the next start or the hold counts against no lease.
+const setupLease = time.Hour
+
+// heldGrant is the lifetime of the grants holdGrant and useSecret take, and of the request of
+// TestAPersonApprovedGrantOutlivesTheSignInsLease, and the longest a use command of useSecret waits
+// for its person: longer than any run of a test binary, so none ends inside a run.
+const heldGrant = "1h"
 
 // renewalSecretValue is the value the rig's human-tier TEST_SECRET holds; the use command's child
 // prints its length, so no test output carries it.
 const renewalSecretValue = "test-secret-v1"
-
-// renewalRig is one machine with a person's sign-in on it: the chainRig's own home, runtime and
-// state directories, and a sign-in record naming an enrollment the rig's broker holds under that
-// person, with the sign-in's box key as the enrollment's key.
-type renewalRig struct {
-	t       *testing.T
-	ctx     context.Context
-	broker  *ciphertest.Rig
-	machine *chainRig
-	// executable is the rig's binary as its renewers name it: the command and the first stage each
-	// start os.Executable, which on Linux is /proc/self/exe, the binary's path with every symbolic
-	// link resolved. Under Bazel the binary is a runfile, a link into the output base, so a
-	// renewer's first argument is not the path the rig runs.
-	executable   string
-	enrollmentID string
-	lease        time.Duration
-}
-
-// newRenewalRig gives the sign-in's initial enrollment and the broker's renewals the same lease.
-func newRenewalRig(t *testing.T, lease time.Duration) *renewalRig {
-	t.Helper()
-	broker := ciphertest.NewRig(t, ciphertest.WithLease(lease))
-	machine := newChainRig(t, chainBinary(t), nil)
-	machine.env["AGENT_SECRETS_URL"] = broker.URL
-	executable, err := filepath.EvalSymlinks(machine.binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrollmentID, key := broker.NewSession(t, broker.Operator)
-	rig := &renewalRig{t: t, ctx: testwait.Context(t), broker: broker, machine: machine, executable: executable, enrollmentID: enrollmentID, lease: lease}
-	// The session's lease is the rig's, as the broker's own registration gives one: InsertSession
-	// writes an hour.
-	rig.setEnrollmentLease(enrollmentID, lease)
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cipherclient.SignIns(machine.getenv).Write(cipherclient.SignInRecord{
-		Person: broker.Operator, Issuer: "https://accounts.google.com", ClientID: "device-client", RefreshToken: "not-a-secret-refresh-token",
-		BoxKey: string(keyPEM(key)), Thumbprint: thumbprint, EnrollmentID: enrollmentID, SignedInAt: time.Now().UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(rig.stopRenewers)
-	return rig
-}
-
-// setEnrollmentLease sets the expiry of a fixture enrollment from the database's clock.
-func (r *renewalRig) setEnrollmentLease(enrollmentID string, lease time.Duration) {
-	r.t.Helper()
-	if _, err := r.broker.Store.Pool.Exec(r.ctx,
-		`update enrollments set lease_expires_at = now() + make_interval(secs => $2) where id = $1`,
-		enrollmentID, lease.Seconds()); err != nil {
-		r.t.Fatalf("set enrollment %s lease: %v", enrollmentID, err)
-	}
-}
-
-// sweep runs the broker's sweep once, as BROKER_SWEEP_SECONDS runs it: it ends every enrollment
-// whose lease has lapsed, revoking its grants and cancelling its pending requests.
-func (r *renewalRig) sweep() {
-	r.t.Helper()
-	if _, err := (&enroll.Service{Store: r.broker.Store}).EndLapsed(context.Background()); err != nil {
-		r.t.Fatalf("the broker's sweep: %v", err)
-	}
-}
-
-// waitLeases lets n leases pass, sweeping each half lease and at the end: an enrollment nothing
-// renewed in that time is ended by then.
-func (r *renewalRig) waitLeases(n float64) {
-	r.t.Helper()
-	const why = "the test checks that an enrollment lives through real leases of a child process against Postgres now(); no test state can advance the child's clock or the database's"
-	end := time.Now().Add(time.Duration(n * float64(r.lease)))
-	for remaining := time.Until(end); remaining > 0; remaining = time.Until(end) {
-		testwait.Span(r.t, min(r.lease/2, remaining), why)
-		r.sweep()
-	}
-}
-
-// enrollmentLive reports whether the sign-in's enrollment is live at the broker: not revoked, and
-// its lease not lapsed.
-func (r *renewalRig) enrollmentLive() bool {
-	r.t.Helper()
-	var live bool
-	if err := r.broker.Store.Pool.QueryRow(context.Background(),
-		`select revoked_at is null and enrollment_lease_live(lease_expires_at) from enrollments where id = $1`, r.enrollmentID).Scan(&live); err != nil {
-		r.t.Fatal(err)
-	}
-	return live
-}
-
-// leaseExpiry is when the sign-in's enrollment's lease lapses, as the broker holds it.
-func (r *renewalRig) leaseExpiry() time.Time {
-	r.t.Helper()
-	return r.enrollmentLeaseExpiry(r.enrollmentID)
-}
-
-func (r *renewalRig) enrollmentLeaseExpiry(enrollmentID string) time.Time {
-	r.t.Helper()
-	var expires time.Time
-	if err := r.broker.Store.Pool.QueryRow(r.ctx,
-		`select lease_expires_at from enrollments where id = $1`, enrollmentID).Scan(&expires); err != nil {
-		r.t.Fatalf("read enrollment %s lease: %v", enrollmentID, err)
-	}
-	return expires
-}
-
-// requestRow is what the broker holds of one secret request.
-type requestRow struct {
-	ID, State, RecordID, Detail string
-}
-
-// requests is every request of the sign-in's enrollment, oldest first.
-func (r *renewalRig) requests() []requestRow {
-	r.t.Helper()
-	rows, _ := r.broker.Store.Pool.Query(context.Background(),
-		`select id::text, state, coalesce(record_id, ''), coalesce(decision_detail, '') from requests where enrollment_id = $1 order by created_at`, r.enrollmentID)
-	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (requestRow, error) {
-		var req requestRow
-		err := row.Scan(&req.ID, &req.State, &req.RecordID, &req.Detail)
-		return req, err
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return got
-}
-
-// grantOf is the grant request requestID made and whether it is live, or "" where it made none.
-func (r *renewalRig) grantOf(requestID string) (grantID, revokedBy string, live bool) {
-	r.t.Helper()
-	err := r.broker.Store.Pool.QueryRow(context.Background(),
-		`select id::text, coalesce(revoked_by, ''), revoked_at is null and (expires_at is null or expires_at > now()) from grants where request_id = $1`, requestID).
-		Scan(&grantID, &revokedBy, &live)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false
-	}
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return grantID, revokedBy, live
-}
-
-// useSecret is the use command for TEST_SECRET with a grant of a minute and the wait given, whose
-// child prints the length of the value it got (chain_test.go's useArgs is TEST_KEY's).
-func (r *renewalRig) useSecret(wait string) []string {
-	return []string{"TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m", "--wait", wait, "--", "sh", "-c", "echo ${#TEST_SECRET}"}
-}
-
-// assertSessionLeader fails t unless process pid leads a session of its own (/proc/<pid>/stat's
-// sixth field is its pid), as `setsid` makes the renewer: no hang-up of the command's terminal and
-// no signal to the command's process group reaches it.
-func (r *renewalRig) assertSessionLeader(pid int) {
-	r.t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	// The command name, the second field, is in parentheses and may hold spaces.
-	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-	if len(fields) < 4 || fields[3] != strconv.Itoa(pid) {
-		r.t.Fatalf("renewer %d: /proc stat fields after the name %q; want its session (the fourth) to be its own pid", pid, fields)
-	}
-}
-
-// renewerPIDs is every agent-secrets renewer of this rig's sign-in that runs now: a process of the
-// rig's binary (executable) whose arguments are `renew --sign-in` and whose HOME is the rig's.
-func (r *renewalRig) renewerPIDs() []int {
-	r.t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var pids []int
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		cmdline, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
-		if err != nil {
-			continue
-		}
-		args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
-		if len(args) != 3 || args[0] != r.executable || args[1] != "renew" || args[2] != "--sign-in" {
-			continue
-		}
-		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
-		if err != nil {
-			continue
-		}
-		for _, variable := range strings.Split(string(environ), "\x00") {
-			if variable == "HOME="+r.machine.home {
-				pids = append(pids, pid)
-				break
-			}
-		}
-	}
-	return pids
-}
-
-// stopRenewers ends every renewer of this rig's sign-in, each by its own pid, and waits until none
-// runs, so no test leaves one behind renewing at a broker that is gone.
-func (r *renewalRig) stopRenewers() {
-	for _, pid := range r.renewerPIDs() {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-	}
-	r.waitFor("every renewer of the rig's sign-in to end", func() bool { return len(r.renewerPIDs()) == 0 })
-}
-
-// waitFor checks condition at testwait's pace until it holds or the shared wait gives up.
-func (r *renewalRig) waitFor(what string, condition func() bool) {
-	r.t.Helper()
-	testwait.Until(r.t, what, func() (bool, bool) {
-		ok := condition()
-		return ok, ok
-	})
-}
-
-// renewalDir is the sign-in's renewal directory.
-func (r *renewalRig) renewalDir() string {
-	return cipherclient.SignIns(r.machine.getenv).RenewalDir(r.broker.Operator)
-}
-
-// renewerLog is what the sign-in's renewers wrote, for a failure message.
-func (r *renewalRig) renewerLog() string {
-	raw, _ := os.ReadFile(filepath.Join(r.renewalDir(), "renewer.log"))
-	return string(raw)
-}
-
-// rewriteRecord changes the sign-in's record with edit, as a command or a sign-in writes it.
-func (r *renewalRig) rewriteRecord(edit func(*cipherclient.SignInRecord)) {
-	r.t.Helper()
-	store := cipherclient.SignIns(r.machine.getenv)
-	record, err := store.Read(store.Path(r.broker.Operator))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	edit(&record)
-	if err := store.Write(record); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-// assertRenewalModes fails t unless the renewal directory and what a command made in it are its
-// owner's alone: the directories 0700, the files 0600.
-func (r *renewalRig) assertRenewalModes() {
-	r.t.Helper()
-	for name, want := range map[string]os.FileMode{"": 0o700 | os.ModeDir, "pending": 0o700 | os.ModeDir, "used": 0o600, "lock": 0o600, "renewer.log": 0o600} {
-		info, err := os.Stat(filepath.Join(r.renewalDir(), name))
-		if err != nil {
-			r.t.Fatalf("the renewal directory's %q: %v", name, err)
-		}
-		if got := info.Mode() & (os.ModeDir | os.ModePerm); got != want {
-			r.t.Fatalf("the renewal directory's %q has mode %v, want %v", name, got, want)
-		}
-	}
-}
-
-// killRenewer kills the sign-in's one renewer by its pid, as a kill of its process tree does, and
-// answers that pid once it is gone.
-func (r *renewalRig) killRenewer() int {
-	r.t.Helper()
-	var pids []int
-	r.waitFor("one renewer of the sign-in", func() bool { pids = r.renewerPIDs(); return len(pids) == 1 })
-	if err := syscall.Kill(pids[0], syscall.SIGKILL); err != nil {
-		r.t.Fatal(err)
-	}
-	r.waitFor("the killed renewer to be gone", func() bool { return !slices.Contains(r.renewerPIDs(), pids[0]) })
-	return pids[0]
-}
-
-// killRenewerOncePending waits until the use command has recorded requestID as pending, holds a
-// span of renewerStartBound and renewerWatch (signin_renewer.go), and then kills the sign-in's one
-// renewer by its pid (killRenewer), which it answers. A command starts a renewer only through
-// ensureRenewer, which keepSignIn calls once at the command's start, before the request,
-// notePending calls once it has written the pending file, and the waiting command's watch
-// (watchRenewer) calls each renewerWatch. ensureRenewer reads the record and tries the flock, and
-// where the lock is free startRenewer opens the log, runs the first stage and waits for it
-// renewerStartBound at most, then kills it; the first stage starts the renewer and only then exits.
-// So within renewerStartBound of startRenewer arming its timer, a start that keepSignIn or the
-// command's record of the request decided on is a running renewer, or one that lost the lock and
-// exits; renewerWatch covers the record read, the flock try and the log open before that timer.
-// From the span's end on only the watch starts a renewer: with the correct code its next tick
-// undoes the one kill, and a watch that watches nothing leaves the sign-in with no renewer.
-func (r *renewalRig) killRenewerOncePending(requestID string) int {
-	r.t.Helper()
-	r.waitFor("the use command to record request "+requestID+" as pending", func() bool {
-		_, err := os.Stat(filepath.Join(r.renewalDir(), "pending", requestID))
-		return err == nil
-	})
-	const why = "nothing the test can read shows a renewer start the use command decided on before that start's first process runs `renew --sign-in`, which renewerPIDs looks for: " +
-		"until then the start is the command's own record read, flock try, log open and fork, which leave the renewal directory as an earlier start left it; " +
-		"the command is a child process, which synctest.Wait does not reach, and no later action of the test is ordered after its starts. " +
-		"startRenewer waits for the first stage, which starts the renewer and only then exits, renewerStartBound at most, " +
-		"and renewerWatch covers the record read, the flock try and the log open before it arms that bound"
-	testwait.Span(r.t, renewerStartBound+renewerWatch, why)
-	return r.killRenewer()
-}
 
 // TestAPlainRenewRefusesASignInAndStillRenewsABox: a plain `renew` whose chain's first source is a
 // person's live sign-in sends no renewal, exits 1 and names `renew --sign-in`, since only the
@@ -377,9 +87,6 @@ func (r *renewalRig) killRenewerOncePending(requestID string) int {
 func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
-	// Keep the initial sign-in lease live even if the command starts slowly. A renewal would
-	// replace it with the broker's lease of renewalLease, which still changes the expiry.
-	rig.setEnrollmentLease(rig.enrollmentID, time.Minute)
 	signInLease := rig.leaseExpiry()
 	assertSignInLease := func() {
 		t.Helper()
@@ -400,20 +107,26 @@ func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 	if code, stderr := signIn.end(t), signIn.stderr.String(); code != 1 || stderr != want {
 		t.Fatalf("plain renew: exit %d, stderr %q; want exit 1 and %q", code, stderr, want)
 	}
-	if pids := rig.renewerPIDs(); len(pids) != 0 {
-		t.Fatalf("plain renew started sign-in renewers with pids %v; want none", pids)
+	// No renewal directory: plain renew neither kept the sign-in nor started a renewer for it,
+	// which would have made the directory and taken its lock. A check of the renewers recorded
+	// there would pass whatever this command did, since a renewer records itself only once it
+	// holds that lock, which it could still be taking as the command exits.
+	if _, err := os.Stat(rig.renewalDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the sign-in's renewal directory after plain renew: %v; want it never made, with %v", err, fs.ErrNotExist)
 	}
 
+	// The box keeps the hour InsertSession writes until its renew renews it: renewalLease from
+	// here would count the start of the renew process and its first renewal, which a loaded
+	// machine stretches past it, and a renew that finds its lease lapsed exits 76.
 	boxEnrollment, boxKey := rig.broker.NewSession(t, rig.broker.Operator)
 	rig.machine.env["AGENT_SECRETS_KEY_DIR"] = writeKeyDir(t, boxKey, boxEnrollment)
-	rig.setEnrollmentLease(boxEnrollment, rig.lease)
 	boxLease := rig.enrollmentLeaseExpiry(boxEnrollment)
 	box := startCall(t, rig.machine.command("renew"))
-	rig.waitFor("plain renew to extend the box's lease", func() bool {
+	rig.waitFor("plain renew to renew the box's lease", func() bool {
 		if box.ended() {
-			t.Fatalf("box renew exited %d before extending its lease: %s", box.cmd.ProcessState.ExitCode(), box.stderr.String())
+			t.Fatalf("box renew exited %d before renewing its lease: %s", box.cmd.ProcessState.ExitCode(), box.stderr.String())
 		}
-		return rig.enrollmentLeaseExpiry(boxEnrollment).After(boxLease)
+		return !rig.enrollmentLeaseExpiry(boxEnrollment).Equal(boxLease)
 	})
 	if err := box.cmd.Process.Kill(); err != nil {
 		t.Fatalf("stop box renew: %v", err)
@@ -423,19 +136,22 @@ func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 }
 
 // TestAPersonApprovedGrantOutlivesTheSignInsLease: a person approves a sign-in's request for a
-// human-tier secret, for a minute, and no command runs for four leases after it. The grant is
+// human-tier secret, for heldGrant, and no command runs for four leases after it. The grant is
 // still live then, on the same enrollment, so the same session's next use of the secret is served
 // by that grant at once and asks nobody again. In the second row the renewer is killed after the
-// approval and one command of the sign-in runs within the lease, which starts a renewer again.
-// Before the renewer, the sweep revoked the grant with the enrollment one lease after the
-// enrollment was made, as a dev box showed on 2026-11-24.
+// approval and one command of the sign-in starts a renewer again. Before the renewer, the sweep
+// revoked the grant with the enrollment one lease after the enrollment was made, as a dev box
+// showed on 2026-11-24. The four leases start at a renewal (waitRenewed), so a renewer that
+// stopped renewing lets the lease lapse within them; in the second row the enrollment holds
+// setupLease from the kill until the new renewer renews it.
 func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 	t.Parallel()
 	for _, kill := range []bool{false, true} {
 		t.Run(map[bool]string{false: "renewed", true: "renewer killed"}[kill], func(t *testing.T) {
 			t.Parallel()
 			rig := newRenewalRig(t, renewalLease)
-			code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m", "--json")
+			setup := rig.leaseExpiry()
+			code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", heldGrant, "--json")
 			if code != exitPending {
 				t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d, waiting for the secret's person", code, stdout, stderr, exitPending)
 			}
@@ -443,16 +159,18 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &asked); err != nil || asked.RecordID == nil {
 				t.Fatalf("request --json printed %q (%v); want the pending request with its record", stdout, err)
 			}
+			rig.waitRenewed(setup)
 			rig.broker.Decide(t, *asked.RecordID, true)
 			grantID, _, live := rig.grantOf(asked.RequestID)
 			if !live {
 				t.Fatalf("request %s made no live grant once its person approved it", asked.RequestID)
 			}
 			if kill {
-				killed := rig.killRenewer()
+				killed, setup := rig.killRenewer()
 				if code, stdout, stderr := rig.machine.run("self"); code != 0 {
 					t.Fatalf("self after the renewer was killed: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 				}
+				rig.waitRenewed(setup)
 				rig.waitFor("a renewer that the command started again", func() bool {
 					pids := rig.renewerPIDs()
 					return len(pids) == 1 && pids[0] != killed
@@ -484,7 +202,13 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 // decided on has had its bound, so that only the waiting command's watch starts one again; and a
 // `request` that left it pending with no command running after it. Before the renewer, the sweep
 // cancelled the request one lease after the enrollment was made, "the requesting enrollment ended:
-// its lease lapsed", while the command still waited.
+// its lease lapsed", while the command still waited. The four leases start at a renewal
+// (waitRenewed); in the second row the enrollment holds setupLease from the kill until the renewer
+// the watch starts again has renewed it, with the command held meanwhile
+// (killRenewerOncePending), so the time a loaded machine takes over the kill and the next start
+// counts against no lease, and a watch that starts none still fails. The use command waits
+// heldGrant: the second row's span and four leases come before the person answers, and a loaded
+// machine adds its waits to them.
 func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -498,11 +222,12 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRenewalRig(t, renewalLease)
+			setup := rig.leaseExpiry()
 			var cmd *exec.Cmd
 			var stdout, stderr bytes.Buffer
 			var waited sync.WaitGroup
 			if row.waits {
-				cmd = rig.machine.command(rig.useSecret("1m")...)
+				cmd = rig.machine.command(rig.useSecret(heldGrant)...)
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				if err := cmd.Start(); err != nil {
 					t.Fatal(err)
@@ -517,9 +242,10 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 				requests := rig.requests()
 				return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
 			})
+			rig.waitRenewed(setup)
 			killed := 0
 			if row.killed {
-				killed = rig.killRenewerOncePending(pending.ID)
+				killed = rig.killRenewerOncePending(pending.ID, cmd.Process.Pid)
 			}
 
 			rig.waitLeases(4)
@@ -545,88 +271,55 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	}
 }
 
-// firstOr is the first of rows, or the zero row.
-func firstOr(rows []requestRow) requestRow {
-	if len(rows) == 0 {
-		return requestRow{}
-	}
-	return rows[0]
-}
-
-// useAutoSecret runs the agent-tier TEST_AUTO_SECRET, granted at once, for ttl. It waits for
-// the renewer the command started and returns the time the command finished.
-func (r *renewalRig) useAutoSecret(ttl string) time.Time {
-	r.t.Helper()
-	code, stdout, stderr := r.machine.run("TEST_AUTO_SECRET", "--ttl", ttl, "--wait", "0s", "--", "true")
-	if code != 0 {
-		r.t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
-	}
-	done := time.Now()
-	r.waitFor("a renewer of the sign-in", func() bool { return len(r.renewerPIDs()) == 1 })
-	return done
-}
-
-// holdLeasesLive writes one broker_serving row with one beat of the broker's own serving clock
-// (enroll.ServingClock.Beat) on the rig's database, with NotServingAfter left at zero, so that
-// from just after the beat the store's outage rule (broker_outage_since, migration 0024) reads no
-// broker serving. enrollment_lease_live then holds live every lease that runs past the beat, each
-// later renewal's included, whatever the wall clock. Where the last renewal's lease lapsed before
-// the renewer's stop decision reads the broker, that read answers not live, and the renewer renews
-// and is refused for good rather than stopping as unused; under the row it reads the enrollment
-// live however late the decision comes. A second beat would find the outage and give its gap back
-// to every unended lease, so a test beats once. requireRenewalEnds deletes the row.
-func (r *renewalRig) holdLeasesLive() {
-	r.t.Helper()
-	clock := &enroll.ServingClock{Enrollments: &enroll.Service{Store: r.broker.Store, Lease: r.lease}, Interval: r.lease}
-	if err := clock.Beat(r.ctx); err != nil {
-		r.t.Fatalf("write the broker_serving row: %v", err)
-	}
-}
-
-// requireRenewalEnds waits for the renewer to stop, deletes any broker_serving row
-// (holdLeasesLive) before it waits for the lease to lapse, and checks that the renewer's log gives
-// the reason in want.
-func (r *renewalRig) requireRenewalEnds(want string) {
-	r.t.Helper()
-	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
-	// A row left in place holds every lease that runs past its beat live, so the lease would never
-	// read lapsed. In a rig that wrote none, this deletes nothing.
-	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
-		r.t.Fatalf("delete the broker_serving row: %v", err)
-	}
-	// enrollmentLive reads `revoked_at is null and enrollment_lease_live(lease_expires_at)`, the
-	// rule the broker's sweep (EndLapsed) applies, so a sweep at each read would make the lease
-	// read lapsed no sooner.
-	r.waitFor("the enrollment's lease to lapse", func() bool { return !r.enrollmentLive() })
-	if log := r.renewerLog(); !strings.Contains(log, want) {
-		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
-	}
-}
-
 // TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment checks that the renewer keeps the
 // enrollment while command use is recent, then stops once no command, pending request or live
 // grant needs it.
+//
+// The idle row's command uses the sign-in while the renewer is held (holdProcess) and every grant
+// has ended (endGrants), so each decision the renewer makes after the hold weighs that use alone. A
+// grant written before the first command (grantNow) keeps the renewer needed until then, however
+// long a loaded machine takes to start it. The row holds the renewer just after a renewal: it then
+// sleeps a third of a lease before its next decision, so the hold lands inside none, and no
+// decision it began while a grant was live renews after the release. After the hold the row waits
+// for a renewal the broker made after the use: its lease ends more than a lease after the use, and
+// with no grant left only the use, or a broker read the renewer could not make, can justify it. The
+// renewer renews only while the use is less than a lease old, so the lease its last renewal
+// recorded ends less than two leases after the use, plus that renewal's own call, for which the
+// slack is a third of a lease. The bound reads the lease the broker recorded: the moment the row
+// sees it lapse comes later by the row's own polls, which a loaded machine stretches.
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
 		rig := newRenewalRig(t, idleLease)
-		// A grant of two seconds: once it ends and a lease has passed since the command, nothing
-		// needs the enrollment.
-		done := rig.useAutoSecret("2s")
-		rig.waitLeases(1)
-		if !rig.enrollmentLive() {
-			t.Fatalf("one lease after the command, the enrollment ended; want it renewed while the command's use is recent (renewer log %q)", rig.renewerLog())
+		rig.grantNow()
+		renewer := rig.useAutoSecret()
+		rig.waitRenewed(rig.leaseExpiry())
+		release := rig.holdProcess(renewer)
+		rig.endGrants()
+		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
+		if code, stdout, stderr := rig.machine.run("self"); code != 0 {
+			t.Fatalf("self: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
-		// Only after the check above: written before it, the row would hold the lease live, and the
-		// check would prove nothing.
+		used := rig.usedAt()
+		// Again, last: a renewal in flight at the stop that the broker answered since would leave a
+		// lease that runs through the release.
+		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
+		held := rig.leaseExpiry()
+		release()
+		renewedForUse := func() bool {
+			got := rig.leaseExpiry()
+			return !got.Equal(held) && got.After(used.Add(rig.lease))
+		}
+		rig.waitFor("a renewal after the use, or the renewer's stop", func() bool {
+			return renewedForUse() || strings.Contains(rig.renewerLog(), "stopped:")
+		})
+		if !renewedForUse() {
+			t.Fatalf("after the use the renewer stopped with no renewal the broker made after it: its lease ends %s, the use was at %s; want a lease past %s (renewer log %q)", rig.leaseExpiry(), used, used.Add(rig.lease), rig.renewerLog())
+		}
 		rig.holdLeasesLive()
 		rig.requireRenewalEnds("stopped: nothing has used it")
-		// The renewer renews only while the command's use is less than a lease old, so the lease
-		// its last renewal got lapses less than two leases after the command. The slack is a third
-		// of a lease, one cycle of the renewer: under a whole-module test run a loaded machine has
-		// delayed a cycle, the renewals and this wait's polls by more than half a second.
-		if took := time.Since(done); took > 2*rig.lease+rig.lease/3 {
-			t.Fatalf("the idle enrollment ended %s after the command, want two leases at most, %s, and a cycle (renewer log %q)", took, 2*rig.lease, rig.renewerLog())
+		if ends := rig.leaseExpiry().Sub(used); ends > 2*rig.lease+rig.lease/3 {
+			t.Fatalf("the idle enrollment's last lease ends %s after the use, want two leases at most, %s, and a third of a lease (renewer log %q)", ends, 2*rig.lease, rig.renewerLog())
 		}
 	})
 }
@@ -639,6 +332,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("request cancelled", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
+		setup := rig.leaseExpiry()
 		code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m", "--json")
 		if code != exitPending {
 			t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
@@ -647,6 +341,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		if err := json.Unmarshal([]byte(stdout), &asked); err != nil {
 			t.Fatal(err)
 		}
+		rig.waitRenewed(setup)
 		rig.waitLeases(3)
 		if len(rig.renewerPIDs()) != 1 || !rig.enrollmentLive() {
 			t.Fatalf("three leases after the request: renewers %v, enrollment live %v; want the pending request to keep it (renewer log %q)", rig.renewerPIDs(), rig.enrollmentLive(), rig.renewerLog())
@@ -665,13 +360,10 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("record removed", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		rig.useAutoSecret("1m")
-		// useAutoSecret waits for a renewer's process, which is counted from its exec, before it
-		// has read the record: removed then, the record is gone when that renewer first reads it,
-		// and it exits saying nobody is signed in. Its first renewal comes once it holds the lock,
-		// so after that renewal the record is taken from the renewer that runs.
-		leased := rig.leaseExpiry()
-		rig.waitFor("the renewer's first renewal", func() bool { return rig.leaseExpiry().After(leased) })
+		// useAutoSecret returns once the renewer has renewed, so it holds the lock and has read
+		// the record: the record is taken from the renewer that runs, not from one still starting,
+		// which would find nobody signed in and exit saying so.
+		rig.useAutoSecret()
 		if err := os.Remove(cipherclient.SignIns(rig.machine.getenv).Path(rig.broker.Operator)); err != nil {
 			t.Fatal(err)
 		}
@@ -680,14 +372,14 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("no enrollment", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		rig.useAutoSecret("1m")
+		rig.useAutoSecret()
 		rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = "" })
 		rig.requireRenewalEnds("stopped: the sign-in holds no enrollment")
 	})
 	t.Run("refused", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		rig.useAutoSecret("1m")
+		rig.useAutoSecret()
 		// As a person's revoke of the sign-in ends its enrollment.
 		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
 			t.Fatal(err)
@@ -697,33 +389,51 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 }
 
 // TestARenewerFollowsTheEnrollmentTheRecordNames: a command that found the enrollment ended
-// registers the next one and writes it to the record. The renewer already running renews that one
-// from its next renewal on: while a command uses the sign-in each lease, the same renewer, by its
-// pid, keeps the new enrollment live, and the commands start no other. The record names the next
-// enrollment before the first ends, and the first ends only once the renewer has renewed the next:
-// a renewal of the first that the broker refused between its end and the record's write would stop
-// the renewer, as it rightly does where the record names no other enrollment (endRefused), and the
-// test could not tell that stop from one that ignores the record.
+// registers the next one, writes it to the record and asks for its secret again under it, so the
+// next enrollment holds a grant with an end. The renewer already running renews that one from its
+// next renewal on: the same renewer, by its pid, keeps the new enrollment live, and the commands
+// start no other. The record names the next enrollment before the first ends, and the first ends
+// only once the renewer has renewed the next: a renewal of the first that the broker refused
+// between its end and the record's write would stop the renewer, as it rightly does where the
+// record names no other enrollment (endRefused), and the test could not tell that stop from one
+// that ignores the record.
+//
+// The renewer the row follows is the one that renewed the first enrollment (renewerAfter), so it
+// holds the lock; a grant written before the first command (grantNow) keeps it from stopping as
+// unused meanwhile. It is held (holdProcess) while the record moves and the command takes its
+// grant under the next enrollment. As the hold ends, the first enrollment gets an hour again and
+// the next one's renewalLease starts, so however long a loaded machine takes over the move, the
+// renewer's next look finds all of it, the record, a recent use and the grant, and it renews the
+// next enrollment because the record names it, not because the broker refused the first. Unheld,
+// a renewer that looked after the record's write and before the command's use, once the last use
+// was a lease old, would find nothing that needs the next enrollment and rightly stop (need), and
+// the command would then start another. A renewer that ignores the record still fails: the next
+// enrollment lapses a lease after the renewer goes on, since a grant renews no lease.
 func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
-	code, stdout, stderr := rig.machine.run("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
-	if code != 0 {
-		t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
-	}
-	var first []int
-	rig.waitFor("a renewer of the sign-in", func() bool { first = rig.renewerPIDs(); return len(first) == 1 })
+	setup := rig.leaseExpiry()
+	rig.grantNow()
+	rig.holdGrant()
+	renewer := rig.renewerAfter(setup)
 	// The next enrollment of the same box key under the same sign-in, as registerSignInSession
 	// makes one once the broker ended the first.
 	ended, next := rig.enrollmentID, uuid.NewString()
 	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
 		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from enrollments where id = $1`,
-		ended, next, rig.lease.Seconds()); err != nil {
+		ended, next, setupLease.Seconds()); err != nil {
 		t.Fatal(err)
 	}
+	release := rig.holdProcess(renewer)
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
+	rig.holdGrant()
+	// Last, so that a renewal the renewer sent before the stop, which the broker can still answer
+	// during the hold, leaves the first enrollment no 3 s lease that lapses before the next look.
+	rig.setEnrollmentLease(ended, setupLease)
+	rig.setEnrollmentLease(next, rig.lease)
 	made := rig.leaseExpiry()
+	release()
 	rig.waitFor("the renewer to renew the enrollment the record names", func() bool {
 		if !rig.enrollmentLive() {
 			t.Fatalf("enrollment %s named in the record lapsed before the renewer renewed it (renewer log %q)", next, rig.renewerLog())
@@ -739,8 +449,8 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 			t.Fatalf("self: exit %d, stdout %q, stderr %q; want the new enrollment live", code, stdout, stderr)
 		}
 		rig.waitLeases(0.5)
-		if pids := rig.renewerPIDs(); len(pids) != 1 || pids[0] != first[0] || !rig.enrollmentLive() {
-			t.Fatalf("after the record named enrollment %s: it is live %v with renewers %v; want it renewed by renewer %d (renewer log %q)", next, rig.enrollmentLive(), pids, first[0], rig.renewerLog())
+		if pids := rig.renewerPIDs(); len(pids) != 1 || pids[0] != renewer || !rig.enrollmentLive() {
+			t.Fatalf("after the record named enrollment %s: it is live %v with renewers %v; want it renewed by renewer %d (renewer log %q)", next, rig.enrollmentLive(), pids, renewer, rig.renewerLog())
 		}
 	}
 }
@@ -764,18 +474,30 @@ func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 	if strings.Count(stderr, want) != 1 || !strings.Contains(stderr, tail) {
 		t.Fatalf("stderr %q; want one line %q…%q", stderr, want, tail)
 	}
-	if pids := rig.renewerPIDs(); len(pids) != 0 {
-		t.Fatalf("renewers %v started; want none", pids)
+	// The renewal directory is still the file this row wrote: the command made nothing beside it
+	// and started no renewer, which would need the directory's lock. A renewer records its pid in
+	// the directory, so with a file there renewerPIDs could only ever answer none, and a check of
+	// it would pass whatever the command did.
+	info, err := os.Lstat(rig.renewalDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("the renewal path is %v of %d bytes; want the empty file this row wrote, so the command made no renewal directory and started no renewer", info.Mode(), info.Size())
 	}
 }
 
 // TestCommandsAtOnceKeepOneRenewer: a busy machine runs eight commands of one sign-in at once,
-// every half lease for three leases. The first eight leave exactly one renewer, every later round
-// finds it and starts none, so the same renewer runs to the end, and the enrollment lives on
-// through it.
+// every half lease for three leases. The first eight, racing to start it, leave exactly one
+// renewer, every later round finds it and starts none, so the same renewer runs to the end, and
+// the enrollment lives on through it. A grant written before the first round (grantNow) keeps the
+// renewer needed however long a round takes, and the row pins the renewer only once the first
+// eight's renewer has renewed (renewerAfter), which a first round that left none never does.
 func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
+	setup := rig.leaseExpiry()
+	rig.grantNow()
 	round := func() {
 		t.Helper()
 		var started sync.WaitGroup
@@ -799,15 +521,14 @@ func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 		}
 	}
 	round()
-	var first []int
-	rig.waitFor("one renewer of the sign-in", func() bool { first = rig.renewerPIDs(); return len(first) == 1 })
-	rig.assertSessionLeader(first[0])
+	renewer := rig.renewerAfter(setup)
+	rig.assertSessionLeader(renewer)
 	for end := time.Now().Add(3 * rig.lease); time.Now().Before(end); {
 		rig.waitLeases(0.5)
 		round()
-		if pids := rig.renewerPIDs(); len(pids) != 1 || pids[0] != first[0] || !rig.enrollmentLive() {
+		if pids := rig.renewerPIDs(); len(pids) != 1 || pids[0] != renewer || !rig.enrollmentLive() {
 			t.Fatalf("after a round of eight commands: renewers %v, enrollment live %v; want the one renewer %d and a live enrollment (renewer log %q)",
-				pids, rig.enrollmentLive(), first[0], rig.renewerLog())
+				pids, rig.enrollmentLive(), renewer, rig.renewerLog())
 		}
 	}
 }

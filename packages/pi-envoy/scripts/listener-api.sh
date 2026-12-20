@@ -3,7 +3,8 @@
 # call either way (listener_get, listener_post), the three requests a client built before
 # INFRA-783 sends (old_register, old_claim, old_handback), and the readers each row states its
 # outcome in — the fields of GET /v1/roles/<role> (role_field and the four readers over it,
-# role_unrenewed) and of GET /v1/registry/<session> (registered, unregistered).
+# role_claim_holder and role_claim_instance, role_unrenewed) and of GET /v1/registry/<session>
+# (registered, unregistered).
 #
 # smoke-role-takeover.sh sources it, as it sources local-stack.sh beside this file: what that
 # smoke knows about the stack is in that one, and what it knows about the listener's answers is
@@ -16,11 +17,13 @@
 #   envoy_url      the listener's base URL
 #   work           the scratch directory each answer body is left in (${work}/answer.json)
 #   curl_max_time  how long one call to the listener may take
+# and one it may set: answer_file, the file listener_get and listener_post leave the answer in in
+# place of ${work}/answer.json, for calls a background loop makes beside the row's own.
 
 # listener_get PATH: one raw read of the listener: the status is printed and the answer left in
 # ${work}/answer.json for the caller to read.
 listener_get() {
-  curl -sS -o "${work}/answer.json" -w '%{http_code}' --max-time "$curl_max_time" "${envoy_url}$1" 2>/dev/null ||
+  curl -sS -o "${answer_file:-${work}/answer.json}" -w '%{http_code}' --max-time "$curl_max_time" "${envoy_url}$1" 2>/dev/null ||
     printf '000'
 }
 
@@ -29,7 +32,7 @@ listener_get() {
 # row drives a client older than this change, which has no process of its own to state and which
 # no client in this checkout can be made to impersonate.
 listener_post() {
-  curl -sS -o "${work}/answer.json" -w '%{http_code}' --max-time "$curl_max_time" \
+  curl -sS -o "${answer_file:-${work}/answer.json}" -w '%{http_code}' --max-time "$curl_max_time" \
     -H 'Content-Type: application/json' --data "$2" "${envoy_url}$1" 2>/dev/null ||
     printf '000'
 }
@@ -86,6 +89,35 @@ role_holder() {
 # role no live holder's claim names (GET /v1/roles/<role>'s client_instance_id).
 role_instance() {
   role_field "$1" 200 '.client_instance_id // ""'
+}
+
+# role_claim_holder ROLE, role_claim_instance ROLE: the session and the client instance the role's
+# claim names, whether or not its holder has registered inside the live window: the lookup's 200,
+# or its 404 for a holder that is not live, which names them too, but only where that 404 says the
+# claim stands (`reason: holder_lapsed`, `claim_released: false`) and its holder's session is still
+# registered (`holder_state: unresponsive`, not `gone`). Both are empty otherwise: for a role no
+# claim stands for, and for a claim whose holder's registration is gone. A row that asks whether
+# a refused claim or a release left the claim, and its holder's registration, where they were
+# reads these: whether the holder registered inside the last 10 s is another question, and under
+# load its last renewal can pass the live window before the read.
+role_claim_holder() {
+  role_claim_field "$1" holder
+}
+
+role_claim_instance() {
+  role_claim_field "$1" client_instance_id
+}
+
+# role_claim_field ROLE FIELD: role_claim_holder's and role_claim_instance's one read.
+role_claim_field() {
+  local code
+  code="$(listener_get "/v1/roles/$1")"
+  case "$code" in
+    200) jq -r --arg field "$2" '.[$field] // ""' "${work}/answer.json" ;;
+    404) jq -r --arg field "$2" \
+      'if .reason == "holder_lapsed" and .claim_released == false and .holder_state == "unresponsive"
+       then .[$field] // "" else "" end' "${work}/answer.json" ;;
+  esac
 }
 
 # role_handed_back ROLE: "true" where the lookup reports the hand-back mark the role's claim

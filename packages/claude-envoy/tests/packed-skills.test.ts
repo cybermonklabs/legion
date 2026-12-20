@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
-import { memoryRoot } from "@legion/test-fixtures/temporary-directories"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 
 // What the first tarball of this package held: no package/skills member at all. skills/<name> is
 // a link into the repository's skills/, `bun pm pack` packs a link as nothing, and so every

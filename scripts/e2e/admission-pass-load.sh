@@ -80,6 +80,8 @@ case "$mode" in
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$here/lib/nats-server.sh"
 source_dir=${LOAD_SOURCE:-$(cd "$here/../.." && pwd)}
 : "${LOAD_WORK:?LOAD_WORK must name a scratch directory for the run}"
 : "${LOAD_HEAD:?LOAD_HEAD must name the head commit}"
@@ -284,8 +286,8 @@ if [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then
 else
   nats_version=$(awk -F= '/^nats_version=/ {print $2; exit}' "$work/head/scripts/e2e/lib/live-daemon-proof.sh")
   [ -n "$nats_version" ] || fail "build: scripts/e2e/lib/live-daemon-proof.sh names no nats_version"
-  GOBIN="$work/bin" go install "github.com/nats-io/nats-server/v2@$nats_version" || fail "build: nats-server $nats_version did not install"
   nats_bin=$work/bin/nats-server
+  build_nats_server "$work/head/packages/envoy" "$nats_version" "$nats_bin" || fail "build: nats-server $nats_version did not build"
 fi
 mark "nats-server $("$nats_bin" --version)"
 

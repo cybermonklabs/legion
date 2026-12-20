@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -93,7 +93,7 @@ func TestMergeBotStagingARefusedInitialBuildTokenFetchesNothing(t *testing.T) {
 	if started, err := r.s.StartStaging(t.Context(), pending); err != nil || !started {
 		t.Fatalf("start pending build = %t, %v", started, err)
 	}
-	r.tokens.err = githubapp.ErrNoContentsWrite
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
 	r.step(t)
 	staging := r.first(t)
 	if r.builder.calls != 0 || staging.SHA != "" || len(staging.Pushes) != 0 {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -61,7 +62,7 @@ func serve(handler http.Handler, request *http.Request) *httptest.ResponseRecord
 // project's owner must be.
 func openAsk(t *testing.T, handler http.Handler, database *store.Store) string {
 	t.Helper()
-	if err := store.NewPgPeopleStore(database.Pool, testSigningKey, nil).Record(t.Context(), "alice"); err != nil {
+	if err := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil).Record(t.Context(), "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if response := serve(handler, personRequest(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RWD", "name": "Rewrite project"}, "alice")); response.Code != http.StatusCreated {

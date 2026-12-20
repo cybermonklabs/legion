@@ -1,11 +1,11 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
 import {
   AssistantRuntimeProvider,
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -30,11 +30,11 @@ beforeAll(async () => {
  * same frame on every visit, so it would leave the viewer permanently unable to talk to the
  * session.
  *
- * Both guards are in `conversation.ts`: `isRenderableFrame` drops such a frame, and
- * `toThreadMessages` emits text and nothing else for a user message, so a part type a future
- * publisher adds cannot reach the library either. This renders through the real runtime and the
- * real components rather than asserting the shapes, because it is the library's own conversion
- * that has to accept them.
+ * There are two guards: `isRenderableFrame` (`renderable-frame.ts`) drops such a frame, and
+ * `toThreadMessages` (`conversation.ts`) emits text and nothing else for a user message, so a part
+ * type a future publisher adds cannot reach the library either. This renders through the real
+ * runtime and the real components rather than asserting the shapes, because it is the library's
+ * own conversion that has to accept them.
  */
 
 const poisoned = [
@@ -220,4 +220,150 @@ test("a tool call's arguments that grow in place past their box are named once t
     restore();
     sheet.remove();
   }
+});
+
+/** A runtime event as the thread holds it: a user message whose one part is the `agent-event`
+ *  data part `toThreadMessages` reads the event's frame into. */
+function eventTurn(id: string, body: string): KeyedMessage {
+  return {
+    content: [
+      { data: { body, code: false, source: "Oh My Pi hook:" }, name: "agent-event", type: "data" },
+    ],
+    createdAt: new Date(20),
+    id,
+    role: "user",
+  };
+}
+
+test("an event row draws from its agent-event data part whatever its id, under a sender line that is no heading", () => {
+  const typed: KeyedMessage = {
+    content: [{ text: "Typed at the terminal", type: "text" }],
+    createdAt: new Date(30),
+    id: "e:omp:typed",
+    role: "user",
+  };
+  render(<Harness messages={[eventTurn("u20", "The hook ran."), typed]} />);
+  const row = screen.getByTestId("agent-message-event");
+  expect(row).toHaveAttribute("data-message-id", "u20");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Oh My Pi hook:");
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe("The hook ran.");
+  expect(within(screen.getByTestId("agent-thread")).queryAllByRole("heading")).toEqual([]);
+  expect(screen.getByTestId("agent-message-user")).toHaveAttribute(
+    "data-message-id",
+    "e:omp:typed"
+  );
+});
+
+test("a long event folds behind the shared fold control, which names the body it controls", async () => {
+  const user = userEvent.setup();
+  const body = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].join("\n");
+  render(<Harness messages={[eventTurn("e:omp:long", body)]} />);
+  const row = screen.getByTestId("agent-message-event");
+  const shown = within(row).getByTestId("agent-event-body");
+  const toggle = within(row).getByTestId("agent-event-toggle");
+  expect(toggle).toBe(within(row).getByRole("button", { name: "Show full event" }));
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAttribute("aria-controls", shown.id);
+  // `DisclosureToggle`'s 44 px touch target, which a row's own fold button went without.
+  expect(toggle).toHaveClass("min-h-11");
+  expect(shown.textContent).toBe("One\nTwo\nThree\nFour\nFive\nSix…");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(shown.textContent).toBe(body);
+});
+
+test("an event frame as the wire still sends it, a version-1 user message of text parts, draws as an event row", () => {
+  const frame = {
+    kind: "message",
+    message: {
+      at: 20,
+      id: "e:claude:hook",
+      parts: [
+        { text: "Claude Code hook:", type: "text" },
+        { text: "Formatted 2 files.", type: "text" },
+      ],
+      role: "user",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  } satisfies AgentStreamFrame;
+  render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, [frame]))} />);
+  const row = screen.getByTestId("agent-message-event");
+  expect(row).toHaveAttribute("data-message-id", "e:claude:hook");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Claude Code hook:");
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe("Formatted 2 files.");
+});
+
+/** A turn that reasoned before it answered, as the thread holds it while the session writes it
+ *  and once it stops. */
+function reasoningTurn(running: boolean, answer?: string): KeyedMessage {
+  return {
+    content: [
+      { text: "Weighing **both** paths.", type: "reasoning" },
+      ...(answer === undefined ? [] : [{ text: answer, type: "text" as const }]),
+    ],
+    createdAt: new Date(40),
+    id: "a40",
+    role: "assistant",
+    status: running ? { type: "running" } : { reason: "stop", type: "complete" },
+  };
+}
+
+/** The reasoning's words as drawn, or null while they are folded away. */
+function reasoningWords(): string | null {
+  return (
+    screen.getByTestId("agent-reasoning").querySelector(".dispatch-markdown")?.textContent ?? null
+  );
+}
+
+test("reasoning is open while it streams, folds to how long it thought once it is done, though the answer still streams, and a press opens it again", async () => {
+  const user = userEvent.setup();
+  const start = Date.parse("2026-12-16T10:00:00Z");
+  setSystemTime(new Date(start));
+  try {
+    const view = render(<Harness messages={[reasoningTurn(true)]} />);
+    const toggle = within(screen.getByTestId("agent-reasoning")).getByTestId(
+      "agent-reasoning-toggle"
+    );
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle.textContent).toBe("Thinking…");
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+    const words = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(words?.querySelector(".dispatch-markdown")?.textContent).toBe("Weighing both paths.");
+
+    // The session moves on to its answer: the reasoning is done, so it folds while the answer
+    // streams below it.
+    setSystemTime(new Date(start + 12_000));
+    view.rerender(<Harness messages={[reasoningTurn(true, "Take the left")]} />);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.textContent).toBe("Thought for 12 s");
+    expect(reasoningWords()).toBeNull();
+
+    setSystemTime(new Date(start + 15_000));
+    view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.textContent).toBe("Thought for 12 s");
+    expect(reasoningWords()).toBeNull();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("reasoning the view never saw streaming, as on a replayed turn, starts folded under its summary", async () => {
+  const user = userEvent.setup();
+  render(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
+  const toggle = within(screen.getByTestId("agent-reasoning")).getByTestId(
+    "agent-reasoning-toggle"
+  );
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle.textContent).toBe("Reasoning");
+  expect(reasoningWords()).toBeNull();
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
 });

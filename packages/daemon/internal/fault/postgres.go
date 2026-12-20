@@ -47,7 +47,7 @@ const (
 const (
 	// NotCommitted is the caller's proof that a transaction with a lost reply did not commit.
 	NotCommitted = "not_committed"
-	// NestedAcquire is store.ErrNestedAcquire's code. No retry can fix that write.
+	// NestedAcquire is poolguard.ErrNestedAcquire's code. No retry can fix that write.
 	NestedAcquire = "nested_acquire"
 	// NotPostgres returns a write's own error to its caller rather than rerunning
 	// the write when PostgreSQL or pgx supplied no evidence for retrying.

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // acmeProject is the Dispatch project the tests of this package that record their issues under a
@@ -762,7 +763,7 @@ func silent() *slog.Logger {
 func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logger) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: acmeProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, log)
+		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, cap, acmeProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	return admission
@@ -774,7 +775,7 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), source, id, fact,
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)

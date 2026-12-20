@@ -43,9 +43,10 @@ type addressedRole struct {
 // the given order and without duplicates, so a role named twice, or two roles one agent works, is
 // told once. A recipient with no role is a phase no worker holds, and is skipped.
 //
-// A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
-// and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
-// failed read of the runs is the transaction's failure under either policy. runs is the open runs
+// A nil unnamable policy aborts the transaction if a token cannot be built, or if no one claim works
+// a recipient's role (RoleWorker's refusal). The conflict and gate notices and the CI message
+// (tellChecks) use logUnnamable so an invalid recipient does not roll back the record. A failed read
+// of the runs is the transaction's failure under either policy. runs is the open runs
 // a caller already read in tx for every recipient's issue, so the rows are read once; nil reads
 // them here.
 func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error, runs []record.Run) ([]addressedRole, error) {

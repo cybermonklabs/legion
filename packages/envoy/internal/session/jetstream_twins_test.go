@@ -119,6 +119,21 @@ func (j losingUpdateJS) Update(_ context.Context, key string, value []byte, revi
 	return j.kv.Update(key, value, revision)
 }
 
+func (kv advancingLossKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return advancingLossJS{KeyValue: inner, kv: kv}
+}
+
+// advancingLossJS is advancingLossKV's jetstream twin: every conditional update moves the clock on
+// and loses, counted with the wrapper's.
+type advancingLossJS struct {
+	jetstream.KeyValue
+	kv advancingLossKV
+}
+
+func (j advancingLossJS) Update(_ context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.kv.Update(key, value, revision)
+}
+
 func (kv *faultyDeleteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &faultyDeleteJS{KeyValue: inner, kv: kv}
 }

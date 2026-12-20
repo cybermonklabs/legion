@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -291,7 +292,7 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 	var confirmed store.PodReleaseConfirmation
 	var recorded bool
 	var records store.WorkspaceReleaseRecords
-	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if confirmed, recorded, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
 			return err

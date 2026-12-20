@@ -192,14 +192,15 @@ type operatorCall struct {
 	method, path, does string
 }
 
-// operatorCalls are the four routes that read their caller's operator (operatorOf), each aimed at
-// box.
+// operatorCalls are the five routes that read their caller's operator (operatorOf), each aimed at
+// box or at what ada owns.
 func operatorCalls(box personsBox) []operatorCall {
 	return []operatorCall{
 		{http.MethodGet, "/v1/operator/machines", "lists ada's machine logins, her box login " + box.login + " among them"},
 		{http.MethodPost, "/v1/operator/machines/" + box.login + "/revoke", "ends ada's box login " + box.login + " and her box session " + box.session},
 		{http.MethodGet, "/v1/operator/grants", "lists ada's grants, grant " + box.grant + " of her box session among them"},
 		{http.MethodPost, "/v1/operator/grants/" + box.grant + "/revoke", "ends grant " + box.grant + " of ada's box session " + box.session},
+		{http.MethodPut, "/v1/operator/containers/githubtoken.ada", "stores a credential in ada's container githubtoken.ada, which her pods are served"},
 	}
 }
 
@@ -283,9 +284,9 @@ func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 }
 
 // TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox: a person's pod login acts
-// for the person on secrets alone. Each of the four operator routes refuses it, 403
+// for the person on secrets alone. Each of the five operator routes refuses it, 403
 // PERSON_POD_LOGIN, and the person's box login, its session and the session's grant stay live.
-// The same four routes then serve the person's box login. Its machine list names the box, a
+// The four machine and grant routes then serve the person's box login. Its machine list names the box, a
 // second machine of the person and the pod's login. Its grant list names the box session's
 // grant. It revokes that grant and the second machine's login.
 func TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox(t *testing.T) {

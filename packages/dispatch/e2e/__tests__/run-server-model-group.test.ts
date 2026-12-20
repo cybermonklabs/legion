@@ -9,7 +9,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 // `e2e/run-server.sh` gives the server Rewrite and Define's model group, read before the script
 // removes every inherited `DISPATCH_*` variable: a caller's own `DISPATCH_REWRITE_DEFINE_MODEL_*`
 // group where the caller sets one, else the stand-in model's where `FAKE_MODEL_PORT` names it, and
-// with the stand-in's a 30-second bound on a Define (`DISPATCH_TEST_DEFINE_BOUND`) unless the
+// with the stand-in's a 10-second bound on a Define (`DISPATCH_TEST_DEFINE_BOUND`) unless the
 // caller sets its own. A stand-in server binary prints what it got.
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 // Resolved, since the script makes a relative key file absolute against bash's own $PWD, which a
@@ -75,7 +75,7 @@ test("run-server.sh gives the server the stand-in's group where FAKE_MODEL_PORT 
     DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE: "unset",
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: "1000000",
     DISPATCH_TEST_MODEL_URL: "http://127.0.0.1:9030",
-    DISPATCH_TEST_DEFINE_BOUND: "30s",
+    DISPATCH_TEST_DEFINE_BOUND: "10s",
   });
   expect(ownBound).toMatchObject({ DISPATCH_TEST_DEFINE_BOUND: "3s" });
   expect(Object.values(none)).toEqual(printed.map(() => "unset"));
