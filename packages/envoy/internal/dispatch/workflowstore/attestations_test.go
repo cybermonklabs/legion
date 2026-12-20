@@ -289,22 +289,124 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	}
 }
 
-// A person records an acceptance under a random (version 4) id alone: the daemon's derived run id,
-// a version 5 uuid of public values, is refused and makes no node, so the daemon's later write at
-// it makes the node, which names the daemon as its maker.
-func TestAnOwnAcceptanceRefusesTheDaemonsDerivedRunID(t *testing.T) {
+// acceptedAt is alice's acceptance of acme/widgets#12 at head, passed, under id: the write a client
+// that names the head in the write that makes the run sends (DISP's acceptance clients).
+func acceptedAt(id, head string) StepWrite {
+	w := acceptanceOf(id)
+	w.Result, w.EndedAt, w.EndCommit = new(ResultPassed), new(minute(1)), new(head)
+	return w
+}
+
+// A person's acceptance may take its acceptance id (AcceptanceStepID of the record's issue, pull
+// request and head) instead of a random one: the write makes the run, the same write again, a
+// retry or a second click, is the same record and appends nothing, and alice through another
+// session writes it again with no effect either. The control is the random id, which makes a second
+// record of the same acceptance.
+func TestAPersonsAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	derived := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte("LEG-1/1/default/step/2/1")).String()
+	id := AcceptanceStepID("LEG-1", "acme/widgets", 12, commitOf("e"))
+	if parsed := uuid.MustParse(id); parsed.Version() != 5 {
+		t.Fatalf("the acceptance id %s is a version %d uuid, want 5", id, parsed.Version())
+	}
+	if _, err := tryPutOwn(pool, acceptedAt(id, commitOf("e")), alice, minute(1)); err != nil {
+		t.Fatalf("alice's acceptance under its acceptance id: %v", err)
+	}
 	before := wholeLog(t, pool)
-	if _, err := tryPutOwn(pool, acceptanceOf(derived), alice, minute(0)); !errors.Is(err, ErrStepInput) || !strings.Contains(err.Error(), "version 5") {
-		t.Fatalf("alice's acceptance at the daemon's derived id answered %v, want ErrStepInput naming version 5", err)
+	if _, err := tryPutOwn(pool, acceptedAt(id, commitOf("e")), alice, minute(2)); err != nil {
+		t.Fatalf("the retry of alice's acceptance: %v", err)
+	}
+	if _, err := tryPutOwn(pool, acceptedAt(id, commitOf("e")), model.Actor{Kind: "user", ID: "alice", Proven: true}, minute(3)); err != nil {
+		t.Fatalf("alice's second click, through another session: %v", err)
 	}
 	if after := wholeLog(t, pool); len(after) != len(before) {
-		t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
+		t.Fatalf("the retry and the second click appended %d tuples, want none", len(after)-len(before))
+	}
+	if _, err := tryPutOwn(pool, acceptedAt(uuid.NewString(), commitOf("e")), alice, minute(4)); err != nil {
+		t.Fatalf("the control, alice's acceptance under a random id: %v", err)
+	}
+	runs, err := IssueSteps(context.Background(), pool, "LEG-1")
+	if err != nil {
+		t.Fatalf("read the runs of LEG-1: %v", err)
+	}
+	under := 0
+	for _, run := range runs {
+		if run.ID == id {
+			under++
+			if run.EndCommit != commitOf("e") || !reflect.DeepEqual(run.MadeBy, alice) {
+				t.Fatalf("the run under the acceptance id = %+v, want alice's acceptance at eeee…", run.Step)
+			}
+		}
+	}
+	if under != 1 || len(runs) != 2 {
+		t.Fatalf("LEG-1 holds %d runs, %d under the acceptance id; want 2, one under it and the control's", len(runs), under)
+	}
+}
+
+// Any other version 5 id is refused ErrStepInput and makes no node: the acceptance id of another
+// head than the one the write names, the acceptance id of the head named by a write that names no
+// head, so the record's own head is unknown, and the Legion daemon's derived run id, a version 5
+// uuid of public values, so the daemon's later write at it makes the node, which names the daemon
+// as its maker. A version 3 uuid is refused too.
+func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	derived := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte("LEG-1/1/default/step/2/1")).String()
+	for _, tc := range []struct {
+		name, said string
+		write      StepWrite
+	}{
+		{"the acceptance id of another head", "is not the acceptance id", acceptedAt(AcceptanceStepID("LEG-1", "acme/widgets", 12, commitOf("f")), commitOf("e"))},
+		{"a write that names no head", "end_commit", acceptanceOf(AcceptanceStepID("LEG-1", "acme/widgets", 12, commitOf("e")))},
+		{"the daemon's derived run id", "is not the acceptance id", acceptedAt(derived, commitOf("e"))},
+		{"a version 3 uuid", "version 3", acceptedAt(uuid.NewMD5(uuid.NameSpaceOID, []byte("LEG-1")).String(), commitOf("e"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := wholeLog(t, pool)
+			if _, err := tryPutOwn(pool, tc.write, alice, minute(0)); !errors.Is(err, ErrStepInput) || !strings.Contains(err.Error(), tc.said) {
+				t.Fatalf("the write answered %v, want ErrStepInput saying %q", err, tc.said)
+			}
+			if after := wholeLog(t, pool); len(after) != len(before) {
+				t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
+			}
+		})
 	}
 	put(t, pool, startOf(implementer(derived), minute(1)), minute(1))
 	if maker := stepOf(t, pool, "LEG-1", derived).MadeBy; !reflect.DeepEqual(maker, daemon) || !stepOf(t, pool, "LEG-1", derived).MadeByDaemon() {
 		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", maker)
+	}
+}
+
+// A person's acceptance states no field only the daemon's run of an agent has: its session, agent,
+// model, set model, profile, answers, returned_to or fix_check. Each is refused as another writer's
+// field, naming it, and writes nothing; the control, the acceptance without it, lands.
+func TestAPersonsAcceptanceStatesNoFieldOnlyTheDaemonStates(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	for _, tc := range []struct {
+		field string
+		set   func(*StepWrite)
+	}{
+		{"session", func(w *StepWrite) { w.Session = new("alice-agent") }},
+		{"agent", func(w *StepWrite) { w.Agent = new("legion-leg-leg-1-acceptance") }},
+		{"model", func(w *StepWrite) { w.Model = new("anthropic/claude-opus-5") }},
+		{"set_model", func(w *StepWrite) { w.SetModel = new("anthropic/claude-opus-5") }},
+		{"profile", func(w *StepWrite) { w.Profile = new("legacy") }},
+		{"answers", func(w *StepWrite) { w.Answers = &[]StepAnswer{} }},
+		{"returned_to", func(w *StepWrite) { w.Result, w.ReturnedTo = new(ResultFailed), new(1) }},
+		{"fix_check", func(w *StepWrite) { w.FixCheck = new("b-ci-lint") }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			write := acceptanceOf(uuid.NewString())
+			tc.set(&write)
+			before := wholeLog(t, pool)
+			if _, err := tryPutOwn(pool, write, alice, minute(0)); !errors.Is(err, ErrStepOtherWriter) || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("the write answered %v, want ErrStepOtherWriter naming %s", err, tc.field)
+			}
+			if after := wholeLog(t, pool); len(after) != len(before) {
+				t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
+			}
+		})
+	}
+	if _, err := tryPutOwn(pool, acceptanceOf(uuid.NewString()), alice, minute(1)); err != nil {
+		t.Fatalf("the control, the acceptance without a daemon's field: %v", err)
 	}
 }
 

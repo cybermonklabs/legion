@@ -2,9 +2,30 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// AcceptanceNamespace is the namespace of the id a person's acceptance of one pull request at one
+// head may take instead of a random one (AcceptanceStepID): the version 5 uuid of the name
+// "dispatch-acceptance" in the OID namespace, defc261e-1c99-5eb3-8b55-0df00d117e45. It is not the
+// namespace of the Legion daemon's run ids, so no acceptance id is a daemon run's id but by a SHA-1
+// collision.
+var AcceptanceNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("dispatch-acceptance"))
+
+// AcceptanceStepID is the id of a person's acceptance of pull request pullRequest of repo, as
+// owner/name, at head, a commit, on issue: the version 5 uuid in AcceptanceNamespace of the name
+// "<issue>/<repo>/<pullRequest>/<head>", each part as the record holds it (the issue's key, the
+// repo and number its pull request pair holds, and its end_commit). A client that writes an
+// acceptance under it writes the same record again on a retry, and two writes of one acceptance
+// make one record; PutOwnAcceptance admits a version 5 id only where it is this id of the record's
+// own values.
+func AcceptanceStepID(issue, repo string, pullRequest int, head string) string {
+	return uuid.NewSHA1(AcceptanceNamespace, fmt.Appendf(nil, "%s/%s/%d/%s", issue, repo, pullRequest, head)).String()
+}
 
 // AcceptanceSteps answers each acceptance:owner step of the issue's newest plan, in plan order,
 // with its newest run in that plan's generation, matched by task, place, kind and role as the

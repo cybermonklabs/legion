@@ -233,7 +233,9 @@ func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 
 // An acceptance is the assignee's alone, and hers only of a run she made: another person, a run of
 // another role, a run the daemon made, the rating route and an issue with no assignee are each
-// refused, and the daemon's own write of its acceptance still lands.
+// refused, and the daemon's own write of its acceptance still lands. Each refusal of the assignee
+// rule says why in its own words, which the refusal of every person's write before that rule did
+// not; the rating route, which stays the daemon's, keeps its words.
 func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -248,16 +250,16 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		name, login, target string
 		body                map[string]any
 		status              int
-		code                string
+		code, said          string
 	}{
-		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, "STEP_WRITER"},
-		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, "STEP_WRITER"},
-		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": hexOf("f")}, http.StatusForbidden, "STEP_WRITER"},
-		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, "STEP_WRITER"},
+		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, "STEP_WRITER", "is not that person"},
+		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, "STEP_WRITER", "records an acceptance alone"},
+		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": hexOf("f")}, http.StatusForbidden, "STEP_WRITER", "writes only an acceptance it made itself"},
+		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, "STEP_WRITER", ""},
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPut, tc.target, tc.body, tc.login)
-		if code, _ := refusalOf(t, refused); refused.Code != tc.status || code != tc.code {
-			t.Errorf("%s: status=%d body=%s, want %d %s", tc.name, refused.Code, refused.Body.String(), tc.status, tc.code)
+		if code, text := refusalOf(t, refused); refused.Code != tc.status || code != tc.code || !strings.Contains(text, tc.said) {
+			t.Errorf("%s: status=%d body=%s, want %d %s saying %q", tc.name, refused.Code, refused.Body.String(), tc.status, tc.code, tc.said)
 		}
 	}
 	if record := stepOf(t, handler, issue, daemons); record.EndCommit != nil {
@@ -268,8 +270,40 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		t.Fatalf("leave the issue with no assignee: %v", err)
 	}
 	unassigned := dispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), acceptanceBody(), "alice")
-	if code, _ := refusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != "STEP_WRITER" {
-		t.Fatalf("an issue with no assignee: status=%d body=%s, want 403 STEP_WRITER", unassigned.Code, unassigned.Body.String())
+	if code, text := refusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != "STEP_WRITER" || !strings.Contains(text, "has no assignee") {
+		t.Fatalf("an issue with no assignee: status=%d body=%s, want 403 STEP_WRITER saying it has no assignee", unassigned.Code, unassigned.Body.String())
+	}
+}
+
+// The assignee's acceptance client names the accepted head in the step write that makes the run,
+// under its acceptance id (workflowstore.AcceptanceStepID of the issue, the pull request and the
+// head): the write at /api/v1, its retry, and the same write at /api/v2 are one record, holding the
+// pull request and the head. The acceptance id of another head than the one the body names is 400
+// STEP_INPUT and makes nothing.
+func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Accepted once, written thrice")
+	id := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("e"))
+	body := withFields(acceptanceBody(), map[string]any{"end_commit": hexOf("e")})
+	for _, prefix := range []string{"/api/v1", "/api/v1", "/api/v2"} {
+		if written := dispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
+			t.Fatalf("her acceptance at %s: status=%d body=%s, want 200", prefix, written.Code, written.Body.String())
+		}
+	}
+	steps := stepsOf(t, handler, issue)
+	if len(steps) != 1 || steps[0].ID != id || steps[0].EndCommit == nil || *steps[0].EndCommit != hexOf("e") ||
+		steps[0].PullRequest == nil || *steps[0].PullRequest != 12 {
+		t.Fatalf("the read lists %s, want the one acceptance of acme/widgets#12 at eeee… under %s", asJSON(t, steps), id)
+	}
+
+	other := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("f"))
+	refused := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+other, body, "alice")
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "STEP_INPUT" || !strings.Contains(text, "is not the acceptance id") {
+		t.Fatalf("the acceptance id of another head: status=%d body=%s, want 400 STEP_INPUT saying it is not the acceptance id", refused.Code, refused.Body.String())
+	}
+	if steps := stepsOf(t, handler, issue); len(steps) != 1 {
+		t.Fatalf("the refused write left %d runs, want the one acceptance", len(steps))
 	}
 }
 
