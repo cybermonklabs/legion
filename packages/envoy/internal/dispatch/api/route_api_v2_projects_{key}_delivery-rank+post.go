@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Sight:    sightPath,
-		Resource: "delivery-rank", Kind: kindComputation,
+		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
 		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+deliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRank,

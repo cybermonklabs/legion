@@ -532,7 +532,7 @@ jobs:
       - run: echo notes
 YAML
 }
-merge_group_if="(github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1'"
+merge_group_if="(github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')"
 merge_group_job_if="($merge_group_if) || github.event_name == 'schedule'"
 root=$(fixture merge-group-check)
 merge_group_file "$root" "$merge_group_if" "$merge_group_job_if"
@@ -565,7 +565,7 @@ for drift in widened merge-group-only; do
 done
 
 echo "case: a required check's name of four arms, beside the if: of its three conditions"
-# A private-names job may run on a merge group's first attempt, on the scheduled run and on a
+# A private-names job may run on every attempt of a merge group, on the scheduled run and on a
 # dispatch, named for each: rule 9 reads any number of conditioned arms, and the three-arm form
 # above still passes.
 dispatch_if="(github.event_name == 'workflow_dispatch' && github.run_attempt == '1')"
@@ -640,8 +640,8 @@ name: Private names
 on: pull_request_target
 jobs:
   private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-latest
     steps:
       - run: echo names
