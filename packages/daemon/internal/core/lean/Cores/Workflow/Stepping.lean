@@ -147,201 +147,91 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
-/-- The consecutive joined steps after a group's first place, in place order. -/
-def groupAfter (place : Int64) : List LineStep → List Int64
+/-- Go's `groupAfterFrom`: the step places from `p` on, along `steps` (the line from `p`), each joined to the one
+before it, until the first that is not. -/
+def groupAfterFrom (p : Int64) : List LineStep → List Int64
   | [] => []
   | step :: rest =>
-    if step.together then
-      (place + 1) :: groupAfter (place + 1) rest
-    else []
+    if step.together && step.phase != Retro && step.phase != Merging then p :: groupAfterFrom (p + 1) rest else []
 
-/-- The group beginning at the task's standing place. A later step is joined to its predecessor. -/
-def groupOf (t : Task) : List Int64 :=
-  t.«at» :: groupAfter t.«at» (t.line.drop t.«at».toNatClampNeg)
-
-theorem groupAfter_no_joins (place : Int64) (steps : List LineStep)
-    (h : ∀ s ∈ steps, s.together = false) : groupAfter place steps = [] := by
+theorem groupAfterFrom_no_joins (p : Int64) (steps : List LineStep)
+    (h : ∀ s ∈ steps, s.together = false) : groupAfterFrom p steps = [] := by
   cases steps with
   | nil => rfl
   | cons s rest =>
     have hs : s.together = false := h s (by simp)
-    simp [groupAfter, hs]
+    simp [groupAfterFrom, hs]
 
-theorem groupOf_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) :
-    groupOf t = [t.«at»] := by
-  have hd : ∀ s ∈ t.line.drop t.«at».toNatClampNeg, s.together = false := by
-    intro s hs
-    exact h s (List.mem_of_mem_drop hs)
-  simp [groupOf, groupAfter_no_joins _ _ hd]
-
-/-- The original group's first place, including members before an active suffix. -/
-def groupBefore (place : Int64) : List LineStep → Int64
+/-- Go's `groupBack`: from `place`, whose step heads `steps` (the line before and at `place`, nearest first), the
+place before each step place joined to the step place before it. -/
+def groupBack (place : Int64) : List LineStep → Int64
   | [] => place
   | step :: rest =>
-    if place > 1 && step.together then groupBefore (place - 1) rest else place
+    match rest with
+    | prev :: _ =>
+      if place > 1 && step.together && step.phase != Retro && step.phase != Merging &&
+          prev.phase != Retro && prev.phase != Merging then groupBack (place - 1) rest
+      else place
+    | [] => place
 
-def groupStart (t : Task) : Int64 :=
-  groupBefore t.«at» (t.line.take t.«at».toNatClampNeg).reverse
-
-def wholeGroupOf (t : Task) : List Int64 :=
-  let first := groupStart t
-  first :: groupAfter first (t.line.drop first.toNatClampNeg)
-
-theorem groupBefore_no_joins (place : Int64) (steps : List LineStep)
-    (h : ∀ s ∈ steps, s.together = false) : groupBefore place steps = place := by
+theorem groupBack_no_joins (place : Int64) (steps : List LineStep)
+    (h : ∀ s ∈ steps, s.together = false) : groupBack place steps = place := by
   cases steps with
   | nil => rfl
   | cons s rest =>
     have hs : s.together = false := h s (by simp)
-    simp [groupBefore, hs]
-
-theorem wholeGroupOf_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) :
-    wholeGroupOf t = [t.«at»] := by
-  have hb : ∀ s ∈ (t.line.take t.«at».toNatClampNeg).reverse, s.together = false := by
-    intro s hs
-    exact h s (List.mem_of_mem_take (List.mem_reverse.mp hs))
-  have hs : groupStart t = t.«at» := groupBefore_no_joins _ _ hb
-  have hd : ∀ s ∈ t.line.drop t.«at».toNatClampNeg, s.together = false := by
-    intro s hm
-    exact h s (List.mem_of_mem_drop hm)
-  simp [wholeGroupOf, hs, groupAfter_no_joins _ _ hd]
-
-/-- The group's decision keeps each member's report, in step order. -/
-inductive GroupDecision where
-  | waiting
-  | rerun (places : List Int64)
-  | passed (reports : List GroupReport)
-  | returned (place : Int64) (reports : List GroupReport) (reviewChanges : Bool)
-  deriving DecidableEq, Repr, Inhabited
-
-def groupReportsOf (members : List Int64) (reports : List GroupReport) : List GroupReport :=
-  members.filterMap fun place => reports.find? fun report => report.place == place
-
-def groupFailed (report : GroupReport) : Bool :=
-  report.verdict == VerdictFail || report.verdict == DecisionChangesRequested
-
-/-- Members whose retained report is absent, stale or a failure. -/
-def groupUnready (members : List Int64) (head : String) (reports : List GroupReport) : List Int64 :=
-  members.filter fun place =>
-    match reports.find? (fun report => report.place == place) with
-    | none => true
-    | some report => report.head != head || groupFailed report
-
-def groupReturnTarget (fallback : Int64 → Int64) (reports : List GroupReport) : Int64 :=
-  reports.foldl (fun earliest report =>
-    if groupFailed report then
-      let target := if report.returnTo > 0 then report.returnTo else fallback report.place
-      if earliest == 0 || target < earliest then target else earliest
-    else earliest) 0
-
-/-- Decide a suffix only after its reports agree. Advancing additionally checks the whole original group. -/
-def decideGroup (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
-    (reports : List GroupReport) : GroupDecision :=
-  let found := groupReportsOf active reports
-  if head == "" || whole.isEmpty || active.isEmpty ||
-      !(active.all fun place => whole.contains place) || found.length != active.length then .waiting
-  else
-    let stale := found.filter fun report => report.head != head
-    if !stale.isEmpty then .rerun (stale.map (·.place))
-    else if found.any groupFailed then
-      .returned (groupReturnTarget fallback found) found
-        (found.any fun report => report.verdict == DecisionChangesRequested)
-    else
-      let unfinished := groupUnready whole head reports
-      if !unfinished.isEmpty then .rerun unfinished
-      else .passed (groupReportsOf whole reports)
-
-theorem decideGroup_waits_for_every_report (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
-    (reports : List GroupReport) (h : (groupReportsOf active reports).length ≠ active.length) :
-    decideGroup whole active head fallback reports = .waiting := by
-  simp [decideGroup, h]
-
-theorem decideGroup_returned_has_all_active (whole active : List Int64) (head : String) (fallback : Int64 → Int64) (target : Int64)
-    (reports kept : List GroupReport) (reviewChanges : Bool)
-    (h : decideGroup whole active head fallback reports = .returned target kept reviewChanges) :
-    (groupReportsOf active reports).length = active.length := by
-  apply Classical.byContradiction
-  intro hn
-  have hw := decideGroup_waits_for_every_report whole active head fallback reports hn
-  rw [hw] at h
-  contradiction
-
-theorem decideGroup_returned_keeps_reports (whole active : List Int64) (head : String) (fallback : Int64 → Int64) (target : Int64)
-    (reports kept : List GroupReport) (reviewChanges : Bool)
-    (h : decideGroup whole active head fallback reports = .returned target kept reviewChanges) :
-    kept = groupReportsOf active reports ∧ target = groupReturnTarget fallback kept ∧
-      reviewChanges = (kept.any fun report => report.verdict == DecisionChangesRequested) := by
-  simp only [decideGroup] at h
-  repeat' split at h <;> simp_all
-  rcases h with ⟨ht, hk, hr⟩
-  subst kept
-  exact ⟨ht.symm, hr.symm⟩
-
-theorem decideGroup_returned_at_one_head (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
-    (target : Int64) (reports kept : List GroupReport) (reviewChanges : Bool)
-    (h : decideGroup whole active head fallback reports = .returned target kept reviewChanges) :
-    ∀ report ∈ kept, report.head = head := by
-  simp only [decideGroup] at h
-  repeat' split at h <;> simp_all
-
-theorem decideGroup_passed_requires_whole (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
-    (reports kept : List GroupReport) (h : decideGroup whole active head fallback reports = .passed kept) :
-    (groupUnready whole head reports).isEmpty = true := by
-  simp only [decideGroup] at h
-  repeat' split at h <;> simp_all
-
-theorem groupUnready_empty_has_passes (members : List Int64) (head : String) (reports : List GroupReport)
-    (h : (groupUnready members head reports).isEmpty = true) :
-    ∀ place ∈ members, ∃ report ∈ reports, report.place = place ∧ report.head = head ∧ groupFailed report = false := by
-  have hz : groupUnready members head reports = [] := by simpa using h
-  intro place hp
-  have hn : (match reports.find? (fun report => report.place == place) with
-    | none => true
-    | some report => report.head != head || groupFailed report) = false := by
-    have hn : place ∉ groupUnready members head reports := by simp [hz]
-    simpa [groupUnready, hp] using hn
-  cases hf : reports.find? (fun report => report.place == place) with
-  | none => simp [hf] at hn
-  | some report =>
-    have hm := List.mem_of_find?_eq_some hf
-    have he := List.find?_some hf
-    simp [hf, Bool.or_eq_false_iff] at hn
-    exact ⟨report, hm, beq_iff_eq.mp he, hn.1, hn.2⟩
-
-theorem decideGroup_passed_has_whole_head (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
-    (reports kept : List GroupReport) (h : decideGroup whole active head fallback reports = .passed kept) :
-    ∀ place ∈ whole, ∃ report ∈ reports, report.place = place ∧ report.head = head ∧ groupFailed report = false :=
-  groupUnready_empty_has_passes whole head reports (decideGroup_passed_requires_whole whole active head fallback reports kept h)
-
-private def groupExampleReport (place : Int64) (head verdict : String) (target : Int64) : GroupReport :=
-  { place, head, verdict, returnTo := target, report := "" }
-
-example : decideGroup [2, 3] [2, 3] "h" (fun _ => 1) [groupExampleReport 2 "h" VerdictFail 1] = .waiting := by decide
-
-example : decideGroup [2, 3] [2, 3] "h2" (fun _ => 1)
-    [groupExampleReport 2 "h1" VerdictPass 0, groupExampleReport 3 "h2" VerdictPass 0] = .rerun [2] := by decide
-
-example : decideGroup [2, 3] [2, 3] "h" (fun _ => 1)
-    [groupExampleReport 2 "h" VerdictFail 2, groupExampleReport 3 "h" DecisionChangesRequested 1] =
-      .returned 1 [groupExampleReport 2 "h" VerdictFail 2, groupExampleReport 3 "h" DecisionChangesRequested 1] true := by decide
-
-example : decideGroup [2, 3, 4] [3, 4] "h2" (fun _ => 1)
-    [groupExampleReport 2 "h1" VerdictPass 0, groupExampleReport 3 "h2" VerdictPass 0,
-      groupExampleReport 4 "h2" VerdictPass 0] = .rerun [2] := by decide
-
-example : decideGroup [2, 3, 4] [3, 4] "h" (fun _ => 1)
-    [groupExampleReport 2 "h" VerdictPass 0, groupExampleReport 3 "h" VerdictPass 0,
-      groupExampleReport 4 "h" VerdictPass 0] =
-      .passed [groupExampleReport 2 "h" VerdictPass 0, groupExampleReport 3 "h" VerdictPass 0,
-        groupExampleReport 4 "h" VerdictPass 0] := by decide
-
-example : decideGroup [2, 3] [2, 3] "h" (fun place => if place == 2 then 2 else 1)
-    [groupExampleReport 2 "h" VerdictFail 0, groupExampleReport 3 "h" VerdictFail 0] =
-      .returned 1 [groupExampleReport 2 "h" VerdictFail 0, groupExampleReport 3 "h" VerdictFail 0] false := by decide
+    cases rest with
+    | nil => rfl
+    | cons prev more => simp [groupBack, hs]
 
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
+
+/-- Go's `groupAfter`: each step place after `place` on `t`'s line joined to the one before it, in order. -/
+def groupAfter (t : Task) (place : Int64) : List Int64 :=
+  groupAfterFrom (place + 1) (t.line.drop (place + 1 - 1).toNatClampNeg)
+
+/-- Go's `groupOf`: the active group of `t`, its place and each step place after it joined to the one before it; a
+place that is no step place is a group of its own. -/
+def groupOf (t : Task) : List Int64 :=
+  if !isStepPlace t t.«at» then [t.«at»] else t.«at» :: groupAfter t t.«at»
+
+/-- Go's `groupStart`: the first member of the stored group that holds `t`'s place. -/
+def groupStart (t : Task) : Int64 :=
+  if !isStepPlace t t.«at» then t.«at» else groupBack t.«at» (t.line.take t.«at».toNatClampNeg).reverse
+
+/-- Go's `memberView`: `t` read at `place`, a member of its group. -/
+def memberView (t : Task) (place : Int64) : Task := { t with «at» := place }
+
+/-- Go's `wholeGroupOf`: every member of the stored group that holds `t`'s place, from its first. -/
+def wholeGroupOf (t : Task) : List Int64 := groupOf (memberView t (groupStart t))
+
+/-- Go's `grouped`: `t` stands in a group of more than one step. -/
+def grouped (t : Task) : Bool := (wholeGroupOf t).length > 1
+
+/-- Go's `groupMember`: the place of the active member of `t`'s group whose step `role` works, 0 for none. -/
+def groupMember (t : Task) (role : String) : Int64 :=
+  ((groupOf t).find? fun p => (stepAt t p).1.role == role).getD 0
+
+theorem groupAfter_no_joins (t : Task) (place : Int64) (h : ∀ s ∈ t.line, s.together = false) :
+    groupAfter t place = [] :=
+  groupAfterFrom_no_joins _ _ fun s hs => h s (List.mem_of_mem_drop hs)
+
+/-- A task whose line joins no step is a group of its own place. -/
+theorem groupOf_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : groupOf t = [t.«at»] := by
+  simp [groupOf, groupAfter_no_joins t _ h]
+
+theorem groupStart_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : groupStart t = t.«at» := by
+  unfold groupStart
+  split
+  · rfl
+  · exact groupBack_no_joins _ _ fun s hs => h s (List.mem_of_mem_take (List.mem_reverse.mp hs))
+
+/-- A task whose line joins no step stands in no group: every step of it runs alone, as before joins. -/
+theorem grouped_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : grouped t = false := by
+  have hv : ∀ s ∈ (memberView t (groupStart t)).line, s.together = false := h
+  simp [grouped, wholeGroupOf, groupOf_no_joins _ hv]
 
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
@@ -502,24 +392,38 @@ def subjectOf (issue task : String) (place : Int64) (role : String) (entry : Int
 
 /-! ## One step under way -/
 
+/-- Go's `groupTake`: what a member's report came to under the report's group: whether it reported at all (a pass or
+a fail, which `moveOn` and `returnWork` take in place of moving), whether it failed, the step it named to return to and
+its reason. -/
+structure GroupTake where
+  place : Int64
+  reported : Bool := false
+  failed : Bool := false
+  returnTo : Int64 := 0
+  reason : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
 /-- Go's `stepping`: the state the step writes, the effects it emitted in emission order, and the
-time of its event. -/
+time of its event; `group`, the report of a member of a group under way, whose moves the group takes in place of
+making; `carry`, the report of each member of a group the move under way carries (`Owe.groupReports`). -/
 structure Stepping where
   s : State
   effects : List Effect
   «at» : Core.Time
+  group : Option GroupTake := none
+  carry : List GroupReport := []
 
 def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let st := { st with s.lastEffect := st.s.lastEffect + 1 }
   let e := { e with id := st.s.lastEffect }
   (e.id, { st with effects := st.effects ++ [e] })
 
+/-- Go's `forgetRunningAgent`: every agent `task` holds is forgotten, the members of a group among them. -/
 def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
   if !st.s.runningAgentsKnown then st
-  else
-    let (i, found) := taskIndex (st.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task
-    if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
-    else st
+  else if st.s.runningAgents.any (fun a => a.task == task) then
+    { st with s.runningAgents := st.s.runningAgents.filter fun a => a.task != task }
+  else st
 
 def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
   let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }

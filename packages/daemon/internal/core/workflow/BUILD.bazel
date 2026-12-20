@@ -6,6 +6,7 @@ go_library(
         "agent_wait.go",
         "attest.go",
         "doc.go",
+        "group.go",
         "held.go",
         "merger.go",
         "review.go",
