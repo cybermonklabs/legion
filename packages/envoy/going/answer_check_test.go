@@ -198,6 +198,42 @@ func TestACountAHitCarriesStands(t *testing.T) {
 	}
 }
 
+// TestAReferenceIsNoNumberOfTheAnswer: the call names each hit by a reference number, and the check
+// reads each reference in a link's target as its hit, so the number is never one of the answer's
+// own (answerNumbers): to words that ask how many, a reply that links hit 3 by its reference and
+// gives the count hit 3 carries stands with no ask again, and reaches the reader with hit 3 as its
+// item. Read before its references are mapped, the reply would be refused for the 3
+// (countsWithoutRead) (INFRA-1588 plan v43).
+func TestAReferenceIsNoNumberOfTheAnswer(t *testing.T) {
+	t.Parallel()
+	const words = "How many open issues does DEMO-40 have as children?"
+	hits := []going.Hit{
+		{Kind: "issue", ID: "DEMO-38", Title: "The winter count", Href: "/issues/DEMO-38"},
+		{Kind: "issue", ID: "DEMO-39", Title: "The autumn count", Href: "/issues/DEMO-39"},
+		{Kind: "issue", ID: "DEMO-40", Title: "The spring count", Href: "/issues/DEMO-40"},
+	}
+	search := &reads{hits: hits, bodies: map[string]string{
+		hits[2].Key(): "The spring count\nstatus: in_progress; assignee: ada@example.test; open children: 4; claimed by: nobody",
+	}}
+	model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: "[DEMO-40](3) has 4 open children."}, Chunk: 5})
+	stream := &answerStream{}
+	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), search.request(words, stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stream.ended(t)
+	requests := model.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("the model served %d calls, want 1: the reply stands with no ask again", len(requests))
+	}
+	askedAgain(t, requests, nil)
+	if item, ok := stream.first(t, contracts.GoingEventItem).Data.(going.ItemData); !ok || item.Href != hits[2].Href {
+		t.Errorf("the item frame is %+v, want hit 3, %s", item, hits[2].Href)
+	}
+	if got, want := stream.answer(), shownAs("DEMO-40 has 4 open children."); got != want {
+		t.Errorf("the reader was shown %q, want %q", got, want)
+	}
+}
+
 // TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems: no item the card's run found holds
 // the blocks and blocked_by links between issues, so an answer to words that ask about them that
 // says what they decide is asked for once more, to link the items that come closest instead

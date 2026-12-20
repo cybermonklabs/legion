@@ -2,20 +2,30 @@ package going
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// search makes one search of the run and renders its hits for the model. Every hit found joins
-// the citation set, with or without a body; the bodies are spent in rank order against the run's
-// one rune budget, so a hit past it is still named to the model, with its kind, its id and its
-// title and no body.
+// seedHitMax is how many of the seeding search's hits the seed takes: its first 15, in rank order.
+// The call names each by a reference number rather than its href, so a hit costs its frame and its
+// body: 15 hits and the 8,000-character budget brought the head's 30 captured first calls to a
+// median of 3,715 tokens and a p90 of 4,370, where 20 hits came to 4,482 and 5,148 (count_tokens,
+// INFRA-1588 plan v43).
+const seedHitMax = 15
+
+// search makes one search of the run and renders its first seedHitMax hits for the model. Every
+// hit it renders joins the citation set, with or without a body, under its reference number, the
+// next number the run has not given a hit (writeItem); the bodies are spent in rank order against
+// the run's one rune budget, so a hit past it is still named to the model, with its kind, its
+// title and its reference and no body.
 func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 	r.searches++
 	hits, err := r.request.Search(ctx, q)
 	if err != nil {
 		return "", err
 	}
+	hits = hits[:min(len(hits), seedHitMax)]
 	bodies, err := r.request.Bodies(ctx, hits)
 	if err != nil {
 		return "", err
@@ -25,7 +35,8 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 	defer r.mu.Unlock()
 	seeding := r.searches == 1
 	for _, hit := range hits {
-		r.citations[hit.Href] = hit
+		reference := strconv.Itoa(len(r.citations) + 1)
+		r.citations[reference] = hit
 		body := bodies[hit.Key()]
 		if body != "" {
 			if runes := utf8.RuneCountInString(body); r.spent || runes > r.runesLeft {
@@ -41,7 +52,7 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 				r.carried = append(r.carried, number)
 			}
 		}
-		writeItem(&items, hit, body)
+		writeItem(&items, hit, reference, body)
 	}
 	return items.String(), nil
 }
@@ -67,17 +78,23 @@ func (r *answerRun) blockText() string {
 	return BlockGuide(nil)
 }
 
-// writeItem renders one hit as the model reads it: what it is, how it is linked, and its own text
-// when the run's budget had room for it.
-func writeItem(out *strings.Builder, hit Hit, body string) {
+// writeItem renders one hit as the model reads it: what it is, its id where it is an issue (the key
+// the rules have the model name it by), its title, the reference number it is linked by, and its
+// own text when the run's budget had room for it. No href is sent: the model links a hit by its
+// reference, which the filter and the check read as that hit (answerFilter.inline,
+// answerRun.withHrefs), and a document's, an ask's, a comment's or a message's id is a UUID the
+// model has no use for.
+func writeItem(out *strings.Builder, hit Hit, reference, body string) {
 	out.WriteString("\n--- item\nkind: ")
 	out.WriteString(hit.Kind)
-	out.WriteString("\nid: ")
-	out.WriteString(hit.ID)
+	if hit.Kind == "issue" {
+		out.WriteString("\nid: ")
+		out.WriteString(hit.ID)
+	}
 	out.WriteString("\ntitle: ")
 	out.WriteString(hit.Title)
-	out.WriteString("\nhref: ")
-	out.WriteString(hit.Href)
+	out.WriteString("\nref: ")
+	out.WriteString(reference)
 	out.WriteString("\n")
 	if body == "" {
 		return

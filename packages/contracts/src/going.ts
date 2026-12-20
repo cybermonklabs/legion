@@ -109,8 +109,9 @@ export const GOING_ANSWER_WORD_MAX = 120;
 export const GOING_HIT_RUNE_MAX = 600;
 
 /** The most hit text one run shows the model in total, in runes, spent in the search's rank order;
- *  a hit past it is still named to the model, with its kind, id and title and no body, and stays
- *  something the answer may cite. Generated into Go as `contracts.GoingRequestRuneMax`. */
+ *  a hit past it is still named to the model, with its kind, its title, its reference number and,
+ *  for an issue, its key, and no body, and stays something the answer may cite. Generated into Go
+ *  as `contracts.GoingRequestRuneMax`. */
 export const GOING_REQUEST_RUNE_MAX = 8000;
 
 /** The most searches one run makes: the server's own seeding search alone, since the card's call

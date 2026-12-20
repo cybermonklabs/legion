@@ -231,12 +231,13 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	t.Parallel()
 	const project = "GOA"
 	// The project's first issue, as seedGoingProject creates it: the reply the fake model is built
-	// with has to name the href before the row exists, and the seeded key is checked against it
-	// below rather than assumed.
+	// with has to name the hit before the row exists, and the seeded key is checked against it
+	// below rather than assumed. The model links a hit by the reference number the call gave it,
+	// its rank in the seed, and search ranks the issue first (below), so the reply links reference 1.
 	const issueKey = project + "-1"
 	const href = "/issues/" + issueKey
 	const linkText = "The pelican migration"
-	link := "[" + linkText + "](" + href + ")"
+	link := "[" + linkText + "](1)"
 	// held holds the model after the frames that write the answer's first words until the test
 	// has read those words from the stream (release), so no clock decides whether they came
 	// before the end.
@@ -331,8 +332,9 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 			asked = message.Content
 		}
 	}
-	if !strings.Contains(asked, words) || !strings.Contains(asked, "href: "+href) {
-		t.Fatalf("the model was asked %q, want the question and the hit's href", asked)
+	if frame := "\nid: " + issueKey + "\ntitle: " + issueTitle + "\nref: 1\n"; !strings.Contains(asked, words) ||
+		!strings.Contains(asked, frame) || strings.Contains(asked, href) {
+		t.Fatalf("the model was asked %q, want the question and the issue named as reference 1 (%q), with no href", asked, frame)
 	}
 	stored, err := goingItemText(context.Background(),
 		rig.database.Pool, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)

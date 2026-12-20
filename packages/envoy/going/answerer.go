@@ -595,12 +595,14 @@ type answerRun struct {
 	// loop makes the attempts' answer calls (Answerer.loop).
 	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 
-	// mu orders the run's two writers: the search tool, which adds the hits it finds to the
-	// citations, and the callback that feeds the answer to the filter, which reads them at
-	// each link and emits what it cleared. agentloop calls them from goroutines of its own.
+	// mu orders the run's writers and readers of the citations: the seeding search, which adds
+	// the hits it gives the model, the callback that feeds the answer to the filter, which reads
+	// them at each link and emits what it cleared, and the check (withHrefs). agentloop calls
+	// them from goroutines of its own.
 	mu sync.Mutex
-	// citations is every hit given to the model, with or without a body, keyed by href as the
-	// filter reads it. The filter holds this same map, so a hit a later search found is citable.
+	// citations is every hit given to the model, with or without a body, keyed by its reference
+	// number, the link target the model was given for it (writeItem), as the filter and the check
+	// read it. The filter holds this same map.
 	citations map[string]Hit
 	// fed is the answer as the filter has been given it so far: the answer property's text
 	// across the structured reply's snapshots, or the prose's. restart empties it where the

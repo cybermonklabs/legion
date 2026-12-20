@@ -43,7 +43,8 @@ func testPace(tokensPerMinute int, now func() time.Time) *modelpace.Caller {
 }
 
 // The two items a test's seeding search finds, and one target no citation set holds: the filter
-// admits a link by its href alone, so the href is what a reply links.
+// admits a link by the reference number the call gave its hit alone, so a reply links routeHit,
+// the seed's first hit (testReads), by routeRef.
 var (
 	routeHit = going.Hit{
 		Kind:  "issue",
@@ -59,7 +60,10 @@ var (
 	}
 )
 
-const outsideAnswerHref = "/issues/DEMO-99"
+const (
+	routeRef          = "1"
+	outsideAnswerHref = "/issues/DEMO-99"
+)
 
 // errStreamWriter is the failure a test's stream writer hands back, which is the one failure Run
 // reports to its caller.
@@ -384,7 +388,7 @@ func TestTheSystemMessageIsTheAnswerRules(t *testing.T) {
 // reaches the reader as the item frame and its own visible text, and markdown punctuation is
 // escaped. The block is handed to the caller and is no frame of the stream.
 func TestAnswerThroughAgentloop(t *testing.T) {
-	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeHit.Href)
+	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeRef)
 	spec := `{"series":[{"name":"opened","points":[3,5,2]}]}`
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Final: &goingtest.Final{
@@ -571,7 +575,7 @@ func TestRunSaysNoneWhenTheModelWroteNothing(t *testing.T) {
 // structured answer does; the run has no block and reports the refusal, and the process now knows
 // its model draws no block.
 func TestStructuredOutputRefusedByA400FallsBackToProse(t *testing.T) {
-	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeHit.Href)
+	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeRef)
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Final: &goingtest.Final{
 			Answer: "It is settled on " + link + " and on [another](" + outsideAnswerHref + "), *for now*.",
@@ -745,7 +749,7 @@ func TestRunTellsTheStructuredCallItDrawsNoBlock(t *testing.T) {
 // again for prose; one such reply says less about the service than a 400, so the next run asks
 // for the Final object again.
 func TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone(t *testing.T) {
-	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeHit.Href)
+	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeRef)
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Text:  "It is settled on " + link + " and on [another](" + outsideAnswerHref + "), *for now*.",
 		Chunk: 5,
@@ -1686,7 +1690,7 @@ func TestRunHandsBackTheStreamWritersFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := goingtest.NewModel(t, goingtest.Reply{
-				Final: &goingtest.Final{Answer: fmt.Sprintf("It is on [%s](%s).", routeHit.Title, routeHit.Href)},
+				Final: &goingtest.Final{Answer: fmt.Sprintf("It is on [%s](%s).", routeHit.Title, routeRef)},
 				Chunk: 5,
 			})
 			answerer := testAnswerer(t, model, going.AnswererConfig{})

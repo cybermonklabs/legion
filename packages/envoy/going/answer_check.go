@@ -52,19 +52,41 @@ import (
 // (uncheckedAnswer). Every rule holds every reply it is given, whether or not some of its answer
 // has reached the filter: withheld keeps the answer of a reply check may refuse from the filter
 // where it can tell so early, and where a refused reply's answer had begun to stream, replace
-// voids what streamed before the model is asked again.
+// voids what streamed before the model is asked again. Every rule reads the answer with its links'
+// reference numbers read as their hits (withHrefs), as the filter reads them.
 func (r *answerRun) check(value json.RawMessage, _ bool) error {
 	var final Final
 	if json.Unmarshal(value, &final) != nil {
 		return nil
 	}
-	if refusal := r.noAnswerBesideItems(final.Answer); refusal != nil {
+	answer := r.withHrefs(final.Answer)
+	if refusal := r.noAnswerBesideItems(answer); refusal != nil {
 		return refusal
 	}
-	if refusal := r.uncoveredDenial(final.Answer); refusal != nil {
+	if refusal := r.uncoveredDenial(answer); refusal != nil {
 		return refusal
 	}
-	return r.unbacked(final.Answer)
+	return r.unbacked(answer)
+}
+
+// referenceTarget is a markdown link whose target is a number, as the call names each hit by its
+// reference (writeItem): the ](3) of [DEMO-7](3).
+var referenceTarget = regexp.MustCompile(`\]\(([0-9]+)\)`)
+
+// withHrefs is answer with the target of each link to a reference number read as the hit it names:
+// that hit's href where the number names a hit the run was given, and no target where it names
+// none, a link the filter drops (answerFilter.inline). So a reference is never a number of the
+// answer (answerNumbers), which skips a number inside an href, and the rules read the answer as
+// they read it when the call was given hrefs.
+func (r *answerRun) withHrefs(answer string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return referenceTarget.ReplaceAllStringFunc(answer, func(link string) string {
+		if hit, cited := r.citations[link[2:len(link)-1]]; cited {
+			return "](" + hit.Href + ")"
+		}
+		return "]()"
+	})
 }
 
 // noAnswerBesideItems is check's refusal of an answer that says Dispatch holds no answer
@@ -174,9 +196,10 @@ func (r *answerRun) unbacked(answer string) error {
 // or another reply the run had no model call left to ask again for (agentloop.Request.Check). They
 // are the number and chart rules (unbacked). No call answers the refusal, so Run reads it only for
 // whether there is one: it gives the reader the server's own sentence in the reply's place
-// (uncheckedAnswer). nil where the rules pass the reply, which then stands.
+// (uncheckedAnswer). nil where the rules pass the reply, which then stands. Like check, it reads
+// the answer with its references read as their hits (withHrefs).
 func (r *answerRun) lastRules(final Final) error {
-	return r.unbacked(final.Answer)
+	return r.unbacked(r.withHrefs(final.Answer))
 }
 
 // names reports whether the words name a kind of block among kinds.
