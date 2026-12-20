@@ -1336,11 +1336,15 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
 	// the instance holding such a cursor is dropped with them.
 	l.takeRoomCursors()
+	rebuilt := len(l.rebuilds) > 0
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
 	})
+	if err == nil && rebuilt {
+		l.service.deleteDetachedLater()
+	}
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {
 			l.service.afterLiveCommit(artifactID)

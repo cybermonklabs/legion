@@ -122,7 +122,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// relation that existed before this change. The move of vector to 0.8.7 alters the extension
 	// alone, which locks no relation. Block schema 19's restatement updates the eight supertag nodes
 	// and inserts their version tuples, ROW EXCLUSIVE on graph_nodes and graph_tuples, as the lens
-	// catalogue's migrations do.
+	// catalogue's migrations do. The concurrent build of doc_updates_artifact_version holds
+	// doc_updates to SHARE UPDATE EXCLUSIVE, and the move of doc_updates' key onto it takes ACCESS
+	// EXCLUSIVE on doc_updates, which is no relation of the held list, once and reading no row.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -222,6 +224,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261220103500_graph_supertags_version_19": {
 			"graph_nodes":  {"RowExclusiveLock"},
 			"graph_tuples": {"RowExclusiveLock"},
+		},
+		"20261220160000_doc_updates_artifact_version": {
+			"doc_updates": {"ShareUpdateExclusiveLock"},
+		},
+		"20261220160100_doc_updates_detached_history": {
+			"doc_updates": {"AccessExclusiveLock"},
 		},
 	}
 

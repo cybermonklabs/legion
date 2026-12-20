@@ -51,10 +51,12 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
-// compactionSweepPass lists the documents with rows to fold (compactionCandidates) and tries each
-// one's compaction as the queue's check does (tryCompaction): compacted when due, under the tail
-// rule and without waiting for its lock, one at a time on the compaction pool. The list is read
-// whole before the first compaction, so no cursor holds a connection while one runs. A listed
+// compactionSweepPass first deletes the history rebuilds left detached from their documents
+// (deleteDetachedHistory), the work of a deleter its process's end cut short, then lists the
+// documents with rows to fold (compactionCandidates) and tries each one's compaction as the
+// queue's check does (tryCompaction): compacted when due, under the tail rule and without waiting
+// for its lock, one at a time on the compaction pool. The list is read whole before the first
+// compaction, so no cursor holds a connection while one runs. A listed
 // document with no row after its first - one a prune or an artifact's deletion left, or one another
 // process compacted - is taken off the list (forgetCompactionCandidate). A try that should be made
 // again later - a compaction that found the room's lock held or another writer changing its rows
@@ -69,6 +71,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		s.log().Error("dispatch: document compaction sweep", "error", err)
 		return
 	}
+	s.logDetachedDeletes(s.deleteDetachedHistory(ctx))
 	rooms, err := compactionCandidates(ctx, pool)
 	if err != nil {
 		if ctx.Err() == nil {

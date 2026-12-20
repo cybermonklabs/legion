@@ -12,6 +12,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -351,6 +352,128 @@ func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string
 	}
 	if _, listed := retired[capHistoryClient]; !listed {
 		t.Fatalf("the document's retired clients are %v, want the replaced history's client %d among them", retired, capHistoryClient)
+	}
+}
+
+// An edit past the decode cap detaches the history it replaces from the document and deletes none
+// of its bytes in its transaction: once the edit has committed, every replaced row stands
+// detached, and the document's load and a replay of its stored rows read the rebuilt seed alone.
+// The deleter then deletes the detached rows in batches, each its own transaction. A batch that
+// does not commit deletes nothing, and the next pass deletes the rest, but never the seed or a
+// row a later edit appended. Readers see the rebuilt document between each of those steps.
+func TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit(t *testing.T) {
+	// Not parallel: it holds a history of a million items.
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.holdDetachedDeletes = true
+	service.detachedBatchBytes = 1
+	ctx := context.Background()
+	resume := service.compactions.pause(ctx)
+	defer resume()
+	appendEditHistory(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const commentID = "00000000-0000-4000-8000-000000000032"
+	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, editKept, nil); err != nil {
+		t.Fatalf("mark the comment's anchor: %v", err)
+	}
+	replaced := detachableHistoryOf(t, service, `artifact_id = $1`, artifactID)
+	if replaced.rows < 2 {
+		t.Fatalf("the history before the edit is %+v, want two rows or more, so the deleter takes it in more than one batch", replaced)
+	}
+	history := historyCountOf(t, service, artifactID)
+
+	if edit, err := applyEditPastDecodeCap(service, artifactID, nil); err != nil || !edit.Changed {
+		t.Fatalf("edit past the decode cap: changed %t, error %v; want the edit applied", edit.Changed, err)
+	}
+	requireRebuiltEditHistory(t, service, artifactID, history)
+	if detached := detachableHistoryOf(t, service, `artifact_id is null`); detached != replaced {
+		t.Fatalf("after the edit committed, %+v stands detached, want the replaced history's %+v: the edit deleted the history it replaced inside its transaction", detached, replaced)
+	}
+	seed := history.head + 1
+	requireReadsTheRebuiltDocument(t, service, artifactID, "between the edit's commit and the deletion", seed)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: editKept, With: "Kept again."}}, alice, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("edit the rebuilt document: %v", err)
+	}
+	requireReadsTheRebuiltDocument(t, service, artifactID, "beside a later edit's row", seed, seed+1)
+
+	pool, err := service.store.Pool.Compaction()
+	if err != nil {
+		t.Fatalf("take the compaction pool: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the batch that does not commit: %v", err)
+	}
+	var rows, bytes int64
+	if err := tx.QueryRow(ctx, deleteDetachedBatchStatement, int64(1), detachedHistoryBatchRows).Scan(&rows, &bytes); err != nil || rows != 1 {
+		t.Fatalf("a batch of one byte's bound deleted %d rows (%v), want one row", rows, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the batch that does not commit: %v", err)
+	}
+	if detached := detachableHistoryOf(t, service, `artifact_id is null`); detached != replaced {
+		t.Fatalf("after a batch that did not commit, %+v stands detached, want all of %+v", detached, replaced)
+	}
+	if rows, bytes, err = deleteDetachedBatch(ctx, pool, 1); err != nil || rows != 1 {
+		t.Fatalf("one batch of one byte's bound deleted %d rows (%v), want one row, which passes the bound alone", rows, err)
+	}
+	requireReadsTheRebuiltDocument(t, service, artifactID, "between two batches of the deletion", seed, seed+1)
+	left, leftBytes, err := service.deleteDetachedHistory(ctx)
+	if err != nil || left != replaced.rows-1 || leftBytes+bytes != replaced.bytes {
+		t.Fatalf("the resumed deletion deleted %d rows of %d bytes (%v), want the %d rows of %d bytes the first batch left", left, leftBytes, err, replaced.rows-1, replaced.bytes-bytes)
+	}
+	if detached := detachableHistoryOf(t, service, `artifact_id is null`); detached.rows != 0 {
+		t.Fatalf("after the resumed deletion %+v stands detached, want none", detached)
+	}
+	if after := historyCountOf(t, service, artifactID); after.rows != 2 || after.head != seed+1 {
+		t.Fatalf("after the deletion the document's history is %+v, want the seed and the later edit's row, at head %d", after, seed+1)
+	}
+	requireReadsTheRebuiltDocument(t, service, artifactID, "after the deletion", seed, seed+1)
+}
+
+// detachableRows is how many doc_updates rows a predicate selects and their bytes.
+type detachableRows struct {
+	rows, bytes int64
+}
+
+// detachableHistoryOf counts the doc_updates rows where holds, with args.
+func detachableHistoryOf(t *testing.T, service *Service, where string, args ...any) detachableRows {
+	t.Helper()
+	var counted detachableRows
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select count(*), coalesce(sum(octet_length(update)), 0)::bigint from doc_updates where `+where, args...).Scan(&counted.rows, &counted.bytes); err != nil {
+		t.Fatalf("count the doc_updates rows where %s: %v", where, err)
+	}
+	return counted
+}
+
+// requireReadsTheRebuiltDocument fails t unless the document's load holds the edit that rebuilt it
+// and none of the text it replaced, at the last of versions, and a replay of its stored rows reads
+// versions alone, in order.
+func requireReadsTheRebuiltDocument(t *testing.T, service *Service, artifactID, when string, versions ...int64) {
+	t.Helper()
+	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
+	if text := docMarkdown(loaded.Doc); !strings.Contains(text, editAfter) || strings.Contains(text, editBefore) || loaded.Stamp.Version != versions[len(versions)-1] {
+		t.Fatalf("%s the document loads at version %d holding %q %t and %q %t, want version %d with the edit and without the replaced text", when, loaded.Stamp.Version, editAfter, strings.Contains(text, editAfter), editBefore, strings.Contains(text, editBefore), versions[len(versions)-1])
+	}
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the replay: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var replayed []int64
+	if err := replayStoredRange(ctx, tx, artifactID, 0, versions[len(versions)-1], nil, func(version int64, _, _ []byte) error {
+		replayed = append(replayed, version)
+		return nil
+	}); err != nil {
+		t.Fatalf("%s replay the document's stored rows: %v", when, err)
+	}
+	if !slices.Equal(replayed, versions) {
+		t.Fatalf("%s a replay of the document's stored rows reads versions %v, want %v alone", when, replayed, versions)
 	}
 }
 

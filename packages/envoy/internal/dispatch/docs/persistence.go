@@ -858,8 +858,17 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 // is no longer loaded. Another rebuild committed since (on this process or another, which loaded the
 // same history and was let through the owner's lock first), or an append landed: either way the
 // history the caller judged is not the one it would replace. What the rebuild removes is counted
-// under the lock, before its deletes, which go through write with the seed's insert, so a joined
+// under the lock, before its writes, which go through write with the seed's insert, so a joined
 // transaction runs them in its write phase.
+//
+// It detaches the replaced updates from the room rather than deleting them: it sets their
+// artifact_id to null (20261220160100_doc_updates_detached_history), which writes each row's heap
+// tuple and index entry and none of its bytes, so the transaction's cost follows the count of the
+// history's rows and not its size, which the item cap does not bound. No reader selects a null
+// artifact_id, so from the commit on every reader, of this build or an earlier one, reads the seed
+// and what follows it alone, and the deleter deletes the detached rows' bytes after the commit in
+// bounded batches (deleteDetachedHistory). Its other deletes take rows that hold no document's
+// bytes but a snapshot's, which no route of the server writes.
 func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")
@@ -887,8 +896,8 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}
 	report.Head = head + 1
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("detach the rebuilt document's history", `update doc_updates set artifact_id = null where artifact_id = $1`, room)
 		for _, deletion := range []string{
-			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_snapshots where artifact_id = $1`,
 			`delete from doc_guarded_ranges where artifact_id = $1`,

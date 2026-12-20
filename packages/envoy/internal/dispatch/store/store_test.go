@@ -523,7 +523,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"artifact_versions_pkey",
 		"artifact_versions_artifact_id_fkey",
 		"artifact_versions_artifact_id_number_key",
-		"doc_updates_pkey",
+		"doc_updates_artifact_version",
 		"doc_updates_artifact_id_fkey",
 		"doc_snapshots_pkey",
 		"doc_snapshots_artifact_id_fkey",

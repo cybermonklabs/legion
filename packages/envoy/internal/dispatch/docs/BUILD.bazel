@@ -61,6 +61,7 @@ go_library(
         "decision_writes.go",
         "decisions_part.go",
         "deleted_socket.go",
+        "detached_history.go",
         "edit_notices.go",
         "edits.go",
         "flush.go",
@@ -202,6 +203,7 @@ _EDIT_REBUILD_TESTS = [
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
+    "TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 
