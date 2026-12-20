@@ -1144,6 +1144,11 @@ to take the running issues' links), the child stays held and the set-back says w
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
+A root held before any of its work ran — its task stopped, or its claim failed, before any worker
+of it began a turn — closes by its architect's `close_root`, as a root that started no phase does:
+no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
+its default branch lacks, and no pull request of it is open. Every other held root ends through
+its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
