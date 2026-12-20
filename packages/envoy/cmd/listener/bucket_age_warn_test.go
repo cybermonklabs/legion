@@ -71,6 +71,19 @@ func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 	})
 }
 
+// A host's listener refuses ENVOY_SESSION_MAX_AGE (config.Load), so its warning about a short
+// bucket age names a listener with a NATS user of its own to set it, and every other listener's
+// tells it to raise the variable itself.
+func TestTheBucketAgeAdviceNamesWhoMayRaiseTheAge(t *testing.T) {
+	t.Parallel()
+	if got := bucketAgeAdvice(false); got != "raise ENVOY_SESSION_MAX_AGE" {
+		t.Fatalf("a listener's advice = %q, want it to raise ENVOY_SESSION_MAX_AGE itself", got)
+	}
+	if got := bucketAgeAdvice(true); strings.HasPrefix(got, "raise") || !strings.Contains(got, "a listener with a NATS user of its own") {
+		t.Fatalf("a host's listener's advice = %q, want it to name a listener with a NATS user of its own", got)
+	}
+}
+
 // startBucketAgeListener starts a listener as machineID on the NATS at uri and returns once it is
 // healthy and has logged its ready line. That line comes after the start's session bucket check
 // in the same goroutine, so the output read after it holds every line that check wrote.
