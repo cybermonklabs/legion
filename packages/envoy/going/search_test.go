@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestTheSeedSpendsAtMost8000Characters: the seed's bodies are spent in the seeding search's rank
-// order against one budget for the whole request, 8,000 characters: of the seed's 15 hits each
-// with a body of 2,000 characters, the first bodies are given whole until the next would pass the
-// budget, and every hit after it is given no body, so the first call's prompt carries at most
-// 8,000 characters of bodies.
-func TestTheSeedSpendsAtMost8000Characters(t *testing.T) {
+// TestTheSeedSpendsAtMost12000Characters: the seed's passages are spent in the seeding search's
+// rank order against one budget for the whole request, 12,000 characters: of the seed's 15 hits
+// each with a passage of 2,000 characters, the first passages are given whole until the next would
+// pass the budget, and every hit after it is given no passage, so the first call's prompt carries
+// at most 12,000 characters of passages.
+func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}}
 	for i := range 20 {
@@ -42,8 +42,58 @@ func TestTheSeedSpendsAtMost8000Characters(t *testing.T) {
 			t.Fatalf("the hit of rank %d has a body after a hit before it had none: %v, want the bodies spent in rank order", rank+1, sizes)
 		}
 	}
-	if total > 8000 || total == 0 {
-		t.Fatalf("the seed's bodies come to %d characters (%v), want some and at most 8,000", total, sizes)
+	if total > 12000 || total == 0 {
+		t.Fatalf("the seed's passages come to %d characters (%v), want some and at most 12,000", total, sizes)
+	}
+}
+
+// TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget: an issue hit's fields line is given
+// beside its passage and counts against neither the passage's cap nor the run's budget: of 15 issue
+// hits, each with a passage at the cap (contracts.GoingHitRuneMax) and a fields line that names its
+// pull requests, each recorded size is its passage alone, at most the cap; the passages stop at the
+// budget (contracts.GoingRequestRuneMax); and every hit, past the budget too, reaches the call
+// with its fields. Counted with its fields, a body at the cap would pass it whenever the hit has a
+// field, and the pull-request field made one 638 characters at a cap of 600 (INFRA-1588 S3, the
+// parent's ruling of 09:4xZ).
+func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
+	t.Parallel()
+	search := &reads{bodies: map[string]string{}, fields: map[string]string{}}
+	for i := range 15 {
+		hit := going.Hit{Kind: "issue", ID: fmt.Sprintf("SEED-%d", i+1), Title: fmt.Sprintf("Seed %d", i+1), Href: fmt.Sprintf("/issues/SEED-%d", i+1)}
+		search.hits = append(search.hits, hit)
+		search.bodies[hit.Key()] = strings.Repeat(string(rune('a'+i%26)), contracts.GoingHitRuneMax)
+		search.fields[hit.Key()] = fmt.Sprintf("status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #%d (merged)", 9000+i)
+	}
+	model := goingtest.NewModel(t, answer("The seed's first issue holds it: [SEED-1](1)."))
+	stream := &answerStream{}
+	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), search.request("which pull request did the seed issues", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stream.ended(t)
+	sizes := stream.reported(t).SeedBodyChars
+	total := 0
+	for rank, size := range sizes {
+		total += size
+		if size > contracts.GoingHitRuneMax {
+			t.Errorf("the hit of rank %d is recorded at %d characters, past the cap of %d: its fields were counted (%v)", rank+1, size, contracts.GoingHitRuneMax, sizes)
+		}
+	}
+	if total > contracts.GoingRequestRuneMax {
+		t.Errorf("the seed's passages come to %d characters (%v), past the budget of %d", total, sizes, contracts.GoingRequestRuneMax)
+	}
+	if want := contracts.GoingRequestRuneMax / contracts.GoingHitRuneMax; len(sizes) != 15 || sizes[want-1] != contracts.GoingHitRuneMax || sizes[want] != 0 {
+		t.Errorf("the seed's sizes are %v, want the first %d passages whole and none after: fields spend no budget", sizes, want)
+	}
+	var asked string
+	for _, message := range model.Requests()[0].Messages {
+		if message.Role == "user" {
+			asked += message.Content
+		}
+	}
+	for i := range 15 {
+		if !strings.Contains(asked, fmt.Sprintf("pull requests: #%d (merged)\n", 9000+i)) {
+			t.Errorf("the call does not carry the fields of SEED-%d, though each issue's fields stand apart from the budget", i+1)
+		}
 	}
 }
 
@@ -140,7 +190,7 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			search := &reads{bodies: map[string]string{named.Key(): "status: in_progress; open children: 24"}, named: c.readable}
+			search := &reads{fields: map[string]string{named.Key(): "status: in_progress; open children: 24"}, named: c.readable}
 			for i := range 20 {
 				hit := going.Hit{Kind: "issue", ID: fmt.Sprintf("DEMO-%d", i+1), Title: fmt.Sprintf("Hit %d", i+1), Href: fmt.Sprintf("/issues/DEMO-%d", i+1)}
 				if hit.ID == "DEMO-6" {

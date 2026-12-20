@@ -108,8 +108,9 @@ type Outcome struct {
 	// FirstCall is what the run's first model call used, as its provider reported it: zero, and
 	// not metered, where the run made none or its provider reported nothing.
 	FirstCall agentloop.Usage
-	// SeedBodyChars is the characters of each body the seeding search gave the first call, in the
-	// seed's rank order, each as cut, 0 for a hit given no body.
+	// SeedBodyChars is the characters of each passage the seeding search gave the first call, in
+	// the seed's rank order, each as cut, 0 for a hit given no passage; an issue's fields line is
+	// not counted (Body).
 	SeedBodyChars []int
 }
 
@@ -183,6 +184,17 @@ func (a *Answerer) Blocks() (blocks, known bool) {
 	return false, false
 }
 
+// Body is one hit's text as the model is given it: Passage, the hit's own text that search matched,
+// cut to contracts.GoingHitRuneMax runes and spent against the run's one rune budget of
+// contracts.GoingRequestRuneMax (answerRun.search); and Fields, an issue hit's line of fields (its
+// status, assignee, open children, claim holder and pull requests), which stands apart from both.
+// So a field cannot push a passage past its cap, and an issue past the budget still carries its
+// fields.
+type Body struct {
+	Passage string
+	Fields  string
+}
+
 // Request is one question and the reads the answerer makes through its caller, which is what
 // lets this package stay outside internal/ while the reads live in the API package. Search and
 // Bodies are required; a nil Named joins no issue the words name.
@@ -196,9 +208,10 @@ type Request struct {
 	// Search answers one search of the caller's project at the caller's limit and offset: the
 	// server supplies those. The run makes one, the seeding search, with the question's words.
 	Search func(ctx context.Context, q string) ([]Hit, error)
-	// Bodies answers each hit's own stored text, keyed by Hit.Key, already cut to
-	// contracts.GoingHitRuneMax runes per hit. A hit it answers nothing for has no body.
-	Bodies func(ctx context.Context, hits []Hit) (map[string]string, error)
+	// Bodies answers each hit's Body, keyed by Hit.Key: its passage already cut to
+	// contracts.GoingHitRuneMax runes, and an issue hit's fields. A hit it answers nothing for has
+	// no body.
+	Bodies func(ctx context.Context, hits []Hit) (map[string]Body, error)
 	// Named answers, as search would give their hits, the issues among keys that the caller may
 	// read: kind issue, the key as its id, its title and its href. A key it answers nothing for is
 	// an issue the caller may not read, or none. The seeding search asks it for each issue key the

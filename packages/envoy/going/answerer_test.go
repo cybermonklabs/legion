@@ -265,6 +265,8 @@ type reads struct {
 	// list of keys Named was asked for.
 	named map[string]going.Hit
 	asked [][]string
+	// fields is an issue hit's line of fields by Hit.Key, which Bodies answers beside its passage.
+	fields map[string]string
 }
 
 // request is one question over these reads, whose outcome stream records.
@@ -284,11 +286,13 @@ func (r *reads) request(words string, stream *answerStream) going.Request {
 			}
 			return r.hits, nil
 		},
-		Bodies: func(_ context.Context, hits []going.Hit) (map[string]string, error) {
-			found := make(map[string]string, len(hits))
+		Bodies: func(_ context.Context, hits []going.Hit) (map[string]going.Body, error) {
+			found := make(map[string]going.Body, len(hits))
 			for _, hit := range hits {
-				if body, ok := r.bodies[hit.Key()]; ok {
-					found[hit.Key()] = body
+				passage, hasPassage := r.bodies[hit.Key()]
+				fields, hasFields := r.fields[hit.Key()]
+				if hasPassage || hasFields {
+					found[hit.Key()] = going.Body{Passage: passage, Fields: fields}
 				}
 			}
 			return found, nil

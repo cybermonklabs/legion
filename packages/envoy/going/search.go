@@ -17,10 +17,11 @@ const seedHitMax = 15
 
 // search makes one search of the run and renders its first seedHitMax hits for the model, with
 // each issue the words name joined first where those hits do not hold it (namedIssues). Every hit
-// it renders joins the citation set, with or without a body, under its reference number, the next
-// number the run has not given a hit (writeItem); the bodies are spent in rank order against the
-// run's one rune budget, so a hit past it is still named to the model, with its kind, its title and
-// its reference and no body.
+// it renders joins the citation set, with or without a passage, under its reference number, the
+// next number the run has not given a hit (writeItem); the passages are spent in rank order against
+// the run's one rune budget, so a hit past it is still named to the model, with its kind, its title,
+// its reference and an issue's fields, and no passage. An issue's fields stand apart from the
+// budget (Body).
 func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 	r.searches++
 	hits, err := r.request.Search(ctx, q)
@@ -48,17 +49,17 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 		reference := strconv.Itoa(len(r.citations) + 1)
 		r.citations[reference] = hit
 		body := bodies[hit.Key()]
-		if body != "" {
-			if runes := utf8.RuneCountInString(body); r.spent || runes > r.runesLeft {
+		if body.Passage != "" {
+			if runes := utf8.RuneCountInString(body.Passage); r.spent || runes > r.runesLeft {
 				r.spent = true
-				body = ""
+				body.Passage = ""
 			} else {
 				r.runesLeft -= runes
 			}
 		}
 		if seeding {
-			r.seedBodies = append(r.seedBodies, utf8.RuneCountInString(body))
-			for number := range answerNumbers(body) {
+			r.seedBodies = append(r.seedBodies, utf8.RuneCountInString(body.Passage))
+			for number := range answerNumbers(body.Passage + "\n" + body.Fields) {
 				r.carried = append(r.carried, number)
 			}
 		}
@@ -113,12 +114,12 @@ func (r *answerRun) blockText() string {
 }
 
 // writeItem renders one hit as the model reads it: what it is, its id where it is an issue (the key
-// the rules have the model name it by), its title, the reference number it is linked by, and its
-// own text when the run's budget had room for it. No href is sent: the model links a hit by its
-// reference, which the filter and the check read as that hit (answerFilter.inline,
-// answerRun.withHrefs), and a document's, an ask's, a comment's or a message's id is a UUID the
-// model has no use for.
-func writeItem(out *strings.Builder, hit Hit, reference, body string) {
+// the rules have the model name it by), its title, the reference number it is linked by, its own
+// passage when the run's budget had room for it, and an issue's fields line whether or not it did.
+// No href is sent: the model links a hit by its reference, which the filter and the check read as
+// that hit (answerFilter.inline, answerRun.withHrefs), and a document's, an ask's, a comment's or a
+// message's id is a UUID the model has no use for.
+func writeItem(out *strings.Builder, hit Hit, reference string, body Body) {
 	out.WriteString("\n--- item\nkind: ")
 	out.WriteString(hit.Kind)
 	if hit.Kind == "issue" {
@@ -130,10 +131,14 @@ func writeItem(out *strings.Builder, hit Hit, reference, body string) {
 	out.WriteString("\nref: ")
 	out.WriteString(reference)
 	out.WriteString("\n")
-	if body == "" {
+	if body.Passage == "" && body.Fields == "" {
 		return
 	}
 	out.WriteString("body:\n")
-	out.WriteString(body)
-	out.WriteString("\n")
+	for _, part := range []string{body.Passage, body.Fields} {
+		if part != "" {
+			out.WriteString(part)
+			out.WriteString("\n")
+		}
+	}
 }

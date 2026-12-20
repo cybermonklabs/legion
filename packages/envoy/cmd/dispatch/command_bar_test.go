@@ -182,8 +182,8 @@ func firstCardRequest(t *testing.T) map[string]any {
 	request := going.Request{
 		Words:  "Who has the pager?",
 		Search: func(context.Context, string) ([]going.Hit, error) { return []going.Hit{hit}, nil },
-		Bodies: func(context.Context, []going.Hit) (map[string]string, error) {
-			return map[string]string{hit.Key(): "Ada has the pager this week."}, nil
+		Bodies: func(context.Context, []going.Hit) (map[string]going.Body, error) {
+			return map[string]going.Body{hit.Key(): {Passage: "Ada has the pager this week."}}, nil
 		},
 	}
 	_ = answerer.Run(t.Context(), request, func(going.Event) error { return nil })

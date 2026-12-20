@@ -39,7 +39,7 @@ type fakeAnswerer struct {
 	mu     sync.Mutex
 	asked  []string
 	hits   []going.Hit
-	bodies map[string]string
+	bodies map[string]going.Body
 }
 
 func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
@@ -68,7 +68,7 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 }
 
 // read answers what the run was asked, the hits it was given and their bodies.
-func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]string) {
+func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]going.Body) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked, f.hits, f.bodies
@@ -270,9 +270,10 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if found.Title != issueTitle || found.Href == "" {
 		t.Errorf("the issue hit is %+v, want the issue's own title %q and its href", *found, issueTitle)
 	}
-	// An issue hit's body is search's snippet of it and its fields (goingItemText).
-	if body := bodies[found.Key()]; !strings.Contains(body, "pelican") || !strings.Contains(body, "status: ") {
-		t.Errorf("the hit's body is %q, want its snippet and its fields", body)
+	// An issue hit's body is search's snippet of it as its passage and its fields apart
+	// (goingItemText).
+	if body := bodies[found.Key()]; !strings.Contains(body.Passage, "pelican") || !strings.HasPrefix(body.Fields, "status: ") {
+		t.Errorf("the hit's body is %+v, want its snippet as its passage and its fields apart", body)
 	}
 }
 

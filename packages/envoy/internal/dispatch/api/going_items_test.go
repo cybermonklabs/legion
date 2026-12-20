@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +86,7 @@ func TestAHitsBodyIsThePassageSearchMatched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	body := texts[hit.Key()]
+	body := texts[hit.Key()].Passage
 	if !strings.Contains(body, "pelican marker") || len([]rune(body)) > 600 {
 		t.Fatalf("the block hit's body is %q (%d characters), want the passage holding the block's marker, at most 600 characters", body, len([]rune(body)))
 	}
@@ -109,7 +110,7 @@ func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 		t.Fatalf("goingItemText: %v", err)
 	}
 	for _, hit := range []going.Hit{comment, gone} {
-		if got, want := texts[hit.Key()], text.HeadRunes(hit.Snippet, 12); got != want {
+		if got, want := texts[hit.Key()].Passage, text.HeadRunes(hit.Snippet, 12); got != want {
 			t.Errorf("%s reads %q, want its snippet cut to 12 runes, %q", hit.Key(), got, want)
 		}
 	}
@@ -142,7 +143,7 @@ func TestThePassageIsCutToRunes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("goingItemText cut to %d runes: %v", runes, err)
 		}
-		if got, want := texts[hit.Key()], text.HeadRunes(string([]rune(markdown)[start-150:]), runes); got != want {
+		if got, want := texts[hit.Key()].Passage, text.HeadRunes(string([]rune(markdown)[start-150:]), runes); got != want {
 			t.Errorf("cut to %d runes the passage reads %q, want %q", runes, got, want)
 		}
 	}
@@ -204,11 +205,11 @@ func TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt(t *testing.T) {
 	}
 }
 
-// TestAnIssueHitCarriesItsFields: an issue hit's body is its snippet and then its fields, read in
-// the same statement as the page's passages: its status, its assignee, how many of its children
-// are open (any status but done), who holds its claim and its pull requests. An issue with three
-// open children and one done child names 3; one with no assignee, no claim and no pull request
-// says so.
+// TestAnIssueHitCarriesItsFields: an issue hit's body is its snippet as its passage and its fields
+// apart, read in the same statement as the page's passages: its status, its assignee, how many of
+// its children are open (any status but done), who holds its claim and its pull requests. An issue
+// with three open children and one done child names 3; one with no assignee, no claim and no pull
+// request says so.
 func TestAnIssueHitCarriesItsFields(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -231,13 +232,42 @@ func TestAnIssueHitCarriesItsFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	for key, want := range map[string]string{
-		"issue:ITEM-7": "The heron count\nstatus: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada; pull requests: none",
-		"issue:ITEM-8": "A quiet issue\nstatus: triage; assignee: none; open children: 0; claimed by: nobody; pull requests: none",
+	for key, want := range map[string]going.Body{
+		"issue:ITEM-7": {Passage: "The heron count", Fields: "status: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada; pull requests: none"},
+		"issue:ITEM-8": {Passage: "A quiet issue", Fields: "status: triage; assignee: none; open children: 0; claimed by: nobody; pull requests: none"},
 	} {
 		if got := texts[key]; got != want {
-			t.Errorf("%s reads %q, want %q", key, got, want)
+			t.Errorf("%s reads %+v, want %+v", key, got, want)
 		}
+	}
+}
+
+// TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields: an issue hit's passage is cut to the cap
+// and its fields line stands apart, so a field cannot push the passage past it: an issue whose
+// snippet runs past contracts.GoingHitRuneMax and which has a pull request is given a passage of
+// exactly the cap and its fields, pull request included, apart. A body counted whole, snippet and
+// fields, was 638 characters at a cap of 600 (INFRA-1588 S3, the parent's ruling of 09:4xZ).
+func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
+	mustExecItemText(t, database.Pool, `
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
+		values ('acme/heron', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/acme/heron/pull/12')`)
+	hit := going.Hit{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: strings.Repeat("heron ", contracts.GoingHitRuneMax)}
+	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, contracts.GoingHitRuneMax)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	body := texts[hit.Key()]
+	if got := len([]rune(body.Passage)); got != contracts.GoingHitRuneMax {
+		t.Errorf("the issue's passage is %d characters, want the cap of %d", got, contracts.GoingHitRuneMax)
+	}
+	if strings.Contains(body.Passage, "status:") || body.Fields != "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #12 (merged)" {
+		t.Errorf("the issue's body is %+v, want its fields apart from its passage", body)
 	}
 }
 
@@ -270,8 +300,8 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	want := "The heron count\nstatus: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #20, #12 (merged), #9 (closed)"
-	if got := texts["issue:ITEM-7"]; got != want {
-		t.Errorf("the issue hit reads %q, want %q", got, want)
+	want := "status: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #20, #12 (merged), #9 (closed)"
+	if got := texts["issue:ITEM-7"].Fields; got != want {
+		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}
 }

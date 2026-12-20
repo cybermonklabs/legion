@@ -365,11 +365,12 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 }
 
 // goingBodies is each hit's body, the passage search matched, cut to contracts.GoingHitRuneMax
-// runes a hit and keyed as going.Hit.Key keys it (goingItemText), read for run requestID: the
-// comments and messages among them are recorded as the run's before the texts are handed on
-// (recordGoingPosts), so a delete of one withdraws the run's answer (goingWithdrawal).
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]string, error) {
-	return func(ctx context.Context, hits []going.Hit) (map[string]string, error) {
+// runes a hit, and an issue's fields apart, keyed as going.Hit.Key keys it (goingItemText), read
+// for run requestID: the comments and messages among them are recorded as the run's before the
+// texts are handed on (recordGoingPosts), so a delete of one withdraws the run's answer
+// (goingWithdrawal).
+func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
 		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err

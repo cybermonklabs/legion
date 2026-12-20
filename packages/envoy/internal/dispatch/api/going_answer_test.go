@@ -341,11 +341,11 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)
 	}
-	text := stored["issue:"+issueKey]
-	if strings.TrimSpace(text) == "" {
+	body := stored["issue:"+issueKey]
+	if strings.TrimSpace(body.Passage+body.Fields) == "" {
 		t.Fatalf("the seeded issue holds no stored text, so there is nothing to have shown the model")
 	}
-	if !strings.Contains(asked, text) {
+	if text := body.Passage + "\n" + body.Fields; !strings.Contains(asked, text) {
 		t.Errorf("the model was given %q, want the issue's own stored text %q within it", asked, text)
 	}
 }

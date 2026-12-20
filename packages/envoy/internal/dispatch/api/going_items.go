@@ -66,21 +66,22 @@ select 'issue', i.key, null, i.status, i.assignee,
   join issues i on i.key = w.id
  where w.kind = 'issue'`
 
-// goingItemText answers each hit's body, cut to runes characters, keyed as going.Hit.Key keys it:
-// the passage search matched, and an issue's fields. A document hit whose href names a block
-// (#b-<id>) is given the passage that block stands in (goingItemTextQuery); every other hit, and a
-// block hit whose passage could not be read, is given search's own snippet for it
-// (going.Hit.Snippet), cut in Go as text.HeadRunes cuts; and an issue hit's body ends with a line
-// of its fields, its status, assignee, open children, claim holder and pull requests (issueFields),
-// read in the same statement as the page's passages. A hit with no passage, no fields and a snippet
-// of white space alone is absent from the answer, which is a body that showed a reader nothing. A
-// page that names no block and no issue makes no statement.
-func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]string, error) {
-	texts := map[string]string{}
+// goingItemText answers each hit's body, keyed as going.Hit.Key keys it: its passage, the text
+// search matched cut to runes characters, and an issue's fields apart (going.Body), so a field
+// cannot push a passage past the cut. A document hit whose href names a block (#b-<id>) is given
+// the passage that block stands in (goingItemTextQuery); every other hit, and a block hit whose
+// passage could not be read, is given search's own snippet for it (going.Hit.Snippet), cut in Go as
+// text.HeadRunes cuts; and an issue hit is given a line of its fields, its status, assignee, open
+// children, claim holder and pull requests (issueFields), read in the same statement as the page's
+// passages. A hit with no passage, no fields and a snippet of white space alone is absent from the
+// answer, which is a body that showed a reader nothing. A page that names no block and no issue
+// makes no statement.
+func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
+	texts := map[string]going.Body{}
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
 		if strings.TrimSpace(hit.Snippet) != "" {
-			texts[hit.Key()] = text.HeadRunes(hit.Snippet, runes)
+			texts[hit.Key()] = going.Body{Passage: text.HeadRunes(hit.Snippet, runes)}
 		}
 		block, named := hrefBlock(hit.Href)
 		if hit.Kind == "issue" || named && hit.Kind == "document" {
@@ -109,13 +110,11 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 			if openChildren != nil {
 				open = int(*openChildren)
 			}
-			fields := issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
-			if snippet := texts[key]; snippet != "" {
-				fields = snippet + "\n" + fields
-			}
-			texts[key] = fields
+			body := texts[key]
+			body.Fields = issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
+			texts[key] = body
 		case passage != nil && strings.TrimSpace(*passage) != "":
-			texts[key] = *passage
+			texts[key] = going.Body{Passage: *passage}
 		}
 	}
 	if err := rows.Err(); err != nil {
