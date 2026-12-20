@@ -876,16 +876,6 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return RebuildReport{}, err
 	}
-	// The head as Load reads it, a pending prune's ceiling included, before the prune's recovery
-	// below lowers it.
-	current, err := p.head(ctx, tx, room)
-	if err != nil {
-		return RebuildReport{}, err
-	}
-	if current != loaded {
-		cause := fmt.Sprintf("changed while it was being rebuilt (its head moved from %d to %d), by another rebuild or an edit", loaded, current)
-		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
-	}
 	head, pending, err := p.headAfterPrune(ctx, tx, room)
 	if err != nil {
 		return RebuildReport{}, err

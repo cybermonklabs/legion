@@ -295,17 +295,6 @@ func (s *Service) rebuildAhead(ctx context.Context, artifactID string) (string, 
 		return "", nil, fmt.Errorf("acquire the rebuild's connection: %w", err)
 	}
 	defer conn.Release()
-	key := store.RoomKey(artifactID)
-	waitCtx, cancel := context.WithTimeout(ctx, rebuildAheadLockWait)
-	held, err := store.WaitForSessionLock(waitCtx, conn, key.Session, key.Unlock, key.Args...)
-	cancel()
-	if err != nil {
-		if held {
-			freeRoomLock(s.log(), conn, artifactID)
-		}
-		return "", nil, fmt.Errorf("hold the room lock of document %s for its rebuild: %w", artifactID, err)
-	}
-	defer freeRoomLock(s.log(), conn, artifactID)
 	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
 	if err != nil {
 		return "", nil, err
