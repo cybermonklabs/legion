@@ -89,10 +89,18 @@ async function awaitReplacements(
   }
 }
 
-/** Whether a writer whose held connection a re-check pass ended since `held.at` has its
- *  replacement still unanswered: `awaitReplacements` read at one moment, without waiting. */
+/** Whether a writer whose held connection a re-check pass ended since `held.at` still waits for
+ *  its replacement's answer: `awaitReplacements` read at one moment, without waiting. It reads the
+ *  writer's connection now, since a later pass can end the replacement too, and the page then
+ *  opens the next. */
 function replacementUnanswered(held: HeldConnections): boolean {
-  return revokedHeld(held).some(([wire, connection]) => !admissionAnswered(wire, connection));
+  return revokedHeld(held).some(([wire]) => {
+    const current = wire.current();
+    const revoked = revokedSince(wire.closes, held.at).some(
+      (close) => close.connection === current
+    );
+    return !admissionAnswered(wire, revoked ? current : undefined);
+  });
 }
 
 /** `target`'s re-check counts, which every process `awaitRecheck` is handed serves. */

@@ -408,12 +408,16 @@ test("a process of this run's own build that serves no re-check counts fails the
 /** Page A's writer on `writer#1`, which a re-check closes with 4412 at the settle's `closeAt`-th
  *  store read after another build's window, or as that window starts where `closeAt` is 0; its
  *  page opens `writer#2` at read `reopenAt`, which the server admits and sends the room's state at
- *  read `answerAt`. Answers the rig of a run whose one process serves no re-check count. */
+ *  read `answerAt`. `again`, where given, has a later pass close `writer#2` the same way, and the
+ *  page open and the server answer `writer#3`, at its reads. Answers the rig of a run whose one
+ *  process serves no re-check count. */
 function reconnectingWriter({
+  again,
   answerAt,
   closeAt,
   reopenAt,
 }: {
+  again?: { answerAt: number; closeAt: number; reopenAt: number };
   answerAt: number;
   closeAt: number;
   reopenAt: number;
@@ -421,41 +425,47 @@ function reconnectingWriter({
   let connection = "writer#1";
   const wire = quietWire();
   Object.assign(wire, { current: () => connection });
-  const close = () =>
+  const close = (closed: string) =>
     wire.closes.push({
       at: Date.now(),
       by: "server",
       code: 4412,
-      connection: "writer#1",
+      connection: closed,
       page: "A",
       unsent: 0,
     });
+  const answer = (answered: string) => {
+    const at = Date.now();
+    wire.admissions.push({
+      at,
+      connection: answered,
+      page: "A",
+      phase: "after-merge",
+      scope: "read-write",
+    });
+    wire.frames.push({
+      at,
+      connection: answered,
+      direction: "in",
+      frame: { kind: "sync", step: "step2" },
+    } as unknown as WireFrame);
+  };
   const row = rig({
     onRead: (read) => {
-      if (read === closeAt) close();
+      if (read === closeAt) close("writer#1");
       if (read === reopenAt) connection = "writer#2";
-      if (read !== answerAt) return;
-      const at = Date.now();
-      wire.admissions.push({
-        at,
-        connection: "writer#2",
-        page: "A",
-        phase: "after-merge",
-        scope: "read-write",
-      });
-      wire.frames.push({
-        at,
-        connection: "writer#2",
-        direction: "in",
-        frame: { kind: "sync", step: "step2" },
-      } as unknown as WireFrame);
+      if (read === answerAt) answer("writer#2");
+      if (again === undefined) return;
+      if (read === again.closeAt) close("writer#2");
+      if (read === again.reopenAt) connection = "writer#3";
+      if (read === again.answerAt) answer("writer#3");
     },
     otherSource: true,
     processes: ["a"],
   });
   row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
   uncounted();
-  windows(closeAt === 0 ? close : undefined);
+  windows(closeAt === 0 ? () => close("writer#1") : undefined);
   return row;
 }
 
@@ -471,6 +481,19 @@ test("a writer whose connection a re-check ends during the settle after another 
   const row = reconnectingWriter({ answerAt: 9, closeAt: 2, reopenAt: 4 });
   await recheckEachProcess(row.driving, []);
   expect(row.reads()).toBeGreaterThan(9);
+});
+
+// Without the re-read of the writer's connection, the closed `writer#2` reads as answered, and the
+// settle is quiet by the third read after its close, before the page opens `writer#3`.
+test("a writer whose replacement a later re-check pass ends during the settle holds that settle until the next replacement is answered", async () => {
+  const row = reconnectingWriter({
+    again: { answerAt: 16, closeAt: 5, reopenAt: 10 },
+    answerAt: 3,
+    closeAt: 0,
+    reopenAt: 2,
+  });
+  await recheckEachProcess(row.driving, []);
+  expect(row.reads()).toBeGreaterThan(16);
 });
 
 test("a run of one process that serves its re-check counts and one of another build that serves none waits on the first's count and gives the second a live window", async () => {
