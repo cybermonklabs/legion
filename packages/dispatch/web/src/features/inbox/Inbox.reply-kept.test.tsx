@@ -106,7 +106,7 @@ function threadAboveAsk() {
     mockAskReads([next]),
     mockIssueReads(),
     listMyReplies,
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     spyOn(api, "listAgents").mockResolvedValue([]),
     createComment,
   ];
@@ -707,7 +707,7 @@ function doneThreads() {
     spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
       page(asked.state === "dismissed" ? state.dismissed : state.inbox)
     ),
-    spyOn(api, "listComments").mockResolvedValue([root("comment-1"), root("comment-9")]),
+    spyOn(api, "getComment").mockImplementation(async (id) => ({ comment: root(id), replies: [] })),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([])),
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),
