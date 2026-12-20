@@ -188,11 +188,15 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		if !d.stop() {
 			t.Fatal("stop the ordinary build before raising its disposable store")
 		}
-		raiseSizeStore(t, conn, size.CreatableSince)
+		candidate := storedBlockTypeVersion(t, conn)
+		if candidate < size.CreatableSince {
+			t.Fatalf("this source's migrations left the store's block types at version %d, below plan_task.size's creatable_since %d", candidate, size.CreatableSince)
+		}
+		raiseSizeStore(t, conn, candidate)
 		d.binary = writer
 		d.start()
-		requireSizeSchema(doc, size.CreatableSince)
-		proof.note("candidate writer %s serves block schema version %d, which creates size", writer, size.CreatableSince)
+		requireSizeSchema(doc, candidate)
+		proof.note("candidate writer %s serves block schema version %d, which creates size (creatable from %d)", writer, candidate, size.CreatableSince)
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
 		// The ordinary build reads every version the candidate stored, at its own version over the
@@ -220,7 +224,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		}
 		d.binary = writer
 		d.start()
-		requireSizeSchema(doc, size.CreatableSince)
+		requireSizeSchema(doc, candidate)
 	})
 	proof.step("c-size-plan", func() {
 		r := newOwnerStepsRig(t, proof, d, 1, config.Project{})

@@ -553,7 +553,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
 
   - The elements this release activates.
-    This build, at version 19, creates the five elements the release before it staged, so a write may add each of them to a document that holds none, and this manifest stages nothing for the next version.
+    Version 19 creates the five elements the release before it staged, so a write may add each of them to a document that holds none, and this manifest stages nothing for the next version.
     They are the typed block `plan_role`, read from version 13; `check`'s `ci_repo`, read from 14, and `branches`, read from 18; and `plan_task`'s `size`, read from 16, and `issue`, read from 17, one issue written as `dispatch://<KEY>`.
     A markdown write gives a task's `size` only as the count (`size="90"`), and the document holds the count (Task attributes, above).
     A build at version 18 reads all five.
@@ -572,7 +572,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, so this release creates all five.
     A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
-    The roll from 18 to 19 makes no page read-only: this build registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
+    The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
     Version 20 adds the content element of `requirement`, `plan_task`, `check` and `reading`, read from 20 and created by no version (Content shapes, below), and moves no element's `creatable_since`, so version 20 makes nothing creatable.
     The roll from 19 to 20 makes no page read-only: a process of either version registers a creatable version of 18.
 

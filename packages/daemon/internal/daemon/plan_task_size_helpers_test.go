@@ -81,6 +81,18 @@ func raiseSizeStore(t *testing.T, conn *pgx.Conn, version int) {
 	}
 }
 
+// storedBlockTypeVersion is the highest version of the disposable store's block types: the version
+// this source's own build installs, since its migrations raise every block type to it.
+func storedBlockTypeVersion(t *testing.T, conn *pgx.Conn) int {
+	t.Helper()
+	var version int
+	if err := conn.QueryRow(t.Context(), `select coalesce(max((attributes->>'version')::int), 0) from graph_nodes
+		where kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false)`).Scan(&version); err != nil {
+		t.Fatalf("read the disposable store's block-type version: %v", err)
+	}
+	return version
+}
+
 // sizeTask is one plan_task block of a plan this driver writes: its id, its size as the block's
 // opening line spells it ("" for none), and its text.
 type sizeTask struct {

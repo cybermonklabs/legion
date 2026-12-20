@@ -845,8 +845,8 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and versions 15 to 18 do the same; only
-// version 19, this build's, creates it (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19):
+// Version 14 reads check.ci_repo without creating it, and versions 15 to 18 do the same; version 19
+// is the first that creates it (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19):
 // version 14 reads a stored check that names a repository and edits a document that holds one, and
 // refuses a write that puts ci_repo into a document that holds none, saying it cannot write it yet.
 // Version 13 reads and writes a check, but it cannot read or write one that holds ci_repo.
