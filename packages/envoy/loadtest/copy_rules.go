@@ -1024,7 +1024,7 @@ var copyRules = map[string]copyTableRule{
 		TextCols:     []string{"url"},
 		MetaTextCols: []string{"kind"},
 		PKCols:       []string{"issue_key", "url"},
-		Why:          "each issue's external links, which a replica cannot hold twice: issue_external_links_url makes a link unique across issues; kept once, attributed to the clone's issue, as pull_request_heads is",
+		Why:          "each issue's external links, which a replica cannot hold twice: issue_external_links_url makes a link unique across issues; kept once, attributed to the clone's issue, as pull_request_heads is, so each link agrees with pull_request_heads and pull_request_texts, which are kept once: a replica's own URL would name a pull request no head row holds, for which the server could make GitHub reads production never makes",
 	},
 	"issue_components": {
 		Table:        copyRuleReplicate,
