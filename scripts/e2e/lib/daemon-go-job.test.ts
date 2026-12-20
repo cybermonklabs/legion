@@ -1532,11 +1532,18 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
 /**
  * Writes at `manifest` a ci-tools manifest whose jj rows name release tarballs holding `jj` as
  * their `./jj` member, as the real rows do, at github.com addresses the CI_TOOLS_GITHUB_BASE seam
- * set to `file://${release}` serves from `release`.
+ * set to `file://${release}` serves from `release`. The rows pin `digest` where it is given, and
+ * the sha256 of `jj` where it is not.
  */
-function jjManifest(dir: string, manifest: string, jj: string, release: string): void {
+function jjManifest(
+  dir: string,
+  manifest: string,
+  jj: string,
+  release: string,
+  digest?: string
+): void {
   const member = readFileSync(jj);
-  const memberDigest = new Bun.CryptoHasher("sha256").update(member).digest("hex");
+  const memberDigest = digest ?? new Bun.CryptoHasher("sha256").update(member).digest("hex");
   const rows = [
     ["jj", "x86_64"],
     ["jj-aarch64", "aarch64"],
@@ -1569,11 +1576,12 @@ function jjManifest(dir: string, manifest: string, jj: string, release: string):
 
 /**
  * Runs the staged runner with `jj: true` from a checkout `ref` whose .github/ci-tools.yaml pins a
- * jj (`pins`) or that has no such file, with a stand-in image jj first on PATH and
- * CI_TOOLS_MANIFEST naming a manifest that does not exist: the runner must read the checkout's own.
- * Its go records the first jj on PATH and PATH's last entry. Returns what a test asserts on.
+ * jj (`pins`, at `digest` where it is given) or that has no such file, with a stand-in image jj
+ * first on PATH and CI_TOOLS_MANIFEST naming a manifest that does not exist: the runner must read
+ * the checkout's own. Its go records the first jj on PATH and PATH's last entry. Returns what a
+ * test asserts on.
  */
-function runJJ(pins: boolean) {
+function runJJ(pins: boolean, digest?: string) {
   const dir = scratch();
   const bin = join(dir, "bin");
   const remote = join(dir, "remote");
@@ -1587,7 +1595,7 @@ function runJJ(pins: boolean) {
   const pinned = join(dir, "pinned-jj");
   writeFileSync(pinned, "#!/bin/sh\necho the pinned jj\n", { mode: 0o755 });
   const release = join(dir, "release");
-  if (pins) jjManifest(dir, join(ref, ".github/ci-tools.yaml"), pinned, release);
+  if (pins) jjManifest(dir, join(ref, ".github/ci-tools.yaml"), pinned, release, digest);
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
@@ -1667,6 +1675,18 @@ test("the runner fetches no jj for a commit that pins none", () => {
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFake\tPASS\t./internal/daemon\n"
   );
+});
+
+// A jj whose bytes are not the checkout's pin is refused before any step runs, so the Job gives no
+// verdict (exit 3), as it does for a nats-server of another digest.
+test("the runner refuses a jj of another digest than the pin and starts no step", () => {
+  const { result, remote, work } = runJJ(true, "0".repeat(64));
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toContain(
+    "the jj .github/ci-tools.yaml pins could not be fetched"
+  );
+  expect(existsSync(join(work, "jj", "jj"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
 
 test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {
