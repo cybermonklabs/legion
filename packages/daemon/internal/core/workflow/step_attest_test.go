@@ -201,6 +201,30 @@ func attestSequences() []sequence {
 		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}}
 
+	// behind is attesting with the tester's step of c entered again: its run of entry 3 stands, and
+	// the tester's claim, whose task of entry 3 has not reached it, still serves entry 2. A pass of
+	// entry 2 at head c1, where the pull request stands, is one the entry fence takes (behindClause).
+	behind := with(attesting(), func(s *State) {
+		s.Runs[2].Entry = 2
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 3, Given: true})
+	})
+	behindReport := func(change func(*Report)) Report {
+		return cReport(func(r *Report) {
+			r.Entry, r.Read.Entry = 2, 2
+			if change != nil {
+				change(r)
+			}
+		})
+	}
+	behindEvidence := func(task, source string) Attestation {
+		a := evidenceOfC(task, source, VerdictPass)
+		a.Entry = 3
+		return a
+	}
+	refusedBehind := func(code, words string, r Report) sequence {
+		return sequence{start: behind, steps: []step{{NewReport(200, r), refused(behind, 1), []Effect{refuse(1, 409, code, words)}}}}
+	}
+
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
 	returning := with(attesting(), func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "d", Line: implementing(cImplD), At: 1, State: TaskRunning, Needs: []string{"a"}})
@@ -402,10 +426,40 @@ func attestSequences() []sequence {
 			needsUnimplemented, cReport(nil)),
 			"a completion while a direct need that implements nothing runs is refused unspent",
 			"the join's inputs are taken while a need has not passed"),
-		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded",
+		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
+		named(sequence{start: behind, steps: []step{{NewReport(200, behindReport(nil)), with(behind, func(s *State) {
+			s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+			s.Rows = []Row{cRow(behindReport(nil), 200)}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{behindEvidence("a", "a1"), behindEvidence("b", "b1")}
+			s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+			s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+			s.LastEffect = 3
+		}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 3, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 3}}}}}},
+			"a pass of the entry behind its step's run, at the head the pull request stands at, is taken as that run's, its read proving the inputs",
+			"the attestation fence holds the read's entry to the run's, and so refuses every behind completion the entry fence takes"),
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded",
+			behindReport(func(r *Report) { r.Read.Head = "c0" })),
+			"a behind pass whose ancestry read is of another head is refused unspent",
+			"the read's head is not held to the completion's commit"),
+		named(refusedBehind("ATTESTATION_STALE_READ",
+			"the ancestry read compared the input heads [a at a0, b at b1], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded",
+			behindReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b1"}} })),
+			"a behind pass whose ancestry read compared other input heads is refused unspent",
+			"the read's inputs are not held to the ones the step attests now"),
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded",
+			behindReport(func(r *Report) { r.Read.Attempt = 0 })),
+			"a behind pass whose ancestry read is of an older join attempt is refused unspent",
+			"the read's join attempt is not held to the task's"),
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of entry 3, and this completion is of entry 2; nothing was recorded",
+			behindReport(func(r *Report) { r.Read.Entry = 3 })),
+			"a behind pass whose ancestry read is of another entry than the completion's is refused unspent",
+			"the read's entry is not held to the completion's"),
 		named(refusedC("ATTESTATION_OLD_HEAD", "read head c1 has no proof that it contains task a at a1; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
