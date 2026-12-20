@@ -134,7 +134,7 @@ function targetReport(report: {
  */
 function selectionReport(checkRun: number): string {
   const header = {
-    ...reportHeader(firstHead, checkRun, "changes", "changes"),
+    ...reportHeader(firstHead, checkRun, "targets", "targets"),
     invocation: "",
     job_workflow: ".github/workflows/ci.yaml",
     unit: "",

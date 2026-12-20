@@ -8,7 +8,7 @@
     "reached": ["//example:checks_test"],
     "not_selected": [],
     "producer": {
-      "job": "changes",
+      "job": "targets",
       "check_run_id": 146500009991,
       "run_id": 47761148249,
       "run_attempt": 1
@@ -23,7 +23,7 @@
     "reached": [],
     "not_selected": ["//example:checks_test"],
     "producer": {
-      "job": "changes",
+      "job": "targets",
       "check_run_id": 146500009991,
       "run_id": 47761148249,
       "run_attempt": 1
@@ -38,7 +38,7 @@
     "reached": [],
     "not_selected": ["//example:checks_test"],
     "producer": {
-      "job": "changes",
+      "job": "targets",
       "check_run_id": 146500009991,
       "run_id": 47761148249,
       "run_attempt": 1
