@@ -695,7 +695,8 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
 
 /-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
 for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
-refutation of progress reads. The last premise is decided where it is not given. -/
+refutation of progress reads. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a
+verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)

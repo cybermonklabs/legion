@@ -492,6 +492,171 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hp] at hrun; exact absurd hrun passed_ne_running
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
+/-! ## A wait for a verifying, through the settle's passes -/
+
+/-- A task verifies (`aTaskVerifies`) where a task at an index of the list verifies. -/
+theorem aTaskVerifies_getD {l : List Task} :
+    aTaskVerifies l = true ↔ ∃ k < l.length, (l.getD k default).state = TaskVerifying := by
+  unfold aTaskVerifies
+  rw [List.any_eq_true]
+  constructor
+  · rintro ⟨u, hu, hv⟩
+    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hu
+    exact ⟨k, hk, by simpa [List.getD_eq_getElem?_getD, hk] using hv⟩
+  · rintro ⟨k, hk, hv⟩
+    exact ⟨_, Rows.getD_mem hk, by simpa using hv⟩
+
+/-- Every wait for a verifying has a task that verifies, where a task verifies or no task waits for one. -/
+theorem verifyingStands_of {s : State}
+    (h : aTaskVerifies s.tasks = true ∨ ∀ j, (s.tasks.getD j default).wait ≠ WaitVerifying) : VerifyingStands s := by
+  intro t ht hw
+  rcases h with h | h
+  · obtain ⟨u, hu, hv⟩ := List.any_eq_true.mp h
+    exact ⟨u, hu, by simpa using hv⟩
+  · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
+    exact absurd (by simpa [List.getD_eq_getElem?_getD, hk] using hw) (h k)
+
+/-- **The settle's first pass** (`releaseVerifying`) leaves a task that verifies, or no task that waits for a verifying:
+where no task verifies it ends every such wait. -/
+theorem releaseVerifying_stands (C : Stepping) :
+    aTaskVerifies (releaseVerifying C).s.tasks = true ∨
+      ∀ j, ((releaseVerifying C).s.tasks.getD j default).wait ≠ WaitVerifying := by
+  rw [releaseVerifying_eq]
+  cases h : aTaskVerifies C.s.tasks
+  · rw [if_neg (show ¬ (false = true) by decide)]
+    right
+    intro j
+    show ((C.s.tasks.map releasedTask).getD j default).wait ≠ WaitVerifying
+    by_cases hj : j < C.s.tasks.length
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_getElem hj]
+      exact releasedTask_wait _
+    · have hj' : (C.s.tasks.map releasedTask).length ≤ j := by simpa using Nat.le_of_not_gt hj
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj']
+      decide
+  · rw [if_pos (show true = true from rfl)]
+    exact Or.inl h
+
+/-- The carried joins write a task's `joinUnqueued` alone. -/
+theorem joinedTask_state_wait (t : Task) :
+    (SettleKeeps.joinedTask t).state = t.state ∧ (SettleKeeps.joinedTask t).wait = t.wait := by
+  rcases joinedTask_cases t with h | ⟨h, -, -⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
+
+/-- A verifying task is no task the verifying guard holds: the hold leaves it as it was. -/
+theorem verifyingHeld_verifying {X : Task} (h : X.state = TaskVerifying) : verifyingHeld X = X := by
+  have hh : ¬ holdable X = true := fun hh => by
+    rcases holdable_state hh with hp | ⟨hr, -⟩
+    · rw [h] at hp; exact absurd hp (by decide)
+    · rw [h] at hr; exact absurd hr (by decide)
+  unfold verifyingHeld
+  rw [if_neg hh]
+
+/-- The carried joins' task at each index, as `joinedTask` writes it. -/
+theorem getD_map_joined (l : List Task) (j : Nat) :
+    (l.map SettleKeeps.joinedTask).getD j default = SettleKeeps.joinedTask (l.getD j default) := by
+  by_cases hj : j < l.length
+  · simp [List.getD_eq_getElem?_getD, hj]
+  · have hj' : (l.map SettleKeeps.joinedTask).length ≤ j := by rw [List.length_map]; exact Nat.le_of_not_gt hj
+    have h1 : (l.map SettleKeeps.joinedTask).getD j default = default := by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj', Option.getD_none]
+    have h2 : l.getD j default = default := by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]
+    rw [h1, h2]
+    unfold SettleKeeps.joinedTask
+    split
+    · rename_i h
+      exact absurd h.1 (by decide)
+    · rfl
+
+/-- **The settle's stepping** (`settleFix`): each wait for a verifying has a task that verifies. Its first pass ends
+every such wait where no task verifies (`releaseVerifying_stands`); the settle of the attestations keeps each verifying
+task (`SettleAttest.settleAttestations_verifying`) and leaves a wait for a verifying only where one stood or a task
+verifies at its end (`SettleHolds.settleAttestations_holds`). -/
+theorem settleFix_holds (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
+    ∀ j, ((settleFix s «at»).s.tasks.getD j default).wait = WaitVerifying →
+      aTaskVerifies (settleFix s «at»).s.tasks = true := by
+  have hNR : ((releaseVerifying { s, effects := [], «at» := «at» }).s.tasks.map (·.id)).Nodup := by
+    rw [releaseVerifying_ids]; exact hN
+  intro j hw
+  rcases SettleHolds.settleAttestations_holds _ hNR hw with h | h
+  · rcases releaseVerifying_stands { s, effects := [], «at» := «at» } with hv | hno
+    · obtain ⟨k, hk, hkv⟩ := aTaskVerifies_getD.mp hv
+      refine aTaskVerifies_getD.mpr ⟨k, ?_, ?_⟩
+      · have h1 := congrArg List.length (settleFix_keeps s «at» hN).1
+        have h2 := congrArg List.length (releaseVerifying_ids { s, effects := [], «at» := «at» })
+        simp only [List.length_map] at h1 h2
+        omega
+      · show ((settleAttestations (releaseVerifying { s, effects := [], «at» := «at» })).s.tasks.getD k
+          default).state = TaskVerifying
+        rw [SettleAttest.settleAttestations_verifying _ hNR hkv]
+        exact hkv
+    · exact absurd h (hno j)
+  · exact h
+
+/-- The carried joins write neither a state nor a wait: a task of the last pass's input verifies where one of the
+settle's stepping does. -/
+theorem settleInput_verifies (s : State) («at» : Core.Time) (hs : Inv s)
+    (hid : IdsPositive (step s (NewSettle «at»)).2) :
+    aTaskVerifies (settleInput s «at»).s.tasks = aTaskVerifies (settleFix s «at»).s.tasks := by
+  obtain ⟨ht5, -⟩ := settleInput_fix s «at» hs hid
+  rw [aTaskVerifies_states, aTaskVerifies_states, ht5, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro t _
+  exact (joinedTask_state_wait t).1
+
+/-- **The state the settle's last pass reads**: each wait for a verifying has a task that verifies. -/
+theorem settleInput_holds (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
+    ∀ j, ((settleInput s «at»).s.tasks.getD j default).wait = WaitVerifying →
+      aTaskVerifies (settleInput s «at»).s.tasks = true := by
+  obtain ⟨ht5, -⟩ := settleInput_fix s «at» hs hid
+  intro j hw
+  rw [ht5, getD_map_joined, (joinedTask_state_wait _).2] at hw
+  rw [settleInput_verifies s «at» hs hid]
+  exact settleFix_holds s «at» hs.1.1.1 j hw
+
+/-- **The settle's last pass where no task verifies** holds no task: it returns, rejoins or keeps each task
+(`returnLacking_tasks`), so each task is moved as `CloseMoved` says, and none waits for a verifying: a kept one waited
+for none (`settleInput_holds`), a returned one waits for nothing or its agent, a rejoined one for its join. -/
+theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2)
+    (hv : aTaskVerifies (settleInput s «at»).s.tasks = false) (j : Nat) :
+    CloseMoved ((settleInput s «at»).s.tasks.getD j default)
+        ((returnLacking (settleInput s «at»)).s.tasks.getD j default) ∧
+      ((returnLacking (settleInput s «at»)).s.tasks.getD j default).wait ≠ WaitVerifying := by
+  have hc5 : Rows.Contract (settleInput s «at»).s := settleInput_contract s «at» hs.1.1
+  obtain ⟨hlen6, hall6⟩ := returnLacking_tasks (settleInput s «at») hc5
+  have hA5 := settleInput_holds s «at» hs hid
+  generalize settleInput s «at» = A5 at hc5 hlen6 hall6 hA5 hv ⊢
+  by_cases hj : j < A5.s.tasks.length
+  · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
+    have hX : (A5.s.tasks.getD j default).wait ≠ WaitVerifying := fun h => by
+      rw [hA5 j h] at hv; exact absurd hv (by decide)
+    cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
+    · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
+      · rw [hK hrl hru]
+        exact ⟨Or.inl rfl, hX⟩
+      · obtain ⟨h1, h2⟩ := hJ hru hv
+        cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2
+        · rw [h2 hok]
+          exact ⟨Or.inl rfl, hX⟩
+        · rw [h1 hok]
+          have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
+          exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, Or.inl hm.2⟩,
+            fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)⟩
+    · have hm := lastPassMoved_of_returned (hR hrl hv)
+      obtain ⟨w, hw', he⟩ := hR hrl hv
+      refine ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, Or.inl hm.2⟩, ?_⟩
+      rw [he]
+      rcases hw' with rfl | rfl
+      · exact fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)
+      · exact fun h => absurd (show WaitAgent = WaitVerifying from h) (by decide)
+  · have hj6 : ¬ j < (returnLacking A5).s.tasks.length := by rw [hlen6]; exact hj
+    have e5 : A5.s.tasks.getD j default = default := by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]
+    have e6 : (returnLacking A5).s.tasks.getD j default = default := by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj6), Option.getD_none]
+    rw [e5, e6]
+    exact ⟨Or.inl rfl, by decide⟩
+
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks that waits for no verifying: the last pass writes the rows of the tasks it returns, the
 engine's acts and the release of the agents those of tasks that run and do not attest (`MidKeeps`, over the acts before
@@ -526,11 +691,13 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   obtain ⟨-, hpost⟩ := acts_final mid _ [] h2
   rw [step_agentAvailable] at hpost
   have hPost := mid_keeps (fun _ _ h => AvailAct.closeAct h) _ post _ [] hpost
+  -- where no task verifies, the last pass holds no task and leaves no wait for a verifying
+  have hlp0 := lastPass_unverified s «at» hs hM.1
   rw [closeFact_eq] at hS ⊢
-  generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6
+  generalize hA5 : (settleInput s «at») = A5 at hc5 hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hlp0
   have hA6 : settleOutput s «at» = (returnLacking A5).s := by rw [← hA5]; rfl
   rw [hA6] at hS hMid hPost ⊢
-  generalize (returnLacking A5).s = A6 at hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost ⊢
+  generalize (returnLacking A5).s = A6 at hlen6 hall6 hver hrows6 hev6 hat6 hli6 hrun6 hoo6 hS hMid hPost hlp0 ⊢
   generalize runActs step A6 mid = X at hS hMid hPost ⊢
   obtain ⟨-, -, -, hbeS, hreS, hocS, -, -, -, -⟩ := agentAvailable_fields X «at» A6.generation
   have hNH := hS.2.1
@@ -604,7 +771,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
   have hNS : (S.tasks.map (·.id)).Nodup := by rw [hM6.ids, hids6]; exact hc5.1
   refine ⟨⟨hM6.length.trans hlen6, fun j => (closeLeaves_of_lastPass (hlp j).1).trans_moved (hXS j),
-    fun j ha hw => ?_, hM6.evidence.trans hev6, hM6.attests.trans hat6,
+    fun j ha hw => ?_, fun hv j => ⟨(hlp0 hv j).1.trans (hXS j), fun hw => (hlp0 hv j).2 (hM6.holds j hw)⟩,
+    hM6.evidence.trans hev6, hM6.attests.trans hat6,
     hM6.lingers.trans hli6, hM6.outOfWorkflow.trans hoo6,
     fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha hw p r => ?_, hM6⟩
   · have he := closeMoved_attesting (hXS j) ha
@@ -630,23 +798,6 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
     have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
     have h3 := hrows6 j hj5 ((hlp j).2 haA6 hwA6).1 ((hlp j).2 haA6 hwA6).2 p r
     rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hA65], h3]
-
-/-- The carried joins' task at each index, as `joinedTask` writes it. -/
-theorem getD_map_joined (l : List Task) (j : Nat) :
-    (l.map SettleKeeps.joinedTask).getD j default = SettleKeeps.joinedTask (l.getD j default) := by
-  by_cases hj : j < l.length
-  · simp [List.getD_eq_getElem?_getD, hj]
-  · have hj' : (l.map SettleKeeps.joinedTask).length ≤ j := by rw [List.length_map]; exact Nat.le_of_not_gt hj
-    have h1 : (l.map SettleKeeps.joinedTask).getD j default = default := by
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj', Option.getD_none]
-    have h2 : l.getD j default = default := by
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]
-    rw [h1, h2]
-    unfold SettleKeeps.joinedTask
-    split
-    · rename_i h
-      exact absurd h.1 (by decide)
-    · rfl
 
 /-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
 waiting for its join. -/
@@ -674,7 +825,11 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
     exact closeMoved_joined _
   exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans_leaves (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
-    fun j ha hw p r => (hrows j ha hw p r).trans (by rw [hrw]), Classical.byContradiction fun h => hfix h⟩
+    fun j ha hw p r => (hrows j ha hw p r).trans (by rw [hrw]), Classical.byContradiction fun h => hfix h,
+    fun hv j => by
+      have hv5 : aTaskVerifies (settleInput s «at»).s.tasks = false := by
+        rw [settleInput_verifies s «at» hs hM.1]; exact hv
+      exact ⟨(hmZA j).trans (hR.unverified hv5 j).1, (hR.unverified hv5 j).2⟩⟩
 
 /-- `HeldBlocked` reads the tasks, the held starts, the running steps, the generation and the issue's architect alone. -/
 theorem heldBlocked_congr {a b : State} (ht : b.tasks = a.tasks) (hw : b.agentWaiters = a.agentWaiters)
@@ -742,140 +897,24 @@ theorem close_heldBlocked (s : State) («at» : Core.Time) (mid post : List Act)
 
 /-! ## Every wait for a verifying the close leaves has a task that verifies -/
 
-/-- A task verifies (`aTaskVerifies`) where a task at an index of the list verifies. -/
-theorem aTaskVerifies_getD {l : List Task} :
-    aTaskVerifies l = true ↔ ∃ k < l.length, (l.getD k default).state = TaskVerifying := by
-  unfold aTaskVerifies
-  rw [List.any_eq_true]
-  constructor
-  · rintro ⟨u, hu, hv⟩
-    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hu
-    exact ⟨k, hk, by simpa [List.getD_eq_getElem?_getD, hk] using hv⟩
-  · rintro ⟨k, hk, hv⟩
-    exact ⟨_, Rows.getD_mem hk, by simpa using hv⟩
-
-/-- Every wait for a verifying has a task that verifies, where a task verifies or no task waits for one. -/
-theorem verifyingStands_of {s : State}
-    (h : aTaskVerifies s.tasks = true ∨ ∀ j, (s.tasks.getD j default).wait ≠ WaitVerifying) : VerifyingStands s := by
-  intro t ht hw
-  rcases h with h | h
-  · obtain ⟨u, hu, hv⟩ := List.any_eq_true.mp h
-    exact ⟨u, hu, by simpa using hv⟩
-  · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
-    exact absurd (by simpa [List.getD_eq_getElem?_getD, hk] using hw) (h k)
-
-/-- **The settle's first pass** (`releaseVerifying`) leaves a task that verifies, or no task that waits for a verifying:
-where no task verifies it ends every such wait. -/
-theorem releaseVerifying_stands (C : Stepping) :
-    aTaskVerifies (releaseVerifying C).s.tasks = true ∨
-      ∀ j, ((releaseVerifying C).s.tasks.getD j default).wait ≠ WaitVerifying := by
-  rw [releaseVerifying_eq]
-  cases h : aTaskVerifies C.s.tasks
-  · rw [if_neg (show ¬ (false = true) by decide)]
-    right
-    intro j
-    show ((C.s.tasks.map releasedTask).getD j default).wait ≠ WaitVerifying
-    by_cases hj : j < C.s.tasks.length
-    · rw [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_getElem hj]
-      exact releasedTask_wait _
-    · have hj' : (C.s.tasks.map releasedTask).length ≤ j := by simpa using Nat.le_of_not_gt hj
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj']
-      decide
-  · rw [if_pos (show true = true from rfl)]
-    exact Or.inl h
-
-/-- The carried joins write a task's `joinUnqueued` alone. -/
-theorem joinedTask_state_wait (t : Task) :
-    (SettleKeeps.joinedTask t).state = t.state ∧ (SettleKeeps.joinedTask t).wait = t.wait := by
-  rcases joinedTask_cases t with h | ⟨h, -, -⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
-
-/-- A verifying task is no task the verifying guard holds: the hold leaves it as it was. -/
-theorem verifyingHeld_verifying {X : Task} (h : X.state = TaskVerifying) : verifyingHeld X = X := by
-  have hh : ¬ holdable X = true := fun hh => by
-    rcases holdable_state hh with hp | ⟨hr, -⟩
-    · rw [h] at hp; exact absurd hp (by decide)
-    · rw [h] at hr; exact absurd hr (by decide)
-  unfold verifyingHeld
-  rw [if_neg hh]
-
 /-- **Every wait for a verifying the close leaves has a task that verifies** (LEGION's rule and ruling (a), INFRA-3570).
-The settle's first pass ends every such wait where no task verifies (`releaseVerifying_stands`); the settle of the
-attestations keeps each verifying task (`SettleAttest.settleAttestations_verifying`) and leaves a wait for a verifying
-only where one stood or a task verifies at its end (`SettleAttest.settleAttestations_holds`); the run end and the release
-write no task, and the carried joins neither a state nor a wait (`settleInput_fix`); the last pass holds a task only
-while a task verifies, and keeps the verifying task (`returnLacking_tasks_verifying`), and else returns, rejoins or keeps
-each task (`returnLacking_tasks`); the engine's acts and the release of the agents keep each verifying task
-(`closeMoved_verifying`) and make no wait for a verifying (`MidKeeps.holds`). -/
+Each wait for a verifying in the state the settle's last pass reads has a task that verifies (`settleInput_holds`: the
+settle's first pass ends every such wait where no task verifies, the settle of the attestations writes one only while a
+task verifies, the carried joins write neither a state nor a wait). Where no task verifies there, the last pass holds no
+task and leaves no wait for a verifying (`lastPass_unverified`, read through `CloseRel.unverified`); where one does, the
+last pass keeps it (`returnLacking_tasks_verifying`). The engine's acts and the release of the agents keep each
+verifying task (`closeMoved_verifying`) and make no wait for a verifying (`MidKeeps.holds`). -/
 theorem close_verifying (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     VerifyingStands (closeFact step s «at» mid post) := by
-  have hN : (s.tasks.map (·.id)).Nodup := hs.1.1.1
-  -- the settle's first pass, then the settle of the attestations: a wait for a verifying has a task that verifies
-  have hNR : ((releaseVerifying { s, effects := [], «at» := «at» }).s.tasks.map (·.id)).Nodup := by
-    rw [releaseVerifying_ids]; exact hN
-  have hZ : ∀ j, ((settleFix s «at»).s.tasks.getD j default).wait = WaitVerifying →
-      aTaskVerifies (settleFix s «at»).s.tasks = true := by
-    intro j hw
-    rcases SettleHolds.settleAttestations_holds _ hNR hw with h | h
-    · rcases releaseVerifying_stands { s, effects := [], «at» := «at» } with hv | hno
-      · obtain ⟨k, hk, hkv⟩ := aTaskVerifies_getD.mp hv
-        refine aTaskVerifies_getD.mpr ⟨k, ?_, ?_⟩
-        · have h1 := congrArg List.length (settleFix_keeps s «at» hN).1
-          have h2 := congrArg List.length (releaseVerifying_ids { s, effects := [], «at» := «at» })
-          simp only [List.length_map] at h1 h2
-          omega
-        · show ((settleAttestations (releaseVerifying { s, effects := [], «at» := «at» })).s.tasks.getD k
-            default).state = TaskVerifying
-          rw [SettleAttest.settleAttestations_verifying _ hNR hkv]
-          exact hkv
-      · exact absurd h (hno j)
-    · exact h
-  -- the state the settle's last pass reads: the carried joins write neither a state nor a wait
-  obtain ⟨ht5, -⟩ := settleInput_fix s «at» hs hM.1
-  have hst5 : aTaskVerifies (settleInput s «at»).s.tasks = aTaskVerifies (settleFix s «at»).s.tasks := by
-    rw [aTaskVerifies_states, aTaskVerifies_states, ht5, List.map_map]
-    congr 1
-    apply List.map_congr_left
-    intro t _
-    exact (joinedTask_state_wait t).1
-  have hA5 : ∀ j, ((settleInput s «at»).s.tasks.getD j default).wait = WaitVerifying →
-      aTaskVerifies (settleInput s «at»).s.tasks = true := by
-    intro j hw
-    rw [ht5, getD_map_joined, (joinedTask_state_wait _).2] at hw
-    rw [hst5]
-    exact hZ j hw
-  -- the last pass, then the engine's acts, the release of the agents and the acts after it
   have hc5 : Rows.Contract (settleInput s «at»).s := settleInput_contract s «at» hs.1.1
-  obtain ⟨hlen6, hall6⟩ := returnLacking_tasks (settleInput s «at») hc5
-  obtain ⟨-, -, hM6⟩ := closeRel s «at» mid post hs hS hM
+  obtain ⟨hlen6, -⟩ := returnLacking_tasks (settleInput s «at») hc5
+  obtain ⟨hR, -, hM6⟩ := closeRel s «at» mid post hs hS hM
   have hlenS : (closeFact step s «at» mid post).tasks.length = (settleInput s «at»).s.tasks.length :=
     hM6.length.trans hlen6
   cases hv : aTaskVerifies (settleInput s «at»).s.tasks
-  · -- no task verifies: the last pass returns, rejoins or keeps each task, so no task waits for a verifying
-    refine verifyingStands_of (Or.inr fun j hw => ?_)
-    have h6 := hM6.holds j hw
-    by_cases hj : j < (settleInput s «at»).s.tasks.length
-    · obtain ⟨hR, hJ, hK, -⟩ := hall6 j hj
-      have hX : ((settleInput s «at»).s.tasks.getD j default).wait ≠ WaitVerifying := fun h => by
-        rw [hA5 j h] at hv; exact absurd hv (by decide)
-      change ((returnLacking (settleInput s «at»)).s.tasks.getD j default).wait = WaitVerifying at h6
-      cases hrl : returnsLacking (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default)
-      · cases hru : rejoinsUnread (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default)
-        · rw [hK hrl hru] at h6; exact hX h6
-        · obtain ⟨h1, h2⟩ := hJ hru hv
-          cases hok : (stepAt ((settleInput s «at»).s.tasks.getD j default)
-              (firstAttesting ((settleInput s «at»).s.tasks.getD j default))).2
-          · rw [h2 hok] at h6; exact hX h6
-          · rw [h1 hok] at h6; exact absurd (show WaitJoin = WaitVerifying from h6) (by decide)
-      · obtain ⟨w, hw', he⟩ := hR hrl hv
-        rw [he] at h6
-        rcases hw' with rfl | rfl
-        · exact absurd (show ("" : String) = WaitVerifying from h6) (by decide)
-        · exact absurd (show WaitAgent = WaitVerifying from h6) (by decide)
-    · have hj6 : ¬ j < (returnLacking (settleInput s «at»)).s.tasks.length := by rw [hlen6]; exact hj
-      change ((returnLacking (settleInput s «at»)).s.tasks.getD j default).wait = WaitVerifying at h6
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj6), Option.getD_none] at h6
-      exact absurd h6 (by decide)
+  · -- no task verifies: the last pass holds no task, and no task of the result waits for a verifying
+    exact verifyingStands_of (Or.inr fun j => (hR.unverified hv j).2)
   · -- a task verifies: the last pass keeps it, and so do the acts after it
     obtain ⟨k, hk, hkv⟩ := aTaskVerifies_getD.mp hv
     have h6 : ((returnLacking (settleInput s «at»)).s.tasks.getD k default).state = TaskVerifying := by
@@ -886,6 +925,30 @@ theorem close_verifying (s : State) («at» : Core.Time) (mid post : List Act) (
     refine verifyingStands_of (Or.inl (aTaskVerifies_getD.mpr ⟨k, by rw [hlenS]; exact hk, ?_⟩))
     rw [hSk]
     exact h6
+
+/-- **The companion of `fix_rule`'s rejoin clause where no task verifies** (`ProgressCloseLacking.lean`): its text before
+the hold. Where no task of `Z` verifies, a task the rule rejoins has no first attesting place that is a step: a rejoin
+that found no task verifying would have rejoined it, and a task that verifies once the loop reached it would verify at
+the loop's end (`SettleHolds.settleAt_verifies`), which is `Z`. -/
+theorem fix_rule_unverified (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
+    (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks)
+    (hv : aTaskVerifies Z.s.tasks = false) (j : Nat) (hj : j < Z.s.tasks.length) :
+    (SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
+        SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default)) →
+      (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false := by
+  intro hr
+  obtain ⟨_, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
+  cases hok : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2
+  · rfl
+  · exfalso
+    obtain ⟨hno, -⟩ := (hR j hj).2.1 hr hok
+    cases hvk : aTaskVerifies (SettleAttest.settleAt Z j).s.tasks
+    · have h := congrArg Task.pass (hno hvk).1
+      rw [hfix] at h
+      simp [SettleAttest.Rejoined] at h
+    · have h := SettleHolds.settleAt_verifies Z hN ha hl hvk
+      rw [hfix, hv] at h
+      exact absurd h (by decide)
 
 /-- **The reading of the close**: where one more pass of the settle would change no task of its stepping and the
 close's result holds none of the stalls #10082's copy leaves (`Excluded`), every open task of the result has a next
@@ -995,6 +1058,10 @@ theorem closeProgress_step : CloseProgressKept step := by
 #guard_msgs in #print axioms close_heldBlocked
 /-- info: 'Workflow.Progress.Close.post_heldBlocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms post_heldBlocked
+/-- info: 'Workflow.Progress.Close.close_verifying' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms close_verifying
+/-- info: 'Workflow.Progress.Close.fix_rule_unverified' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms fix_rule_unverified
 
 end Close
 end Progress

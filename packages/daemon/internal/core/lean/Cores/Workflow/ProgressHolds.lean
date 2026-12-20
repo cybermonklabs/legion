@@ -96,7 +96,8 @@ macro "inv_dec" : tactic =>
 /-! ## Reading no next move -/
 
 /-- A task neither running nor passed has no next move where no verifying holds it: every other case needs it running
-or passed. The last premise is decided where it is not given. -/
+or passed. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a verifying while a task of `s`
+verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
     (hp : t.state ≠ TaskPassed)
     (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
