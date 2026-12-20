@@ -50,14 +50,6 @@ jobs:
       - &publish_install
         name: Publish the declared Bun checkout install
         run: bazel run --config=ci //bazel/tools:publish_bun_checkout
-      # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
-      # The job's sum counts it at its measured maximum, 2 s.
-      - name: Generate Dispatch API types
-        run: bun packages/contracts/scripts/gen-api.ts
-      # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
       # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
@@ -121,10 +113,6 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
@@ -183,10 +171,6 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
@@ -235,13 +219,12 @@ jobs:
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
+      # The Go version go.work names, for the Go cache key below: setup-bazel puts Bazel's Go SDK
+      # of that version on PATH, after this restore.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-cache
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
@@ -254,7 +237,17 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
+      # The setup_bazel anchor's inputs and host-go, in a step of its own since Actions reads no YAML
+      # merge key: its host go builds the previous build below.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          host-go: 'true'
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
       # why: .github/ci-notes/dispatch-browser.md#previous-release
@@ -278,10 +271,6 @@ jobs:
           PREVIOUS_COMMIT: ${{ steps.builds.outputs.previous }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
-      # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
@@ -409,10 +398,6 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      - name: Build contracts for dispatch e2e
-        # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
         timeout-minutes: 4
@@ -453,14 +438,6 @@ jobs:
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - *publish_install
-      # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
-      # The job's sum counts it at its measured maximum, 2 s.
-      - name: Generate Dispatch API types
-        run: bun packages/contracts/scripts/gen-api.ts
-      - name: Build contracts for dispatch e2e
-        # why: .github/ci-notes/dispatch-browser.md#visual-contracts
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image

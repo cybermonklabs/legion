@@ -15,8 +15,8 @@
 //
 // browser prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS as services does, for the one
 // service "dispatch-browser" that a Dispatch browser shard of <lane> (full or pull-request)
-// starts itself (runtimeinputs.BrowserService). It runs from the checkout's root and
-// reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
+// starts itself (runtimeinputs.BrowserService). It reads the environment: BROWSER_IMAGE and
+// BROWSER_CONTAINER_OPTIONS, the shard job's container
 // image and options, and PATH, for the leg's tools. The PostgreSQL server is
 // runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
 //
@@ -143,7 +143,6 @@ func browser(lane string) ([]string, error) {
 	}
 	images, settings, err := browserService(runtimeinputs.Browser{
 		Lane:             lane,
-		Root:             ".",
 		Path:             os.Getenv("PATH"),
 		Image:            image,
 		ContainerOptions: options,

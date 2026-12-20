@@ -42,6 +42,17 @@ def browser_targets():
         ],
     )
 
+    # A Playwright target reads the contracts bundle and generated documents it declares, put where
+    # the checkout resolves them before its command runs.
+    harness_test(
+        name = "dispatch_browser_contracts_test",
+        src = "dispatch-browser-contracts.test.sh",
+        data = [
+            "dispatch-browser-contracts.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # The browser preparation script prepares only the host inputs its selected targets need. It
     # reads the leg's entry of the manifest with the declared jq.
     tool_harness_test(
