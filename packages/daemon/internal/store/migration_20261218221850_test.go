@@ -106,6 +106,7 @@ func TestMigration20261218221850HoldsEachHeadCheckToCommitIDPattern(t *testing.T
 	}{
 		{table: "defects", check: "defects_check", columns: "kind text, head text", insert: "insert into copied (kind, head) values ('defect', $1)"},
 		{table: "review_assignments", check: "review_assignments_head_check", columns: "head text", insert: "insert into copied (head) values ($1)"},
+		{table: "submitted_reviews", check: "submitted_reviews_head_check", columns: "head text", insert: "insert into copied (head) values ($1)"},
 	} {
 		t.Run(tc.check, func(t *testing.T) {
 			var definition string

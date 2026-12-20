@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  The `legion` tool works a SHA-256 repository: `assign_review` and `report_defect` take a head
-  of 64 lower-case hex digits as they take one of 40, and `handoff_complete` reports a handoff
+  The `legion` tool works a SHA-256 repository: `assign_review`, `report_defect` and
+  `submit_review` take a head of 64 lower-case hex digits as they take one of 40, and `handoff_complete` reports a handoff
   record's 64-digit `head`, and a merged pull request's, as it reports one of 40. Each refusal and
   description that said a head has 40 characters names a full commit id, and so does the
   `legion-retro` skill. `dispatch deploy` takes a 64-digit commit too.
