@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -213,7 +213,9 @@ export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
-/** happy-dom answers `matchMedia` from the dimensions of its window. */
+/** happy-dom answers `matchMedia` from the dimensions of its window, and a resize sends `change`
+ *  at once to each query list it moves, so a page still drawn redraws in its other layout: take
+ *  the page away (`cleanup`) before the returned restore runs. */
 export function setInboxViewport(size: { width: number; height?: number }): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number; height?: number }): void };
@@ -235,7 +237,11 @@ export function inPhoneLayoutByDefault(): void {
   beforeEach(() => {
     restore = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   });
-  afterEach(() => restore?.());
+  // The page goes first: the window's move back would redraw it outside the row.
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
 }
 
 /** Draws every row of the calling file beside the reading column at 1440 px unless the row sets
@@ -247,7 +253,10 @@ export function inColumnsByDefault(): void {
   beforeEach(() => {
     restore = widenToReadingPane();
   });
-  afterEach(() => restore?.());
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
 }
 
 /** Answers, for every row of the calling file, the issue and comment reads of the row the
