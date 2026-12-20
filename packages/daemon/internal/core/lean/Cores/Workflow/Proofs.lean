@@ -5896,8 +5896,9 @@ verifying names a task of `out` that verifies.
 
 The ids carry the second part, and the clause states them rather than assuming them: the settle writes the task its
 `taskIndex` finds by the id of the task it read, so where two tasks share an id it can write one task while its guard
-read another, the written one verifying (`SettleFrame.settle_moves_false_dup` refutes the settle's frame for such a
-state). The copy records a wait for a verifying only while one verifies (`waitVerifying`), and the release of the
+read another, the written one verifying. `SettleFrame.settle_moves_false_dup` refutes the settle's frame for such a
+state, and `SettleFrame.settle_moves_coverage` is its control, the same reading on a state whose ids are distinct.
+The copy records a wait for a verifying only while one verifies (`waitVerifying`), and the release of the
 next `Settle` ends that wait once none does (`releaseVerifying`), so a wait that outlives its verifying is the stall
 this clause rules out (LEGION's rule and ruling (a), INFRA-3570). -/
 def KeptFrom (s : State) (t : Task) (out : State) : Prop :=
