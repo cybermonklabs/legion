@@ -91,6 +91,8 @@ A child whose Sandbox the runtime does not hold, which is nearly every such chil
 A pause keeps the pod (`paused`, `pause_held`), and so do a stopped claim that still records a process (`unowned_claim_process`) and an operator's suspension (`unowned_operator_suspended`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running:
 a lingering tree is closed when its linger ends, a root that has left the workflow has had its tree's close already or belongs to the operator, and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
+A member of a lingering tree that waits in verifying for its production check is the one exception to the first: the linger spares the check's worker and suspends nothing of the member's pod, and the check's close in verifying closes that worker's claim and deletes nothing, so the member's close on its checks queues its Sandbox's suspension, unless a production check or a retro after a close of it is still open (`closeLingeringMember`, `internal/workflow/close_wait.go`).
+No pass lists such a member once its claims have all stopped, and without that suspension a pod a look woke after the linger began stood with nobody in it until the linger ended.
 An open look of the issue's production check holds the pod as `tree_not_live` too, until the look's report or its bound.
 Between looks, an open check leaves the pod to the ordinary idle release.
 Where only that open check makes the pod the release's, the release keeps the pod while the operator or the controller holds a suspension over any claim of it (`unowned_operator_suspended`), as this pass keeps it.
