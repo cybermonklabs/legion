@@ -4,7 +4,8 @@ body: >-
   of another task or step than the claim's open run: one claim's open run can be another task's, of
   an entry whose task has not reached the claim, and the completion it sends is the work of the
   entry it serves. Before, it was judged on the open run's task, and taken there as a completion
-  behind that run's entry. The owed answer and the claimed record read the same run. A completion of
+  behind that run's entry. The owed answer and the claimed record read the same run, and a review
+  submission that names no pull request is posted to the own pull request of that run's task. A completion of
   an attesting step whose entry is behind the entry of the step's run, at the head the pull request
   stands at and of an entry no move back raised, is taken as that run's report where its entry is
   above 0 and is no entry of another step's run. Before, the attestation fence refused it

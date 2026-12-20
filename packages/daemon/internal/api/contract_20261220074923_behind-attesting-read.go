@@ -7,7 +7,8 @@ package api
 // completion is then judged, keyed and attested on that run's task. Before, it was judged on the
 // task of the claim's open run, and taken there as a completion behind that run's entry. The
 // owed answer (`POST /legion/v1/claims/owed`) and the claimed record's completion phase read the
-// same run.
+// same run, and so does a review submission (`POST /legion/v1/reviews/submit`): one that names no
+// pull request is posted to the own pull request of that run's task.
 //
 // The route also takes a completion of an attesting step whose entry is behind the entry of the
 // step's run, where the entry fence takes it (its commit is the head the pull request stands at,
