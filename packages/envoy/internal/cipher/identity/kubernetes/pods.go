@@ -323,6 +323,9 @@ func (p *Provider) Registration(account, podUID, session string) error {
 	if exchange.DaemonNamed(session) {
 		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.DaemonSessionRule)
 	}
+	if exchange.PersonPodNamed(session) {
+		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
+	}
 	return nil
 }
 

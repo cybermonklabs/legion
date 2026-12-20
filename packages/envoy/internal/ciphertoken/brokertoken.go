@@ -317,8 +317,14 @@ type Options struct {
 	// caller. New refuses a Verifier without one rather than letting a release lose the bound
 	// quietly.
 	Address func(r *http.Request) string
-	// HTTP sends the introspection; nil is a client bounded at introspectTimeout.
+	// HTTP sends the introspection; nil is a client bounded at introspectTimeout, or, with WaitArm
+	// set, a client with no Timeout of its own.
 	HTTP *http.Client
+	// WaitArm bounds each introspection in introspectTimeout's place. A test of the broker's
+	// answers passes testwait.BoundArm, so a local stub broker answering late on a loaded runner
+	// is not taken for a broker that cannot be reached; a test of the bound itself passes none.
+	// nil keeps introspectTimeout.
+	WaitArm WaitArm
 	// AddressLimit is each source address's introspection bucket; the zero value is
 	// DefaultAddressLimit.
 	AddressLimit ratelimit.Limit
@@ -360,6 +366,8 @@ type Verifier struct {
 	cache     *answerCache
 	flight    singleflight.Group
 	now       func() time.Time
+	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
+	arm WaitArm
 
 	// Each opt-in stays explicit so SessionCaller and existing services refuse new token shapes.
 	servesReadOnly    bool
@@ -424,6 +432,9 @@ func New(options Options) (*Verifier, error) {
 	client := options.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: introspectTimeout}
+		if options.WaitArm != nil {
+			client = &http.Client{}
+		}
 	}
 	now := options.Now
 	if now == nil {
@@ -436,6 +447,7 @@ func New(options Options) (*Verifier, error) {
 		account:   options.Account,
 		origins:   origins,
 		http:      client,
+		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
