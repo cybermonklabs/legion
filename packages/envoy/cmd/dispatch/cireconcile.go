@@ -138,15 +138,11 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
-// ciRecordReaders is the process's two readers of the listener's CI record bucket over client,
-// one each, so neither's lookup reaches the other. window is the merge window reconcile's
-// (delivery.NewWindowReconcile) and the CI verification read's (api.Deps.CIStamps, through
-// ciRecordStamps): it reads the one key a head's identity builds, as it always has. settler is the
-// check states settler's (api.Deps.CIRecords): it reads every key of the head under any case of the
-// repository's name (cistore.WithSettlerLookup), since the listener keys a record by the name as
-// each webhook spells it.
-func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader) {
-	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
+// ciRecordReader is the process's reader of the listener's CI record bucket over client: the merge
+// window reconcile's (delivery.NewWindowReconcile) and the CI verification read's
+// (api.Deps.CIStamps, through ciRecordStamps). It reads the one key a head's identity builds.
+func ciRecordReader(client *bus.Client) *cistore.ClientReader {
+	return cistore.NewClientReader(client)
 }
 
 // ciRecordStamps is the CI verification read's view of a reader of the listener's CI record bucket

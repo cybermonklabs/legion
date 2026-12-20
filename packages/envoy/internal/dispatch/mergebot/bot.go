@@ -171,9 +171,6 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
-	// resultsReads counts this step's issue-results reads, by repository, which the step logs
-	// when it ends; it is nil between steps.
-	resultsReads stepResultsReads
 	// swept holds each repository whose start sweep this process finished (sweepAtStart).
 	swept map[string]bool
 	// sweep holds, for each repository, what this process learned of the merge-bot check of the
@@ -328,11 +325,6 @@ func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
-	b.resultsReads = stepResultsReads{}
-	defer func() {
-		b.resultsReads.log(b.log())
-		b.resultsReads = nil
-	}()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -530,11 +522,6 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
-		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
-		// or a bot with no results reader, so the step counts none of those answers.
-		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
-			b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
-		}
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

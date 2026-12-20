@@ -36,12 +36,6 @@ type serverResultsState struct {
 	// an answer is believed for is the test's choice rather than a wait of that span on the wall
 	// clock.
 	resultsClock func() time.Time
-	// ciReadHold replaces the bound of each read of GitHub a results read makes (ciReadBound);
-	// nil, which every server the deployment builds leaves it, bounds each read by ciReadDeadline
-	// on the server's clock. Only a test sets it (holdCIReadBounds), to end a read's bound on an
-	// event of its own once the reads it waits for have ended, never on a clock a stopped
-	// scheduler runs past, on that test's server alone.
-	ciReadHold func(ctx context.Context) (context.Context, context.CancelFunc)
 	// resultsPrefetched is called by each results read once its speculative reads of commits' pull
 	// requests have all returned and before its serial walk applies any of them
 	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
@@ -94,17 +88,16 @@ type serverResultsState struct {
 	checkStatesHooks checkStatesHooks
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
-	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64
-	// concurrent GitHub calls. The job intake's eight and reconcile's eight bring these components
-	// to 80, below GitHub's documented limit of 100.
+	// (8) reads at once, so results account for at most 64 concurrent GitHub calls. The job intake's
+	// eight and reconcile's eight bring these components to 80, below GitHub's documented limit of
+	// 100.
 	// The first read creates the channel, including on servers constructed directly in tests.
 	resultsReads     chan struct{}
 	resultsReadsOnce sync.Once
 }
 
-// resultsReadConcurrency bounds the concurrent GitHub reads one results computation starts at once,
-// matching CI's head-read bound (ciHeadReadConcurrency).
-const resultsReadConcurrency = ciHeadReadConcurrency
+// resultsReadConcurrency bounds the concurrent GitHub reads one results computation starts at once.
+const resultsReadConcurrency = 8
 
 // resultsComputationConcurrency bounds how many GitHub-capable results computations run at once in
 // one Dispatch process.
