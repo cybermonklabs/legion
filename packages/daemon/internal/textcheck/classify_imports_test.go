@@ -13,7 +13,10 @@ import (
 // record: it is the vocabulary of the phases themselves, a package of words that imports
 // internal/claim alone, so it carries no transport, no clock, no database and no workflow, and a
 // decision whose question is which phase an issue stands in (RoundWaitsOnMergeState) must name
-// the phase in that vocabulary rather than restate its spelling here.
+// the phase in that vocabulary rather than restate its spelling here. envoy's commitid is allowed
+// too: a leaf of generated constants and pure string tests, with no clock, I/O or state, and the
+// one definition of a commit id, so a classifier reads it rather than keep a copy, as the workflow
+// core does.
 func TestClassifyImportsArePure(t *testing.T) {
 	packageDirectory := filepath.Join("..", "classify")
 	files, err := filepath.Glob(filepath.Join(packageDirectory, "*.go"))
@@ -39,6 +42,7 @@ func TestClassifyImportsArePure(t *testing.T) {
 		"time": true,
 		"github.com/sjawhar/legion/daemon/internal/phase":  true,
 		"github.com/sjawhar/legion/daemon/internal/record": true,
+		"github.com/sjawhar/envoy/commitid":                true,
 	}
 	for imported := range imports {
 		if !allowed[imported] {
