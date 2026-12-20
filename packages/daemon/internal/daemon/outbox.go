@@ -1198,7 +1198,8 @@ type rateLimit struct {
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create; a task branch's create, merges, comparisons and pull request;
-// the read, comment and close of a task's pull request) spend REST core and secondary budgets.
+// the read, comment and close of a task's pull request; a base ancestry read's ref reads and
+// comparisons) spend REST core and secondary budgets.
 // A kind not named here is never deferred for a limit another row met. MergeQueueRead and
 // ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt
 // without making a read. Their failed reads wait for the longer of the runtime's wait and
@@ -1212,6 +1213,7 @@ var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindMergeRead:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindBaseAncestryRead:      {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 // standingLimit is the limit in limits, among the budgets a row of kind spends, that still stands
