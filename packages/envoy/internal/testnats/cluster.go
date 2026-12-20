@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -698,15 +700,15 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 		if srv == nil {
 			continue
 		}
-		last, hosted, err := storedLast(srv, account, stream)
+		state, hosted, err := storedState(srv, account, stream)
 		switch {
 		case err != nil:
 			short = append(short, fmt.Sprintf("%s unread: %v", c.Name(i), err))
 		case !hosted:
-		case last >= seq:
+		case state.LastSeq >= seq:
 			stored++
 		default:
-			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), last))
+			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), state.LastSeq))
 		}
 	}
 	if stored < copies {
@@ -715,21 +717,97 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 	return nil
 }
 
-// storedLast is the last sequence srv's own store of stream of account holds, and whether srv hosts
-// the stream at all, read from the server's own state (Jsz) with no connection to it.
-func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, error) {
+// storedState is the state of srv's own store of stream of account, and whether srv hosts the
+// stream at all, read from the server's own state (Jsz) with no connection to it.
+func storedState(srv *natsserver.Server, account, stream string) (natsserver.StreamState, bool, error) {
 	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
 	if err != nil {
-		return 0, false, err
+		return natsserver.StreamState{}, false, err
 	}
 	for _, detail := range info.AccountDetails {
 		for _, held := range detail.Streams {
 			if held.Name == stream {
-				return held.State.LastSeq, true, nil
+				return held.State, true, nil
 			}
 		}
 	}
-	return 0, false, nil
+	return natsserver.StreamState{}, false, nil
+}
+
+// MessageExpired reports why a running member that hosts stream of account may still hold the
+// stream's message seq, or nil once none does: the stream's leader answers a read of seq on js
+// with "no message found", and after that answer the running members that host the stream all
+// hold, by their own stores (Jsz), as many messages from the same first sequence to the same last
+// one, at or above seq (heldAlike). A test waits for it before a read through a consumer that must
+// not return seq: a one-copy consumer of a replicated stream reads the store of the member it is
+// placed on, any member that hosts the stream, and each member expires a per-message TTL in its
+// own store at its own moment, so the leader's answer says nothing of the others' stores.
+//
+// No exported nats-server API reads one sequence of a follower's store, so the counts stand for
+// that read. They prove seq gone on every member only of a stream whose members remove a message
+// only as their own stores expire its per-message TTL: no age, count or byte limit and no subject
+// delete markers, and no delete or purge while the test waits. Every member stores the same
+// messages at the same sequences with the time the leader stored each, each before its TTL runs
+// out, and a pass of a member's expiry removes every message whose time and TTL have run out
+// (nats-server v2.15.4 fileStore.expireMsgs). So the messages a member has removed through its
+// last sequence are those of the earliest expiry times, and members that hold as many from the
+// same first sequence to the same last one hold the same ones. The leader no longer held seq
+// when it answered, before the members were read, and a removed message does not come back; the
+// member that answered is one of those read while it runs.
+func (c *Cluster) MessageExpired(ctx context.Context, js jetstream.JetStream, account, stream string, seq uint64) error {
+	handle, err := js.Stream(ctx, stream)
+	if err != nil {
+		return fmt.Errorf("read stream %s: %w", stream, err)
+	}
+	if _, err := handle.GetMsg(ctx, seq); err == nil {
+		return fmt.Errorf("the leader of %s holds sequence %d", stream, seq)
+	} else if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		return fmt.Errorf("read sequence %d of %s at its leader: %w", seq, stream, err)
+	}
+	var stores []memberStore
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		state, hosted, err := storedState(srv, account, stream)
+		if err != nil {
+			return fmt.Errorf("read the store of %s on %s: %w", stream, c.Name(i), err)
+		}
+		if hosted {
+			stores = append(stores, memberStore{member: c.Name(i), state: state})
+		}
+	}
+	return heldAlike(stores, seq)
+}
+
+// memberStore is a member's own store of a stream, as Jsz reads it.
+type memberStore struct {
+	member string
+	state  natsserver.StreamState
+}
+
+// heldAlike reports why stores, each a member's own store of one stream, may not hold the same
+// messages through seq, naming each store's count, first and last sequences; nil when they all
+// hold as many messages from the same first sequence to the same last one, at or above seq.
+func heldAlike(stores []memberStore, seq uint64) error {
+	if len(stores) == 0 {
+		return errors.New("no running member hosts the stream")
+	}
+	first := stores[0].state
+	held := make([]string, len(stores))
+	alike := true
+	for i, store := range stores {
+		held[i] = fmt.Sprintf("%s holds %d of %d-%d", store.member, store.state.Msgs, store.state.FirstSeq, store.state.LastSeq)
+		alike = alike && store.state.Msgs == first.Msgs && store.state.FirstSeq == first.FirstSeq && store.state.LastSeq == first.LastSeq
+	}
+	switch {
+	case !alike:
+		return fmt.Errorf("the members' stores differ: %s", strings.Join(held, "; "))
+	case first.LastSeq < seq:
+		return fmt.Errorf("the members' stores end before sequence %d: %s", seq, strings.Join(held, "; "))
+	}
+	return nil
 }
 
 const (

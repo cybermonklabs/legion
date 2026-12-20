@@ -4,14 +4,11 @@ package catchup_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
@@ -88,22 +85,22 @@ func (row retentionRow) readAs(id string, cursor uint64) (listenerwire.CatchupFr
 	return result, frames
 }
 
-// gone waits until ENVOY_MAILBOXES no longer holds its message seq: its TTL has expired it.
-func (row retentionRow) gone(seq uint64) {
-	row.t.Helper()
-	testwait.Until(row.t, "the copy to expire", func() (uint64, bool) {
-		return seq, expired(testnats.Context(row.t), row.r.js, seq)
+// gone waits until no member of r's cluster holds ENVOY_MAILBOXES' message seq: its TTL has
+// expired it in every member's store (expired).
+func (r *rig) gone(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, "the copy to expire on every member", func() (error, bool) {
+		err := r.expired(testnats.Context(r.t), seq)
+		return err, err == nil
 	})
 }
 
-// expired reports whether ENVOY_MAILBOXES holds no message at seq.
-func expired(ctx context.Context, js jetstream.JetStream, seq uint64) bool {
-	stream, err := js.Stream(ctx, native.MailboxStream)
-	if err != nil {
-		return false
-	}
-	_, err = stream.GetMsg(ctx, seq)
-	return errors.Is(err, jetstream.ErrMsgNotFound)
+// expired reports why a member of r's cluster may still hold ENVOY_MAILBOXES' message seq, or nil
+// once none does. A read's reader is placed on any member that hosts the stream and reads that
+// member's own store, which expires the copy at its own moment, so the leader's answer alone does
+// not keep the copy out of the read (testnats.Cluster.MessageExpired).
+func (r *rig) expired(ctx context.Context, seq uint64) error {
+	return r.cluster.MessageExpired(ctx, r.js, testnats.CatchupStoreAccount, native.MailboxStream, seq)
 }
 
 // sequences is the mailbox sequence of each frame.
@@ -203,7 +200,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 				if !ok {
 					return
 				}
-				for !expired(ctx, r.js, seq.(uint64)) {
+				for r.expired(ctx, seq.(uint64)) != nil {
 					pause := time.NewTimer(50 * time.Millisecond)
 					select {
 					case <-pause.C:
@@ -243,7 +240,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 				row.mark(cursor)
 				testwait.Span(row.t, watermarkRefresh, "the quiet context reads at its own pace, as a library's heartbeat does")
 			}
-			row.gone(copied)
+			row.r.gone(copied)
 			result, frames := row.read(cursor)
 			row.noGap("the quiet context's read after its last copy expired", result, frames)
 		}},
@@ -290,7 +287,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 				copies = append(copies, row.copy())
 			}
 			for _, seq := range copies {
-				row.gone(seq)
+				row.r.gone(seq)
 			}
 			result, frames := row.read(0)
 			if len(frames) != 0 {
@@ -338,7 +335,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 					copies = append(copies, row.copy())
 				}
 				for _, seq := range copies {
-					row.gone(seq)
+					row.r.gone(seq)
 				}
 				later := row.copy()
 				if first := row.r.streamInfo(native.MailboxStream).State.FirstSeq; first != roleSeq {

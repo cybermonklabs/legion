@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // StartClusterConfig gives every member the configuration it is passed: each admits a user its
@@ -337,5 +339,91 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 	cluster.AwaitReady(t)
 	if err := cluster.replyRoutesReady(); err != nil {
 		t.Fatalf("after AwaitReady, replyRoutesReady = %v, want nil", err)
+	}
+}
+
+// A message of a three-copy stream counts as expired only once its leader holds it no more and
+// every member's own store holds the same messages through it: a kept message is not expired, and
+// neither is a sequence the stream never stored; a message whose TTL ran out between two kept
+// ones is, and then each member's store holds the two kept ones alone.
+func TestAMessageExpiresOnceEveryMembersStoreHoldsTheSameMessages(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	conn := connectCluster(t, cluster)
+	legacy, err := conn.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	js, err := jetstream.New(conn, RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	const stream = "EXPIRING"
+	cluster.CreateStream(t, natsgo.StreamConfig{Name: stream, Subjects: []string{"expiring.>"}, Replicas: 3, Storage: natsgo.FileStorage, AllowMsgTTL: true})
+	AwaitStreamLeader(t, legacy, stream, "")
+	cluster.AwaitStream(t, stream, "expiring.kept")
+	publish := func(subject string, opts ...natsgo.PubOpt) uint64 {
+		t.Helper()
+		ack, err := legacy.Publish(subject, []byte(subject), opts...)
+		if err != nil {
+			t.Fatalf("publish on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	kept := publish("expiring.kept")
+	expiring := publish("expiring.ttl", natsgo.MsgTTL(time.Second))
+	last := publish("expiring.kept")
+	ctx := Context(t)
+	account := natsserver.DEFAULT_GLOBAL_ACCOUNT
+
+	if err := cluster.MessageExpired(ctx, js, account, stream, kept); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the leader of %s holds sequence %d", stream, kept)) {
+		t.Errorf("MessageExpired of the kept message = %v, want its leader to hold it", err)
+	}
+	until(t, boundOf(t), "the message with a TTL to expire on every member", func() (error, bool) {
+		err := cluster.MessageExpired(ctx, js, account, stream, expiring)
+		return err, err == nil
+	})
+	for i, server := range cluster.Servers {
+		state, hosted, err := storedState(server.natsServer(), account, stream)
+		if err != nil || !hosted || state.Msgs != 2 || state.FirstSeq != kept || state.LastSeq != last {
+			t.Errorf("member %s's store = %+v (hosted %t, %v), want the kept %d and %d alone", cluster.Name(i), state, hosted, err, kept, last)
+		}
+	}
+	if err := cluster.MessageExpired(ctx, js, account, stream, last+1); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("end before sequence %d", last+1)) {
+		t.Errorf("MessageExpired of a sequence never stored = %v, want the stores to end before it", err)
+	}
+}
+
+// Members' stores of one stream hold the same messages through a sequence only when each holds
+// as many from the same first sequence to the same last one, at or above it.
+func TestStoresHoldTheSameMessagesOnlyWithTheSameCountAndSequences(t *testing.T) {
+	t.Parallel()
+	store := func(member string, msgs, first, last uint64) memberStore {
+		return memberStore{member: member, state: natsserver.StreamState{Msgs: msgs, FirstSeq: first, LastSeq: last}}
+	}
+	for _, row := range []struct {
+		name   string
+		stores []memberStore
+		seq    uint64
+		want   string
+	}{
+		{"alike", []memberStore{store("n1", 2, 1, 3), store("n2", 2, 1, 3), store("n3", 2, 1, 3)}, 2, ""},
+		{"a member that has not expired a message yet", []memberStore{store("n1", 2, 1, 3), store("n2", 3, 1, 3), store("n3", 2, 1, 3)}, 2,
+			"the members' stores differ: n1 holds 2 of 1-3; n2 holds 3 of 1-3; n3 holds 2 of 1-3"},
+		{"a member that has not stored the last message yet", []memberStore{store("n1", 2, 1, 3), store("n2", 2, 1, 3), store("n3", 1, 1, 2)}, 2,
+			"the members' stores differ: n1 holds 2 of 1-3; n2 holds 2 of 1-3; n3 holds 1 of 1-2"},
+		{"a sequence past every store's last", []memberStore{store("n1", 2, 1, 3), store("n2", 2, 1, 3)}, 4,
+			"the members' stores end before sequence 4: n1 holds 2 of 1-3; n2 holds 2 of 1-3"},
+		{"no member hosts the stream", nil, 2, "no running member hosts the stream"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := ""
+			if err := heldAlike(row.stores, row.seq); err != nil {
+				got = err.Error()
+			}
+			if got != row.want {
+				t.Errorf("heldAlike = %q, want %q", got, row.want)
+			}
+		})
 	}
 }
