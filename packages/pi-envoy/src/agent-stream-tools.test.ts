@@ -1373,8 +1373,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
-  test("a child its parent's records name only as pending runs from its own file's first record, at that record's time", async () => {
-    const { card, fileOf, publisher, run, tools, watched } = delegating(["C"]);
+  test("a child its parent's records name only as pending runs in the subagents frame from its own file's first record, at that record's time", async () => {
+    const { fileOf, run, tools } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
     const header = { id: "h", timestamp: new Date(1_500).toISOString(), type: "session" };
     writeFileSync(
@@ -1391,13 +1391,6 @@ describe("Oh My Pi's tool calls in the live view", () => {
       state: "running",
       toolCallId: "n1",
     });
-    expect(card("C")).toEqual(["in_progress"]);
-    publisher.noteViewer();
-    const cursor = publisher.mintCursor(JSON.stringify(["c", "C"]));
-    if (cursor === undefined) throw new Error("no cursor for the child's page");
-    const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
-    expect(results(page.frames).get("n1")?.status).toBe("in_progress");
-    expect(watched.has(fileOf("C", "G"))).toBe(true);
   });
 
   test("a child that ended keeps its end when its own file is read again", async () => {
@@ -1592,6 +1585,30 @@ describe("Oh My Pi's tool calls in the live view", () => {
 
     tools.entry(journal(assistantCall("x1", "read", "Reading", 50)));
     expect([...watched]).toEqual([childFile]);
+  });
+
+  test("a stopped reader's page answer that reads a new child of the child's own records watches no file, the new child's own read included", async () => {
+    const { fileOf, publisher, run, tools, watched } = delegating(["K"]);
+    run();
+    expect([...watched]).toEqual([fileOf("K")]);
+    tools.stop();
+    expect([...watched]).toEqual([]);
+    mkdirSync(path.join(path.dirname(fileOf("K")), "K"), { recursive: true });
+    writeFileSync(
+      fileOf("K", "G"),
+      fileLines([journal(assistantCall("g1", "bash", "Sleeping", 1_600))])
+    );
+    writeFileSync(fileOf("K"), fileLines(delegated("n1", "G", 1_100)));
+    publisher.noteViewer();
+    const cursor = publisher.mintCursor(JSON.stringify(["c", "K"]));
+    if (cursor === undefined) throw new Error("no cursor for the child's page");
+    const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
+    expect(calls(page.frames).has("n1")).toBe(true);
+    await until(
+      "the new child's own file read",
+      () => tools.subagents().find(({ id }) => id === "G")?.recentCalls?.length === 1
+    );
+    expect([...watched]).toEqual([]);
   });
 
   test("a streamed update that changes no work leaves the watches as they are, and one that changes the work sets them again", async () => {

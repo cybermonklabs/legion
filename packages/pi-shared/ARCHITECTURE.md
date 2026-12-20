@@ -64,7 +64,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   One work holds every child of the session, a subagent's own subagents included: each event a subagent's own records give carries that subagent's scope, so the end of its process, a take-up list that leaves it out and a move of its records to another branch reach the work below it and no other.
   By default a subagent's recorded end is no end of its process, so work of its own that runs on keeps running until a record or a process end ends it; an adapter whose runtime ends that work with the subagent's run maps that end to the end of its process too.
   A take-up's list judges only work whose records date it before the host's process started, and leaves undated work alone, since work a process starts can be missing from its own list.
-  Both counts of the children left out stay exact past the module's bounds, except at a take-up: a child the module let go of by id cannot be matched to the host's list.
+  Both counts of the children left out stay exact past the module's bounds, except for a child the module let go of by id: neither a take-up's list nor a record of that child's end can be matched to it, so it counts as running until the end of its process.
   A resumed subagent's next run is the work of the call that resumed it, from the resume, and the call that ran it before keeps the end that run had and lists it no more, so no card under that call draws the later run.
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
 

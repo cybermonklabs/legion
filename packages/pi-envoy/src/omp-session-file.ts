@@ -8,13 +8,19 @@ import {
   type ChildKeeper,
   type ChildTimes,
   entryTime,
+  noteWork,
 } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The entries of an Oh My Pi session file a branch is made of, in file order: each with an id,
- *  apart from the file's header. */
-function journalEntries(jsonl: string): Record<string, unknown>[] {
+ *  apart from the file's header; and when its first record that has a time was written, the
+ *  header, else its first entry. */
+function journalEntries(jsonl: string): {
+  readonly entries: Record<string, unknown>[];
+  readonly firstAt: number | undefined;
+} {
   const entries: Record<string, unknown>[] = [];
+  let firstAt: number | undefined;
   for (const line of jsonl.split("\n")) {
     if (line.trim() === "") continue;
     let entry: Record<string, unknown> | undefined;
@@ -23,26 +29,11 @@ function journalEntries(jsonl: string): Record<string, unknown>[] {
     } catch {
       continue;
     }
+    firstAt ??= entryTime(entry);
     if (entry === undefined || text(entry.id) === undefined || entry.type === "session") continue;
     entries.push(entry);
   }
-  return entries;
-}
-
-/** When the first record of `jsonl` that has a time was written: the file's header, else its
- *  first entry. */
-function firstTime(jsonl: string): number | undefined {
-  for (const line of jsonl.split("\n")) {
-    if (line.trim() === "") continue;
-    let at: number | undefined;
-    try {
-      at = entryTime(JSON.parse(line));
-    } catch {
-      continue;
-    }
-    if (at !== undefined) return at;
-  }
-  return undefined;
+  return { entries, firstAt };
 }
 
 /** The active branch of `entries`, root first: the path from the last entry back through each
@@ -63,7 +54,7 @@ function branchOf(entries: readonly Record<string, unknown>[]): unknown[] {
 
 /** The entries of an Oh My Pi session file's active branch, root first. */
 export function sessionBranch(jsonl: string): unknown[] {
-  return branchOf(journalEntries(jsonl));
+  return branchOf(journalEntries(jsonl).entries);
 }
 
 /** The file Oh My Pi keeps a subagent's own session in: beside the parent's file, in the directory
@@ -81,10 +72,9 @@ export function childSessionFile(sessionFile: string, id: string): string | unde
  * branch. An entry that starts another branch, or a file that shrank, has the whole file read
  * again, and the work the old branch recorded is forgotten first (`AgentWork.clear` of the file's
  * child). The file's records are events on `work` under `scope`, the file's own scope, root first
- * and the file's child last; each child they start is kept as `keeper` keeps it. The file's first
- * record is its child's start: a child still pending runs from that record's time, since Oh My
- * Pi records a background child's start in no record of its parent's once the parent's `task`
- * call has returned. Reads run one at a time, in the order asked.
+ * and the file's child last; each child they start is kept as `keeper` keeps it, and its first
+ * record, the child's start, is an event too (`noteWork`'s `opened`). Reads run one at a time, in
+ * the order asked.
  */
 export class SessionFileCalls<T extends ChildTimes> {
   readonly #file: string;
@@ -100,8 +90,8 @@ export class SessionFileCalls<T extends ChildTimes> {
   /** Whether the next read reads the whole file again: one doing so was cut off before it was
    *  done. */
   #readWhole = false;
-  /** When the file's first record was written. */
-  #startedAt: number | undefined;
+  /** Whether the file's first record that has a time was read. */
+  #opened = false;
   #reads: Promise<unknown> = Promise.resolve();
 
   constructor(file: string, work: AgentWork<T>, keeper: ChildKeeper<T>, scope: readonly string[]) {
@@ -134,31 +124,31 @@ export class SessionFileCalls<T extends ChildTimes> {
       this.#rest = rest;
       return undefined;
     }
-    if (gained !== undefined) this.#startedAt ??= firstTime(gained);
-    if (gained === undefined || !this.#extend(journalEntries(gained))) {
+    const read = gained === undefined ? undefined : journalEntries(gained);
+    if (read !== undefined) this.#open(read.firstAt);
+    if (read === undefined || !this.#extend(read.entries)) {
       this.#readWhole = true;
       this.#offset = 0;
       this.#rest = Buffer.alloc(0);
-      const whole = (await this.#gained()) ?? "";
+      const whole = journalEntries((await this.#gained()) ?? "");
       if (!current()) return undefined;
       this.#readWhole = false;
-      this.#startedAt ??= firstTime(whole);
-      const entries = journalEntries(whole);
+      this.#open(whole.firstAt);
       this.#ids.clear();
       if (child !== undefined) this.#work.clear(child);
       this.#walk = new BranchCalls(this.#work, this.#keeper, this.#scope);
-      for (const entry of branchOf(entries)) this.#walk.add(entry);
-      for (const entry of entries) this.#ids.add(text(entry.id) ?? "");
-      this.#leaf = text(entries.at(-1)?.id);
-    }
-    if (
-      child !== undefined &&
-      this.#startedAt !== undefined &&
-      this.#work.state(child)?.state === "pending"
-    ) {
-      this.#work.running(child, this.#startedAt);
+      for (const entry of branchOf(whole.entries)) this.#walk.add(entry);
+      for (const entry of whole.entries) this.#ids.add(text(entry.id) ?? "");
+      this.#leaf = text(whole.entries.at(-1)?.id);
     }
     return this.#walk.calls(count);
+  }
+
+  /** Gives the work the file's first record, written at `at`, once. */
+  #open(at: number | undefined): void {
+    if (this.#opened || at === undefined) return;
+    this.#opened = true;
+    noteWork(this.#work, { at, kind: "opened" }, this.#keeper, this.#scope);
   }
 
   /** The whole lines the file gained since the last read, or undefined for a file that shrank. */

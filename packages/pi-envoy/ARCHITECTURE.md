@@ -32,12 +32,12 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
-- The live view's adapter only maps Oh My Pi's records to lifecycle events of work, the start, progress and end of a child or a background job, the end of a process and the host's list of the jobs it runs at a take-up, with one mapping for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
+- The live view's adapter only maps Oh My Pi's records to lifecycle events of work, the start, progress and end of a child or a background job, the start of a child's own file, the end of a process and the host's list of the jobs it runs at a take-up, with one mapping (`noteWork`) for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
   So a call, a `task` call included, reads alike in the session's rows, on a child's page and on its card.
   A child's own file maps onto the session's one work under that child's scope, since a subagent can call `task` too and only its own file records the children it starts: so its children are listed, ordered and counted with the session's, and its file's process end reaches only the work below it.
   That file's first record is the child's start, since once the parent's `task` call has returned no record of the parent's says when a background child began.
   That file is read as it grows while its child runs or while work its records started has no end, since Oh My Pi writes the end of that work there whether or not the session records more progress.
-  The end of the run a child's `task` call began ends all the work the child's own records started too, since Oh My Pi reaps every job a subagent owns as that run ends (`task/executor.ts:5417`, `:5456` and `:5461` at 18.18.6-sami.20261216-034156, the release `.omp-pin` names); a later run of a subagent it keeps alive reaps none, so the end of such a run ends only the subagent.
+  The end of the run a child's `task` call began ends all the work the child's own records started too, since Oh My Pi reaps every job a subagent owns as that run ends; a later run of a subagent it keeps alive reaps none, so the end of such a run ends only the subagent.
   The host's list at a take-up holds only the session's own jobs, and a process's own work can be missing from it, a call whose job does not exist yet or a child that is no job, so the list ends only the session's work its records date before the host's process started, with all the work below it, read then or later.
   No record of a child written before its end undoes that end.
 

@@ -95,7 +95,8 @@ export interface CallWork {
 
 /** A record of the work a session's calls start, as `noteWork` reads it: the end of the session's
  *  process, the jobs an `async-result` message reports (Oh My Pi's job snapshots), the jobs the
- *  host lists when it takes the session up, or a call's result or live update. */
+ *  host lists when it takes the session up, the first record of a child's own file, or a call's
+ *  result or live update. */
 export type WorkRecord =
   | { readonly kind: "exit"; readonly at: number | undefined }
   | { readonly kind: "jobs"; readonly jobs: unknown; readonly at: number | undefined }
@@ -107,6 +108,7 @@ export type WorkRecord =
       /** When the host's process started. */
       readonly processStart: number;
     }
+  | { readonly kind: "opened"; readonly at: number }
   | CallWork;
 
 /** What one journal entry records of that work (`jobRecord`), a call's result with its own error
@@ -183,6 +185,9 @@ export interface ChildKeeper<T extends ChildTimes> {
  * - the jobs the host lists when it takes the session up give each of them its state, and end
  *   the session's own work the list leaves out that ran before the host's process started
  *   (`AgentWork.reconcile`);
+ * - a child's own file's first record, written at `at`, is that child's start: a child still
+ *   pending runs from then, since once the parent's `task` call has returned no record of the
+ *   parent's says when a background child began, and a child with any later state keeps it;
  * - a `task` call's details make each child their `progress` and `results` name and give it its
  *   state, and start no job: the job its result names (`details.async`) is its first background
  *   child;
@@ -206,6 +211,13 @@ export function noteWork<T extends ChildTimes>(
   }
   if (record.kind === "listed") {
     noteListed(work, record, keeper);
+    return false;
+  }
+  if (record.kind === "opened") {
+    const child = scope?.at(-1);
+    if (child !== undefined && work.state(child)?.state === "pending") {
+      work.running(child, record.at);
+    }
     return false;
   }
   if (record.toolName === "task") {

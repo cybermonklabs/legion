@@ -197,9 +197,10 @@ function movedKey(toolCallId: string, id: string): string {
  */
 export class AgentWork<T> {
   readonly #kept = new Map<string, { readonly work: Work; readonly facts: T }>();
-  /** The children forgotten past the limit and the jobs, oldest first. */
+  /** The children forgotten past the limit and the jobs, in the order the module remembered each:
+   *  a job as it started, a child as it was forgotten. */
   readonly #remembered = new Map<string, Work>();
-  /** The work each call started, by the call, oldest first. */
+  /** The work each call started, by the call, in the order the module first heard of each. */
   readonly #calls = new Map<string, CallWork>();
   /** The ids of the jobs each child owns, by the child's id. */
   readonly #owned = new Map<string, Set<string>>();

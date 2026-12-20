@@ -264,8 +264,8 @@ export class OmpAgentStreamTools {
   readonly #watchers = new Map<Child, () => void>();
   /** Moves on at each `stop`, so a read begun before it changes nothing. */
   #generation = 0;
-  /** Whether `stop` came after the last event of the records: an answer to a cursor then watches
-   *  no file. */
+  /** Whether `stop` came after the last event of the records: no file is watched until the next
+   *  one, since only those come while the host serves the session. */
   #stopped = false;
   /** The child whose own rows a page is being built of, so its images name its file, and what its
    *  own file gives each of its calls. */
@@ -336,6 +336,7 @@ export class OmpAgentStreamTools {
         this.#sessionKeeper
       );
     }
+    this.#stopped = false;
     this.#syncWatches();
     this.#moved.clear();
   }
@@ -346,6 +347,7 @@ export class OmpAgentStreamTools {
     this.#noteRecord(raw);
     const snapshot = planSnapshot(raw);
     if (snapshot !== undefined) this.#plan = snapshot;
+    this.#stopped = false;
     this.#syncWatches();
   }
 
@@ -373,6 +375,7 @@ export class OmpAgentStreamTools {
    *  result names. Whether it was either; the host streams every other call's output through it
    *  too. */
   updated(toolCallId: string, toolName: string, partialResult: unknown, at: number): boolean {
+    this.#stopped = false;
     const revision = this.#work.revision;
     const changed = noteWork(
       this.#work,
@@ -405,6 +408,7 @@ export class OmpAgentStreamTools {
       const plan = todoPlan(details);
       if (plan !== undefined) this.#plan = { plan, toolCallId };
     }
+    this.#stopped = false;
     this.#syncWatches();
   }
 
@@ -506,7 +510,7 @@ export class OmpAgentStreamTools {
       calls: new Map(calls.map((call) => [call.toolCallId, call])),
       child,
     };
-    if (!this.#stopped) this.#syncWatches();
+    this.#syncWatches();
     const state = this.#work.state(child)?.state;
     try {
       return source.page(
@@ -742,17 +746,16 @@ export class OmpAgentStreamTools {
   }
 
   /** Watches the file of each kept child that runs, or whose own records started work that has no
-   *  end, since only that file records the end of such work; reads each file once as its watch
-   *  starts, since it may have grown while no watch was on; and reads once more the file of each
-   *  other child. */
+   *  end, since only that file records the end of such work, unless the reader was stopped; reads
+   *  each file once as its watch starts, since it may have grown while no watch was on; and reads
+   *  once more the file of each other child. */
   #syncWatches(): void {
-    this.#stopped = false;
     const open = this.#work.openScopes();
     for (const { id, facts: child, state } of this.#work.children()) {
       if (agentStreamSubagentEnded(state) && !open.has(id)) {
         this.#unwatch(child);
         this.#readCalls(id, child);
-      } else if (child.path !== undefined && !this.#watchers.has(child)) {
+      } else if (!this.#stopped && child.path !== undefined && !this.#watchers.has(child)) {
         this.#watchers.set(
           child,
           this.#host.watch(child.path, () => this.#readCalls(id, child, true))
