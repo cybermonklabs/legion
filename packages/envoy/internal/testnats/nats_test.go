@@ -384,8 +384,9 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 }
 
 // deadlineRecorder is fatalRecorder with a test binary deadline of its own, which testDeadline and
-// the shared wait read in place of the test's: the package's one handle for a row that says what
-// deadline a wait is given.
+// the shared wait read in place of the test's: the package's handle for a row that says what
+// deadline a wait is given, fixed when the handle is made (errorRecorder, delete_streams_test.go,
+// sets its own later).
 type deadlineRecorder struct {
 	*fatalRecorder
 	deadline time.Time
