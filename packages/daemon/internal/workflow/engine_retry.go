@@ -330,17 +330,31 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // workflow, is refused, since starting that phase under this claim's name would run the wrong
 // role. A restart that asks for a new session (`--fresh-session`) says so on the start it
 // queues, so the claim forgets its recorded session in the retry that start makes and no refusal
-// above can leave a session discarded for a restart that never happened. An issue its plan holds
-// is refused as the architect's retry is (planHoldRefusal). The phase is that of the step the
-// restart's claim runs (scopeOfRole: the claim's step, else the step the role runs), or of the held
-// or stopped task whose step is the role's, read for that step's task, so the restart releases and
-// starts that task alone; a role that runs no step of the plan and stands at no held or stopped one
-// is read on the task that stands where the issue stands, whose phase the role works or not.
-// scopeOfRole reads all three on one read of the plan, the last through standingScopeOn.
+// above can leave a session discarded for a restart that never happened. An issue held for its
+// plan's tasks that no task needs is refused PLAN_SINKS_HELD with the hold's words before any scope
+// is read (record.SinksHold, intake.RetryOfPlanSinksHold), whatever role is named; any other issue
+// its plan holds is refused as the architect's retry is (planHoldRefusal). The phase is that of
+// the step the restart's claim runs (scopeOfRole: the claim's step, else the step the role runs),
+// or of the held or stopped task whose step is the role's, read for that step's task, so the
+// restart releases and starts that task alone; a role that runs no step of the plan and stands at
+// no held or stopped one is read on the task that stands where the issue stands, whose phase the
+// role works or not. scopeOfRole reads all three on one read of the plan, the last through
+// standingScopeOn.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	// An issue held for its plan's tasks that no task needs is answered by that hold before any
+	// scope is read: no task of such a plan merges, so the scope of a role that runs no step of it,
+	// read on the task that stands where the issue stands, has no task to fall back on
+	// (mergingScopeOn), and a restart of any role of it would start work the core steps nothing of.
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if sinks, held := record.SinksHold(*issue, stored); held {
+		return intake.Result{Refusal: intake.RetryOfPlanSinksHold(record.PlanSinksHeldCode, record.PlanSinksWords(issue.Key, stored, sinks))}, nil
 	}
 	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {

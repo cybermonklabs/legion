@@ -650,6 +650,57 @@ func TestARetryOfAHeldTaskOfAPlanOfTwoSinksNamesTheVersionThatEndsTheHold(t *tes
 	}
 }
 
+// The operator's restart of a role of an issue held for its plan's tasks that no task needs is
+// refused PLAN_SINKS_HELD with the hold's own words, before any scope is read, whatever the role:
+// one that runs a step of the plan (the merger of b) and one that runs none (the implementer).
+// Before, the restart of a role that runs no step read the task that stands where the issue stands,
+// fell back on the task that merges, which such a plan has not got, and the fact failed with "its
+// plan of 2 tasks holds no one task that merges"; on main, with no hold, the same restart of the
+// implementer is answered PHASE_NOT_RESTARTED and that of the merger starts the merger again. The
+// control is the one-sink plan of (d), which is not held: its restart of the implementer is answered
+// by the phase rule, never by the hold, and the fact does not fail.
+func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		shape mergeShape
+		role  claim.Role
+		held  bool
+	}{
+		{name: "a role that runs no step of the held issue", role: claim.RoleImplementer, held: true,
+			shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
+		{name: "a role that runs a step of the held issue", role: claim.RoleMerger, held: true,
+			shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
+		{name: "control: the same role of a one-sink plan", role: claim.RoleImplementer,
+			shape: mergeShape{tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root, _ := seedMergeShape(t, tc.shape)
+			if tc.held {
+				heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
+			}
+			started := startsWritten(t, pool, root.Key)
+			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: tc.role})
+			refusedForSinks := result.Refusal != nil && result.Refusal.Code == sinksHeldCode
+			switch {
+			case tc.held && (!refusedForSinks || !strings.Contains(result.Refusal.Message, sinksVersionWords)):
+				t.Fatalf("the operator's restart of the %s of %s = %+v, want it refused %s with the words that name the version that ends the hold",
+					tc.role, root.Key, result.Refusal, sinksHeldCode)
+			case !tc.held && refusedForSinks:
+				t.Fatalf("the operator's restart of the %s of the one-sink %s was refused %+v, want no answer of the hold", tc.role, root.Key, result.Refusal)
+			}
+			if tc.held {
+				heldForSinks(t, pool, engine, root.Key, "after the refused restart", phase.Merging)
+				if now := startsWritten(t, pool, root.Key); now != started {
+					t.Fatalf("%s had %d step starts before the refused restart and %d after it, want none added (%s)",
+						root.Key, started, now, sinksSeen(t, pool, engine, root.Key))
+				}
+			}
+		})
+	}
+}
+
 // startsWritten is how many step starts the record holds of key, of every generation: a start the
 // engine made writes one (record.Store.StartStep).
 func startsWritten(t *testing.T, pool *pgxpool.Pool, key string) int {
