@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.cwd();
@@ -34,7 +34,17 @@ for (const file of [
   if (actual !== expected) throw new Error(`restored bytes differ for ${file}`);
   console.log(`CONTROL_RESTORED ${file} blob=${actual}`);
 }
-for (const tree of [negative, root]) appendFileSync(join(tree, spec), appended);
+for (const tree of [negative, root]) {
+  appendFileSync(join(tree, spec), appended);
+  const directory = join(tree, "packages/dispatch/e2e/__recordings__/stub/issue-header-sidebar");
+  const scenes = readdirSync(directory).filter((file) => file.endsWith(".scene.json"));
+  if (scenes.length !== 1) throw new Error(`${tree}: expected one desktop scene, found ${scenes.length}`);
+  const original = scenes[0].slice(0, -".scene.json".length);
+  const alias = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 120);
+  for (const extension of [".har", ".scene.json"]) {
+    copyFileSync(join(directory, `${original}${extension}`), join(directory, `${alias}${extension}`));
+  }
+}
 
 function exercise(tree, name) {
   const cwd = join(tree, "packages/dispatch");
