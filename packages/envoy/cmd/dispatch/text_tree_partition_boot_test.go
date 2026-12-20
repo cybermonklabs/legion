@@ -323,7 +323,7 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 		var started time.Time
 		err := database.Pool.QueryRow(ctx, `select a.query_start from pg_stat_activity a
 			join pg_locks l on l.pid = a.pid and not l.granted
-			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.wait_event_type = 'Lock'
+			where a.datname = current_database() and a.pid <> pg_backend_pid()
 			  and a.query ilike '%detach partition%finalize%'
 			  and l.locktype = 'relation' and l.relation = 'public.text_trees'::regclass
 			  and clock_timestamp() - l.waitstart >= make_interval(secs => $1)`, parentWait.Seconds()).Scan(&started)

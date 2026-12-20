@@ -379,7 +379,8 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 //
 // It first reads the partitions from the catalog, and returns at once where an attached one covers
 // version. Otherwise it runs under TextTreePartitionLockKey (withTextTreePartitionKey) and makes the
-// table with `create table ... (like public.text_trees including all)` and attaches it, which takes
+// table with `create table ... (like public.text_trees including all)` and attaches it, the two in
+// one pipelined batch so that its xid window holds that batch and its COMMIT alone. The attach takes
 // SHARE UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts with it - and ACCESS
 // EXCLUSIVE on the new, empty table. CREATE TABLE ... PARTITION OF is not used: it takes ACCESS
 // EXCLUSIVE on text_trees.
@@ -501,13 +502,18 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 // attachTextTreePartition attaches the table name to text_trees for the versions from from (MINVALUE
 // where from is math.MinInt, the legacy partition's) up to to, not including it.
 func attachTextTreePartition(ctx context.Context, tx pgx.Tx, name string, from, to int) error {
+	_, err := tx.Exec(ctx, attachTextTreePartitionSQL(name, from, to))
+	return err
+}
+
+// attachTextTreePartitionSQL is the statement attachTextTreePartition runs.
+func attachTextTreePartitionSQL(name string, from, to int) string {
 	lower := "minvalue"
 	if from != math.MinInt {
 		lower = strconv.Itoa(from)
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
-		pgx.Identifier{"public", name}.Sanitize(), lower, to))
-	return err
+	return fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
+		pgx.Identifier{"public", name}.Sanitize(), lower, to)
 }
 
 // ensureTextTreePartitionInTx is the keyed make of ensureTextTreePartition: a textTreePendingError
@@ -529,11 +535,25 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		if held {
 			return errTextTreeNameHeld
 		}
-		if _, err := tx.Exec(ctx, `create table `+pgx.Identifier{"public", name}.Sanitize()+` (like public.text_trees including all)`); err != nil {
+		// The create and the attach go as one pipelined batch: the create gives the transaction its
+		// xid, and a statement sent after it inside that window would hold back every reader's
+		// snapshot for a round trip more (the INFRA-636 window shape, which the api's route tests
+		// hold a request-path ensure to). Postgres runs the batch's two statements in order, and the
+		// attach does not run where the create failed.
+		batch := &pgx.Batch{}
+		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
+		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
+		results := tx.SendBatch(ctx, batch)
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
 			return fmt.Errorf("create %s: %w", name, err)
 		}
-		if err := attachTextTreePartition(ctx, tx, name, version, version+1); err != nil {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
 			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		if err := results.Close(); err != nil {
+			return fmt.Errorf("create and attach %s: %w", name, err)
 		}
 		return nil
 	})

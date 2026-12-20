@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // finalizeCounter counts the DETACH ... FINALIZE statements run on the connections it traces.
@@ -181,7 +182,7 @@ func waitForFinalizeWaiting(t *testing.T, store *Store, name string) {
 	testwait.Until(t, "a FINALIZE to wait, holding "+name, func() (bool, bool) {
 		var waiting bool
 		if err := store.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a
-			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.wait_event_type = 'Lock'
+			where a.datname = current_database() and a.pid <> pg_backend_pid() and `+lockwaittest.Waiting+`
 			  and a.query ilike '%detach partition%finalize%'
 			  and exists(select from pg_locks l where l.pid = a.pid and l.locktype = 'relation' and l.granted
 			             and l.relation = to_regclass('public.' || $1) and l.mode = 'AccessExclusiveLock'))`, name).Scan(&waiting); err != nil {
@@ -381,7 +382,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	testwait.Until(t, "the FINALIZE to wait for the older snapshot, holding text_trees and the partition key", func() (bool, bool) {
 		var waiting bool
 		if err := store.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a
-			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.wait_event_type = 'Lock'
+			where a.datname = current_database() and a.pid <> pg_backend_pid() and `+lockwaittest.Waiting+`
 			  and a.query ilike '%detach partition%finalize%'
 			  and exists(select from pg_locks l where l.pid = a.pid and l.locktype = 'relation' and l.granted
 			             and l.relation = 'public.text_trees'::regclass and l.mode = 'ShareUpdateExclusiveLock')
