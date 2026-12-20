@@ -85,10 +85,12 @@ bep="$out/bep.json"
 gotests=$temp/leg/go-tests
 
 # The rest of the run's Go ledger (the header says what): 0 where it is kept or the run has no
-# ledger or no BEP, 1, naming the reason, where it cannot be written.
+# ledger or no BEP, 1, naming the reason, where it cannot be written. A run has a ledger where the
+# ledger form wrote its targets.txt: the evidence form makes the same directory for an executed
+# result's index (executed.jsonl), which is no ledger.
 keep_ledger() {
   local ledger="$out/go-test-events/bazel/$job-$leg" configured
-  if [ ! -d "$ledger" ] || [ ! -f "$bep" ]; then
+  if [ ! -f "$ledger/targets.txt" ] || [ ! -f "$bep" ]; then
     return 0
   fi
   if ! cp -- "$bep" "$ledger/bep.json"; then
