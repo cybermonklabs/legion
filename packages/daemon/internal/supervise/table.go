@@ -2552,7 +2552,7 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 	switch {
 	case !held && m.answersAnotherSend(r):
 		m.log.Info("supervise: a late refusal names another send of the task than the one acknowledged last; that send's mark and wait stand",
-			"delivery", r.DeliveryID, "request", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
+			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
 		if m.waitedOut.request == r.SendID {
 			m.waitedOut = waitedOut{}
 		}
@@ -2599,12 +2599,9 @@ func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
 // than the one the task was last sent through (Machine.sentThrough), since an answer comes on the
 // connection its prompt went through or, replayed, on a later one. Every prompt of the task carries
 // its one id (Delivery), so the connection and the wait, not the id, tell such a refusal from the
-// answer of the last send. A refusal of the task's held send is the exception (refusesHeldSend):
-// it is the agent's answer to the task's prompt.
+// answer of the last send. refusedElsewhere does not read the held send's refusal this way
+// (refusesHeldSend): it is the agent's answer to the task's prompt.
 func (m *Machine) answersAnEarlierSend(r StreamLateRefusal) bool {
-	if m.refusesHeldSend(r) {
-		return false
-	}
 	return r.Unawaited || r.ConnSequence != 0 && r.ConnSequence < m.sentThrough
 }
 
@@ -2725,13 +2722,12 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	// would (sending.resulted): read before the send's outcome, it leaves the send's window open
 	// otherwise, and an earlier prompt's no-turn answer would then find the turn the task was
 	// confirmed by still waiting on a send whose prompt has said it ran none (waitedOutAnswer). A
-	// refusal of an earlier send answers nothing of this one: one that came on an older connection
-	// (answersAnEarlierSend), one naming a send whose outcome the machine has already read
-	// (readSend), since the send in flight has not had its outcome read, and an unawaited one, which
-	// answers a send whose wait is over: an earlier connection's, or one whose wait ran out, this
-	// send's own among them until its outcome is read. That outcome, not the refusal, closes this
-	// send's window.
-	earlier := r.Unawaited || m.answersAnEarlierSend(r) || m.readSend(r)
+	// refusal of an earlier send answers nothing of this one: an unawaited one, or one that came on
+	// an older connection (answersAnEarlierSend), and one naming a send whose outcome the machine
+	// has already read (readSend), since the send in flight has not had its outcome read. An
+	// unawaited refusal of this send's own prompt is among the first: its outcome, not the
+	// refusal, closes this send's window.
+	earlier := m.answersAnEarlierSend(r) || m.readSend(r)
 	if send := m.send; send != nil && send.id == r.DeliveryID && !earlier {
 		send.resulted = true
 	}
