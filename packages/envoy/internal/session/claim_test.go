@@ -150,10 +150,7 @@ func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	client := setupNATS(t)
 	now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
 	seam := &stampSeam{}
-	wait := time.Duration(1 << 60)
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		wait = time.Until(end)
-	}
+	wait := untilGiveUp(t)
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now),
 		WithSessionRequestWait(wait), WithSessionBucketWrap(seam.wrap))
 	if err != nil {
