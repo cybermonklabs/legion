@@ -1,6 +1,6 @@
 {
   "//": [
-    "What upstream Oh My Pi serves an extension from each package the pi-envoy bundle leaves external (the --external flags of scripts/pi-plugin-prepack.sh), and from each @oh-my-pi/pi-tui subpath the bundle imports dynamically: the names an import in the bundle can bind there. The host rewrites an extension's @oh-my-pi/* imports onto the module `served` names, and refuses to load an extension that statically imports a name the module lacks, or whose import() names an @oh-my-pi/pi-tui subpath it does not serve.",
+    "What upstream Oh My Pi serves an extension from each package the pi-envoy bundle leaves external (the --external flags of scripts/pi-plugin-prepack.sh), and from each subpath of those packages the bundle imports, statically or dynamically: the names an import in the bundle can bind there. The host rewrites an extension's @oh-my-pi/* imports onto the module `served` names, and refuses to load an extension that statically imports a name the module lacks, or whose import() names an @oh-my-pi/pi-tui subpath it does not serve.",
     "Upstream is the one host here because no CI binary loads it. The fork the repository pins is held by the *-omp suites, which load the extension in the binary .omp-pin names.",
     "scripts/host-imports.ts checks the built bundle against every host here; scripts/pack-check.sh runs it on the packed bundle. scripts/host-exports-probe.ts records what a host binary serves."
   ],
@@ -8,13 +8,14 @@
     {
       "host": "upstream Oh My Pi",
       "source": "can1357/oh-my-pi v19.8.2",
-      "recorded": "scripts/host-exports-probe.ts under the release binary omp-linux-x64 (sha256 785fbbe9463831d1e5848def84c1f14d5170698347b7f0bb68900c063fcb3c19, omp/19.8.2), 2026-12-19",
+      "recorded": "scripts/host-exports-probe.ts under the release binary omp-linux-x64 (sha256 785fbbe9463831d1e5848def84c1f14d5170698347b7f0bb68900c063fcb3c19, omp/19.8.2), 2026-12-20",
       "served": {
         "@oh-my-pi/pi-ai": "packages/coding-agent/src/extensibility/legacy-pi-ai-shim.ts",
         "@oh-my-pi/pi-coding-agent": "packages/coding-agent/src/extensibility/legacy-pi-coding-agent-shim.ts",
         "@oh-my-pi/pi-tui": "packages/tui/src/index.ts",
         "@oh-my-pi/pi-utils": "packages/utils/src/index.ts",
-        "@oh-my-pi/pi-tui/text/width": "packages/tui/src/text/width.ts"
+        "@oh-my-pi/pi-tui/text/width": "packages/tui/src/text/width.ts",
+        "@oh-my-pi/pi-utils/dom": "packages/utils/src/dom.ts"
       },
       "modules": {
         "@oh-my-pi/pi-ai": [
@@ -1595,6 +1596,30 @@
           "widthEpoch",
           "wrap",
           "wrapChars"
+        ],
+        "@oh-my-pi/pi-utils/dom": [
+          "Attr",
+          "CSSStyleDeclaration",
+          "Comment",
+          "CustomEvent",
+          "DOMTokenList",
+          "DOMWindow",
+          "Document",
+          "DocumentFragment",
+          "Element",
+          "Event",
+          "EventTarget",
+          "HTMLElement",
+          "HTMLIFrameElement",
+          "HTMLMetaElement",
+          "HTMLTemplateElement",
+          "NamedNodeMap",
+          "Node",
+          "NodeType",
+          "SVGElement",
+          "Text",
+          "parseHTML",
+          "serializeNode"
         ]
       }
     }

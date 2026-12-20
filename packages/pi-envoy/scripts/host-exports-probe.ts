@@ -1,16 +1,17 @@
 /**
  * An Oh My Pi extension that writes what each package the bundle leaves external (the `--external`
  * flags of scripts/pi-plugin-prepack.sh) exports to an extension on the host that loads it, and what
- * each `@oh-my-pi/pi-tui` subpath the bundle imports dynamically exports there: one JSON object of
- * each module's export names, in order, to the file HOST_EXPORTS_OUT names; a subpath the host does
- * not serve gets no entry. The host rewrites an extension's `@oh-my-pi/*` imports onto the modules
- * it serves extensions, so these are the names an import in the bundle can bind there.
+ * each subpath of those packages the bundle imports exports there: one JSON object of each module's
+ * export names, in order, to the file HOST_EXPORTS_OUT names; a subpath the host does not serve
+ * gets no entry. The host rewrites an extension's `@oh-my-pi/*` imports onto the modules it serves
+ * extensions, so these are the names an import in the bundle can bind there.
  * README.md ("Published package") gives the command; neither host lets an extension end the
  * process while it loads.
  *
- * The subpaths are only those the bundle imports: upstream Oh My Pi resolves an `@oh-my-pi/pi-tui/`
- * subpath when it loads an extension and refuses the extension when it does not serve it, the
- * probe as well. Each is a literal, since the host rewrites only an import that names its module.
+ * The subpaths are only those the bundle imports, statically or dynamically: upstream Oh My Pi
+ * resolves an `@oh-my-pi/pi-tui/` subpath when it loads an extension and refuses the extension
+ * when it does not serve it, the probe as well. Each is a literal, since the host rewrites only an
+ * import that names its module.
  */
 import { writeFileSync } from "node:fs";
 import * as piAi from "@oh-my-pi/pi-ai";
@@ -34,6 +35,7 @@ export default async function hostExportsProbe(): Promise<void> {
     "@oh-my-pi/pi-tui/text/width": await import("@oh-my-pi/pi-tui/text/width").catch(
       () => undefined
     ),
+    "@oh-my-pi/pi-utils/dom": await import("@oh-my-pi/pi-utils/dom").catch(() => undefined),
   };
   const exports = Object.fromEntries(
     Object.entries({ ...MODULES, ...subpaths }).flatMap(([name, module]) =>
