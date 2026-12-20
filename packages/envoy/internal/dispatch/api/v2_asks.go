@@ -370,7 +370,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 // identity event's id, its address and its trees - never its thread, whose read ends with a
 // listener call that may store the routes it read (loadAskReaches), so a write's read-back reaches
 // no write of its own outside the transactions that marked the write's key
-// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks). A write runs it once its
+// (the code-rule analyzer keyedwrite, internal/lint/keyedwrite). A write runs it once its
 // transaction has committed: the position is the document service's to read and the trees are
 // read off any transaction of the caller's, and neither fails the answer - an anchor read fails
 // only with the request's context (anchorBlock), and a row with no ask.opened event, which the
@@ -891,6 +891,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
 			// carries an Idempotency-Key was refused before this, ahead of its key
 			// (gateApproveOnlyAskAnswer); this is the same rule for the request that carries none.
+			// A person's pod's token is refused its person's answer here too, so its repeat of the
+			// person's own answer is no 200 (refusePersonPodDecision).
+			if refusePersonPodDecision(w, r, "an answer") {
+				return
+			}
 			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -939,6 +944,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
+			// A person's pod's token is refused its person's decline before the compare, so its
+			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
+			if refusePersonPodDecision(w, r, "a decline") {
+				return
+			}
 			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
 			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
 			// write stored with its carriage returns is still the note sent again.

@@ -87,6 +87,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/fencecases",
+		reason: "The fence table's row schema and decoder that the tests of every fence reader share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -94,6 +99,61 @@ var envoySupportList = []supportListEntry{
 		kind:   entryTestSupport,
 		entry:  "testnatscallout",
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/copylockorder",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/decisionblock",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/eventinsert",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/fixtureimports",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/indexwriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/internal/program",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite and projectionwrites: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/keyedwrite",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose census test reads keyedwrite.WritingSQLFunctions: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/projectionwrites",
+		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose tests import it: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/storewriters",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/lint/v2rawquery",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryNamedMain,
@@ -137,6 +197,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "cmd/code-rules",
+		reason: "The code-rule analyzers' vettool, which CI runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/testnats/cmd/fixturebuckets",
 		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
 	},
@@ -168,6 +233,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/delivery/deliveryseed",
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
+	"internal/dispatch/text/fencecases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.

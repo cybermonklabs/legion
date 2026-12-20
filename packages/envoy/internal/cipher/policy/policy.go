@@ -54,6 +54,12 @@ const (
 	// TypeGitHubApp mints one installation token for every installation of the stored GitHub App
 	// on an account its TagGitHubOwners lists.
 	TypeGitHubApp = "github-app"
+	// TypeGitHubAppKMS mints as TypeGitHubApp does, for a GitHub App whose private key exists only
+	// as a Cloud KMS key version: its value names the App and that key version, and no key
+	// (secrets.ParseValue), and the broker has Cloud KMS sign each App JSON Web Token
+	// (secrets.GitHubApp.MintKMS). It serves no profile whose github.value is app, since no App
+	// JSON Web Token leaves the broker (blockTypeMismatch).
+	TypeGitHubAppKMS = "github-app-kms"
 	// TypeGitHubInstallations hands over installation tokens a minter outside the broker minted
 	// ahead of any request, from an App key the broker never holds, and stores as one value:
 	// {"installations": {"<account login>": {"installation_id", "token", "expires_at",
@@ -98,10 +104,10 @@ const (
 	TagDefaultGrant = "default-grant"
 	// DefaultGrantSession is the one value TagDefaultGrant takes.
 	DefaultGrantSession = "session"
-	// TagGitHubOwners lists the GitHub accounts a github-app secret mints installation tokens for,
-	// or a github-installations secret hands stored ones over for (ParseGitHubOwners). Such a
-	// secret without it is refused, since a public App can be installed by any account, and an
-	// installation on an account it does not list gets no token.
+	// TagGitHubOwners lists the GitHub accounts a github-app or github-app-kms secret mints
+	// installation tokens for, or a github-installations secret hands stored ones over for
+	// (ParseGitHubOwners). Such a secret without it is refused, since a public App can be
+	// installed by any account, and an installation on an account it does not list gets no token.
 	TagGitHubOwners = "github-owners"
 	// TagRequesters lists who may ask for the secret at all: people by lowercase email, Google
 	// groups as group:<lowercase email>, whose members' sessions it admits, and registered
@@ -259,7 +265,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
+var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -576,21 +582,28 @@ func TagRules(t TagSet) string {
 }
 
 // ServesGitHubTokens reports whether a secret of type is released as GitHub installation tokens:
-// a github-app secret, whose tokens the broker mints from the App's key, and a
-// github-installations one, whose tokens a minter outside the broker stored. Both are served only
-// through profiles with a github block on the accounts their github-owners tag lists, in the one
-// release form, and both are taken apart alike behind the airlock.
+// a github-app or github-app-kms secret, whose tokens the broker mints as the App (ActsAsGitHubApp),
+// and a github-installations one, whose tokens a minter outside the broker stored. Each is served
+// only through profiles with a github block on the accounts its github-owners tag lists, in the one
+// release form, and each is taken apart alike behind the airlock.
 func ServesGitHubTokens(secretType string) bool {
-	return secretType == TypeGitHubApp || secretType == TypeGitHubInstallations
+	return ActsAsGitHubApp(secretType) || secretType == TypeGitHubInstallations
+}
+
+// ActsAsGitHubApp reports whether the broker's minter of a secret of type acts as the GitHub App
+// the secret's value names, signing the App's JSON Web Token: with the key the value holds
+// (TypeGitHubApp), or through the Cloud KMS key version it names (TypeGitHubAppKMS).
+func ActsAsGitHubApp(secretType string) bool {
+	return secretType == TypeGitHubApp || secretType == TypeGitHubAppKMS
 }
 
 // WayOf is the way a credential of a secret of secretType goes into a call under kind, and whether
 // kind's ways hold it. A secret of no type, a stored value, is swapped in (proxyrules.WaySwap), or,
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
-// github-app, github-installations, google-login, google-service-account or anthropic-federation
-// secret's token is minted, or taken from its stored tokens, and swapped in (proxyrules.WayMint),
-// and an azure-login secret's is exchanged at Microsoft's token endpoint
+// github-app, github-app-kms, github-installations, google-login, google-service-account or
+// anthropic-federation secret's token is minted, or taken from its stored tokens, and swapped in
+// (proxyrules.WayMint), and an azure-login secret's is exchanged at Microsoft's token endpoint
 // (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
 // whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
 func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
@@ -601,7 +614,7 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
 			way = proxyrules.WaySign
 		}
-	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
+	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
 		way = proxyrules.WayMint
 	case TypeAzureLogin:
 		way = proxyrules.WayExchange
