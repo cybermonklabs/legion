@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -227,7 +228,7 @@ func readCountsStart(t *testing.T, p *dispatchProcess, start, run string, starte
 	runEnd := awaitLogLine(t, p, read.timeout+fillLengthEndMargin, start, run+"'s end", failed, ended)
 	if failed.holds(runEnd) {
 		reached := ""
-		if timedOut, _ := runEnd.Field("timed_out"); timedOut == "true" || strings.Contains(runEnd.Raw, "deadline exceeded") || strings.Contains(runEnd.Raw, "SQLSTATE 57014") {
+		if timedOut, _ := runEnd.Field("timed_out"); timedOut == "true" || strings.Contains(runEnd.Raw, "deadline exceeded") || store.TextNamesSQLState(runEnd.Raw, pgerrcode.QueryCanceled) {
 			reached = " and reached its timeout"
 		}
 		failFillLength(t, p, "%s: the %s failed%s: %s", start, run, reached, runEnd.Raw)
