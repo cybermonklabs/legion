@@ -405,7 +405,8 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
+	shared := viewerReads(viewer, project)
+	if shared && s.listAnswers.answer(w, kept) {
 		return
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
@@ -416,7 +417,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	alike := readAlike(events.Items, project)
+	alike := shared && readAlike(events.Items, project)
 	visibleIssueEventActors(viewer, events.Items)
 	encoded, err := encodeListAnswer(events)
 	if err != nil {

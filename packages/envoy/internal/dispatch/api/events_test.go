@@ -527,6 +527,8 @@ func TestAnIssueEventActorIsAnsweredAsTheCallerMaySeeIt(t *testing.T) {
 	retitle(crossed, "")
 	own := rig.issue(t, brokerTestProject, "Retitled by its own daemon", nil)
 	retitle(own, issueDaemon)
+	secret := rig.issue(t, privateTestProject, "Retitled by the private project's own daemon", nil)
+	retitle(secret, privateDaemon)
 
 	get := func(t *testing.T, token, path string, header map[string]string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -670,6 +672,51 @@ func TestAnIssueEventActorIsAnsweredAsTheCallerMaySeeIt(t *testing.T) {
 			}
 			if !slices.ContainsFunc(first, func(event model.Event) bool { return event.Actor.ID == ownDaemon }) {
 				t.Errorf("%s: the page %s holds no event of the issue's own daemon %s", on.name, asJSON(t, first), ownDaemon)
+			}
+		}
+	})
+
+	// A reader who cannot see the issue's project takes no kept page and leaves none: the page the
+	// private project's reader keeps names its daemon, and the page that reader is written must.
+	// Whether such a reader reads the private issue's feed at all is the private project's read
+	// gate's to decide; where it does, it reads the daemon as the session legion-daemon.
+	t.Run("a reader who cannot see the issue's project neither reads nor fills its kept pages", func(t *testing.T) {
+		for _, on := range routes[:2] {
+			for _, order := range []struct {
+				query       string
+				hiddenFirst bool
+			}{{"", false}, {"?limit=100", true}} {
+				for _, coding := range []string{"identity", compressedEncoding} {
+					header := map[string]string{"Accept-Encoding": coding}
+					at := on
+					at.path += order.query
+					readHidden := func() {
+						response := get(t, scopedToken, strings.ReplaceAll(at.path, "{key}", secret), header)
+						switch response.Code {
+						case http.StatusOK:
+						case http.StatusNotFound, http.StatusForbidden:
+							return
+						default:
+							t.Fatalf("%s %s: the reader who cannot see %s is answered %d %s, want 200 or a refusal of the issue",
+								at.path, coding, privateTestProject, response.Code, response.Body.String())
+						}
+						for _, event := range at.events(t, response) {
+							if event.Actor.ID == foreignDaemon || (event.Actor.Project != nil && *event.Actor.Project == privateTestProject) {
+								t.Errorf("%s %s: the reader who cannot see %s reads the actor %s", at.path, coding, privateTestProject, asJSON(t, event.Actor))
+							}
+						}
+					}
+					if order.hiddenFirst {
+						readHidden()
+					}
+					seen, _ := read(t, at, secret, namingToken, header)
+					if !slices.ContainsFunc(seen, func(event model.Event) bool { return event.Actor.ID == foreignDaemon }) {
+						t.Errorf("%s %s: the reader who sees %s reads no event of its daemon: %s", at.path, coding, privateTestProject, asJSON(t, seen))
+					}
+					if !order.hiddenFirst {
+						readHidden()
+					}
+				}
 			}
 		}
 	})

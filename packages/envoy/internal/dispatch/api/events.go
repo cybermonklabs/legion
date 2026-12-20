@@ -52,10 +52,10 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // (list_answers.go).
 //
 // Each event's actor is answered as the reader may see it (visibleActor), so the answer goes out
-// under an ETag that also names the projects the reader can see (readerFeedETag), and only a page
-// every reader of the issue is answered alike is kept (readAlike): the kept bytes are written to
-// the next reader, whatever that reader may see. A page that names another project's daemon is
-// read again for each reader that has no ETag for it.
+// under an ETag that also names the projects the reader can see (readerFeedETag). Only a reader
+// who sees the issue's project reads or fills the kept pages, and only a page all of them are
+// answered alike is kept (readAlike), so the kept bytes are right for the next of them. A page
+// that names another project's daemon is read again for each reader that has no ETag for it.
 //
 // What the validator does not cover is the handful of fields an ask event's payload is given at
 // read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
@@ -129,10 +129,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
-		if s.listAnswers.answer(w, key) {
+		shared := viewerReads(viewer, issueProject)
+		if shared && s.listAnswers.answer(w, key) {
 			return
 		}
-		issueHeld, project = held, issueProject
+		issueHeld, project = held && shared, issueProject
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
 	if err != nil {
@@ -205,10 +206,11 @@ func readerFeedETag(etag string, viewer model.Viewer) string {
 	return fmt.Sprintf(`"%x"`, hash.Sum(nil))
 }
 
-// readAlike reports whether every reader of the issue of project is answered events alike, so
-// the page may be kept for the next of them. Each reader of the issue sees its project, and
-// visibleActor changes only the actor that is the daemon of a project the reader cannot see, so
-// the page is alike unless an actor is the daemon of another project.
+// readAlike reports whether every reader of the issue of project who sees that project is
+// answered events alike, so the page may be kept for the next of them. visibleActor changes only
+// the actor that is the daemon of a project the reader cannot see, so the page is alike unless an
+// actor is the daemon of another project. A reader who cannot see the issue's project neither
+// reads nor keeps the feed's kept pages.
 func readAlike(events []model.Event, project string) bool {
 	narrowest := model.Viewer{Sees: []string{project}}
 	for _, event := range events {
