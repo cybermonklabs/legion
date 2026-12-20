@@ -88,10 +88,14 @@ type registeredSessionHandler struct {
 	*rfc8693.ActorTokenValidationHandler
 	registry *identity.Registry
 	store    *oauthstore.Store
+	// introspectorsOf is ExchangeConfig.introspectorsOf: the accounts BROKER_EXCHANGE_INTROSPECTORS
+	// binds an entry to, which a delegated token of that entry's subject carries as its own trade's
+	// token would.
+	introspectorsOf func(principal string) string
 }
 
 func (c ExchangeConfig) registeredSessionTypeFactory(_ oauth2.Configurator, storage, _ any) any {
-	return &registeredSessionHandler{ActorTokenValidationHandler: &rfc8693.ActorTokenValidationHandler{}, registry: c.Registry, store: storage.(*oauthstore.Store)}
+	return &registeredSessionHandler{ActorTokenValidationHandler: &rfc8693.ActorTokenValidationHandler{}, registry: c.Registry, store: storage.(*oauthstore.Store), introspectorsOf: c.introspectorsOf}
 }
 
 func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Context, request oauth2.AccessRequester) error {
@@ -156,6 +160,11 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session.Extra[ClaimService] = service
 	session.Extra[ClaimProjectScope] = oauthwire.ProjectScopeDelegated
 	session.Extra[ClaimProjects] = entry.Project
+	// The subject entry's binding goes with the token, so only the listed callers that entry is
+	// bound to read it back (IntrospectAs), as for a token the subject traded for itself.
+	if bound := h.introspectorsOf(principal); bound != "" {
+		session.Extra[ClaimIntrospectors] = bound
+	}
 	request.SetSession(session)
 	return nil
 }
