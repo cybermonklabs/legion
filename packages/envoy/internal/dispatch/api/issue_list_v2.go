@@ -49,7 +49,7 @@ func newIssueListPageV2(items []issueListItemV2, total int, query pageQuery) iss
 	return issueListPageV2{
 		logPage: logPage[issueListItemV2]{
 			Items:  items,
-			Total:  &total,
+			Total:  new(min(total, 1000)),
 			Limit:  query.Limit,
 			Offset: query.Offset,
 		},
