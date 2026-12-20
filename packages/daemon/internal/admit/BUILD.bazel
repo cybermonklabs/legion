@@ -158,6 +158,7 @@ go_test(
         "person_stopped_test.go",
         "phases_up_to_review_test.go",
         "plan_carry_test.go",
+        "premise_readmit_keeps_pull_state_test.go",
         "priority_test.go",
         "queued_root_probe_test.go",
         "queued_root_slotted_test.go",

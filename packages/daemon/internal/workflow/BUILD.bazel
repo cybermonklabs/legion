@@ -418,6 +418,7 @@ go_test(
         "plan_second_group_test.go",
         "plan_slots_test.go",
         "plan_step_names_test.go",
+        "premise_start_clears_completion_test.go",
         "production_close_read_test.go",
         "production_wait_test.go",
         "publish_wait_test.go",

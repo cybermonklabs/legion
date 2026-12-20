@@ -356,6 +356,7 @@ go_test(
         "plan_version_nobody_gave_test.go",
         "pod_release_confirmation_test.go",
         "pod_update_request_test.go",
+        "premise_merger_completion_task_test.go",
         "priority_test.go",
         "pull_requests_contract_test.go",
         "quiet_time_test.go",
