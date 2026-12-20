@@ -1,11 +1,15 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,11 +23,14 @@ import (
 // kept where its role keeps it, on its phases row: the tester's completion, its verdict, its commit
 // and its handoff record, and the reviewer's review, its decision at the head it read. The task
 // keeps which of them the join has taken and the earliest step a failed one named
-// (record.PlanTask.JoinReported, JoinReturnTo). When each step has reported, the join moves once
-// (settleJoin): on to the step after it where each passed on one head, the pull request's, or back,
-// once, to the earliest step the reports name, carrying every report. A step of the join sends the
-// work back with its report alone: a move back from one of them is refused (backwardRefusal), since
-// it would return the task before the others reported.
+// (record.PlanTask.JoinReported, JoinReturnTo). Main's engine moved the join once each step had
+// reported (settleJoin, from its review round): on to the step after it where each passed on one
+// head, the pull request's, or back, once, to the earliest step the reports name, carrying every
+// report. S3 deletes that round, and the workflow core models no join, so at S3's head a join does
+// not move and a review at a join decides nothing but the failure on main (joinedRejectionOnMain).
+// Production refuses every join (plan.Supported) until JoinsSmall moves the join into the core. A
+// step of the join sends the work back with its report alone: a move back from one of them is
+// refused (backwardRefusal), since it would return the task before the others reported.
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd
@@ -91,8 +98,8 @@ func (w Walk) agentsAt() []claim.Agent {
 // a move into a later step of it runs that step alone; and each pass out of a step of the join
 // moves to the step after its last (done at that last step where the join ends a line with no
 // retro), while each fail returns as stepRows and StoredTableOf say. The report of one step of a
-// join moves nothing by itself: the join moves once each of its steps has reported (settleJoin),
-// on the trigger of what they came to.
+// join moves nothing by itself: the join moved once each of its steps had reported (main's
+// settleJoin; at S3's head no join moves, see above), on the trigger of what they came to.
 func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 	rows := StoredTableOf(line)
 	together := func(at int) bool { return steps[at-1].Together }
@@ -236,4 +243,86 @@ func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.Ph
 		}
 	}
 	return notices
+}
+
+// joinedRejectionOnMain is the one outcome of a review of a task at a join that S3 keeps of main's
+// engine: settleReview's joined path and its rejectedAttestation chain (2b8147d7
+// workflow/review.go:1737-1766, workflow/attestation.go:478-575). The workflow core models no join,
+// and production refuses every join (plan.Supported, plan/validate.go:249; pinned by
+// TestAJoinIsRefusedUntilJoinsAreEnabled). So at S3's head a review of a task that stands at a join
+// holding its reviewer's step (joined, that step's place) decides nothing, with one exception. A
+// request for changes on the task's own pull request, from a person with write access or from the
+// review App for the reviewer's claim at the head the record holds, whose failure names only work on
+// main tells the reviewer once that the failure is main's, as main's rejectionReturnsWork did, and
+// records nothing. The failure names the task itself where it implements; otherwise the inputs its
+// failed evidence names at the review's head, or its one attested input where the review read that
+// input's passed head. JoinsSmall's join work moves the join's round into the core and deletes this.
+func (e *Engine) joinedRejectionOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, fact intake.PullRequestReview, joined int) error {
+	if !strings.EqualFold(fact.State, "changes_requested") || s.plan == nil || !s.plan.TaskAttestations {
+		return nil
+	}
+	if own, err := e.scopePullRequestRow(ctx, tx, s); err != nil || own == nil || own.Repo != pr.Repo || own.Number != pr.Number {
+		return err
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return err
+	}
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	token, err := entryWorker(s, claim.RoleReviewer, entry)
+	if err != nil {
+		return err
+	}
+	head := e.reviewHead(fact)
+	if e.byReviewApp(fact.Author) {
+		if submission(fact).Claim != token || head != pr.HeadSHA {
+			return nil
+		}
+	} else if !fact.AuthorCanWrite {
+		return nil
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	failed := []string{task.Task}
+	if !s.plan.Implements(task.Task) {
+		evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+		if err != nil {
+			return err
+		}
+		inputs := s.plan.AttestedInputs(task.Task, joined)
+		failed = failedInputs(s.plan, task, joined, entry.Entry.Entry, evidence)
+		for _, id := range failed {
+			a, _ := evidenceOf(evidence, id, task.Task, joined)
+			input, _ := s.plan.TaskOf(id)
+			if a.ReadHead != head || a.SourceHead != input.PassedHead {
+				return nil
+			}
+		}
+		if len(failed) == 0 {
+			if len(inputs) != 1 {
+				return nil
+			}
+			input, _ := s.plan.TaskOf(inputs[0])
+			if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
+				return nil
+			}
+			failed = inputs
+		}
+	}
+	for _, id := range failed {
+		input, _ := s.plan.TaskOf(id)
+		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil || !merged {
+			return err
+		}
+	}
+	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, entry.Entry.Entry, s.walk.JoinAttempt, head)
+	if fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key); err != nil || !fresh {
+		return err
+	}
+	sorted := slices.Sorted(slices.Values(failed))
+	body := fmt.Sprintf("A review of task %s's pull request at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
+		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what fails on main.", s.walk.Task, head, s.walk.Task, strings.Join(sorted, ", "))
+	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }

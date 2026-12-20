@@ -52,7 +52,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // in place order: its start tells the report of each of them in place of the report of handoff
 // alone (moveReport), a hold of that start keeps each (holdForChildren, holdBeforeRetro), and the
 // architect is told the end of each step in place of the one the move ends (endNotices); nil
-// reports is transition itself. The join's move is its one caller with reports (settleJoin).
+// reports is transition itself. Main's join move (settleJoin) was its one caller with reports; S3
+// deletes that move with the engine's review round, so no caller passes reports until JoinsSmall
+// moves the join into the core, which carries its move through here.
 func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow,
 	pr *record.PullRequest, reason string, reports []record.PhaseRow) error {
 	// The row comes from the table of the task's walk: the line of its plan's task, or today's

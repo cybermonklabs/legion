@@ -950,6 +950,12 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// The core models no join, so a review of a task at a join that holds its reviewer's step is not
+	// the core's: it decides nothing at S3's head, but for the failure on main main's engine told
+	// there (joinedRejectionOnMain), until JoinsSmall moves the join into the core.
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		return intake.Result{}, e.joinedRejectionOnMain(ctx, tx, s, *pr, fact, joined)
+	}
 	// The core records the review (Q5), so the handler writes no field of pr. A row kept under the
 	// other name of a configured rename is written once through putPullRequest, as every other fact's
 	// write of the row is: it moves the row to the name the issue's record keeps and names it on the
