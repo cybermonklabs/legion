@@ -1070,6 +1070,28 @@ check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
 TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=pull_request_target run_pr_text
 check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
 check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+# A read of the check's report that fails (grep's exit 2) is no "absent", and a receipt jq cannot
+# write is no empty receipt: each leaves the run with no verdict. Shims put first on PATH fail only
+# the receipt's own grep and jq calls and run the real tools for every other call.
+shims="$work/receipt-shims"
+mkdir -p "$shims"
+printf '#!/usr/bin/env bash\nif [ "${1-}" = -qE ] && [[ ${2-} == *"PRIVATE_NAME_TERMS: [0-9]+ terms? read"* ]]; then exit 2; fi\nexec %q "$@"\n' \
+  "$(command -v grep)" > "$shims/grep"
+chmod +x "$shims/grep"
+clean_pr
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a failed read of the report's term count: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be read")"
+rm "$shims/grep"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do if [ "$a" = mode ]; then exit 5; fi; done\nexec %q "$@"\n' \
+  "$(command -v jq)" > "$shims/jq"
+chmod +x "$shims/jq"
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a receipt jq cannot write: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt, not an empty one" "$(is "$(grep -c '^PR_TEXT_RECEIPT' <<< "$out" || true)" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be written")"
+rm "$shims/jq"
 
 echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
 list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")

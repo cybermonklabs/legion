@@ -93,8 +93,9 @@
 # keeps the other rules' exit) reports `no-list` and ["title","1","2","3"]. The check reached its
 # verdict when it exits 0 or 1 and prints its closing line; a run that stops before the check, or
 # whose check is refused with exit 2, is killed, does not start or stops partway, or whose report
-# is lost, applied no rule as a whole and prints no receipt. It holds no text, no hash, no term and
-# no key; a reading of the runs tells which edits a run covered from that line alone.
+# is lost, applied no rule as a whole and prints no receipt. A report this script cannot read, or a
+# receipt it cannot write, ends the run with exit 2 and no receipt. It holds no text, no hash, no
+# term and no key; a reading of the runs tells which edits a run covered from that line alone.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -535,16 +536,43 @@ cat "$work/report"
 # end (a refusal with exit 2, a signal, a script that did not start, a stop partway) applied no
 # rule as a whole and prints no receipt. A run with the list that the check says read no term (it
 # warns and keeps the other rules' exit where the event allows it) applied rules 1 to 3 and the
-# title rule alone.
-if { [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; } &&
-  grep -qE '^check-private-names: ([0-9]+ finding\(s\) |no file or path names )' "$work/report"; then
-  if [ "$mode" = with-list ] &&
-    ! grep -qE '^check-private-names: PRIVATE_NAME_TERMS: [0-9]+ terms? read$' "$work/report"; then
-    mode=no-list rules='["title","1","2","3"]'
+# title rule alone. Each read of the report tells "absent" (grep's 1) from a failed read (its 2 or
+# more), and a receipt it cannot read or write leaves the run with no verdict: exit 2, no receipt.
+# report_has <pattern>: 0 when the report holds a line matching it, 1 when not, 2 when the read failed.
+report_has() {
+  local found=0
+  grep -qE "$1" "$work/report" || found=$?
+  if [ "$found" -gt 1 ]; then found=2; fi
+  return "$found"
+}
+no_receipt() {
+  echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt"
+  status=2
+}
+if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
+  verdict=0
+  report_has '^check-private-names: ([0-9]+ finding\(s\) |no file or path names )' || verdict=$?
+  if [ "$verdict" -eq 2 ]; then
+    no_receipt "the check's report could not be read"
+  elif [ "$verdict" -eq 0 ]; then
+    read_terms=0
+    report_has '^check-private-names: PRIVATE_NAME_TERMS: [0-9]+ terms? read$' || read_terms=$?
+    if [ "$read_terms" -eq 2 ]; then
+      no_receipt "the check's report could not be read"
+    else
+      if [ "$mode" = with-list ] && [ "$read_terms" -eq 1 ]; then
+        mode=no-list rules='["title","1","2","3"]'
+      fi
+      if receipt=$(jq -cn --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
+        --arg head "$head" --argjson updated_at "$updated_at" \
+        '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head, updated_at: $updated_at}') &&
+        [ -n "$receipt" ]; then
+        echo "PR_TEXT_RECEIPT $receipt"
+      else
+        no_receipt "the receipt could not be written"
+      fi
+    fi
   fi
-  echo "PR_TEXT_RECEIPT $(jq -cn --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
-    --arg head "$head" --argjson updated_at "$updated_at" \
-    '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head, updated_at: $updated_at}')"
 fi
 if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
   echo "  - a comment, review or review comment reported above is public on the pull request's page"
