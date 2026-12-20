@@ -886,6 +886,7 @@ filegroup(
         "//packages/envoy/internal/cipher/enroll/enrolltest:all_files",
         "//packages/envoy/internal/cipher/exchange:all_files",
         "//packages/envoy/internal/cipher/githubname:all_files",
+        "//packages/envoy/internal/cipher/githubname/githubnametest:all_files",
         "//packages/envoy/internal/cipher/groups:all_files",
         "//packages/envoy/internal/cipher/groups/groupstest:all_files",
         "//packages/envoy/internal/cipher/helper:all_files",
