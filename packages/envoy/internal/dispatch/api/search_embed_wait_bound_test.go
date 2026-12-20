@@ -51,7 +51,9 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 			})
 			return "the count has not answered", counted
 		})
-		time.Sleep(held)
+		testwait.Quiet(t, "the full search answering while its query embedding is held", answered, held,
+			"no state the test can read shows the search waiting in collect, synctest cannot bubble its Postgres I/O, "+
+				"and the one later action, opening the gate, ends the wait; the embed_wait step it measures is real elapsed time")
 		close(e.gate)
 	}
 	response := testwait.Receive(t, "the full search", answered)
