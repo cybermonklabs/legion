@@ -59,7 +59,7 @@ go_test(
     ],
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
     # and reads only the files declared here, so it runs in the sandbox and Bazel can reuse its
-    # result. The natslive files, which build Dispatch and the listener, are core_natslive_test's.
+    # result. The natslive files, which run Dispatch and the listener, are core_natslive_test's.
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
@@ -99,18 +99,35 @@ go_test(
     ],
 )
 
-# The tests of core_test's //go:build natslive files, in its build with that tag. They build
-# Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs).
+# The tests of core_test's //go:build natslive files, in its build with that tag. They run the
+# Dispatch server and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not host go builds.
 # keep
 go_tagged_test(
     name = "core_natslive_test",
     of = "core_test",
     data = glob(["testdata/**"]) + [
         ":core",
-        "//packages/envoy:dispatch_listener_go_srcs",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 1500,
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+            "command": "envoy-listener",
+        },
+    ])},
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
     tags = [

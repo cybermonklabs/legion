@@ -1384,9 +1384,9 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
-# runs the pinned jj reads.
+# The paths the model manifest names, for its test (tools/models/internal/manifest) and the models
+# targets' declared tree (//tests/models:model_reads), the tool list the harnesses of .github/scripts
+# read, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1395,6 +1395,7 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

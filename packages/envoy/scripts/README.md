@@ -56,6 +56,11 @@ the run's NATS.
 packages/envoy/scripts/e2e-local.sh
 ```
 
+Run by hand, it builds the listener, natsd and fixturebuckets with the checkout's `go`. With
+`--binaries <dir>` it runs those three of that directory instead and builds none, so it needs no
+`go`: `//packages/envoy/scripts:e2e_local` passes the directory Bazel builds,
+`//packages/envoy/scripts:e2e_local_binaries`.
+
 The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 
 - `envelopes.jsonl` — raw NATS envelope frames
@@ -84,10 +89,11 @@ does not stop the run on Linux, where natsd serves that port on its own address;
 off Linux it fails the same way. The session opens no port: it registers with
 none, which a listener now refuses above 0, and takes its messages from its own
 NATS consumer. The NATS server is a process of this checkout's own build,
-stopped on exit with the listener and the two fake clients. CI runs it as the
-`step_test` `//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of
-`.github/workflows/ci.yaml` wherever a change reaches a file the run reads (the target's `data`
-holds them).
+stopped on exit with the listener and the two fake clients. CI runs it as
+`//packages/envoy/scripts:e2e_local` in a `test-arm64` leg of `.github/workflows/ci.yaml`, in the
+sandbox, from the tree of the files the target declares, with the declared Bun and the
+`node_modules` its `bun_checkout` tool publishes into that tree, so Bazel reuses its result until
+one of those files changes.
 
 ## scrub-github-fixture
 

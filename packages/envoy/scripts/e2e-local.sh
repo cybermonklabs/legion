@@ -3,7 +3,9 @@
 # e2e-local.sh — Runs the local Envoy webhook, delivery, and renderer acceptance path.
 #
 # Builds and starts a NATS server of its own (internal/testnats/cmd/natsd) and the
-# listener, then leaves evidence in out/e2e/.
+# listener, then leaves evidence in out/e2e/. With --binaries <dir> it builds none of them and
+# runs the listener, natsd and fixturebuckets of that directory (the Bazel target's
+# //packages/envoy/scripts:e2e_local_binaries), so go is not needed.
 # Before its other sends, it reads the stored startup, role and agent wakes, the
 # unknown-project counter and the refusal of a publish to a project wake subject.
 # ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
@@ -97,7 +99,7 @@ fi
 
 usage() {
   cat <<'EOF'
-Usage: e2e-local.sh [--help]
+Usage: e2e-local.sh [--binaries <dir>] [--help]
 
 Boot a throwaway NATS and the local Envoy listener, submit signed public GitHub
 fixtures plus three direct messages to a session that takes them from its own
@@ -116,14 +118,31 @@ projects wake only the shared subject and are counted, and project wake
 publishes are refused — and write raw and rendered acceptance evidence to
 packages/envoy/out/e2e/. NATS is a server of this checkout's own build
 (internal/testnats/cmd/natsd), so no container runtime is needed.
+
+With --binaries <dir>, run the listener, natsd and fixturebuckets of <dir>,
+built from this checkout (the Bazel target's e2e_local_binaries), and build
+none of them, so go is not needed.
 EOF
 }
 
+binaries=""
 case "${1:-}" in
   "") ;;
   --help|-h)
     usage
     exit 0
+    ;;
+  --binaries)
+    if (($# != 2)) || [[ -z "$2" ]]; then
+      printf 'ERR: --binaries needs the directory that holds the listener, natsd and fixturebuckets, and nothing after it\n' >&2
+      usage >&2
+      exit 2
+    fi
+    # Absolute, since the binaries are run by path from more than one working directory.
+    binaries=$(cd -- "$2" 2>/dev/null && pwd) || {
+      printf 'ERR: --binaries names no directory: %s\n' "$2" >&2
+      exit 2
+    }
     ;;
   *)
     printf 'ERR: unknown option: %s\n' "$1" >&2
@@ -131,6 +150,7 @@ case "${1:-}" in
     exit 2
     ;;
 esac
+readonly binaries
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
@@ -206,9 +226,12 @@ readonly stream_listener_log_file="${out_dir}/listener-stream.log"
 readonly session_log_file="${out_dir}/session.log"
 readonly subscriber_log_file="${out_dir}/subscriber.log"
 readonly nats_log_file="${out_dir}/nats.log"
-readonly listener_binary="${out_dir}/listener"
-readonly nats_binary="${out_dir}/natsd"
-readonly fixturebuckets_binary="${out_dir}/fixturebuckets"
+# The listener, natsd and fixturebuckets this run starts: those of --binaries, or this run's own
+# build into out/e2e, which replaces an earlier run's.
+readonly bin_dir="${binaries:-$out_dir}"
+readonly listener_binary="${bin_dir}/listener"
+readonly nats_binary="${bin_dir}/natsd"
+readonly fixturebuckets_binary="${bin_dir}/fixturebuckets"
 readonly nats_store_dir="${out_dir}/nats-store"
 readonly lock_file="${out_dir}/run.lock"
 readonly session_ready_fifo="${out_dir}/session-ready.fifo"
@@ -272,12 +295,22 @@ cleanup() {
   exit "$rc"
 }
 
-for command in bun curl flock go jq openssl; do
+required=(bun curl flock jq openssl)
+[[ -n "$binaries" ]] || required+=(go)
+for command in "${required[@]}"; do
   command -v "$command" >/dev/null || {
     printf 'ERR: required command is unavailable: %s\n' "$command" >&2
     exit 3
   }
 done
+if [[ -n "$binaries" ]]; then
+  for binary in "$listener_binary" "$nats_binary" "$fixturebuckets_binary"; do
+    if [[ ! -f "$binary" || ! -x "$binary" ]]; then
+      printf 'ERR: --binaries %s holds no executable %s\n' "$binaries" "${binary##*/}" >&2
+      exit 2
+    fi
+  done
+fi
 
 # out/e2e belongs to one run at a time. Everything below removes what is in it — the evidence, the
 # logs, the binaries and the JetStream store — so this run claims it first, and a second run of this
@@ -309,7 +342,7 @@ rm -f "$envelopes_file" "$session_frames_file" "$session_offers_file" "$session_
   "$nocursor_subscribe_response_file" "$nocursor_send_response_file" "$nocursor_registry_response_file" \
   "$nocursor_relaunch_response_file" "$nocursor_session_log_file" "$nocursor_ready_fifo" \
   "$listener_log_file" "$stream_listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
-  "$listener_binary" "$nats_binary" "$fixturebuckets_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
+  "$session_ready_fifo" "$subscriber_ready_fifo"
 rm -rf "$nats_store_dir"
 : >"$envelopes_file"
 : >"$resume_records_file"
@@ -330,13 +363,18 @@ rm -rf "$nats_store_dir"
 : >"$nocursor_session_log_file"
 mkfifo "$session_ready_fifo" "$subscriber_ready_fifo" "$nocursor_ready_fifo"
 
-printf 'building listener, NATS server and fixturebuckets\n'
-(
-  cd "$envoy_dir"
-  go build -o "$listener_binary" ./cmd/listener
-  go build -o "$nats_binary" ./internal/testnats/cmd/natsd
-  go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
-)
+if [[ -n "$binaries" ]]; then
+  printf 'running the listener, NATS server and fixturebuckets of %s\n' "$binaries"
+else
+  printf 'building listener, NATS server and fixturebuckets\n'
+  rm -f "$listener_binary" "$nats_binary" "$fixturebuckets_binary"
+  (
+    cd "$envoy_dir"
+    go build -o "$listener_binary" ./cmd/listener
+    go build -o "$nats_binary" ./internal/testnats/cmd/natsd
+    go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
+  )
+fi
 
 printf 'starting NATS\n'
 "$nats_binary" -p "${E2E_NATS_PORT:--1}" -store_dir "$nats_store_dir" >"$nats_log_file" 2>&1 &
