@@ -122,11 +122,16 @@ module agentsession {
   // Calls that the log shows started and not finished: the calls a new driver reconciles.
   def unfinishedStarted: Set[str] = CALLS.filter(c => startedIn(c) and not(finished(c)))
 
-  // True when a checkpoint that covers seqs 1..k (log indexes 0..k-1) keeps each planned call
-  // and its result on the same side.
+  // The model_reply that carries call c's item: the last reply before its tool_planned, in the
+  // same Write.
+  def replyIdx(c: str): int =
+    if (planned(c)) lastIdx(log.slice(0, plannedIdx(c)), e => e.kind == "model_reply") else -1
+
+  // True when a checkpoint that covers seqs 1..k (log indexes 0..k-1) keeps each call, from the
+  // reply that made it to its result, on one side.
   def pairsKept(k: int): bool =
     CALLS.forall(c => {
-      val p = plannedIdx(c)
+      val p = replyIdx(c)
       val r = resultIdx(c)
       (p >= 0 and p < k) implies (r >= 0 and r < k)
     })
@@ -392,6 +397,23 @@ module agentsession {
     ghost' = ghost,
   }
 
+  // A driver still waiting for its Reconcile asks again once the executor holds none of its
+  // epoch: a restarted executor dropped the first.
+  action resendReconcile(d: str): bool = all {
+    val dr = drivers.get(d)
+    all {
+      dr.phase == "reconciling",
+      not(ex.inbox.exists(c => c.kind == "reconcile" and c.driver == d and c.epoch == dr.epoch)),
+      ex' = { ...ex, inbox: ex.inbox.union(Set({ kind: "reconcile", call: "", calls: unfinishedStarted, epoch: dr.epoch, driver: d })) },
+    },
+    log' = log,
+    lease' = lease,
+    drivers' = drivers,
+    gw' = gw,
+    crashes' = crashes,
+    ghost' = ghost,
+  }
+
   // A refused write or renewal tells the driver it lost the lease; it drops the session.
   action driverFenced(d: str): bool = all {
     val dr = drivers.get(d)
@@ -434,7 +456,7 @@ module agentsession {
   }
 
   // The executor. It handles one command at a time per session: a Run holds the session from its
-  // fenced write to its process start.
+  // fenced write until its record says running.
 
   // Run, first step: the fenced tool_started, refused when the lease moved or the call's turn has
   // cancel_applied. If the write fails, nothing starts.
@@ -456,23 +478,25 @@ module agentsession {
     ghost' = ghost,
   }
 
-  // Run, second step: toolwrap starts the process and its record says running. afterCancel: the
-  // tool_started this start follows committed after its turn's cancel_applied.
+  // The start of call c's process under a Run of epoch e: what the log and the executor held when
+  // the executor spawned toolwrap, which then runs the tool whatever happens to the executor.
+  // afterCancel: the tool_started this start follows committed after its turn's cancel_applied.
+  def startOf(c: str, e: int): Start = {
+    val cancelIdx = firstIdx(log, x => x.kind == "cancel_applied" and x.turn == turnOf(c))
+    {
+      call: c,
+      epoch: e,
+      afterOutcome: finished(c),
+      afterNewer: newerThan(c, e),
+      afterCancel: cancelIdx >= 0 and cancelIdx < lastIdx(log, x => x.kind == "tool_started" and x.call == c),
+    }
+  }
+
+  // Run, second step: the executor spawns toolwrap, and the Run ends once the record says running.
   action exStart: bool = all {
     ex.busyCall != "",
-    val c = ex.busyCall
-    val cancelIdx = firstIdx(log, e => e.kind == "cancel_applied" and e.turn == turnOf(c))
-    val s = {
-      call: c,
-      epoch: ex.busyEpoch,
-      afterOutcome: finished(c),
-      afterNewer: newerThan(c, ex.busyEpoch),
-      afterCancel: cancelIdx >= 0 and cancelIdx < lastIdx(log, e => e.kind == "tool_started" and e.call == c),
-    }
-    all {
-      ex' = { ...ex, busyCall: "", busyEpoch: 0, records: ex.records.set(c, "running") },
-      ghost' = { ...ghost, starts: ghost.starts.append(s) },
-    },
+    ex' = { ...ex, busyCall: "", busyEpoch: 0, records: ex.records.set(ex.busyCall, "running") },
+    ghost' = { ...ghost, starts: ghost.starts.append(startOf(ex.busyCall, ex.busyEpoch)) },
     log' = log,
     lease' = lease,
     drivers' = drivers,
@@ -480,9 +504,34 @@ module agentsession {
     crashes' = crashes,
   }
 
+  // A toolwrap that outlived its executor fills its starting record.
+  action toolwrapStart(c: str): bool = all {
+    ex.records.get(c) == "starting",
+    ex' = { ...ex, records: ex.records.set(c, "running") },
+    log' = log,
+    lease' = lease,
+    drivers' = drivers,
+    gw' = gw,
+    crashes' = crashes,
+    ghost' = ghost,
+  }
+
+  // A toolwrap that outlived its executor dies before it fills its record: the starting record is
+  // left with no live toolwrap, which counts as none.
+  action toolwrapDie(c: str): bool = all {
+    ex.records.get(c) == "starting",
+    ex' = { ...ex, records: ex.records.set(c, "none") },
+    log' = log,
+    lease' = lease,
+    drivers' = drivers,
+    gw' = gw,
+    crashes' = crashes,
+    ghost' = ghost,
+  }
+
   // Reconcile: a call with no record (or only a starting record whose toolwrap is gone, which
-  // this model folds into none) is missing; any other is live or exited, and its result comes
-  // from the record.
+  // this model folds into none) is missing; any other, a starting record whose toolwrap is alive
+  // included, is live or exited, and its result comes from the record.
   action exReconcile(cmd: Cmd): bool = all {
     cmd.kind == "reconcile",
     ex.inbox.contains(cmd),
@@ -503,13 +552,15 @@ module agentsession {
     crashes' = crashes,
   }
 
+  // Kill stops a call's process group, toolwrap's own while its record still says starting.
   action exKill(cmd: Cmd): bool = all {
     cmd.kind == "kill",
     ex.inbox.contains(cmd),
     ex.busyCall == "",
+    val r = ex.records.get(cmd.call)
     ex' = { ...ex,
       inbox: ex.inbox.exclude(Set(cmd)),
-      records: if (ex.records.get(cmd.call) == "running") ex.records.set(cmd.call, "cancelled") else ex.records,
+      records: if (r == "running" or r == "starting") ex.records.set(cmd.call, "cancelled") else ex.records,
     },
     log' = log,
     lease' = lease,
@@ -547,18 +598,30 @@ module agentsession {
     ghost' = ghost,
   }
 
-  // The executor process dies and restarts: its memory goes, toolwrap and the records stay.
-  action exCrash: bool = all {
+  // The executor process dies and restarts: its memory goes, toolwrap and the records stay. A Run
+  // between its fenced write and its running record had either not spawned toolwrap (its starting
+  // record has no live toolwrap, which counts as none) or had spawned it (spawned).
+  action exCrashWith(spawned: bool): bool = all {
     crashes < MAX_CRASHES,
     ex.inbox != Set() or ex.busyCall != "",
-    ex' = { ...ex, inbox: Set(), busyCall: "", busyEpoch: 0 },
+    spawned implies ex.busyCall != "",
+    ex' = { ...ex,
+      inbox: Set(),
+      busyCall: "",
+      busyEpoch: 0,
+      records: if (spawned) ex.records.set(ex.busyCall, "starting") else ex.records,
+    },
+    ghost' = if (spawned) { ...ghost, starts: ghost.starts.append(startOf(ex.busyCall, ex.busyEpoch)) } else ghost,
     crashes' = crashes + 1,
     log' = log,
     lease' = lease,
     drivers' = drivers,
     gw' = gw,
-    ghost' = ghost,
   }
+
+  action exCrash: bool =
+    nondet spawned = Set(false, true).oneOf()
+    exCrashWith(spawned)
 
   // The executor's machine dies: the processes and the records go with it.
   action machineLost: bool = all {
@@ -600,6 +663,7 @@ module agentsession {
       compact(d),
       nondet c = CALLS.oneOf()
       any { sendRun(d, c), sendKill(d, c) },
+      resendReconcile(d),
       driverFenced(d),
     }
 
@@ -616,18 +680,24 @@ module agentsession {
 
   action progress = any { gatewayStep, driverStep, executorStep, expireOrphan }
 
-  // Crashes and lease losses.
+  // Crashes, lease losses, and what an orphan toolwrap does after its executor crashed.
   action fault = any {
     gwCrash,
     nondet d = DRIVERS.oneOf()
     any { pause(d), driverCrash(d) },
     exCrash,
+    exCrash,
     machineLost,
+    nondet c = CALLS.oneOf()
+    any { toolwrapStart(c), toolwrapDie(c) },
   }
 
-  // progress is listed seven times. That is the same disjunction, so TLC explores the same
-  // behaviours, but a sampled run takes a fault on about one step in eight instead of one in two,
-  // and reaches the long recovery paths before both leases are spent.
+  // Each disjunct listed twice is the same disjunct, so TLC explores the same behaviours; the
+  // copies only weight sampled runs. progress is listed seven times, so a run takes a fault on
+  // about one step in eight and reaches the long recovery paths before both leases are spent.
+  // exCrash is listed twice, and toolwrapStart and toolwrapDie sit with the faults, so that an
+  // executor crash inside a Run's spawn window happens, and its orphan toolwrap stays starting
+  // long enough for a new driver to reconcile it.
   action step = any { progress, progress, progress, progress, progress, progress, progress, fault }
 
   // Properties.
@@ -672,6 +742,10 @@ module agentsession {
   val checkpointCoversCall = anyIn(log, e => e.kind == "checkpoint" and CALLS.exists(c => planned(c) and plannedIdx(c) < e.covers))
 
   val cancelKilledRunning = anyIn(log, e => e.kind == "tool_result" and e.status == "cancelled")
+
+  // A newer epoch reconciled a call whose toolwrap outlived its executor and had not yet filled
+  // its record.
+  val attachedWhileStarting = CALLS.exists(c => ex.records.get(c) == "starting" and ghost.reconciledAt.get(c) > startedEpoch(c))
 
   // Scripted runs.
 
@@ -784,4 +858,65 @@ module agentsession {
       .then(applyCancel("d1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
       .expect(not(startedIn("c1")) and ex.busyCall == "" and ex.inbox == Set())
+
+  // The executor crashes after it spawned toolwrap for c1 and before the record says running. The
+  // next driver's Reconcile reports c1 live, toolwrap fills the record, and the result comes; c1
+  // is never marked may-have-run.
+  run orphanToolwrapAttachedTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exCrashWith(true))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(attachedWhileStarting)
+      .then(markMayHaveRun("d2"))
+      .then(toolwrapStart("c1"))
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .expect(all {
+        not(mayHaveRunMarked),
+        attachedAfterReconcile,
+        ghost.starts.length() == 1,
+        NoSecondStart,
+        NoStartAfterNewerReconcile,
+        MayHaveRunOnlyWithoutRecord,
+      })
+
+  // The same crash, but toolwrap dies before it fills the record: the next driver's Reconcile
+  // reports c1 missing and the driver marks it may-have-run.
+  run orphanToolwrapDiedTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exCrashWith(true))
+      .then(toolwrapDie("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .then(markMayHaveRun("d2"))
+      .expect(mayHaveRunMarked and MayHaveRunOnlyWithoutRecord and NoSecondStart)
+
+  // A compaction while c1 runs stops before the reply that made c1, not only before its
+  // tool_planned: the log is input, turn_started, model_reply, tool_planned.
+  run checkpointStopsBeforeReplyTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(compact("d1"))
+      .expect(log[2].kind == "model_reply" and log[4].covers == 2 and CheckpointKeepsPairs)
 }

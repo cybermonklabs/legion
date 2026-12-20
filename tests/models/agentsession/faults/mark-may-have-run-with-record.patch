@@ -2,7 +2,7 @@
 # the executor, also one whose process runs: refutes MayHaveRunOnlyWithoutRecord.
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -226,8 +226,8 @@
+@@ -231,8 +231,8 @@
      val u = unfinishedStarted
      all {
        lease' = { epoch: e, live: true },

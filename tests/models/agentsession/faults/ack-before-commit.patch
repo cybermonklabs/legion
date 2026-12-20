@@ -2,7 +2,7 @@
 # then loses it: refutes NoLostInput.
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -178,7 +178,7 @@
+@@ -183,7 +183,7 @@
    }
  
    action gwAck(u: str): bool = all {
