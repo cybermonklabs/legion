@@ -93,4 +93,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or a refusal before it uploads the run's inputs (the prepush strace recorder refusals above among them), 3 when the Job cannot provide evidence, and 4 for a skip verdict.

@@ -736,7 +736,8 @@ test("the client refuses before it uploads the run's inputs where the bucket kee
     },
     {
       name: "denied",
-      list: fail("ERROR: (gcloud.storage.objects.list) HTTPError 403: denied"),
+      // gcloud prints an empty list on stdout before it fails on a denied bucket.
+      list: `echo '[]'; ${fail("ERROR: (gcloud.storage.objects.list) HTTPError 403: denied")}`,
       refusal: `could not list ${identity} (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs ${straceInputs} is unknown`,
       gcloudError: "ERROR: (gcloud.storage.objects.list) HTTPError 403: denied",
       calls: [listing],
