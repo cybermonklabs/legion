@@ -182,8 +182,6 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
-import Cores.Workflow.MergerNoPullRules
-import Cores.Workflow.Faults.MergeAtClosedPull
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
 

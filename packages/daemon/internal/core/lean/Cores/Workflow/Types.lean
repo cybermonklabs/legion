@@ -589,6 +589,10 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
+/-- Go's `EffectFinishMerge`: the runner takes the merge of the task `step` names, which has nothing left to merge
+(`mergeFinishes`), at its merger's report (`merge` empty) or at the merge of `merge`, a pull request the issue
+links. -/
+def EffectFinishMerge : EffectKind := "finish_merge"
 /-- Go's `EffectRunPullRequest`: the open run `step` names takes the work of the pull request `merge` names, the
 task's own pull request that opened while that run works its merge (rule 2, INFRA-6532). -/
 def EffectRunPullRequest : EffectKind := "run_pull_request"

@@ -1,20 +1,19 @@
 import Cores.Workflow.ProgressStalls
 
 /-!
-# Routes to `MergeAtClosedPull` that rule 16a leaves open (INFRA-6532)
+# Routes to `MergeAtClosedPull` beside the merger's current report of its own merge (INFRA-6532)
 
 `Close.MergeAtClosedPull` (`ProgressClose.lean`): a task idle at its merge whose run's report is taken
-(`ReportTaken`), its own pull request neither open, merged nor closed. Rule 16a (`Step.lean`, `report`) refuses a
-current merger's report of a task at its merge whose own pull request has no state. Each route below starts from a
-state that keeps `Inv` and `Kept`, holds no completed row and no `MergeAtClosedPull`, and its fact meets the fact's
-contract (`FactActs`) and leaves `MergeAtClosedPull` with no next move (`Stalls`). Each item names what excludes the
-route in Go, or that nothing does yet.
+(`ReportTaken`), its own pull request neither open, merged nor closed. The merger's current report of a merge whose
+task holds no pull request of its own reaches it (`Stalls.mergeAtClosedPull_stalls`). Each route below reaches it
+another way: it starts from a state that keeps `Inv` and `Kept`, holds no completed row and no `MergeAtClosedPull`,
+and its fact meets the fact's contract (`FactActs`) and leaves `MergeAtClosedPull` with no next move (`Stalls`). Each
+item names what excludes the route in Go, or that nothing does yet.
 
 - `misnamed_stalls`: one core event. A merger's report that names another task, one with no merger step: `rolePlace`
   of that task is 0, so the report reads and writes the row of the newest merger run (`roleEntryRun`), the merge
   task's; it is not current (the run's phase is the merge), and `leftItsPhase` takes it (the named task's phase works
-  no merger, the run ran unreported). Rule 16a reads the named task, not the merge task whose row the report completes.
-  `misnamed_control`: the same report naming the merge task is refused 409 MERGE_NO_PULL_REQUEST. Excluded by: a
+  no merger, the run ran unreported). The report names one task and completes the merge row of another. Excluded by: a
   report names its own run's task (`OwnRunNamed`; here the run its claim names is the merge task's). Go names a
   completion's task as the task of its claim's own run (`api/handoff.go:576-577`, `api/handoff_position.go:290,
   298-302, 333-338`); where keyed agents share a claim across tasks, rule 9a (HANDOFF_NOT_CURRENT_STEP, pending on
@@ -23,7 +22,7 @@ route in Go, or that nothing does yet.
   records a step's phase; `ownRun_premise`). The task `t` the report names holds an earlier merger run under the claim
   `c` and no merger step, so `rolePlace` is 0 and the report reads the role's newest run (`roleEntryRun`), `m`'s merger
   run, which holds no claim: no worker check refuses it, the report names no entry, so no entry check does, and it is
-  current for `t`. Rule 16a reads `t`; the report completes `m`'s merge row under `m`'s open merger run.
+  current for `t`, not for `m`, whose merge row it completes under `m`'s open merger run.
   `ownRun_control`: where `m`'s run holds the claim `c`, `reportedRun` names `m`'s run and the premise excludes the
   report. `ownRunLeft_stalls`: the same report where `t`'s run recorded another step's phase, so it is not current and
   rule 9a does not read it; `leftItsPhase` takes it. Both need `m`'s run to hold no claim. In Go every run holds one
@@ -32,7 +31,7 @@ route in Go, or that nothing does yet.
   (HANDOFF_NOT_THE_STEPS_WORKER). The copy's own read is fixed by plan task t-g1-p0, `infra-6532/place-zero-own-run`
   (a place-0 report reads and writes its own run's row).
 - `otherRole_stalls`: one core event. A merge step whose role is not the merger (no part of `Contract` ties a merge
-  step to the merger): its role's report is taken, and rule 16a reads only the merger. Excluded by: Go's plan
+  step to the merger): its role's report is taken. Excluded by: Go's plan
   validation refuses a merger step anywhere else and the loader gives the merger to merge places alone
   (`TestPremiseEveryMergeTheLoaderGivesIsTheMergers`), so no loaded merge step is another role's.
 - `draft_stalls`: a GitHub write (`GitHubWrite` bounds only a merged, open or closed pull request) gives the merge task
@@ -125,14 +124,6 @@ theorem misnamed_stalls :
   simp only [misnamedActs, FactActs, ActsOK, Progress.CloseOK]
   decide +kernel
 
-/-- **Control**: the same report naming `m` is refused 409 MERGE_NO_PULL_REQUEST (rule 16a), the state as it was but
-for the allocator. -/
-theorem misnamed_control :
-    (step both (NewReport 200 (mergerReport "m"))).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
-        [(EffectRefuse, 409, "MERGE_NO_PULL_REQUEST")] ∧
-      (step both (NewReport 200 (mergerReport "m"))).1 = { both with lastEffect := 3 } := by
-  refine ⟨by decide +kernel, by decide +kernel⟩
-
 /-! ## A report of its own task whose role works no step of that task -/
 
 /-- A merge step with no claim of its own. -/
@@ -175,7 +166,7 @@ theorem ownRun_names_own :
 
 /-- **A report of its own run completes another task's merge row.** `t`'s line has no merger step, so the report reads
 the row of the role's newest run (`roleEntryRun`), `m`'s; that run has no claim, so no worker check refuses it; the
-report has no entry, so no entry check does; it is current for `t` (its run's phase is `t`'s), and rule 16a reads `t`.
+report has no entry, so no entry check does; it is current for `t` (its run's phase is `t`'s), not for `m`.
 `m` is left idle at its merge, its merger's report taken, with no pull request of its own and no next move. In Go
 `m`'s run holds a claim (`step_starts_claim_check`), so the route names `m` or the worker check refuses the report;
 the copy's place-0 read is fixed by t-g1-p0 (`infra-6532/place-zero-own-run`). -/
@@ -307,8 +298,8 @@ theorem draft_ok : FactActs step 300 [] [] mergeOwed [] draftActs := by
   simp only [ActsOK, Progress.CloseOK]
   decide +kernel
 
-/-- **A GitHub write of a state none of open, merged or closed**, then the merger's report: rule 16a does not refuse
-it, and `m` stands idle at its merge, its report taken, with no next move. Go excludes it: `PutPullRequest`, the one
+/-- **A GitHub write of a state none of open, merged or closed**, then the merger's report, taken: `m` stands idle at
+its merge, its report taken, with no next move. Go excludes it: `PutPullRequest`, the one
 writer of a pull request's state, writes open, merged or closed. -/
 theorem draft_stalls :
     mergeOwed.rows = [] ∧ NoMergeAtClosedPull mergeOwed ∧
@@ -400,8 +391,6 @@ end Workflow.Witnesses.MergeOwnPullRoutes
 
 /-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls
-/-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.misnamed_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.misnamed_control
 /-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.otherRole_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.otherRole_stalls
 /-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.draft_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/

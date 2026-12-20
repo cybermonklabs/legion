@@ -101,8 +101,6 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  if current && stands == Merging && r.role == Merger && t.pullState == "" then
-    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -163,6 +161,9 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
       st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
+  else if stands == Merging then
+    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
+      st := finishMerge st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -373,7 +374,12 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
 
 def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
-    return (s, [])
+    let (ti, found) := taskIndex s.tasks p.task
+    if !found || p.pullRequest.state != PullRequestMerged || !mergeFinishes s (s.tasks.getD ti default) then
+      return (s, [])
+    let st := finishMerge { s := { s with movedAt := «at» }, effects := [], «at» } ti
+      { repo := p.pullRequest.repo, number := p.pullRequest.number }
+    return (st.s, st.effects)
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
@@ -488,8 +494,6 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  if current && stands == Merging && r.role == Merger && t.pullState == "" then
-    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -551,6 +555,9 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
       st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRoundMovedBack st ti row before «at» carried ended worked
+  else if stands == Merging then
+    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
+      st := finishMerge st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro

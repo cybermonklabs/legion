@@ -228,6 +228,30 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
     merge := { repo := t.pullRepo, number := t.pullNumber } }).2
 
+/-- Go's `mergeFinishes`: `t`, at its merge, has nothing left to merge, so its merge finishes. `t` runs there with no
+wait (a task its merge's gate holds has no merger yet), holds no pull request of its own (`pullState` empty: the record
+holds no row of it; an own pull request closed unmerged is still a row, whose branch can hold work main lacks), and no
+link of the issue's set holds its close (`closeHeld` false). -/
+def mergeFinishes (s : State) (t : Task) : Bool :=
+  t.state == TaskRunning && t.wait == "" && standing t == Merging && t.pullState == "" && !s.closeHeld
+
+/-- Go's `finishMerge`: the merge of the task at `ti`, which has nothing left to merge (`mergeFinishes`), finishes at
+its merger's report or at the merge of `merge`, a pull request the issue links. Each start still owed to the task at
+its place is mooted, no longer wanted; the task stands in verifying at its merge; the merger's completion is owed where
+a run of the merger given the task stands there and its row holds no completion; and the runner takes the merge
+(`finish_merge`), whose move tells the close-waits notice, so the core tells none. -/
+def finishMerge (st : Stepping) (ti : Nat) (merge : PullRequestKey) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let step := (stepAt t t.«at»).1
+  let mut st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+  st := { st with s.mergerOwed := ran && entry.given && (rowAt st.s.rows t.id t.«at» step.role).completed == 0,
+                  s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+  return (emit st { (default : Effect) with
+    kind := EffectFinishMerge
+    step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role }
+    merge }).2
+
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
     Stepping := Id.run do
@@ -637,7 +661,12 @@ def atMergePull (st : Stepping) (t : Task) (pr : PullRequest) : Stepping :=
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
-    return (s, [])
+    let (ti, found) := taskIndex s.tasks p.task
+    if !found || p.pullRequest.state != PullRequestMerged || !mergeFinishes s (s.tasks.getD ti default) then
+      return (s, [])
+    let st := finishMerge { s := { s with movedAt := «at» }, effects := [], «at» } ti
+      { repo := p.pullRequest.repo, number := p.pullRequest.number }
+    return (st.s, st.effects)
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
@@ -811,12 +840,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  -- The merger's completion of a merge while the record holds no pull request of its task (its own, as the move into a
-  -- merge reads it; the state's pull request can be another task's where an issue has several merges): no merged event
-  -- can move the task, so taking it would leave the merge with no next move; refused unspent, the merger's report stays
-  -- owed (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull).
-  if current && stands == Merging && r.role == Merger && t.pullState == "" then
-    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -878,6 +901,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
+  else if stands == Merging then
+    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
+      st := finishMerge st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro

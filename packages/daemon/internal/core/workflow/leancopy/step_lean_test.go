@@ -2246,7 +2246,7 @@ var stepRules = []string{
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
-	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED", "refuse MERGE_NO_PULL_REQUEST",
+	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
@@ -4203,41 +4203,6 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// Rule 16a, the copy's MergerNoPullRules and Faults/MergeAtClosedPull.lean: m stands at its merge, its
-			// merger's run of entry 1 open and its row unwritten, and the record holds no pull request of m. The
-			// merger's report is refused 409 MERGE_NO_PULL_REQUEST, its key unspent and its row unwritten, so the
-			// merger's report stays owed. A Go without the rule takes it.
-			name:   "merger_report_no_pull_refused",
-			start:  mergeAtNoPull(),
-			events: []workflow.Event{workflow.NewReport(200, mergeNoPullReport())},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 409 ||
-					effects[0][0].Refuse.Code != "MERGE_NO_PULL_REQUEST" || len(states[0].Applied) != 0 ||
-					len(states[0].Rows) != 0 {
-					t.Errorf("the merger's report with no pull request answered %+v, leaving applied %+v and rows %+v; "+
-						"want one refusal 409 MERGE_NO_PULL_REQUEST, its key unspent and no row written", effects[0],
-						states[0].Applied, states[0].Rows)
-				}
-			},
-		},
-		{
-			// Rule 16a reads the task's own pull request (Faults/MergeAtClosedPull.lean's mergeOwedOther): the record
-			// holds #9, another task's, open, and none of m's own. The merger's report is refused as above. A Go whose
-			// rule reads the issue's pull request takes it.
-			name:   "merger_report_other_pull_refused",
-			start:  mergeAtOtherPull(),
-			events: []workflow.Event{workflow.NewReport(200, mergeNoPullReport())},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 409 ||
-					effects[0][0].Refuse.Code != "MERGE_NO_PULL_REQUEST" || len(states[0].Applied) != 0 ||
-					len(states[0].Rows) != 0 {
-					t.Errorf("the merger's report with another task's pull request open answered %+v, leaving applied %+v "+
-						"and rows %+v; want one refusal 409 MERGE_NO_PULL_REQUEST, its key unspent and no row written",
-						effects[0], states[0].Applied, states[0].Rows)
-				}
-			},
-		},
-		{
 			// Rule 2 (i), the copy's MergePullRules.told_not_started and Faults/MergePullIgnored.told: m stands at its
 			// merge, its merger's run of entry 1 open, and its own pull request #60 opens: the run is given #60's work
 			// and its merger is told, and nothing starts. A Go without the rule records the pull request and does
@@ -4287,33 +4252,6 @@ func stepCases() []stepCase {
 			},
 		},
 	}
-}
-
-// mergeAtNoPull is the copy's MergeAtClosedPull state (ProgressProof's mergeOwed): m stands at its merge, the only step
-// of its line, in generation 3; its merger's run of entry 1 is open at place 1 and its row is not written; the issue's
-// pull request has no state, as the loader leaves it where the record holds none.
-func mergeAtNoPull() workflow.State {
-	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
-	return workflow.State{Generation: 3, Owner: "L-1/architect", RunningAgentsKnown: true, LastEffect: 2,
-		PullRequest: workflow.PullRequest{Head: "hp"},
-		Tasks:       []workflow.Task{{ID: "m", Line: []workflow.LineStep{merge}, At: 1, State: workflow.TaskRunning}},
-		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1, Given: true,
-			Phase: workflow.Merging}},
-		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1}},
-	}
-}
-
-// mergeAtOtherPull is mergeAtNoPull while the issue's pull request is #9, open at hx, which is not m's own.
-func mergeAtOtherPull() workflow.State {
-	s := mergeAtNoPull()
-	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hx", Repo: "o/r", Number: 9}
-	return s
-}
-
-// mergeNoPullReport is the merger's completion of m's merge, entry 1 of generation 3, at hp.
-func mergeNoPullReport() workflow.Report {
-	return workflow.Report{Key: "merger-1", Claim: "m", Role: workflow.Merger, Task: "m", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "hp", Record: "rec", Version: 1, Session: "s"}
 }
 
 // mergePullAt is the copy's Faults/MergePullIgnored.mergeAt: m stands at its merge, the only step of its line, in

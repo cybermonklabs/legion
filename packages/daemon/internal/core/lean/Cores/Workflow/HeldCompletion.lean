@@ -130,7 +130,7 @@ theorem attestCode_plain {s : State} {r : Report} (hI : Case.stands s r = Implem
 
 /-- On a plan that does not attest, an implementer's completion while its task's pull request is not settled against
 it is refused by no rule that reads a pull request: given rules 1 to 14a, 15 and 16, and no failed task named, it is
-valid (rule 16a reads only a merge, and the task stands implementing). -/
+valid. -/
 theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r) (hl : s.lingers = false)
     (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hB : ¬ BodyMismatch s r) (hRt : ¬ RatingMismatch s r)
     (ha : s.attests = false) (hf : r.failedTasks = []) (hI : Case.stands s r = Implementing)
@@ -138,7 +138,7 @@ theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r)
   unfold Valid Taken
   refine ⟨⟨hJ, fun h => ?_⟩, hC⟩
   unfold RefusedLater at h
-  rcases h with ⟨hnc, -⟩ | h | h | h | h | h | h | h
+  rcases h with ⟨hnc, -⟩ | h | h | h | h | h | h
   · exact hnc hC
   · rw [hl] at h; exact absurd h (by decide)
   · exact hR h
@@ -146,7 +146,6 @@ theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r)
   · exact h (attestCode_plain hI hp ha hf)
   · exact hB h
   · exact hRt h
-  · exact absurd (hI.symm.trans h.2.1) (by decide)
 
 /-- LEGION's rulings of 2026-12-18 09:36Z and 15:40Z over a step function: a valid completion at implementing that no
 pull request applies (`appliesImplementation`), its pull request not open (none known yet), is held as on main. On a

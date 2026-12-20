@@ -163,8 +163,6 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  if current && stands == Merging && r.role == Merger && t.pullState == "" then
-    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -226,6 +224,9 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
       st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
+  else if stands == Merging then
+    if r.role == Merger && mergeFinishes st.s (st.s.tasks.getD ti default) then
+      st := finishMerge st ti default
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
