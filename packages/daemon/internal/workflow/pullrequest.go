@@ -1063,8 +1063,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	if pr.MergedIntoIssueBase {
+		// The path is read for an issue done before this merge too, whose carried close
+		// (closeOtherTasksOnceCarried below) needs it; its notice reads none of it
+		// (otherIssueBaseReason returns before the path for a done issue).
 		var path stackedCheckPath
-		if issue.Phase != phase.Done && !pr.Linked {
+		if !pr.Linked {
 			path, err = e.stackedMergePath(ctx, tx, pr)
 			if err != nil {
 				return intake.Result{}, err
