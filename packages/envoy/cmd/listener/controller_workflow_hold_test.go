@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -339,6 +340,50 @@ func TestAControllersHeartbeatsLogAWithheldRunTopicOnceAndAKeptOneNever(t *testi
 		if got := sessionWarnsNaming(t, logged, sessionID, topic); got != want {
 			t.Errorf("three registrations of %s logged %d WARN lines naming %s, want %d", sessionID, got, topic, want)
 		}
+	}
+}
+
+// A controller's heartbeat that names a default-branch run subject the listener withholds from it
+// takes the unchanged path once its registration is kept, as a heartbeat that names none does: the
+// unchanged path plans the topics as the full path does, the controller's run topics withheld
+// (withholdControllerRuns), so it finds the plan the kept registration holds and makes no consumer
+// call. Each row registers the session, claims the controller role, registers again in full, and
+// then requires two heartbeats to take the unchanged path by both of registerOnWire's oracles, each
+// answer still naming the withheld subject. The rows: a client that names no role topics, so every
+// default-branch subject is withheld; a client whose role topics name the watched workflow's, which
+// alone is withheld while the session's own default-branch subject stays; and the control, a
+// controller that follows no default-branch subject, whose heartbeats took the unchanged path
+// before the unchanged path withheld anything.
+func TestAControllersHeartbeatNamingAWithheldRunTopicTakesTheUnchangedPath(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		topics     []string
+		roleTopics []string
+		withheld   []string
+	}{
+		{name: "no role topics", topics: []string{controllerCIRun, controllerWatchedRun}, withheld: []string{controllerWatchedRun}},
+		{name: "role topics name the watched run", topics: []string{controllerCIRun, controllerWatchedRun, controllerOwnRun}, roleTopics: []string{controllerWatchedRun}, withheld: []string{controllerWatchedRun}},
+		{name: "control: no default-branch run", topics: []string{controllerCIRun, controllerLockPush}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCauseCase(t, causeRigConfig{})
+			s := newCauseSession(t, "controller_runs", row.topics...)
+			if row.roleTopics != nil {
+				s.body = s.body.with("role_topics", row.roleTopics)
+			}
+			kept := slices.DeleteFunc(slices.Clone(row.topics), func(topic string) bool { return slices.Contains(row.withheld, topic) })
+			c.register(t, s, "the first registration", wantFullPath)
+			awaitPulled(t, c.a.consumers, []string{s.id})
+			causeClaim(t, c.a, s, "legion-acme-controller")
+			answer := c.register(t, s, "the registration after the session's claim of the controller role", wantFullPath)
+			requireWarnedOf(t, answer.Warnings, row.withheld, kept...)
+			for heartbeat := range 2 {
+				answer = c.register(t, s, fmt.Sprintf("heartbeat %d of the kept controller", heartbeat+1), wantUnchangedPath)
+				requireWarnedOf(t, answer.Warnings, row.withheld, kept...)
+			}
+		})
 	}
 }
 
