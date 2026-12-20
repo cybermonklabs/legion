@@ -261,7 +261,7 @@ Only the image's attestation says that a run on main built it ([its section](#wh
 A run attests only a digest it built and pushed; a kept digest gets no new attestation from the keeping run.
 That boundary lets non-release runs keep a tag during the interval between a build's push and its attestation without claiming another run's build as their own.
 
-Only a release's own build, and its worker_image_release, which points the tag at the image the release names, may move an existing `sha-<commit>` tag; builds of one commit wait in one group, so no dispatch builds beside a release's build and moves the tag after it ([the grouping](#why-the-build-is-grouped-by-commit-and-never-cancelled)):
+Only a release's own build, and its worker_image_release, which points the tag at the image the release names, may move an existing `sha-<commit>` tag; the builds of one commit that publish wait in one group, so no dispatch builds beside a release's build and moves the tag after it ([the grouping](#why-the-build-is-grouped-by-commit-and-never-cancelled)):
 
 - The registry holds no such tag: the run builds, probes and pushes, as before.
 
@@ -513,7 +513,7 @@ The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 4
 The job's limit is what its steps can spend, by the sum that section gives.
 The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
 
-A dispatch's build is grouped by its commit with every other build of that commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another dispatch or `release.yaml` is building waits for that build, and then keeps the image it pushed.
+A dispatch's build that publishes is grouped by its commit with every other publishing build of that commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another dispatch or `release.yaml` is building waits for that build, and then keeps the image it pushed; a probe takes a group of its own.
 
 That wait can outlast the step's limit, and the run that holds the group completes only after its `attest` job, so the script does not wait for that run to complete.
 Once the run's jobs list a `build` job that has not started, the script reads the list of runs again: a run of `$SHA` there completed with success ends the wait, and else the script takes the holder, the oldest one there queued or in progress that it has not waited on, since a successful `build` job of `$SHA` built or kept its image.

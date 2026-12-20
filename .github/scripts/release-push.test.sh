@@ -46,7 +46,8 @@
 # version-tag, linked-pair and npm-publish; for publish and the jobs that build, attest, name and check the
 # image, and e2e.yaml's wait for the build, each of whose steps has a
 # timeout-minutes and whose limit is what those steps can spend; and for the
-# build's concurrency group, which a release's build shares with every dispatch of its commit.
+# build's concurrency group, which a release's build shares with every publishing dispatch of its
+# commit.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
