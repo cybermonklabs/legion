@@ -254,11 +254,11 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
       // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
       // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
-      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
-      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
-      // and never for any other refusal, however long the run: at six in a row the daemon sends
-      // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
-      // daemon says to whom).
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which fails nothing
+      // whatever the status, since Oh My Pi keeps nothing of it past the request it answers
+      // (`classifyProviderError` in the daemon's supervise package), and never for any other
+      // refusal, however long the run: at six in a row the daemon sends the `provider-errors`
+      // notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the daemon says to whom).
       return { state };
     case "reminded":
       return { state: { state: "active", count: state.count + 1 } };
