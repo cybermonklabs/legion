@@ -275,7 +275,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
-		if err := accessrule.TryRecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
