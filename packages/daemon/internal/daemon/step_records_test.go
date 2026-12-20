@@ -216,8 +216,10 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // The daemon restarts in the middle of a step. It stops while the issue is in
 // testing, with the tester at work, and boots again on the same store and the same Dispatch; each
 // pane outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the
-// boot token it holds. The tester answers again and completes, the walk ends at done, and the read
-// holds exactly one record of testing for that run, ended, under the id its start wrote.
+// boot token it holds. On the default steps the reviewer starts with the tester (R25: Legion
+// starts each of them at that head), so its pane too was launched before the stop and connects
+// again. The tester answers again and completes, the walk ends at done, and the read holds exactly
+// one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -225,6 +227,9 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.implement()
 	tester := r.worker(claim.RoleTester)
 	tester.take()
+	if r.runsTogether() {
+		r.worker(claim.RoleReviewer)
+	}
 	var started stepRecordsRead
 	r.waitSteps("the start of testing", func(got stepRecordsRead) error {
 		started = got
