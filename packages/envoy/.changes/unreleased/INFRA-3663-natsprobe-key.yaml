@@ -1,8 +1,11 @@
 kind: Fixed
 body: |-
-  `natsprobe` uses the registered role key when it trades a Kubernetes pod's identity and
-  `AGENT_SECRETS_KEY_DIR` is set. The broker can admit that trade for the role's session instead
-  of refusing the fresh key the probe previously generated.
+  `natsprobe` uses the registered role key when `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and
+  `AGENT_SECRETS_KEY_DIR` are both set, so the broker admits its trade for a role session bound to
+  that key. When `key.pem` in that directory cannot be read, the probe stops before the trade.
+  A hand run in a `dev-stack.sh` banner shell, which exports `AGENT_SECRETS_KEY_DIR` for a
+  directory with no `key.pem`, unsets that variable or runs under `env -i` as `callout-check.sh`
+  does.
 time: 2026-12-19T23:19:17Z
 custom:
     Issue: INFRA-3663

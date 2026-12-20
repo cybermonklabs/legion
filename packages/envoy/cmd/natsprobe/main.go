@@ -9,10 +9,13 @@
 // With no credential flag it connects as a session: it trades this machine's identity for one of
 // the broker's access tokens, as every Go client of the broker does (AGENT_SECRETS_URL,
 // AGENT_SECRETS_MACHINE_IDENTITY and its variables, AGENT_SECRETS_SESSION, AGENT_SECRETS_PROJECTS;
-// internal/cipherclient). A Kubernetes role with AGENT_SECRETS_KEY_DIR set proves the key in that
-// directory; otherwise it proves a fresh key. It presents the token with natscred.Session. With a
-// service flag it presents that platform token with natscred.Service, and with --no-credential
-// nothing.
+// internal/cipherclient). With AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and AGENT_SECRETS_KEY_DIR
+// set, it proves key.pem in that directory and stops before the trade when that file cannot be
+// read, as when it is missing (cipherclient.MachineKey); otherwise it proves a fresh key. A
+// dev-stack.sh banner shell exports AGENT_SECRETS_KEY_DIR for a directory with no key.pem, so a
+// hand run there unsets it or runs under env -i with only the variables a trade reads, as
+// scripts/callout-check.sh does. It presents the token with natscred.Session. With a service flag
+// it presents that platform token with natscred.Service, and with --no-credential nothing.
 //
 // It prints `connected as <name>`, the name the hub reports the connection by for a session
 // (session/<id>) and the account its token names for a service, then one of: `served <subject>`,
