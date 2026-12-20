@@ -26,17 +26,28 @@ const (
 )
 
 // RetroEndCause is what ended a retro of no phase: its report (RetroEndReport), its bound
-// (RetroEndBound), the issue's return to `todo` (RetroEndTodo), the merger's return of the issue
-// out of merging (RetroEndReturn), or the start of a next change of the issue, which takes it into
-// a new generation while an earlier run's retro, beside the merge or after the close, is open
-// (RetroEndNextChange). It is "" exactly where the outcome is, while the retro is open.
+// (RetroEndBound), the issue's return to `todo` (RetroEndTodo), a move of its task out of its merge
+// (RetroEndReturn, RetroEndRestart, RetroEndMergeMoved), or the start of a next change of the
+// issue, which takes it into a new generation while an earlier run's retro, beside the merge or
+// after the close, is open (RetroEndNextChange). It is "" exactly where the outcome is, while the
+// retro is open.
 type RetroEndCause string
 
 const (
 	RetroEndReport RetroEndCause = "report"
 	RetroEndBound  RetroEndCause = "bound"
 	RetroEndTodo   RetroEndCause = "todo"
+	// RetroEndReturn is the end of a retro beside the merge at the merger's move of the issue back
+	// out of merging into its steps (workflow's transition).
 	RetroEndReturn RetroEndCause = "return"
+	// RetroEndRestart is the end of a retro beside the merge when its task, stopped at its merge,
+	// starts again at its first step, or waits at no act for a need, at a person's todo or a later
+	// version of the plan (workflow's startAtFirstStep).
+	RetroEndRestart RetroEndCause = "restart"
+	// RetroEndMergeMoved is the end of a retro beside the merge when a later version of the plan
+	// moves the merge away from its task, by removing that task or by making another task need it
+	// (workflow's writeVersion).
+	RetroEndMergeMoved RetroEndCause = "merge_moved"
 	// RetroEndNextChange is the end of a run's open retro of no phase at the start of the issue's
 	// next change (workflow's StartNextChange), which takes the issue into a new generation whose
 	// issue takes no task of that retro (RetroTaskHolds), as RetroEndReturn is the end of a retro
@@ -108,8 +119,9 @@ func (r RunRetro) Open() bool { return r.OpenedAt != nil && r.EndedAt == nil }
 
 // EndedHow is how the retro of no phase of an ended row ended, as a refusal of a report that came
 // after its end names it: by its report, at its bound (that moment, in UTC) with no report, when
-// the issue was set back to todo, when the merger sent the work back, or when a next change of the
-// issue started.
+// the issue was set back to todo, when the merger sent the work back, when its task stopped at its
+// merge started again, when a later version of the plan moved the merge away from its task, or
+// when a next change of the issue started.
 func (r RunRetro) EndedHow() string {
 	switch r.EndedBy {
 	case RetroEndBound:
@@ -118,6 +130,10 @@ func (r RunRetro) EndedHow() string {
 		return "when the issue was set back to todo"
 	case RetroEndReturn:
 		return "when the merger sent the work back"
+	case RetroEndRestart:
+		return "when its task, stopped at its merge, started again"
+	case RetroEndMergeMoved:
+		return "when a later version of the plan moved the merge away from its task"
 	case RetroEndNextChange:
 		return "when a next change of the issue started"
 	}

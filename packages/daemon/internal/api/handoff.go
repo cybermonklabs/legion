@@ -1357,8 +1357,10 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 //   - RETRO_NOT_OPEN: the issue holds no retro of no phase of that run — none was opened, or a
 //     later run's replaced it — or that retro ended at its 24-hour bound
 //     (workflow.RetroAfterCloseBound), at a todo that took the issue into a new run, when the
-//     merger sent the work back, or when a next change of the issue started, each named. A retro
-//     its own report ended is left to the apply, so
+//     merger sent the work back, when its task, stopped at its merge, started again, when a later
+//     version of the plan moved the merge away from its task, or when a next change of the issue
+//     started, each named (record.RunRetro.EndedHow). A retro its own report ended is left to the
+//     apply, so
 //     the same report sent again is answered as already received, as a phase completion's is.
 //   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.RunRetro.Agent).
 //   - RETRO_VERDICT_UNEXPECTED: a verdict, which no retro gives: its report rates the plan.

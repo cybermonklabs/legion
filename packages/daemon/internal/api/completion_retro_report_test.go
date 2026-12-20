@@ -236,8 +236,10 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroBesideMergeClaim(t, h)
-	// The claim worked task a, which a later plan version removed. Its stored run, not a
-	// phases row or the remaining merge task, keeps that completion outside the current plan.
+	// The claim worked task a, which a later plan version removed while its retro stayed open. That
+	// state now comes only from an earlier release's data: this release's version that removes the
+	// task that merges ends its retro (workflow's writeVersion). Its stored run, not a phases row or
+	// the remaining merge task, keeps that completion outside the current plan.
 	ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()

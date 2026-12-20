@@ -71,6 +71,12 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	if got, want := (RunRetro{EndedBy: RetroEndReturn}).EndedHow(), "when the merger sent the work back"; got != want {
 		t.Errorf("EndedHow(RetroEndReturn) = %q, want %q", got, want)
 	}
+	if got, want := (RunRetro{EndedBy: RetroEndRestart}).EndedHow(), "when its task, stopped at its merge, started again"; got != want {
+		t.Errorf("EndedHow(RetroEndRestart) = %q, want %q", got, want)
+	}
+	if got, want := (RunRetro{EndedBy: RetroEndMergeMoved}).EndedHow(), "when a later version of the plan moved the merge away from its task"; got != want {
+		t.Errorf("EndedHow(RetroEndMergeMoved) = %q, want %q", got, want)
+	}
 	if got, want := (RunRetro{EndedBy: RetroEndNextChange}).EndedHow(), "when a next change of the issue started"; got != want {
 		t.Errorf("EndedHow(RetroEndNextChange) = %q, want %q", got, want)
 	}

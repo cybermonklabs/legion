@@ -419,7 +419,7 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
 // task, keep their counts. A task that stood at its merge leaves it whether it starts or waits, so
-// the open retro beside that merge ends first, as a return (endRetroAtReturn). Where a task it
+// the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Where a task it
 // needs is not done, it waits at no act, its stop's reason gone (moveTask), keeping its start's
 // reason on its own row (waitAtNoAct); the reports it carries stay on their own rows.
 // It starts when its needs are done (startReady); the issue stands where its tasks then put it
@@ -486,7 +486,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	// wait at no act under an open run of that merge's retro.
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
 			return err
 		}
 	}

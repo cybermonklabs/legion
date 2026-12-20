@@ -528,9 +528,9 @@ type writtenVersion struct {
 // keeps its steps and standing. Each other changed task takes its new steps. Removed tasks lose
 // their rows and working copies, and their open pull requests close. A version that moves the
 // merge away from the task that merges, by removing it or by making another task need it, takes
-// that task out of its merge, so the open retro beside the merge ends first, as a return
-// (endRetroAtReturn): its run ends at the fact's settle, and no retro stays open under a task that
-// no longer merges, whose report would rate the retro of the task that merges now.
+// that task out of its merge, so the open retro beside the merge ends first, stopped by the move of
+// the merge (endRetroBesideMerge, record.RetroEndMergeMoved): its run ends at the fact's settle, and
+// no retro stays open under a task that no longer merges.
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -559,7 +559,7 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	// task that merges in the plan in force (nameRetroEnd).
 	if given.recorded && given.stored != nil {
 		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
-			if err := e.endRetroAtReturn(ctx, tx, *given.issue); err != nil {
+			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
 			}
 		}
