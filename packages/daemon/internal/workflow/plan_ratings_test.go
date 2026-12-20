@@ -68,7 +68,7 @@ func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRec
 func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
 	return record.PlanRecord{ID: uuid.NewSHA1(namespace, []byte(name)).String(), Generation: generation, Source: "default",
-		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
+		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}, Attesters: &[]record.PlanAttester{}}}}
 }
 
 // retroPlace is the place of an issue's retro, which no list of steps holds.

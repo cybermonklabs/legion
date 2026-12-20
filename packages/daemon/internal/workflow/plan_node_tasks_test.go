@@ -12,13 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nodeTask is the task of a plan node: id, its steps as the plan writes them and the ids of the
-// tasks it needs, [] for none.
+// nodeTask is the task of a plan node: id, its steps as the plan writes them, the ids of the
+// tasks it needs, [] for none, and no attester required, the attesters of every task of a run of
+// legacy mode, whose completions attest nothing (migratedPool).
 func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask {
 	if needs == nil {
 		needs = []string{}
 	}
-	return record.PlanRecordTask{ID: id, Steps: steps, Needs: &needs}
+	return record.PlanRecordTask{ID: id, Steps: steps, Needs: &needs, Attesters: &[]record.PlanAttester{}}
 }
 
 // seededNode is the plan node of the run of key at generation on version of the owner's plan that
