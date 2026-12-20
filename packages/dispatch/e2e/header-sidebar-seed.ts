@@ -28,7 +28,10 @@ const PROJECT = "HSB";
 function titleOf(words: string, length: number): string {
   let title = words;
   while (title.length < length) title = `${title} ${words}`;
-  return title.slice(0, length).replace(/\s+\S*$/u, "").padEnd(length, "x");
+  return title
+    .slice(0, length)
+    .replace(/\s+\S*$/u, "")
+    .padEnd(length, "x");
 }
 
 export async function seedHeaderSidebar(): Promise<HeaderSidebarScene> {
@@ -57,7 +60,10 @@ export async function seedHeaderSidebar(): Promise<HeaderSidebarScene> {
   await patchIssue(blocked.key, { blocked_by: [issue.key] });
   const longTitle = titleOf("A title of a thousand characters wraps whole and is never cut", 1_000);
   const long = await createIssue({ project: PROJECT, title: longTitle });
-  await patchIssue(long.key, { external_links: [{ kind: "github_pr", url: pullRequest }] });
+  // A pull request links from one issue alone (`EXTERNAL_LINK_TAKEN`), so this one has its own.
+  await patchIssue(long.key, {
+    external_links: [{ kind: "github_pr", url: "https://github.com/sjawhar/legion/pull/1052" }],
+  });
   return {
     blocked: blocked.key,
     blockers: blockers.map((blocker) => blocker.key),
