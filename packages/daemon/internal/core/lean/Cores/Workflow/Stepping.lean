@@ -268,10 +268,10 @@ def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
 
 /-- Go's fallback loop in `reportedRun`: the first run of `claim` of the highest entry, in `runs`' order. -/
 def highestOfClaim (runs : List Run) (claim : String) : Option Run :=
-  Id.run <| forIn runs none fun run found =>
+  Id.run (forIn (m := Id) runs (none : Option Run) fun run found =>
     if (run.claim == claim && found.all (fun f => decide (run.entry > f.entry))) = true then
       pure (ForInStep.yield (some run))
-    else pure (ForInStep.yield found)
+    else pure (ForInStep.yield found))
 
 /-- Go's `reportedRun`: `r`'s run at its entry (`runAtEntry`), else its claim's run of the highest entry; none for a
 report that names no claim. -/
