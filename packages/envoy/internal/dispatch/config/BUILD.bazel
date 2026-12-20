@@ -14,9 +14,6 @@ go_test(
         "envoy_json_cases_test.go",
         "token_test.go",
     ],
-    data = [
-        "//packages/contracts:envoy_json_fixtures",  # keep
-    ],
     embed = [":config"],
     deps = ["//packages/envoy/envoyjsontest"],
 )

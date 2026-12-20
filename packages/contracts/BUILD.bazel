@@ -137,10 +137,7 @@ filegroup(
 filegroup(
     name = "envoy_json_fixtures",
     srcs = glob(["fixtures/envoy-json/*/*.json"]),
-    visibility = [
-        "//packages/envoy/cmd/natstail:__pkg__",
-        "//packages/envoy/internal/dispatch/config:__pkg__",
-    ],
+    visibility = ["//packages/envoy/envoyjsontest:__pkg__"],
 )
 
 # The fixtures of this package the Bun targets of other packages read, one filegroup for each

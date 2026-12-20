@@ -175,19 +175,16 @@ func TestNATSURLSOverridesTheFile(t *testing.T) {
 	}
 }
 
-// A file that is not JSON is refused by its line and column, and the refusal quotes none of it.
+// A file that is not JSON is refused by its line and column (the fixture set's malformed-json
+// case), and the refusal's text quotes none of it.
 func TestNATSServersRefuseMalformedJSONWithoutQuotingIt(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	path := userFile(home)
 	writeFile(t, path, "{\n  \"envoy\": {\"token\": hunter2secret}\n}")
 	_, err := natsServers(environment(nil), home, statDevice)
-	var invalid *invalidFileError
-	if want := ": invalid JSON at line 2, column 22"; !errors.As(err, &invalid) || invalid.path != path || !slices.Equal(invalid.issues, []string{want}) {
-		t.Fatalf("natsServers: %v, want %s refused with %q", err, path, want)
-	}
-	if want := "invalid config " + path + ": : invalid JSON at line 2, column 22"; err.Error() != want {
-		t.Fatalf("natsServers: %q, want %q", err, want)
+	if want := "invalid config " + path + ": : invalid JSON at line 2, column 22"; err == nil || err.Error() != want {
+		t.Fatalf("natsServers: %v, want %q", err, want)
 	}
 }
 

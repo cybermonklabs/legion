@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // personNodesRoute is the one route the node and tuple store adds to the table: a person's own
@@ -370,7 +371,7 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // generated module whole, which this test holds, so what a consumer imports is what the table
 // answers.
 func declaredShapesUnchanged(t *testing.T) {
-	root := repositoryRoot(t)
+	root := testcheckout.RepositoryRoot(t)
 	routes := routesBeforeThisChild(t, true)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		files := contractsOf[version]
@@ -1655,7 +1656,7 @@ func readsUnchanged(t *testing.T) {
 	}
 	settledCommentDeliveries(t, database, comment.ID)
 
-	root := repositoryRoot(t)
+	root := testcheckout.RepositoryRoot(t)
 	document := committedDocument(t, root, apiV1)
 	declared := schemaFields(document)
 	for _, read := range []struct{ name, target string }{
