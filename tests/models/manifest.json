@@ -256,7 +256,11 @@
       "protocol": "This model covers one agent harness session: the gateway's input commits and acknowledgements, the drivers' fenced lease, the executor's fenced tool start, records and reconcile, cancellation and checkpoints, with a crash allowed at every step.",
       "owner": "INFRA-9156",
       "dir": "tests/models/agentsession",
-      "code": [],
+      "code": [
+        "packages/daemon/internal/agentsession/executor",
+        "packages/daemon/internal/agentsession/sessionlog",
+        "packages/daemon/internal/core/agentsession"
+      ],
       "quint": { "main": "agentsession.qnt", "module": "agentsession", "tests": ["agentsession.qnt"] },
       "properties": [
         { "name": "NoLostInput", "kind": "hold" },
