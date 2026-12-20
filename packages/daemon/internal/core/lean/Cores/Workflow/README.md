@@ -170,8 +170,8 @@ person's stop, the open ask, the merge read, and the operator's hold. Its premis
 into another tree, a root that carries its own run in a tree not open), each backed by a Go test or a cited write. A
 root whose request waits for its merge read lingers (every write that puts a root at done goes through the leave), so
 its members stand in the linger hold; the merge read is a waiting tree's branch only under the operator's hold. That
-census rests on one premise with no Go backing: every stored plan has exactly one task that no task needs (manySinks,
-checked at intake only). The member's tree-wait write is pending t-g1-ta. Planted faults:
+census rests on one premise: every loaded plan of an issue not at done has one sink (checked at intake only), pending
+t-one-sink, the loader refusal that backs it. The member's tree-wait write is pending t-g1-ta. Planted faults:
 `Faults/ProgressMemberWaitsUnrecorded.lean`, one per branch's missing record.
 
 Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes

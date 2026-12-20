@@ -30,11 +30,11 @@ status and admission's leave; the take of a merge in a lingering tree finds the 
 (`workflow/pullrequest.go:1565-1615`); no other write of the issue's standing can put it at done, since the record
 reads a plan's task that merges as its one task that no task needs, from the stored needs alone
 (`record.StoredPlan.MergingTask`, `record/plan.go:568-585`), so only that task's merge closes the issue. That holds
-for a stored plan with exactly one task that no task needs. Plan validation checks it at intake only
-(`plan/validate.go:831-835`, `api/plan.go:212`), and a plan stored before #4948 (2026-11-27) was never checked, so it
-is a premise: every stored plan passed manySinks. Only a re-admission or a next change clears the linger
-(`admit/admit.go:2360`,
-`admit/merged_new_work.go:110`). So such a root lingers, and `TreeWaits` reads its tree as the linger's, no wait: the
+for a loaded plan with exactly one task that no task needs. Plan validation checks it at intake only
+(`plan/validate.go:831-835`, `api/plan.go:212`), so it is a premise: every loaded plan of an issue not at done has one
+sink, pending t-one-sink (INFRA-6532's plan: the loader refuses such a plan on load, on boot and after `CarryPlan`).
+Only a re-admission or a next change clears the linger (`admit/admit.go:2360`, `admit/merged_new_work.go:110`). So
+such a root lingers, and `TreeWaits` reads its tree as the linger's, no wait: the
 member stands in the linger hold, whose next move is the linger's end (`NextMove.startReady`'s M9; `NoHolds`' first
 hold), as `TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackAfterTheRead`
 (`admit/readmitted_member_waits_test.go`) shows in both lifecycle cases. The merge read is a waiting tree's branch on
