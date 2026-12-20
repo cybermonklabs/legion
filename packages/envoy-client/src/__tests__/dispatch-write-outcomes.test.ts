@@ -36,6 +36,7 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
 import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
@@ -1336,28 +1337,34 @@ const ENDINGS: readonly Kind[] = [
   kind("stop"),
 ];
 
-test("every sequence of events up to the client's limits goes as the rule says", async () => {
-  const findings = new Set<string>();
-  let runs = 0;
-  let longest = 0;
-  const explore = async (prefix: readonly Kind[]): Promise<void> => {
-    const { run, findings: found } = await judge(prefix);
-    runs += 1;
-    longest = Math.max(longest, run.consumed.length);
-    for (const one of found) findings.add(one);
-    if (!run.wantedMore || found.length > 0) return;
-    for (const [index, choices] of ASKING_AGAIN.entries()) {
-      const pick = choices[(prefix.length + index) % choices.length] as Kind;
-      await explore([...prefix, pick]);
-    }
-    for (const ending of ENDINGS) {
-      const { findings: endFound } = await judge([...prefix, ending]);
+// More than a thousand sequences, each run against the client (16,383 ms under package.json's
+// calibrated load), so the row takes test:long's guard of its own and a bare `bun test` holds it.
+test(
+  "every sequence of events up to the client's limits goes as the rule says",
+  async () => {
+    const findings = new Set<string>();
+    let runs = 0;
+    let longest = 0;
+    const explore = async (prefix: readonly Kind[]): Promise<void> => {
+      const { run, findings: found } = await judge(prefix);
       runs += 1;
-      for (const one of endFound) findings.add(one);
-    }
-  };
-  await explore([]);
-  expect(runs).toBeGreaterThan(1_000);
-  expect(longest).toBeGreaterThan(5);
-  expect([...findings].slice(0, 40)).toEqual([]);
-});
+      longest = Math.max(longest, run.consumed.length);
+      for (const one of found) findings.add(one);
+      if (!run.wantedMore || found.length > 0) return;
+      for (const [index, choices] of ASKING_AGAIN.entries()) {
+        const pick = choices[(prefix.length + index) % choices.length] as Kind;
+        await explore([...prefix, pick]);
+      }
+      for (const ending of ENDINGS) {
+        const { findings: endFound } = await judge([...prefix, ending]);
+        runs += 1;
+        for (const one of endFound) findings.add(one);
+      }
+    };
+    await explore([]);
+    expect(runs).toBeGreaterThan(1_000);
+    expect(longest).toBeGreaterThan(5);
+    expect([...findings].slice(0, 40)).toEqual([]);
+  },
+  TEST_LONG_GUARD_MS
+);

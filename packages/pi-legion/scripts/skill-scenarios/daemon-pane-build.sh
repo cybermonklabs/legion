@@ -3,12 +3,17 @@
 # daemon module as daemon-pane.ts builds it at test time (goInDaemonModule), with an overlay that
 # stands daemon-pane.go as cmd/daemon-pane/main.go: `go build` writes the program, and `go test -c
 # -vet=off`, with testdata/daemon-pane_test.go as cmd/daemon-pane/main_test.go too, its test binary.
+# It builds the program a third time, as daemon-pane-unkeyed, against the daemon less its key
+# plan_guidance: internal/config/keytable.go stood by the table key-table-without.sh makes of it
+# (daemon-pane.ts keyTableWithout, the same transform), which it keeps beside the program as
+# keytable-without-plan_guidance.go, so a run whose overlay holds those bytes runs it.
 #
 # Usage (the rule writes it):
 #   daemon-pane-build.sh <go> <proxy> <files> <output>
 # <go> is the rules_go SDK's go; <proxy> the declared module tree (@go_module_proxy); <files> a file
 # listing every declared input, one path from the execution root a line, each copied under that
-# path; <output> the declared directory, which gets daemon-pane and daemon-pane.test.
+# path; <output> the declared directory, which gets daemon-pane, daemon-pane.test,
+# daemon-pane-unkeyed and keytable-without-plan_guidance.go.
 #
 # Go runs with a HOME, a build cache and a module cache of the action's own, and reads every module
 # from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum pins each): no step reaches the
@@ -52,3 +57,8 @@ printf '{"Replace":{"%s":"%s","%s":"%s"}}\n' "$main" "$programs/daemon-pane.go" 
   "$module/cmd/daemon-pane/main_test.go" "$programs/testdata/daemon-pane_test.go" >"$work/test.json"
 "$go" -C "$module" build -trimpath -overlay "$work/run.json" -o "$output/daemon-pane" ./cmd/daemon-pane
 "$go" -C "$module" test -c -trimpath -vet=off -overlay "$work/test.json" -o "$output/daemon-pane.test" ./cmd/daemon-pane
+table=$module/internal/config/keytable.go
+unkeyed=$output/keytable-without-plan_guidance.go
+bash "$programs/key-table-without.sh" plan_guidance "$table" >"$unkeyed"
+printf '{"Replace":{"%s":"%s","%s":"%s"}}\n' "$main" "$programs/daemon-pane.go" "$table" "$unkeyed" >"$work/unkeyed.json"
+"$go" -C "$module" build -trimpath -overlay "$work/unkeyed.json" -o "$output/daemon-pane-unkeyed" ./cmd/daemon-pane

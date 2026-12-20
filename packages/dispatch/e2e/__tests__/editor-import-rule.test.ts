@@ -66,7 +66,12 @@ function lintTree(files: Record<string, string>): string {
   const tree = join(root, "packages/dispatch");
   mkdirSync(join(tree, "e2e"), { recursive: true });
   mkdirSync(join(tree, dirname(CHECK)), { recursive: true });
-  copyFileSync(join(dispatch, "package.json"), join(tree, "package.json"));
+  // The package's manifest with census:ui made a no-op: the lint's design census reads the
+  // repository's tracked files, which this planted tree is not among, and the census has its own
+  // rows (census-design.test.ts, //packages/dispatch:census_design).
+  const manifest = JSON.parse(readFileSync(join(dispatch, "package.json"), "utf8"));
+  manifest.scripts["census:ui"] = "true";
+  writeFileSync(join(tree, "package.json"), JSON.stringify(manifest, null, 2));
   copyFileSync(join(dispatch, CHECK), join(tree, CHECK));
   symlinkSync(join(dispatch, "node_modules"), join(tree, "node_modules"));
   for (const [path, text] of Object.entries(files)) {

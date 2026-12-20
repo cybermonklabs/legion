@@ -230,6 +230,33 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	}
 }
 
+// Dispatch reads a failed live result at the merge commit as not known only for a production or
+// graph check. It reads any other check as a code check, which a result at the merge's branch
+// decides, so the same fail there reads as a real fail of the change. So every look's task limits
+// that fail to a production or graph check. For any other check, missing deploy evidence is no
+// result, and the look records only what it observed: such a check may need no production at all.
+func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *testing.T) {
+	t.Parallel()
+	for _, last := range []bool{false, true} {
+		task := checkTaskFor(wakeMerge, "merge-43", last)
+		for _, want := range []string{
+			"Record missing deploy evidence as a failed live result only for a production or graph check.",
+			"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed.",
+			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result.",
+		} {
+			if !strings.Contains(task, want) {
+				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
+			}
+		}
+		for _, retired := range []string{"A failed live result for missing deploy evidence reads not known.",
+			"Keep a failed live result for missing deploy evidence"} {
+			if strings.Contains(task, retired) {
+				t.Errorf("the check task (last %t) still says %q", last, retired)
+			}
+		}
+	}
+}
+
 // A look's checks come from the issue's newest read of its Verification document (lookChecksOf),
 // and a read that holds no answer to read is told apart from an answer that names no check a look
 // runs. No read stored, a read that failed and an answer that does not decode each name why, as

@@ -1039,7 +1039,7 @@ func TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal(t *testing.T) {
 // The mark is fenced on the delivery's id, as the retirement is (fencedRefusal). A row that holds
 // no delivery — the store retired it before the result came — answers supervise.ErrNoSuchDelivery
 // and still holds none: the task is never written back. A row that holds another delivery — a
-// rotation of the id committed after its answer was lost — answers supervise.ErrOtherDelivery,
+// write of another delivery committed after its answer was lost — answers supervise.ErrOtherDelivery,
 // naming both ids, which is not ErrNoSuchDelivery, and is left as it was: the other delivery
 // unmarked and its credit standing, so its retirement gives that credit back.
 func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
@@ -1065,26 +1065,26 @@ func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
 	r.wantTold("after the mark over a row with no delivery", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 
-	rotated := r.newsTask("outbox:7-1")
-	rotated.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, rotated); err != nil {
-		t.Fatalf("confirm the rotated delivery: %v", err)
+	other := r.newsTask("outbox:8")
+	other.ConfirmedAt = r.at.Add(time.Minute)
+	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, other); err != nil {
+		t.Fatalf("confirm the other delivery: %v", err)
 	}
 	err = r.store.MarkDeliveryRan(r.ctx, r.reviewer.Token, "outbox:7")
 	if !errors.Is(err, supervise.ErrOtherDelivery) || errors.Is(err, supervise.ErrNoSuchDelivery) {
 		t.Fatalf("the mark over a row holding another delivery = %v, want supervise.ErrOtherDelivery alone", err)
 	}
-	for _, id := range []string{"outbox:7", rotated.ID} {
+	for _, id := range []string{"outbox:7", other.ID} {
 		if !strings.Contains(err.Error(), id) {
 			t.Errorf("the refusal does not name %s: %v", id, err)
 		}
 	}
-	if p := pending("the mark over a row holding another delivery"); p == nil || p.ID != rotated.ID || p.Ran ||
-		!p.ConfirmedAt.Equal(rotated.ConfirmedAt) || len(p.Carried) == 0 {
-		t.Fatalf("the mark over a row holding another delivery left it holding %+v, want %s as it was confirmed and unmarked", p, rotated.ID)
+	if p := pending("the mark over a row holding another delivery"); p == nil || p.ID != other.ID || p.Ran ||
+		!p.ConfirmedAt.Equal(other.ConfirmedAt) || len(p.Carried) == 0 {
+		t.Fatalf("the mark over a row holding another delivery left it holding %+v, want %s as it was confirmed and unmarked", p, other.ID)
 	}
-	if err := r.store.RetireDelivery(r.ctx, r.reviewer, rotated.ID); err != nil {
-		t.Fatalf("retire the rotated delivery: %v", err)
+	if err := r.store.RetireDelivery(r.ctx, r.reviewer, other.ID); err != nil {
+		t.Fatalf("retire the other delivery: %v", err)
 	}
 	r.wantTold("after the retirement of the delivery the refused mark left unmarked", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)

@@ -1,6 +1,7 @@
 package ghroute
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -792,8 +794,8 @@ func TestGhTargetOfRefusalsSayHowToNameTheRepository(t *testing.T) {
 }
 
 // TargetOf names the leaf a command runs as gh's own help names it, a cobra alias read as its
-// command, and none for a command that runs no leaf or only prints its help: a leaf's --help, gh's
-// own help, its version, a group alone. The rows are ghroutetest.LeafCommandCalls.
+// command, and, for a leaf's --help, the leaf whose help gh prints; none for a command that runs
+// no leaf: gh's own help, its version, a group alone. The rows are ghroutetest.LeafCommandCalls.
 func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.LeafCommandCalls {
@@ -801,6 +803,177 @@ func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 		if err != nil || !slices.Equal(target.Command, tc.Command) {
 			t.Errorf("TargetOf(%q) = %+v, %v; want the command %q", tc.Argv, target, err, tc.Command)
 		}
+	}
+}
+
+// A call gh only prints for is print-only (printsOnly): no owner, no repository, no directory,
+// the zero GhSent, no read, and no git remote read. Its Command names the leaf whose help gh
+// prints for a leaf's help, by --help or by a -h no option of the leaf takes, wherever the -R and
+// the leaf's own arguments stand, and nothing for every other: gh alone, gh's --version, gh's -h
+// alone, a group alone and `gh help` of a group. Read at both saved gh releases, whose walks save
+// each command under its canonical path alone (a cobra alias's help call is
+// ghroutetest.LeafCommandCalls').
+func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
+	t.Parallel()
+	unread := func() ([]Remote, error) {
+		t.Error("a print-only call read the working directory's git remotes")
+		return nil, nil
+	}
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, tc := range []struct {
+			argv, command []string
+		}{
+			{[]string{"pr", "list", "--help"}, []string{"pr", "list"}},
+			{[]string{"-R", "acme/widgets", "pr", "list", "--help"}, []string{"pr", "list"}},
+			{[]string{"pr", "view", "1", "-h"}, []string{"pr", "view"}},
+			{[]string{}, nil},
+			{[]string{"--version"}, nil},
+			{[]string{"-h"}, nil},
+			{[]string{"pr"}, nil},
+			{[]string{"help", "pr"}, nil},
+		} {
+			target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
+			if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
+				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
+			}
+		}
+	}
+}
+
+// `gh codespace ports` runs by itself and lists two subcommands, forward and visibility (gh
+// 2.98.0's and 2.104.0's help: `USAGE gh codespace ports [flags]`, its own -R, -c and --json, and
+// AVAILABLE COMMANDS), so TargetOf reads it as a leaf wherever no word naming either follows it,
+// at both saved gh releases. It routes by its -R/--repo and its --repo-owner, wherever the -R
+// stands, to the owner's directory, naming the command `codespace ports`; a word one of its
+// options takes, `visibility` as --json's value among them, names no subcommand. Naming no owner,
+// it gets what any leaf naming no owner gets (`gh codespace list`, compared row by row): the
+// working directory's git remotes, every one, since codespace commands honour no default marker,
+// name its owner, two owners are refused, and with none it runs with no owner and no directory,
+// GH_CONFIG_DIR's; it reads those remotes, which no print-only target does. forward and
+// visibility still walk into their own leaves, an option before either is refused, since gh runs
+// the subcommand then (findsSubcommand), and its help alone is print-only, naming `codespace
+// ports`. `gh codespace` and `gh extension`, whose usage names `[flags]` too, still run nothing:
+// of every command each release's help lists, `codespace ports` alone runs by itself.
+func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
+	t.Parallel()
+	ports := []string{"codespace", "ports"}
+	acme := ghconfig.Dir("/owners", "acme")
+	remotes := func(listed ...Remote) func() ([]Remote, error) {
+		return func() ([]Remote, error) { return listed, nil }
+	}
+	acmeClone := Remote{name: "origin", url: "https://github.com/acme/widgets.git"}
+	sjawharUpstream := Remote{name: "upstream", url: "https://github.com/sjawhar/legion.git"}
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		t.Run(version, func(t *testing.T) {
+			help := savedGhHelpOf(t, version)
+			dir := filepath.Join(ghHelpWalkDir, version)
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var runs []string
+			for _, entry := range entries {
+				key, ok := strings.CutSuffix(entry.Name(), ".txt")
+				if !ok || key == "gh" {
+					continue
+				}
+				text, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := strings.Split(key, "_")
+				// A help topic names no usage, which the walk test reads; every other help parses.
+				if cmd, err := parseGhHelp(path, ghHelpWhat(path), string(text)); err == nil && cmd.runs {
+					runs = append(runs, strings.Join(cmd.path, " "))
+				}
+			}
+			if !slices.Equal(runs, []string{"codespace ports"}) {
+				t.Errorf("gh %s's commands that run by themselves are %q, want `codespace ports` alone", version, runs)
+			}
+
+			for _, tc := range []struct {
+				argv              []string
+				owner, repo, path string
+			}{
+				{argv: []string{"codespace", "ports", "-R", "acme/w"}, owner: "acme", repo: "w"},
+				{argv: []string{"-R", "acme/w", "codespace", "ports"}, owner: "acme", repo: "w"},
+				{argv: []string{"codespace", "ports", "--repo", "acme/w"}, owner: "acme", repo: "w"},
+				{argv: []string{"codespace", "ports", "--repo=acme/w", "-c", "my-codespace"}, owner: "acme", repo: "w"},
+				{argv: []string{"codespace", "ports", "--json", "visibility", "-R", "acme/w"}, owner: "acme", repo: "w"},
+				{argv: []string{"codespace", "ports", "--repo-owner", "acme"}, owner: "acme"},
+				{argv: []string{"codespace", "ports", "forward", "8080:8080", "-R", "acme/w"}, owner: "acme", repo: "w", path: "codespace ports forward"},
+				{argv: []string{"codespace", "ports", "-R", "acme/w", "forward", "8080:8080"}, owner: "acme", repo: "w", path: "codespace ports forward"},
+			} {
+				command := cmp.Or(tc.path, "codespace ports")
+				target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+				if err != nil || target.Owner != tc.owner || target.Repo != tc.repo || target.Dir != acme || strings.Join(target.Command, " ") != command {
+					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the owner %q, the repository %q, the directory %q and the command %q, not a print-only target", version, tc.argv, target, err, tc.owner, tc.repo, acme, command)
+				}
+			}
+
+			for _, listed := range [][]Remote{nil, {acmeClone}, {acmeClone, sjawharUpstream}} {
+				read := 0
+				counted := func() ([]Remote, error) {
+					read++
+					return listed, nil
+				}
+				got, gotErr := TargetOf(ports, nil, help, counted, ghroutetest.OwnersOwnDirectories)
+				want, wantErr := TargetOf([]string{"codespace", "list"}, nil, help, remotes(listed...), ghroutetest.OwnersOwnDirectories)
+				switch {
+				case read == 0:
+					t.Errorf("gh %s: TargetOf(%q) with the remotes %+v = %+v, %v, and read no remote, as a print-only call reads none; want the remotes read, as any leaf naming no owner reads them", version, ports, listed, got, gotErr)
+				case (gotErr == nil) != (wantErr == nil) || got.Owner != want.Owner || got.Repo != want.Repo || got.Dir != want.Dir:
+					t.Errorf("gh %s: with the remotes %+v, TargetOf(%q) = %+v, %v; want what `gh codespace list` gets, %+v, %v", version, listed, ports, got, gotErr, want, wantErr)
+				case gotErr == nil && !slices.Equal(got.Command, ports):
+					t.Errorf("gh %s: with the remotes %+v, TargetOf(%q) = %+v; want the command %q", version, listed, ports, got, ports)
+				}
+			}
+			if got, err := TargetOf(ports, nil, help, remotes(acmeClone), ghroutetest.OwnersOwnDirectories); err != nil || got.Owner != "acme" || got.Repo != "widgets" || got.Dir != acme {
+				t.Errorf("gh %s: TargetOf(%q) in acme's clone = %+v, %v; want acme's widgets, in acme's directory", version, ports, got, err)
+			}
+			if got, err := TargetOf(ports, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || got.Owner != "" || got.Dir != "" || !slices.Equal(got.Command, ports) {
+				t.Errorf("gh %s: TargetOf(%q) outside a git repository = %+v, %v; want no owner, no directory and the command %q", version, ports, got, err, ports)
+			}
+			if _, err := TargetOf(ports, nil, help, remotes(acmeClone, sjawharUpstream), ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), "more than one owner") {
+				t.Errorf("gh %s: TargetOf(%q) with remotes of acme and sjawhar = %v; want a refusal naming more than one owner", version, ports, err)
+			}
+
+			for _, tc := range []struct {
+				argv []string
+				err  string
+			}{
+				{[]string{"codespace", "ports", "visibility", "80:public", "-R", "acme/w"}, "`gh codespace ports visibility`'s usage"},
+				{[]string{"codespace", "ports", "-c", "my-codespace", "forward", "8080:8080"}, "gh runs the subcommand a later word names"},
+				{[]string{"codespace", "ports", "-h", "x", "forward", "8080:8080"}, "gh runs the subcommand a later word names"},
+				{[]string{"codespace", "ports", "8080"}, "has no place in `gh codespace ports`'s usage"},
+			} {
+				if target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want a refusal containing %q", version, tc.argv, target, err, tc.err)
+				}
+			}
+
+			unread := func() ([]Remote, error) {
+				t.Error("a print-only call read the working directory's git remotes")
+				return nil, nil
+			}
+			for _, tc := range []struct {
+				argv, command []string
+			}{
+				{[]string{"codespace", "ports", "--help"}, ports},
+				{[]string{"-R", "acme/w", "codespace", "ports", "--help"}, ports},
+				{[]string{"codespace", "ports", "-c", "my-codespace", "-h"}, ports},
+				{[]string{"codespace", "ports", "visibility", "--help"}, []string{"codespace", "ports", "visibility"}},
+				{[]string{"help", "codespace", "ports"}, nil},
+				{[]string{"codespace"}, nil},
+				{[]string{"extension"}, nil},
+			} {
+				target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
+				if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
+					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
+				}
+			}
+		})
 	}
 }
 
