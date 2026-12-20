@@ -64,7 +64,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and for
+# @go_module_proxy_envoy_infra (MODULE.bazel), the tree of the modules this module alone builds
+# with, which the held-port image's build reads.
 # keep
 exports_files(
     [
@@ -73,6 +75,7 @@ exports_files(
     ],
     visibility = [
         "//:__pkg__",
+        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 

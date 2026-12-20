@@ -86,6 +86,19 @@ RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
 
+# The modules the build stage's downloads read, in the form a GOPROXY serves: go-licenses'
+# (tools/pinned/go-licenses), this module's (packages/envoy's go.mod and go.sum, built alone) and
+# envoy-infra's (packages/envoy/infra's, with the envoy module its replace names, built alone).
+# This file leaves the three stages empty, so a build that names no context of these names reads
+# the modules from GOPROXY's sources, as the release's build does. //packages/envoy:smoke_image
+# names the declared trees (@go_module_proxy_go_licenses, @go_module_proxy_envoy and
+# @go_module_proxy_envoy_infra, MODULE.bazel) and GOPROXY=off, so its build reads no module proxy.
+# go.sum keeps every build off the checksum database: each go command here runs in readonly mode
+# with a go.sum that holds every module it reads, and the image target also passes GOSUMDB=off.
+FROM scratch AS go-licenses-modules
+FROM scratch AS go-modules
+FROM scratch AS go-infra-modules
+
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
@@ -95,23 +108,30 @@ WORKDIR /src
 # A `|` between proxy entries makes a go command fall through to the next source after any error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
 # go.sum holds each module's hash either way, so this is a second path, not a weaker check
-# (sjawhar/legion#2512).
-ENV GOPROXY=https://proxy.golang.org|direct
+# (sjawhar/legion#2512). Build arguments, which the image target sets to off; GOSUMDB has no
+# default here, so the release's build keeps Go's.
+ARG GOPROXY=https://proxy.golang.org|direct
+ARG GOSUMDB
 
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
+# The direct fallback uses Git, which the Alpine Go image does not include. A build whose GOPROXY
+# names no direct source fetches nothing with Git, so it installs none.
+RUN case "$GOPROXY" in *direct*) apk add --no-cache git ;; esac
 
 # The image's third-party notices: go-licenses (built from tools/pinned/go-licenses, whose go.mod
 # and go.sum go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
-# rebuilds it.
+# rebuilds it. Each download reads its tree first: a `,` falls through to GOPROXY only for a file
+# the tree lacks.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
-RUN go-third-party-notices.sh --install
+RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
+    GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
-RUN go mod download
+RUN --mount=type=bind,from=go-modules,target=/go-modules \
+    GOPROXY="file:///go-modules,$GOPROXY" go mod download
 # Downloading all of infra's requirements would fetch Pulumi SDKs envoy-infra never compiles.
-# Its build and notices below fetch only the dependencies its packages import.
+# Its build and notices below fetch only the dependencies its packages import, each reading the
+# go-infra-modules tree first.
 
 # The whole module, so a binary that imports a new package of it builds here with no edit to this
 # file, as the worker image's `COPY packages/envoy packages/envoy` builds agent-secrets. This
@@ -136,10 +156,12 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
 # package's license cannot be determined.
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
-RUN mkdir -p /out \
+RUN --mount=type=bind,from=go-infra-modules,target=/go-infra-modules \
+    mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
       ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher \
-    && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
+    && (cd infra && GOPROXY="file:///go-infra-modules,$GOPROXY" CGO_ENABLED=0 \
+      go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker and agent-secrets" /tmp/go-notices \
@@ -157,7 +179,8 @@ RUN mkdir -p /out \
 # envoy-broker names `(devel)`, and no connection names a build; anything else must be a full
 # commit sha, so no placeholder is ever reported as a commit.
 ARG LEGION_COMMIT=
-RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+RUN --mount=type=bind,from=go-infra-modules,target=/go-infra-modules \
+    if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
     fi \
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
@@ -169,8 +192,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
-    && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
-    go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
+    && cd infra && GOPROXY="file:///go-infra-modules,$GOPROXY" CGO_ENABLED=0 GOOS=linux \
+    GOARCH=$(go env GOARCH) go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.
