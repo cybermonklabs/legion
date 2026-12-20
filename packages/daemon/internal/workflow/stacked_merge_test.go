@@ -694,9 +694,11 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			}
 			childBase := base
 			// The join branch Legion makes for the root's task (claim.JoinBranchSuffix) carries no pull
-			// request: the task_branch row merges it into the task's branch, legion/ACME-0, so the
-			// child's change reaches main with the merge of legion/ACME-0's pull request, and the wait
-			// is on that branch. The control is done_before_base_merge, the same merge into legion/ACME-0.
+			// request: the task_branch row merges it into the task's branch, legion/ACME-0, so the wait
+			// is on that branch and the check opens at its pull request's merge. The engine sees no fold
+			// of the join, so this is its answer whether the fold came before or after the child's merge
+			// (claim.JoinedBranch says when that merge holds the change). The control is
+			// done_before_base_merge, the same merge into legion/ACME-0.
 			waitBase := base
 			if name == "join_branch_of_the_base" {
 				childBase = base + claim.JoinBranchSuffix

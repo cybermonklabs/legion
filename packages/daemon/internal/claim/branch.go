@@ -42,8 +42,13 @@ func MadeBranchIssue(branch string) (string, bool) {
 
 // JoinedBranch is the branch a join branch is merged into: for the join branch of an issue's or a
 // task's branch (JoinBranchSuffix), that branch, into which the task_branch row merges the join
-// (daemon's joinBranchAt), so a change merged into the join reaches the default branch with that
-// branch's merge. Any other branch is itself.
+// (daemon's joinBranchAt). Any other branch is itself. A change merged into the join reaches that
+// branch only at a fold that comes after it, and the order is not guaranteed: the row makes the
+// join and folds it in one run (internal/daemon/outbox_task_branch.go:273-276 names it, :281
+// creates it, :306-310 folds it), so a pull request's merge into the join comes after that fold,
+// and reaches the branch only if the task joins again (the same row run again: CreateAt keeps the
+// join as it stands, internal/ghbranch/ghbranch.go:66-70, and :306-310 folds it once more). No
+// pull request targets a join branch in practice.
 func JoinedBranch(branch string) string {
 	if joined, ok := strings.CutSuffix(branch, JoinBranchSuffix); ok {
 		if _, named := BranchIssue(joined); named {

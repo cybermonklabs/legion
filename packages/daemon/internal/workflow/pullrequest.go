@@ -1286,8 +1286,15 @@ type stackedCheckPath struct {
 // If the recorded merge is older or its time cannot order it after this merge, the change waits
 // for that branch to merge again. A base that is the join branch of another issue's branch
 // (claim.JoinBranchSuffix) carries no pull request: the task_branch row merges it into that
-// branch (claim.JoinedBranch), so each hop reads, and the wait names, that branch, whose merge
-// carries the change on (openStackedChecks advances a wait on the merged branch alone).
+// branch (claim.JoinedBranch), so each hop reads, and the wait names, that branch
+// (openStackedChecks advances a wait on the merged branch alone). That branch's merge carries the
+// change only where a fold came after the change, and the order is not guaranteed: the row folds
+// the join in the run that makes it, so a pull request's merge into the join comes after that
+// fold and reaches the branch only at a later join of the task (claim.JoinedBranch names the
+// lines). The engine sees no fold, which the daemon makes through GitHub's merge API with no
+// pull request event, so it answers the same in either order: the check opens on that branch's
+// next merge (stacked_merge_test.go, case join_branch_of_the_base), which, where no later join
+// folded the change in, does not hold it.
 func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (stackedCheckPath, error) {
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
 		if !pr.MergedIntoIssueBase {
