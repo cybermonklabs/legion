@@ -149,7 +149,8 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if anthropicKind(c.kind) && !req.NoCache && len(c.messages) > 0 {
 		markCache(c.messages, len(c.messages)-1)
 	}
-	// After the marks, so that no mark falls on a tool change's sentinel.
+	// After the marks, so that the newest message's mark falls on the user turn, never on a tool
+	// change's system message.
 	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
 		return CallResult{}, err
 	}

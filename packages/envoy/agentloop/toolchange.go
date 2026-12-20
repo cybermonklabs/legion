@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -58,11 +57,11 @@ type toolPlan struct {
 	openAI  json.RawMessage
 }
 
-// toolSystem is one Anthropic system message as the body carries it, and the request message it
-// follows, by its index in History followed by Input.
+// toolSystem is one Anthropic system message: the request message it follows, by its index in
+// History followed by Input, and the tools it withdraws and offers again.
 type toolSystem struct {
-	after   int
-	message []byte
+	after          int
+	removed, added []string
 }
 
 // toolPlan renders the request's tool changes for its model. The newest change decides the limit,
@@ -102,9 +101,7 @@ func (req CallRequest) toolPlan() (toolPlan, error) {
 	kept := req.kept(newest)
 	switch {
 	case model.ToolChanges && anthropicKind(kind):
-		var err error
-		plan.systems, err = req.toolSystems(changes)
-		return plan, err
+		plan.systems = req.toolSystems(changes)
 	case model.ToolChanges:
 		if len(kept) < len(req.Tools) && req.ToolChoice.Type != ToolChoiceNone {
 			var err error
@@ -151,49 +148,33 @@ func (req CallRequest) answeredAfter(after int) bool {
 	return false
 }
 
-// toolSystems is the Anthropic system message of each change that changes a tool: a tool_removal
-// block for each tool it does not allow that no earlier change withdrew, then a tool_addition block
-// for each tool it allows that an earlier change withdrew, each in the order Tools offers them. A
-// change that changes no tool sends no message: the API reads a system message with no content as
-// one that sets the effort alone.
-func (req CallRequest) toolSystems(changes []ToolChange) ([]toolSystem, error) {
-	type reference struct {
-		Type string `json:"type"`
-		Name string `json:"name"`
-	}
-	type block struct {
-		Type string    `json:"type"`
-		Tool reference `json:"tool"`
-	}
+// toolSystems is the Anthropic system message of each change that changes a tool: it withdraws
+// each tool the change does not allow that no earlier change withdrew, then offers again each tool
+// it allows that an earlier change withdrew, each in the order Tools offers them. A change that
+// changes no tool sends no message: the API reads a system message with no content as one that
+// sets the effort alone.
+func (req CallRequest) toolSystems(changes []ToolChange) []toolSystem {
 	withdrawn := make(map[string]bool, len(req.Tools))
 	var systems []toolSystem
 	for _, change := range changes {
-		var blocks []block
+		s := toolSystem{after: change.After}
 		for _, t := range req.Tools {
 			if !slices.Contains(change.Allowed, t.Name) && !withdrawn[t.Name] {
 				withdrawn[t.Name] = true
-				blocks = append(blocks, block{Type: "tool_removal", Tool: reference{Type: "tool_reference", Name: t.Name}})
+				s.removed = append(s.removed, t.Name)
 			}
 		}
 		for _, t := range req.Tools {
 			if slices.Contains(change.Allowed, t.Name) && withdrawn[t.Name] {
 				delete(withdrawn, t.Name)
-				blocks = append(blocks, block{Type: "tool_addition", Tool: reference{Type: "tool_reference", Name: t.Name}})
+				s.added = append(s.added, t.Name)
 			}
 		}
-		if len(blocks) == 0 {
-			continue
+		if len(s.removed)+len(s.added) > 0 {
+			systems = append(systems, s)
 		}
-		message, err := json.Marshal(struct {
-			Role    string  `json:"role"`
-			Content []block `json:"content"`
-		}{Role: "system", Content: blocks})
-		if err != nil {
-			return nil, err
-		}
-		systems = append(systems, toolSystem{after: change.After, message: message})
 	}
-	return systems, nil
+	return systems
 }
 
 // allowedTools is the tool_choice that limits an OpenAI call to names, in the kind's shape: "none"
@@ -243,27 +224,19 @@ func allowedTools(kind Kind, names []string, choice ToolChoiceType) (json.RawMes
 	return json.Marshal(value)
 }
 
-// sentinelPrefix begins the text of the part that marks where system message i goes
-// ("\x00agentloop:tool-change:<i>\x00"). The text rule of the harness's log replaces NUL in
-// model-visible text, so no message a caller keeps holds one; sentinelMark, the prefix without
-// its NUL, finds the blocks worth reading in the request body cheaply.
-const sentinelPrefix = "\x00agentloop:tool-change:"
-
-var sentinelMark = []byte(sentinelPrefix[1:])
-
-func sentinel(i int) string { return sentinelPrefix + strconv.Itoa(i) + "\x00" }
-
 // place is messages, the request's messages as the protocol's provider messages, where at maps
-// each request message to its index in messages (-1 for one that converts to no part), with the
-// sentinel of each Anthropic system message after the message it follows, and what the transport
-// does to the body. A sentinel is a user message of its own, which the SDK merges into the user
-// turn before it, so that turn keeps the bytes and the cache mark it has in the same request
-// without changes. The API takes a system message that changes tools only right after a user turn
-// (tool results count) and before an assistant turn or at the end of the messages, which also
-// keeps it from coming first, between a tool_use and its tool_result, or after a paused turn: a
-// system message anywhere else is an error before any request.
+// each request message to its index in messages (-1 for one that converts to no part), with each
+// Anthropic system message after the message it follows, and what the transport does to the
+// request. The message is the SDK's own mid-conversation system message, its tool changes in its
+// options and no text, which the SDK renders as a "system" message of tool_removal and
+// tool_addition blocks; it carries no cache mark, so the user turn before it keeps the bytes and
+// the mark it has in the same request without changes. The API takes a system message that
+// changes tools only right after a user turn (tool results count) and before an assistant turn or
+// at the end of the messages, which also keeps it from coming first, between a tool_use and its
+// tool_result, or after a paused turn: a system message anywhere else is an error before any
+// request.
 func (p toolPlan) place(messages []provider.Message, at []int) ([]provider.Message, toolRewrite, error) {
-	rewrite := toolRewrite{choice: p.openAI}
+	rewrite := toolRewrite{choice: p.openAI, inlineTools: len(p.systems) > 0}
 	if len(p.systems) == 0 {
 		return messages, rewrite, nil
 	}
@@ -282,161 +255,66 @@ func (p toolPlan) place(messages []provider.Message, at []int) ([]provider.Messa
 	for i, m := range messages {
 		out = append(out, m)
 		for ; next < len(p.systems) && at[p.systems[next].after] == i; next++ {
-			out = append(out, provider.NewUserMessage(provider.TextPart(sentinel(len(rewrite.systems)))))
-			rewrite.systems = append(rewrite.systems, p.systems[next].message)
+			system := provider.NewSystemMessage("")
+			system.ProviderOptions = withOption(nil, anthropicSDK().ToolChanges(p.systems[next].removed, p.systems[next].added))
+			out = append(out, system)
 		}
 	}
 	return out, rewrite, nil
 }
 
-// toolRewrite is what the transport does to a Call's body for its tool changes: systems are the
-// Anthropic system messages, the i-th in place of sentinel i, and choice the tool_choice an OpenAI
-// body is sent with. The zero value, a Run's and a Decide's, leaves every body as it came.
+// The betas Grafana's Anthropic provider adds to a request that holds a mid-conversation system
+// message, and one whose system message carries tool changes
+// (providers/anthropic@v0.1.0-alpha.3, convert_request.go).
+const (
+	sdkSystemMessageBeta = "mid-conversation-system-2026-04-07"
+	sdkToolChangesBeta   = "mid-conversation-tool-changes-2026-07-01"
+)
+
+// toolRewrite is what the transport does to a Call's request for its tool changes: inlineTools
+// sends the SDK's Anthropic tool changes under InlineToolsBeta (betas), and choice is the
+// tool_choice an OpenAI body is sent with (apply). The zero value, a Run's and a Decide's, leaves
+// every request as it came.
 type toolRewrite struct {
-	systems [][]byte
-	choice  json.RawMessage
+	inlineTools bool
+	choice      json.RawMessage
 }
 
-// apply is body with the rewrite done. A sentinel the transport did not find where the call put
-// it, or one still in the body after the rewrite, fails the call before it is sent: the model
-// would read it as text, and the withdrawal would not be made.
+// apply is body with an OpenAI tool_choice set.
 func (w toolRewrite) apply(body []byte) ([]byte, error) {
-	switch {
-	case len(w.systems) > 0:
-		out, err := w.withSystems(body)
-		if err != nil {
-			return nil, err
-		}
-		if holdsSentinel(out) {
-			return nil, errors.New("agentloop: the request body still holds a tool change's sentinel after its system message was put in")
-		}
-		return out, nil
-	case w.choice != nil:
-		return withMember(body, "tool_choice", w.choice)
+	if w.choice == nil {
+		return body, nil
 	}
-	return body, nil
+	return withMember(body, "tool_choice", w.choice)
 }
 
-// withSystems is body, a Messages API request body, with each sentinel block taken out of the
-// message that holds it and system message i put right after that message, or in its place where
-// the sentinel was all it held. Every other byte stays as it came.
-func (w toolRewrite) withSystems(body []byte) ([]byte, error) {
-	list, start, end, err := messagesOf(body)
-	if err != nil {
-		return nil, err
+// betas is the anthropic-beta value a request with the SDK's tool changes is sent with: the
+// request's own, comma-separated as the SDK writes it, with InlineToolsBeta in place of the SDK's
+// two. The system message beta goes too: the feature is stable, and Anthropic's own example of a
+// tool change sends InlineToolsBeta alone. It is "" where the request carries no tool changes of
+// the call's, and an error where the SDK sent them under neither of its betas, which is a request
+// whose withdrawal the SDK dropped.
+func (w toolRewrite) betas(h http.Header) (string, error) {
+	if !w.inlineTools {
+		return "", nil
 	}
-	messages, _ := jsonParts(list, jsontext.KindBeginArray)
-	put := make([]bool, len(w.systems))
-	out := append(make([]byte, 0, len(body)), body[:start]...)
-	last := 0
-	for _, m := range messages {
-		k, without, err := sentinelOf(list[m.start:m.end])
-		switch {
-		case err != nil:
-			return nil, err
-		case k < 0:
-			continue
-		case k >= len(w.systems) || put[k]:
-			return nil, fmt.Errorf("agentloop: the request body holds tool change sentinel %d, which the call did not place", k)
-		}
-		put[k] = true
-		out = append(out, list[last:m.start]...)
-		if without != nil {
-			out = append(append(out, without...), ',')
-		}
-		out = append(out, w.systems[k]...)
-		last = m.end
-	}
-	if k := slices.Index(put, false); k >= 0 {
-		return nil, fmt.Errorf("agentloop: the request body holds no tool change sentinel %d, so its system message has no place", k)
-	}
-	out = append(out, list[last:]...)
-	return append(out, body[end:]...), nil
-}
-
-// holdsSentinel is whether a Messages API request body holds a sentinel block, or a block of the
-// form that sentinelOf cannot read.
-func holdsSentinel(body []byte) bool {
-	if !bytes.Contains(body, sentinelMark) {
-		return false
-	}
-	list, _, _, err := messagesOf(body)
-	if err != nil {
-		return true
-	}
-	messages, _ := jsonParts(list, jsontext.KindBeginArray)
-	for _, m := range messages {
-		if k, _, err := sentinelOf(list[m.start:m.end]); err != nil || k >= 0 {
-			return true
+	var betas []string
+	sent := false
+	for _, value := range h.Values("anthropic-beta") {
+		for _, beta := range strings.Split(value, ",") {
+			switch beta {
+			case sdkToolChangesBeta:
+				sent = true
+			case sdkSystemMessageBeta, InlineToolsBeta:
+			default:
+				betas = append(betas, beta)
+			}
 		}
 	}
-	return false
-}
-
-// messagesOf is a Messages API request body's messages array and where it lies in the body.
-func messagesOf(body []byte) (list []byte, start, end int, err error) {
-	members, ok := jsonParts(body, jsontext.KindBeginObject)
-	if !ok {
-		return nil, 0, 0, errors.New("agentloop: the request body is no JSON object")
+	if !sent {
+		return "", errors.New("agentloop: the request holds no tool changes beta, so the SDK rendered none of the call's tool changes")
 	}
-	i := memberIndex(members, "messages")
-	if i < 0 {
-		return nil, 0, 0, errors.New("agentloop: the request body holds no messages")
-	}
-	start, end = members[i].start, members[i].end
-	if _, ok := jsonParts(body[start:end], jsontext.KindBeginArray); !ok {
-		return nil, 0, 0, errors.New("agentloop: the request body's messages are no JSON array")
-	}
-	return body[start:end], start, end, nil
-}
-
-// sentinelOf is the index of the sentinel block a Messages API message holds, -1 for none, and the
-// message without that block, nil where the block was all it held. A text block that begins as a
-// sentinel does but is none, or a second sentinel in one message, is an error: neither is the
-// call's.
-func sentinelOf(message []byte) (k int, without []byte, err error) {
-	if !bytes.Contains(message, sentinelMark) {
-		return -1, nil, nil
-	}
-	members, ok := jsonParts(message, jsontext.KindBeginObject)
-	if !ok {
-		return -1, nil, nil
-	}
-	c := memberIndex(members, "content")
-	if c < 0 {
-		return -1, nil, nil
-	}
-	content := message[members[c].start:members[c].end]
-	blocks, ok := jsonParts(content, jsontext.KindBeginArray)
-	if !ok {
-		return -1, nil, nil
-	}
-	k, at := -1, 0
-	for j, b := range blocks {
-		block := content[b.start:b.end]
-		if !bytes.Contains(block, sentinelMark) {
-			continue
-		}
-		var text struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(block, &text) != nil || text.Type != "text" || !strings.HasPrefix(text.Text, sentinelPrefix) {
-			continue
-		}
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(text.Text, sentinelPrefix), "\x00"))
-		switch {
-		case err != nil || n < 0 || text.Text != sentinel(n):
-			return -1, nil, fmt.Errorf("agentloop: the request body holds a text block that begins as a tool change sentinel and is none: %q", text.Text)
-		case k >= 0:
-			return -1, nil, fmt.Errorf("agentloop: one message of the request body holds tool change sentinels %d and %d", k, n)
-		}
-		k, at = n, j
-	}
-	if k < 0 || len(blocks) == 1 {
-		return k, nil, nil
-	}
-	return k, slices.Concat(message[:members[c].start], withoutMember(content, blocks, at), message[members[c].end:]), nil
+	return strings.Join(append(betas, InlineToolsBeta), ","), nil
 }
 
 // withMember is object, a JSON object, with its member name set to value: the member's value
@@ -459,16 +337,4 @@ func withMember(object []byte, name string, value []byte) ([]byte, error) {
 	}
 	end := bytes.LastIndexByte(object, '}')
 	return slices.Concat(object[:end], member, []byte{':'}, value, object[end:]), nil
-}
-
-// withInlineTools adds InlineToolsBeta to a request's anthropic-beta header, in the one
-// comma-separated value Anthropic's SDK writes its own betas in.
-func withInlineTools(h http.Header) {
-	betas := h.Values("anthropic-beta")
-	for _, value := range betas {
-		if slices.Contains(strings.Split(value, ","), InlineToolsBeta) {
-			return
-		}
-	}
-	h.Set("anthropic-beta", strings.Join(append(betas, InlineToolsBeta), ","))
 }

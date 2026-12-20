@@ -234,8 +234,8 @@ var anthropicKinds = []Kind{AnthropicMessages, AzureAnthropic}
 
 // On a model with tool changes, a withdrawal of every tool after the newest message is a system
 // message right after it, with a tool_removal block for each tool in the order the call offers
-// them, under the inline-tools beta; the body is the baseline's but for that message, and holds no
-// sentinel.
+// them; the body is the baseline's but for that message, and the betas are the baseline's and the
+// inline-tools beta, none of the SDK's own for system messages and tool changes.
 func TestToolChangeAnthropic(t *testing.T) {
 	t.Parallel()
 	for _, kind := range anthropicKinds {
@@ -253,14 +253,8 @@ func TestToolChangeAnthropic(t *testing.T) {
 			if got := systemsIn(t, changed.body); !reflect.DeepEqual(got, want) {
 				t.Errorf("the system messages are %v, want %v:\n%s", got, want, changed.body)
 			}
-			if !slices.Contains(betas(changed.header), InlineToolsBeta) {
-				t.Errorf("the request's anthropic-beta is %q, want it to hold %s", changed.header.Values("anthropic-beta"), InlineToolsBeta)
-			}
-			if slices.Contains(betas(base.header), InlineToolsBeta) {
-				t.Errorf("the baseline's anthropic-beta holds %s", InlineToolsBeta)
-			}
-			if bytes.Contains(changed.body, []byte("agentloop:")) {
-				t.Errorf("the body holds a sentinel:\n%s", changed.body)
+			if got, want := betas(changed.header), append(betas(base.header), InlineToolsBeta); !slices.Equal(got, want) {
+				t.Errorf("the request's anthropic-beta is %q, want %q", got, want)
 			}
 			sameBody(t, base.body, changed.body)
 		})
@@ -340,9 +334,9 @@ func TestToolChangeKeepsEveryTool(t *testing.T) {
 	}
 }
 
-// The sentinel of a withdrawal after the newest message, which takes the call's newest cache
-// mark, leaves that mark where the call with no change has it: on the last block of the user
-// message before the system message, and on no block of the system message.
+// A withdrawal after the newest message, which takes the call's newest cache mark, leaves that
+// mark where the call with no change has it: on the last block of the user message before the
+// system message, and on no block of the system message.
 func TestToolChangeCacheMark(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, answerText(AnthropicMessages), answerText(AnthropicMessages))
@@ -617,36 +611,37 @@ func TestToolChangeRefused(t *testing.T) {
 	})
 }
 
-// The transport sends no body whose sentinels are not each where the call put them: one it did
-// not place, one missing, and a text block that begins as a sentinel does fail the call, while
-// the same words inside a tool result are the tool's and stay as they are.
-func TestToolChangeSentinelGuard(t *testing.T) {
+// The SDK sends its tool changes under its own two betas, which the transport sends as
+// InlineToolsBeta, keeping every other beta; a request with the call's tool changes that carries
+// neither of the SDK's betas is one whose changes the SDK dropped, and fails before it is sent. No
+// Call reaches that refusal: the SDK drops tool changes only on Vertex, which agentloop does not
+// call.
+func TestToolChangeBetas(t *testing.T) {
 	t.Parallel()
-	system := []byte(`{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"bash"}}]}`)
-	text := func(s string) string { return quote(s) }
-	sentinelBlock := func(i int) string { return `{"type":"text","text":` + text(sentinel(i)) + `}` }
-	toolResult := `{"type":"tool_result","tool_use_id":"toolu_1","content":` + text("grep found agentloop:tool-change: in toolchange.go") + `}`
-	body := func(blocks ...string) []byte {
-		return []byte(`{"model":"m","messages":[{"role":"user","content":[` + strings.Join(blocks, ",") + `]}],"tools":[]}`)
-	}
 	for _, c := range []struct {
-		name string
-		body []byte
-		want string
+		name   string
+		values []string
+		want   string
 	}{
-		{name: "placed", body: body(toolResult, sentinelBlock(0)),
-			want: `{"model":"m","messages":[{"role":"user","content":[` + toolResult + `]},` + string(system) + `],"tools":[]}`},
-		{name: "not placed", body: body(toolResult, sentinelBlock(1))},
-		{name: "two in one message", body: body(toolResult, sentinelBlock(0), sentinelBlock(0))},
-		{name: "missing", body: body(toolResult)},
-		{name: "not a sentinel", body: body(toolResult, sentinelBlock(0), `{"type":"text","text":`+text(sentinelPrefix+"x\x00")+`}`)},
+		{name: "the SDK's", values: []string{"structured-outputs-2025-11-13,mid-conversation-system-2026-04-07,mid-conversation-tool-changes-2026-07-01"},
+			want: "structured-outputs-2025-11-13,inline-tools-2026-09-15"},
+		{name: "in two header lines", values: []string{"mid-conversation-tool-changes-2026-07-01", "files-api-2025-04-14"},
+			want: "files-api-2025-04-14,inline-tools-2026-09-15"},
+		{name: "no tool changes sent", values: []string{"structured-outputs-2025-11-13,mid-conversation-system-2026-04-07"}},
 	} {
-		got, err := toolRewrite{systems: [][]byte{system}}.apply(c.body)
+		h := http.Header{}
+		for _, value := range c.values {
+			h.Add("anthropic-beta", value)
+		}
+		got, err := toolRewrite{inlineTools: true}.betas(h)
 		switch {
 		case c.want == "" && err == nil:
-			t.Errorf("%s: the rewrite sent %s, want an error", c.name, got)
-		case c.want != "" && (err != nil || string(got) != c.want):
-			t.Errorf("%s: the rewrite gave %s, %v; want %s", c.name, got, err, c.want)
+			t.Errorf("%s: the betas are %q, want an error", c.name, got)
+		case c.want != "" && (err != nil || got != c.want):
+			t.Errorf("%s: the betas are %q, %v; want %q", c.name, got, err, c.want)
 		}
+	}
+	if got, err := (toolRewrite{}).betas(http.Header{"Anthropic-Beta": {sdkToolChangesBeta}}); got != "" || err != nil {
+		t.Errorf("a request with no tool changes of the call's: %q, %v; want its header left as it is", got, err)
 	}
 }

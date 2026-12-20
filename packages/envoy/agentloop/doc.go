@@ -166,13 +166,13 @@
 // makes its one call and then answers; every other limit is ErrToolChangeUnsupported before any
 // request. Each such change of the tool choice invalidates the cache of the message blocks once.
 //
-// The SDK sends its own Anthropic tool changes under mid-conversation-tool-changes-2026-07-01,
-// where Anthropic's document asks for InlineToolsBeta on every platform that takes both. So each
-// system message travels through the SDK as a sentinel text part in a user message of its own
-// after the change's message, which the SDK merges into that user turn, leaving the turn's bytes
-// and cache mark as they are without the change; the transport takes the sentinel out and puts
-// the system message after the turn. A body whose sentinels the transport did not all find where
-// the call put them, or that still holds one, fails the call before it is sent.
+// Each Anthropic system message is the SDK's own mid-conversation system message, with the tool
+// changes in its options and no text, which carries no cache mark, so the user turn before it
+// keeps the bytes and the mark it has without the change. The SDK sends it under its own betas,
+// mid-conversation-system-2026-04-07 and mid-conversation-tool-changes-2026-07-01, where
+// Anthropic's document asks for InlineToolsBeta on every platform that takes both and shows
+// InlineToolsBeta alone in its example; the transport sends InlineToolsBeta in their place, and
+// fails the call before it is sent where the SDK sent neither, having dropped the changes.
 //
 // # Cache marks
 //

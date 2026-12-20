@@ -30,7 +30,7 @@ import (
 // the attempt, on each request; adds the endpoint's own query parameters to it; takes the run's
 // Final schema out of a Messages API body that offers the model a tool and puts it in every other
 // body back in the order its caller wrote it (inFinalOrder); renders a Call's tool changes in the
-// body (toolRewrite); and makes the run's one retry: at once with the token read again after a
+// request (toolRewrite); and makes the run's one retry: at once with the token read again after a
 // 401, and on an outage status (a 408, a 429, a 5xx) or a transport error within the run's time.
 // It logs each 429 at WARN, once for the attempt it answered (rateLimited), which is the one place
 // a caller's 429 is logged; and it tells the run's OnWait of each wait on a 429 it waits out
@@ -86,8 +86,8 @@ type modelTransport struct {
 	// onWait is the run's Request.OnWait, which the retry's pause tells of a wait on a 429
 	// (pause), and nil for a run with none and for a decision.
 	onWait func(until time.Time)
-	// tools is what a Call's tool changes do to its body and, with Anthropic system messages,
-	// to its anthropic-beta header (toolchange.go); the zero value for a Run and a decision.
+	// tools is what a Call's tool changes do to its body and its anthropic-beta header
+	// (toolchange.go); the zero value for a Run and a decision.
 	tools toolRewrite
 }
 
@@ -268,6 +268,10 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, &ownFailure{err}
 	}
+	betas, err := t.tools.betas(req.Header)
+	if err != nil {
+		return nil, &ownFailure{err}
+	}
 	ctx := req.Context()
 	// unauthorized is whether the endpoint answered the first attempt 401, so this attempt is the
 	// call's one resend, which carries the token read again.
@@ -307,8 +311,8 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				r.Header.Set("Authorization", "Bearer "+key)
 			}
 		}
-		if len(t.tools.systems) > 0 {
-			withInlineTools(r.Header)
+		if betas != "" {
+			r.Header.Set("anthropic-beta", betas)
 		}
 		if len(t.query) > 0 {
 			q := r.URL.Query()
@@ -767,11 +771,11 @@ func offersTools(body []byte, members []jsonPart) bool {
 	return json.Unmarshal(choice, &read) == nil && read.Type != nil && *read.Type != "none"
 }
 
-// withoutMember is object, a JSON object whose members are parts, or a JSON array whose elements
-// are, with its member j taken out together with the comma that parted it from its neighbour: the
-// one before it, or for the first of several the one after it. Every other byte stays as it came.
+// withoutMember is object, a JSON object whose members are parts, with its member j taken out
+// together with the comma that parted it from its neighbour: the one before it, or for the first
+// of several the one after it. Every other byte stays as it came.
 func withoutMember(object []byte, parts []jsonPart, j int) []byte {
-	from, to := bytes.IndexAny(object, "{[")+1, parts[j].end
+	from, to := bytes.IndexByte(object, '{')+1, parts[j].end
 	switch {
 	case j > 0:
 		from = parts[j-1].end

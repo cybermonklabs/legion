@@ -380,10 +380,22 @@ func TestCallSkipsUnrenderableRoute(t *testing.T) {
 		t.Errorf("m1 got %d requests; want none", n)
 	}
 	takes.mu.Lock()
-	body := string(takes.bodies[0])
+	body := takes.bodies[0]
 	takes.mu.Unlock()
-	if !strings.Contains(body, `{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"bash"}}]}`) {
-		t.Errorf("m2's request does not withdraw bash in a system message: %s", body)
+	var sent struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Tool struct {
+					Name string `json:"name"`
+				} `json:"tool"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &sent); err != nil || len(sent.Messages) != 2 || sent.Messages[1].Role != "system" ||
+		len(sent.Messages[1].Content) != 1 || sent.Messages[1].Content[0].Type != "tool_removal" || sent.Messages[1].Content[0].Tool.Name != "bash" {
+		t.Errorf("m2's request does not withdraw bash in a system message after the question (%v): %s", err, body)
 	}
 
 	out, err = Client{}.Call(t.Context(), routes[:1], 0, same(req), nil)
