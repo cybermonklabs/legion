@@ -60,7 +60,10 @@ func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
 		t.Helper()
 		var got []bool
 		for _, line := range loggedMessages(t, logs.String(), "boot_read_summary") {
-			caught, _ := line["backlog_caught_up"].(bool)
+			caught, ok := line["backlog_caught_up"].(bool)
+			if !ok {
+				t.Fatalf("%s a start's summary %v carries no boolean backlog_caught_up", when, line)
+			}
 			got = append(got, caught)
 		}
 		if len(got) != len(want) {
