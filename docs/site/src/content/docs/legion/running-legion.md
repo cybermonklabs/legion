@@ -345,8 +345,9 @@ it waiting. After 30 minutes it reads anyway and logs the warning
 the messages still waiting (`pending`) and any error of the read. Each `recovered_by_boot_read`
 line and the `boot_read_summary` line carry `backlog_caught_up`, `true` where the start read after
 the backlog. A recovery with `true` is no event still waiting at the start: an event GitHub never
-delivered or that its redelivery gave up on, or an event that arrived while the start's read of
-that pull request ran. One with `false` may be an event that was still waiting.
+delivered or that its redelivery gave up on, an event the daemon itself gave up on at its failure
+limit or could not decode, which it acknowledges, or an event that arrived while the start's read
+of that pull request ran. One with `false` may be an event that was still waiting.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
