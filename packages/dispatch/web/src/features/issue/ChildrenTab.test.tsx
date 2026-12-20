@@ -43,6 +43,7 @@ const issue: IssueDetails = {
   artifacts: [],
   children: [
     {
+      blockers: [],
       key: "CORE-2",
       title: "Branch",
       status: "in_progress",
@@ -52,6 +53,7 @@ const issue: IssueDetails = {
       external_links: [{ url: "https://github.com/owner/repo/pull/12", kind: "github_pr" }],
     },
     {
+      blockers: [],
       key: "CORE-3",
       title: "Leaf",
       status: "todo",

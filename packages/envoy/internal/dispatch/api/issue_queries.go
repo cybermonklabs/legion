@@ -2879,7 +2879,7 @@ var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`,
 				from issues where parent_key = s.key
 				offset 0
 			) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, `issues`)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
@@ -2908,7 +2908,7 @@ var issueChildrenStatementAtCut = issueChildrenSelect(
 			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
 	`rollup r
 		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``)
+	``, `issues`)
 
 // issueChildrenStatementAt is the children's statement for a read under ctx:
 // issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
@@ -2924,9 +2924,10 @@ func issueChildrenStatementAt(ctx context.Context) string {
 // the filter of the walk's first issues, $1's direct children, whose key, status and updated_at it
 // reads unqualified; step is the from list of the walk's recursive term, which joins each walked
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
-// children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
-// the statement's where clause with a space after it ("" for none).
-func issueChildrenSelect(children, step, answers, answered string) string {
+// children the statement answers, aliased i, each joined to its rollup, aliased r; answered is
+// the statement's where clause with a space after it ("" for none); blockerIssues is the relation
+// holding blocker issue rows. The lateral fences each target lookup at a cut.
+func issueChildrenSelect(children, step, answers, answered, blockerIssues string) string {
 	return `
 		with recursive subtree as (
 			select key as root, key, 1 as depth, status, updated_at from ` + children + `
@@ -2944,12 +2945,19 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
 		       ` + issueRowLinksColumn + `,
-		       blockers.keys,
+		       blockers.keys, blockers.details,
 		       ` + issueClaimColumns + `
 		from ` + answers + `
 		left join lateral (
-			select array_agg(l.target_key order by l.target_key) as keys
-			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+			select array_agg(l.target_key order by l.target_key) as keys,
+			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
+			                         order by b.key) filter (where b.key is not null), '[]') as details
+			from issue_links l
+			left join lateral (
+				select b.key, b.title, b.status from ` + blockerIssues + ` b
+				where b.key = l.target_key offset 0
+			) b on true
+			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
 		` + answered + `order by i.key
 	`
@@ -2957,21 +2965,24 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 
 // scanIssueChildren reads the rows issueChildrenStatement and issueChildrenStatementAtCut return.
 // An issue with no child keeps a non-nil empty list, which the response carries as []. A child
-// waiting on nothing scans a null array, so its Needs stays nil and the answer leaves it out, as
-// it does a claim nobody holds.
+// waiting on nothing scans a null array for Needs and [] for Blockers. The answer leaves Needs
+// out, as it does a claim nobody holds.
 func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links []byte
+		var links, blockers []byte
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
+			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}
 		claimed, err := claim.resolve(child.Key)
 		if err != nil {
