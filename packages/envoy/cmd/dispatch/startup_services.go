@@ -400,6 +400,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
+	built.GoingFrozenSearch = boot.GoingFrozenSearch
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
@@ -407,5 +408,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }

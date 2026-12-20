@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "accesslog.go",
         "cut_count.go",
+        "metrics.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -13,6 +14,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -23,10 +25,12 @@ go_test(
         "accesslog_test.go",
         "cut_count_test.go",
         "github_calls_test.go",
+        "metrics_test.go",
     ],
     data = ["//packages/envoy/internal/dispatch/api:testdata/cut-request-lines.txt"],  # keep
     embed = [":accesslog"],
     deps = [
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",
@@ -35,6 +39,8 @@ go_test(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
     ],
 )
