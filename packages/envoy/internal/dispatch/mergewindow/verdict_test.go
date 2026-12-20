@@ -226,7 +226,8 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 // it not judged rather than free. R11's cases move a held pull request's issue to position 0 of the
 // board (moveToTop): the next decision frees it of a ready pull request of higher rank, a member of
 // a group in flight still holds it, and it and an unfinished prerequisite of its issue, which then
-// share one effective rank, hold nothing for each other (INFRA-6648's R3).
+// share one effective rank, hold nothing for each other outside a group in flight (INFRA-6648's
+// R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -435,6 +436,28 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.requireFree(t, "after ACME-2 moved to position 0", 2)
 		r.requireFree(t, "after ACME-2 moved to position 0", 1)
 		r.requireHeld(t, "after ACME-2 moved to position 0", 3, 2)
+		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
+	})
+
+	// R11 and R12: an issue at position 0 and its unfinished prerequisite hold nothing for each
+	// other only outside a group in flight; a member of one holds at any rank, a shared one
+	// included. #1 (ACME-1, B), an unfinished prerequisite of ACME-2, is a member of a group in
+	// flight and holds #2 (ACME-2, M). Once ACME-2 moves to position 0, #1 inherits that rank and
+	// still holds #2.
+	t.Run("a pull request whose issue moves to position 0 stays held by a member of a group in flight of an unfinished prerequisite of its issue", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "B")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.h.BlockedBy("ACME-2", "ACME-1")
+		member := r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-2", true, "s.txt")
+		r.startStaging(t, mergebot.Member{Number: 1, Head: member})
+		r.pass(true)
+		r.requireHeld(t, "before the move", 2, 1)
+		move := moveToTop(t, r, "ACME-2")
+		r.pass(false)
+		r.requireHeld(t, "after ACME-2 moved to position 0", 2, 1)
 		requireJournalled(t, r, "rank", fmt.Sprint(move), 2)
 	})
 }
