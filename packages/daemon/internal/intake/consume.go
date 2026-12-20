@@ -775,8 +775,9 @@ const (
 	// count and stalled flag the info gave are still the consumer's answer.
 	consumerOldestBound = time.Second
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
-	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
-	// a stalled one holds every event behind the message it is stuck on.
+	// before Lag calls it stalled: a healthy consumer handles a message in well under a second. A
+	// stalled consumer is stuck in a handler, or every message it has waiting keeps failing: a
+	// message it naks holds up none stored after it, which the consumer hands on as it reaches them.
 	consumerStallAfter = 60 * time.Second
 )
 
@@ -790,8 +791,10 @@ const (
 // message could not be read. LastHandledAt is when this daemon last handled a message of the
 // consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
-// when messages wait and none was handled
-// for consumerStallAfter, counted from the consumer's open while none has been.
+// when messages wait and none was handled for consumerStallAfter, counted from the consumer's open
+// while none has been. OldestAt and OldestAge of a consumer whose oldest waiting message keeps
+// failing are that message's own: they say nothing of the messages stored after it, which the
+// consumer hands on meanwhile.
 //
 // Unavailable names what NATS did not answer or refused: `read the consumer's info: <error>` when
 // CONSUMER.INFO failed, and then Waiting is 0 and Stalled false, since neither is known; `read the
@@ -1127,14 +1130,18 @@ const (
 	consumerLagEvery = time.Minute
 )
 
-// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling a
-// message JetStream stored more than consumerLagWarn before: how far behind the consumer is, how
-// many messages still wait behind that one, and how many times this one was delivered, since a
-// message retried after a failure keeps the time it was first stored. Every event a consumer has
-// not reached waits for it - a pull request's opened or synchronize, a Dispatch status change - so
-// the line is the operator's sign that the daemon acts on old news. Nothing else watches the GitHub
-// consumer's position; the Dispatch consumer's is watched only while admission holds roots for it.
-// JetStream's Consume calls its handler for one message at a time, so observe takes no lock.
+// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling the
+// first delivery of a message JetStream stored more than consumerLagWarn before: how far behind the
+// consumer is and how many messages still wait behind that one. Its `delivered` field is always 1;
+// the readers of the line parse it. Every event a consumer has not reached waits for it - a pull
+// request's opened or synchronize, a Dispatch status change - so the line is the operator's sign
+// that the daemon acts on old news. A message delivered again (after a nak, a lapsed acknowledgement
+// window or a reconnect) keeps the time it was first stored, so its age is its own and not the
+// consumer's: the consumer hands on the messages after it meanwhile. So lagWatch says nothing of it;
+// nakResolve's line of each of its failures names it with its delivery count. Nothing else watches
+// the GitHub consumer's position; the Dispatch consumer's is watched only while admission holds
+// roots for it. JetStream's Consume calls its handler for one message at a time, so observe takes
+// no lock.
 type lagWatch struct {
 	consumer string
 	logger   *slog.Logger
@@ -1143,9 +1150,9 @@ type lagWatch struct {
 }
 
 // observe reads metadata, the message's own, which consumeConsumer parsed; nil, metadata that did
-// not parse, says nothing.
+// not parse, and a message delivered again say nothing.
 func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if metadata == nil {
+	if metadata == nil || metadata.NumDelivered > 1 {
 		return
 	}
 	now := l.now()
