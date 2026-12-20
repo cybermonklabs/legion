@@ -29,6 +29,7 @@ import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { useApprovalCardState } from "../inbox/ApprovalRequestReview";
 import { AskCard } from "../inbox/AskCard";
 import { AskAssignWritesProvider } from "../inbox/AssignToMe";
 import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
@@ -353,6 +354,7 @@ function AskThreadItem({
   viewer: string | undefined;
 }): ReactNode {
   const read = useQuery(askThreadQuery(row.thread_id));
+  const { approvalAwaits, approvalState } = useApprovalCardState(read.data?.ask);
   if (read.data === undefined) return null;
   const { ask } = read.data;
   const replies = unreadEntries(row, read.data.replies ?? [], viewer);
@@ -363,6 +365,8 @@ function AskThreadItem({
         <AskSnoozeWritesProvider>
           <AskCard
             agentNames="cache"
+            approvalAwaits={approvalAwaits}
+            approvalState={approvalState}
             ask={ask}
             head={{
               issue: { key: issueKey, status: issue?.status, title: issue?.title },

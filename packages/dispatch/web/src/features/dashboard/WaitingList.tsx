@@ -16,6 +16,7 @@ import {
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { useApprovalCardState } from "../inbox/ApprovalRequestReview";
 import { AskCard } from "../inbox/AskCard";
 import { AskAssignWritesProvider } from "../inbox/AssignToMe";
 import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
@@ -67,6 +68,7 @@ function AskItem({
   viewer: string | undefined;
 }): ReactNode {
   const setFocusedNode = useSetFocusedNode();
+  const { approvalAwaits, approvalState } = useApprovalCardState(ask);
   const body = (
     <div {...authorText}>
       <CachedNaming.Provider value={true}>
@@ -74,6 +76,8 @@ function AskItem({
           <AskSnoozeWritesProvider>
             <AskCard
               agentNames="cache"
+              approvalAwaits={approvalAwaits}
+              approvalState={approvalState}
               ask={ask}
               head={{
                 issue: { key: issue.key, status: issue.status, title: issue.title },

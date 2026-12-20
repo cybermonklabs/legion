@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { askSnoozeQuery, askThreadQuery } from "../../api/queries";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -255,8 +256,23 @@ test("an approval on either Dashboard names its requested document and version i
     kind: "approval",
   };
   for (const page of ["today", "new"] as const) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
     client.setQueryData(["artifact", artifact.id], artifact);
+    client.setQueryData(askSnoozeQuery(ask.id).queryKey, null);
+    client.setQueryData(askThreadQuery(ask.id).queryKey, {
+      ask,
+      answers: [],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    });
     const view = drawList([item], page, client);
     try {
       const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
