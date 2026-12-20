@@ -78,6 +78,7 @@ go_test(
         "stages_test.go",
         "temporal_attribution_test.go",
         "test_backend_test.go",
+        "test_fault_test.go",
         "tlc_test.go",
         "workspace_test.go",
     ],

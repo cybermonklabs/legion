@@ -42,6 +42,7 @@ The validator refuses unknown fields.
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
+| `faults[].tests` | Optional non-empty array of Quint `run` names declared in the model's `quint.tests`, on a fault of a Quint property. Such a fault runs in the `test` stage, not a search, so it takes no `stage` or `timeout`; see [Planted faults](#planted-faults). |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -253,6 +254,11 @@ Each row shows the call's time, and the summary and a property's end event in th
 The call starts before the property checks, but the stage records it after them, so an interrupt during the call keeps the property rows that finished and records no fault row.
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
+
+A fault with `tests` runs in the `test` stage, after the model's test files: for a path that random simulation cannot be relied on to reach, a scripted run that the patch breaks is its check.
+The runner applies its patch in a scratch tree of its own and reruns each of the model's test files that declares one of its tests, with `--match` selecting those tests alone, at the test stage's seed and samples.
+The fault is caught (`PASS`) when quint test reports one of its tests failed, escaped (`FAIL`) when the run passed, and has no result when a file it reruns did not pass unpatched, or Quint reported something else.
+Such a fault runs at every depth that checks its property, and no search stage, budget or fault module counts it.
 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.

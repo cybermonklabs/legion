@@ -86,9 +86,10 @@ func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bo
 }
 
 // SimulatesFault reports whether the simulate stage runs planted fault f of property p: the fault
-// that a depth's fault module decides in place of its patch.
+// that a depth's fault module decides in place of its patch. A fault with tests runs in the test
+// stage instead.
 func SimulatesFault(p Property, f Fault) bool {
-	return p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness"
+	return p.ChecksStage("simulate") && f.Stage != "exhaustive" && !f.InTest() && p.Kind != "witness"
 }
 
 // FaultWitness names the witness a fault module declares for a planted fault:

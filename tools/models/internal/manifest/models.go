@@ -140,8 +140,17 @@ type GoTest struct {
 	Parallel                         int
 }
 
-// Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
-type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
+// Timeout, when set, replaces the fault kind's TLC bound for this fault's run. Tests, when set,
+// names Quint runs of quint.tests: the fault is then checked in the test stage, and caught when one
+// of them fails on the patched model.
+type Fault struct {
+	Name, Patch, Violates, Stage, Timeout string
+	Tests                                 []string
+}
+
+// InTest reports whether the test stage checks f, by its named scripted runs, in place of a search.
+func (f Fault) InTest() bool { return len(f.Tests) != 0 }
+
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -224,7 +233,7 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault {
-				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout"), Tests: texts(t, "tests")}
 			}),
 			Depths: profiles, root: root,
 		}

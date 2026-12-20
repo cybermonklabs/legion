@@ -1,0 +1,17 @@
+# start-despite-refused-write: the executor releases the tool even when its fenced tool_started
+# write is refused, so a stale Run starts the tool with no tool_started in the log; after a machine
+# loss takes the record, the newer epoch runs the call again (two runs of one call): refutes
+# NoSecondStart, in staleRunStartsNothingTest.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -480,8 +480,8 @@
+     } else if (ex.records.get(cmd.call) != "none") all {
+       log' = log,
+       ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
+-    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
+-      log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
++    } else if (not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
++      log' = if (fenceOk(cmd.epoch)) log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }) else log,
+       ex' = { ...ex,
+         inbox: inbox,
+         busyCall: cmd.call,

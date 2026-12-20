@@ -428,12 +428,12 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 
 // faults gives each planted fault of the searched properties that the fault module does not decide
 // its task, and when the rows it reads are decided: its property's at each stage that checks it. A
-// task reads those rows when it starts.
+// task reads those rows when it starts. A fault with tests is the test stage's (quintTestFaults).
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
+		if i < 0 || f.InTest() || st.sim != nil && st.sim.faultModule.decides(f) {
 			continue
 		}
 		p := st.props[i]
