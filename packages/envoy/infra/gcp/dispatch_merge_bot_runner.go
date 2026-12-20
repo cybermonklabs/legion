@@ -79,8 +79,12 @@ var mergeBotRunnerProjectTokenRule = regexp.MustCompile(`^[a-z0-9]+$`)
 
 // dispatchMergeBotRunner is the runner as the resolver took it, nil without mergeBotRunnerImage.
 type dispatchMergeBotRunner struct {
-	image, repo, bazelrcSecret, urlKeySecret, projectToken string
-	// publicURLs is each architecture's public base URL, by arch.
+	repo, bazelrcSecret, urlKeySecret, projectToken string
+	// images is each running architecture's image, by arch: x86_64's always, arm64's only where
+	// mergeBotRunnerArm64Image names one, so no arm64 runner rolls an image that holds no proven
+	// arm64 build.
+	images map[string]string
+	// publicURLs is each running architecture's public base URL, by arch.
 	publicURLs map[string]string
 	// peerNamespace or peerCIDRs, exactly one of them, is the archive peer.
 	peerNamespace string
@@ -105,16 +109,33 @@ func dispatchMergeBotRunnerName(s dispatchSettings, a dispatchMergeBotRunnerArch
 	return dispatchMergeBotRunnerAccount(s) + "-" + a.suffix
 }
 
+// arches are the architectures whose runner the component registers, in the order they register:
+// x86_64, and arm64 where its image is set.
+func (r *dispatchMergeBotRunner) arches() []dispatchMergeBotRunnerArch {
+	var out []dispatchMergeBotRunnerArch
+	for _, a := range dispatchMergeBotRunnerArches {
+		if r.images[a.arch] != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // resolveDispatchMergeBotRunner holds the runner's inputs to what the runner, Kubernetes and the
 // broker take, before anything registers, each refusal a core.InputError naming the input. Without
 // mergeBotRunnerImage every other input of the runner is refused, since nothing reads it. With it,
-// the image must be pinned by digest; natsAudience is required, since the runner's NATS identity
-// is its ServiceAccount's projected token for that audience; the repository, both Secrets, both
-// public URLs, the archive peer and the project token are required; and each value is held to its
-// reader's rule. A public URL is never quoted: it could carry a credential.
+// each image must be pinned by digest; natsAudience is required, since the runner's NATS identity
+// is its ServiceAccount's projected token for that audience; the repository, both Secrets, a
+// public URL for each running architecture, the archive peer and the project token are required;
+// and each value is held to its reader's rule. The x86_64 runner runs with mergeBotRunnerImage,
+// and the arm64 runner only with mergeBotRunnerArm64Image: a release's arm64 build is proven only
+// by the release workflow's arm64 job, so the deployment names its digest once that job built it,
+// and until then no arm64 StatefulSet rolls an image that may hold no arm64 build. A public URL
+// is never quoted: it could carry a credential.
 func resolveDispatchMergeBotRunner(args *DispatchArgs) (*dispatchMergeBotRunner, error) {
 	if args.MergeBotRunnerImage == "" {
 		for _, in := range []dispatchInput{
+			{"mergeBotRunnerArm64Image", args.MergeBotRunnerArm64Image != ""},
 			{"mergeBotRunnerRepo", args.MergeBotRunnerRepo != ""},
 			{"mergeBotRunnerBazelrcSecret", args.MergeBotRunnerBazelrcSecret != ""},
 			{"mergeBotRunnerURLKeySecret", args.MergeBotRunnerURLKeySecret != ""},
@@ -132,8 +153,13 @@ func resolveDispatchMergeBotRunner(args *DispatchArgs) (*dispatchMergeBotRunner,
 		}
 		return nil, nil
 	}
-	if !imageRule.MatchString(args.MergeBotRunnerImage) {
-		return nil, core.InputErrorf("mergeBotRunnerImage", "mergeBotRunnerImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeBotRunnerImage)
+	for _, image := range []struct{ input, value string }{
+		{"mergeBotRunnerImage", args.MergeBotRunnerImage},
+		{"mergeBotRunnerArm64Image", args.MergeBotRunnerArm64Image},
+	} {
+		if image.value != "" && !imageRule.MatchString(image.value) {
+			return nil, core.InputErrorf(image.input, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.input, image.value)
+		}
 	}
 	if args.NatsAudience == "" {
 		return nil, core.InputErrorf("natsAudience", "natsAudience is required when mergeBotRunnerImage is set: each runner publishes its run events as its own NATS identity, the projected token of ServiceAccount <hostname>-merge-bot-runner for that audience, which the NATS auth service admits")
@@ -151,7 +177,8 @@ func resolveDispatchMergeBotRunner(args *DispatchArgs) (*dispatchMergeBotRunner,
 		}
 	}
 	r := &dispatchMergeBotRunner{
-		image: args.MergeBotRunnerImage, repo: args.MergeBotRunnerRepo,
+		images:        map[string]string{"x86_64": args.MergeBotRunnerImage, "arm64": args.MergeBotRunnerArm64Image},
+		repo:          args.MergeBotRunnerRepo,
 		bazelrcSecret: args.MergeBotRunnerBazelrcSecret, urlKeySecret: args.MergeBotRunnerURLKeySecret,
 		projectToken: args.MergeBotRunnerProjectToken, publicURLs: map[string]string{},
 		excludeTags: args.MergeBotRunnerExcludeTags,
@@ -209,17 +236,21 @@ func dispatchMergeBotRunnerSize(input string, value *int, fallback int) (int, er
 	return *value, nil
 }
 
-// takePublicURLs holds urls to one https origin for each architecture and no other key: a host
-// and an optional port, no path, since the public listener serves /a/<digest> at its root, and no
-// user, password, query or fragment. The two must differ, since each runner serves only its own
+// takePublicURLs holds urls to one https origin for each running architecture and no other key:
+// a host and an optional port, no path, since the public listener serves /a/<digest> at its root,
+// and no user, password, query or fragment. A URL of an architecture that runs no runner is
+// refused, since nothing reads it. The two must differ, since each runner serves only its own
 // archives. No refusal quotes a URL.
 func (r *dispatchMergeBotRunner) takePublicURLs(urls map[string]string) error {
 	for arch := range urls {
 		if !slices.ContainsFunc(dispatchMergeBotRunnerArches, func(a dispatchMergeBotRunnerArch) bool { return a.arch == arch }) {
 			return core.InputErrorf("mergeBotRunnerPublicURLs", "mergeBotRunnerPublicURLs names %q, which is no runner's architecture: x86_64 or arm64", arch)
 		}
+		if r.images[arch] == "" {
+			return core.InputErrorf("mergeBotRunnerPublicURLs", "mergeBotRunnerPublicURLs names %s, whose runner runs only with mergeBotRunnerArm64Image: set it, or unset that URL", arch)
+		}
 	}
-	for _, a := range dispatchMergeBotRunnerArches {
+	for _, a := range r.arches() {
 		raw, ok := urls[a.arch]
 		if !ok {
 			return core.InputErrorf("mergeBotRunnerPublicURLs", "mergeBotRunnerPublicURLs names no URL for %s: each runner gives the merge bot archive URLs under its own public base URL", a.arch)
@@ -236,7 +267,7 @@ func (r *dispatchMergeBotRunner) takePublicURLs(urls map[string]string) error {
 		}
 		r.publicURLs[a.arch] = raw
 	}
-	if r.publicURLs["x86_64"] == r.publicURLs["arm64"] {
+	if len(r.publicURLs) == 2 && r.publicURLs["x86_64"] == r.publicURLs["arm64"] {
 		return core.InputErrorf("mergeBotRunnerPublicURLs", "mergeBotRunnerPublicURLs gives x86_64 and arm64 the same URL: each runner serves only its own archives, so each needs a route of its own")
 	}
 	return nil
@@ -389,7 +420,7 @@ func (r *dispatchMergeBotRunner) pod(s dispatchSettings, a dispatchMergeBotRunne
 		NodeSelector:                 pulumi.StringMap{"kubernetes.io/arch": pulumi.String(a.node)},
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("merge-bot-runner"), Image: pulumi.String(r.image),
+			Name: pulumi.String("merge-bot-runner"), Image: pulumi.String(r.images[a.arch]),
 			Resources: sizedResources(strconv.Itoa(r.cpu), strconv.Itoa(r.memoryGiB)+"Gi", dispatchMergeBotRunnerEphemeralStorage),
 			Env:       env,
 			Ports: corev1.ContainerPortArray{

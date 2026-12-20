@@ -38,6 +38,7 @@ var mergeBotRunnerArches = []struct{ arch, name, node, golden string }{
 func mergeBotRunnerArgs() *gcp.DispatchArgs {
 	args := dispatchServiceIdentityArgs()
 	args.MergeBotRunnerImage = dispatchMergeBotRunnerImage
+	args.MergeBotRunnerArm64Image = dispatchMergeBotRunnerImage
 	args.MergeBotRunnerRepo = "owner-a/repo-a"
 	args.MergeBotRunnerBazelrcSecret = "example-runner-bazelrc"
 	args.MergeBotRunnerURLKeySecret = "example-runner-url-key"
@@ -145,6 +146,47 @@ func TestDispatchMergeBotRunnerMatchesGoldens(t *testing.T) {
 	}, frontDoorProxyPeers(t, m))
 }
 
+// Without mergeBotRunnerArm64Image the component registers the x86_64 runner alone: no arm64
+// StatefulSet, Service or NetworkPolicy, so no arm64 pod rolls an image whose arm64 build nothing
+// proved, and the front door's proxy admits the x86_64 runner alone beside the app and the
+// listener. mergeBotRunnerPublicURLs then names x86_64 alone, and an arm64 URL is refused, since
+// nothing reads it.
+func TestDispatchRunsNoArm64RunnerWithoutItsImage(t *testing.T) {
+	t.Parallel()
+	args := mergeBotRunnerArgs()
+	args.MergeBotRunnerArm64Image = ""
+	args.MergeBotRunnerPublicURLs = map[string]string{"x86_64": args.MergeBotRunnerPublicURLs["x86_64"]}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	x86 := mergeBotRunnerArches[0]
+	require.Equal(t, "x86_64", x86.arch)
+	require.ElementsMatch(t, []string{
+		serviceAccountType + " " + mergeBotRunnerAccount,
+		kubeStatefulSetType + " " + x86.name, serviceType + " " + x86.name, networkPolicyType + " " + x86.name,
+	}, mergeBotRunnerRegistrations(m))
+	require.Equal(t, []any{appPeer("example-dispatch"), appPeer("example-dispatch-listener"), appPeer(x86.name)}, frontDoorProxyPeers(t, m))
+
+	withArm64URL := mergeBotRunnerArgs()
+	withArm64URL.MergeBotRunnerArm64Image = ""
+	_, err = gcp.ResolveDispatch(withArm64URL)
+	require.EqualError(t, err, "mergeBotRunnerPublicURLs names arm64, whose runner runs only with mergeBotRunnerArm64Image: set it, or unset that URL")
+	requireInputError(t, err, "mergeBotRunnerPublicURLs")
+}
+
+// The arm64 runner runs the image mergeBotRunnerArm64Image names, and the x86_64 runner the one
+// mergeBotRunnerImage names, each in its own pod.
+func TestEachRunnerRunsItsArchitecturesImage(t *testing.T) {
+	t.Parallel()
+	args := mergeBotRunnerArgs()
+	args.MergeBotRunnerArm64Image = "example.invalid/envoy-merge-bot-runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	for _, runner := range mergeBotRunnerArches {
+		want := map[string]string{"x86_64": args.MergeBotRunnerImage, "arm64": args.MergeBotRunnerArm64Image}[runner.arch]
+		require.Equal(t, want, podContainer(t, mergeBotRunnerPod(t, m, runner.name), "merge-bot-runner")["image"], runner.arch)
+	}
+}
+
 // With natsInCluster the runners dial the hub's in-cluster Service themselves: no proxy, as the
 // app and the listener name none in that mode, and the front door's policy admits nobody.
 func TestDispatchMergeBotRunnerDialsAnInClusterHubItself(t *testing.T) {
@@ -214,6 +256,7 @@ func TestDispatchRefusesMergeBotRunnerInputsItCannotRun(t *testing.T) {
 		input string
 		set   func(*gcp.DispatchArgs)
 	}{
+		{"mergeBotRunnerArm64Image", func(a *gcp.DispatchArgs) { a.MergeBotRunnerArm64Image = dispatchMergeBotRunnerImage }},
 		{"mergeBotRunnerRepo", func(a *gcp.DispatchArgs) { a.MergeBotRunnerRepo = "owner-a/repo-a" }},
 		{"mergeBotRunnerBazelrcSecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerBazelrcSecret = "example-runner-bazelrc" }},
 		{"mergeBotRunnerURLKeySecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerURLKeySecret = "example-runner-url-key" }},
@@ -252,6 +295,10 @@ func TestDispatchRefusesMergeBotRunnerInputsItCannotRun(t *testing.T) {
 	}{
 		{"an unpinned image", "mergeBotRunnerImage", func(a *gcp.DispatchArgs) { a.MergeBotRunnerImage = "example.invalid/envoy-merge-bot-runner:latest" },
 			[]string{`mergeBotRunnerImage "example.invalid/envoy-merge-bot-runner:latest" must be pinned by digest`}},
+		{"an unpinned arm64 image", "mergeBotRunnerArm64Image", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerArm64Image = "example.invalid/envoy-merge-bot-runner:latest"
+		},
+			[]string{`mergeBotRunnerArm64Image "example.invalid/envoy-merge-bot-runner:latest" must be pinned by digest`}},
 		{"no NATS audience", "natsAudience", func(a *gcp.DispatchArgs) {
 			a.NatsAudience = ""
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")

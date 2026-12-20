@@ -974,6 +974,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeBotStacks = []string{"owner-a/repo-a", "owner-a/" + lower}
 		}},
 		{"a seed in the merge bot runner's image", "mergeBotRunnerImage", func(a *gcp.DispatchArgs) { a.MergeBotRunnerImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge bot runner's arm64 image", "mergeBotRunnerArm64Image", func(a *gcp.DispatchArgs) { a.MergeBotRunnerArm64Image = "example.invalid/" + seed + digest }},
 		{"a seed in the merge bot runner's repository", "mergeBotRunnerRepo", func(a *gcp.DispatchArgs) { a.MergeBotRunnerRepo = "owner-a/" + seed }},
 		{"a seed as the runner's operator's file Secret", "mergeBotRunnerBazelrcSecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerBazelrcSecret = lower }},
 		{"a seed as the runner's URL key Secret", "mergeBotRunnerURLKeySecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerURLKeySecret = lower }},

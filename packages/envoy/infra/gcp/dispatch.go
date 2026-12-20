@@ -278,13 +278,19 @@ type DispatchArgs struct {
 	// variable. Refused with clusterOnly.
 	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
 	// MergeBotRunnerImage is the merge bot's runner, a release's envoy-merge-bot-runner image
-	// (cmd/merge-bot-runner), a multi-architecture index pinned by digest. Set, the component runs
-	// one runner for each architecture, x86_64 and arm64, each a StatefulSet of one pod on a node of
-	// its architecture with a PersistentVolumeClaim of its own (dispatch_merge_bot_runner.go);
-	// unset, it runs none, and every other mergeBotRunner input is refused. It needs natsAudience:
-	// each runner publishes its run events as its own NATS identity, the projected token of
-	// ServiceAccount <hostname>-merge-bot-runner for that audience. Refused with clusterOnly.
+	// (cmd/merge-bot-runner), pinned by digest, which the x86_64 runner runs: a StatefulSet of one
+	// pod on an amd64 node with a PersistentVolumeClaim of its own (dispatch_merge_bot_runner.go).
+	// Unset, the component runs no runner, and every other mergeBotRunner input is refused. It
+	// needs natsAudience: each runner publishes its run events as its own NATS identity, the
+	// projected token of ServiceAccount <hostname>-merge-bot-runner for that audience. Refused
+	// with clusterOnly.
 	MergeBotRunnerImage string `pulumi:"mergeBotRunnerImage,optional"`
+	// MergeBotRunnerArm64Image is the image the arm64 runner runs, pinned by digest: the
+	// release's multi-architecture index once the release workflow's arm64 job has built its arm64
+	// image, which no check before the merge builds. Unset, the component runs no arm64 runner, so
+	// no StatefulSet rolls an image that may hold no arm64 build; mergeBotRunnerPublicURLs then
+	// names x86_64 alone. Refused without mergeBotRunnerImage, and with clusterOnly.
+	MergeBotRunnerArm64Image string `pulumi:"mergeBotRunnerArm64Image,optional"`
 	// MergeBotRunnerRepo is the repository the runners test, owner/name, rendered as
 	// MERGE_BOT_RUNNER_REPO. Required with mergeBotRunnerImage.
 	MergeBotRunnerRepo string `pulumi:"mergeBotRunnerRepo,optional"`
@@ -1086,6 +1092,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerImage", args.MergeBotRunnerImage},
+		{"mergeBotRunnerArm64Image", args.MergeBotRunnerArm64Image},
 		{"mergeBotRunnerRepo", args.MergeBotRunnerRepo},
 		{"mergeBotRunnerBazelrcSecret", args.MergeBotRunnerBazelrcSecret},
 		{"mergeBotRunnerURLKeySecret", args.MergeBotRunnerURLKeySecret},
@@ -1812,6 +1819,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"mergeBotRunnerImage", args.MergeBotRunnerImage != ""},
+		{"mergeBotRunnerArm64Image", args.MergeBotRunnerArm64Image != ""},
 		{"mergeBotRunnerRepo", args.MergeBotRunnerRepo != ""},
 		{"mergeBotRunnerBazelrcSecret", args.MergeBotRunnerBazelrcSecret != ""},
 		{"mergeBotRunnerURLKeySecret", args.MergeBotRunnerURLKeySecret != ""},

@@ -745,11 +745,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 
 	// The merge bot's runner, only with mergeBotRunnerImage (dispatch_merge_bot_runner.go): one
-	// ServiceAccount for both architectures, which automounts no token, and for each architecture a
-	// StatefulSet of one pod on a node of that architecture, its Service, and a policy that admits
-	// the app's pods alone to the API port, which has no authentication of its own, and the archive
-	// peer alone to the public port, which serves signed archive URLs. Each StatefulSet waits for
-	// the account its pod runs under, and takes the priority class as every Deployment does.
+	// ServiceAccount for both architectures, which automounts no token, and for each running
+	// architecture (x86_64, and arm64 only with mergeBotRunnerArm64Image) a StatefulSet of one pod
+	// on a node of that architecture, its Service, and a policy that admits the app's pods alone to
+	// the API port, which has no authentication of its own, and the archive peer alone to the
+	// public port, which serves signed archive URLs. Each StatefulSet waits for the account its pod
+	// runs under, and takes the priority class as every Deployment does.
 	var mergeBotRunnerPeers networkingv1.NetworkPolicyPeerArray
 	if runner := s.mergeBotRunner; runner != nil {
 		accountName := dispatchMergeBotRunnerAccount(s)
@@ -757,7 +758,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		for _, arch := range dispatchMergeBotRunnerArches {
+		for _, arch := range runner.arches() {
 			runnerName := dispatchMergeBotRunnerName(s, arch)
 			pod := runner.pod(s, arch, accountName, natsURL, socks5Proxy)
 			pod.PriorityClassName = priorityClassName

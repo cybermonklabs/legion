@@ -1005,7 +1005,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
-With `mergeBotRunnerImage`, the merge bot's runner runs on one StatefulSet for each architecture, `x86_64` and `arm64` ([The merge bot's runner](#the-merge-bots-runner)).
+With `mergeBotRunnerImage`, the merge bot's runner runs on one StatefulSet for `x86_64`, and for `arm64` too with `mergeBotRunnerArm64Image` ([The merge bot's runner](#the-merge-bots-runner)).
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1385,18 +1385,22 @@ holds each request production's calls make, gains only the new output in each ca
 ### The merge bot's runner
 
 `mergeBotRunnerImage`, unset by default, runs the merge bot's runner, `cmd/merge-bot-runner`
-(`packages/envoy/README.md`, "Merge bot runner"): one runner for each architecture, `x86_64` and
-`arm64`, each a Bazel client on a node of its own architecture that tests the merge bot's staging
-pushes on the executor service the operator's file names, from a checkout of the whole history on
-a volume of its own. The image is a release's `envoy-merge-bot-runner` index, pinned by digest,
-which holds the runner for both architectures with Bazelisk as `bazel`, git, bash, python3 with
-PyYAML, jq, Go, Bun, and gcc for the C toolchain Bazel configures on its host
-(`packages/envoy/README.md`, "Merge bot runner"). Without `mergeBotRunnerImage` the component
-registers nothing of the runner and refuses every other `mergeBotRunner*` input by name, and
-`clusterOnly` refuses each of them.
+(`packages/envoy/README.md`, "Merge bot runner"): a Bazel client on a node of its own architecture
+that tests the merge bot's staging pushes on the executor service the operator's file names, from
+a checkout of the whole history on a volume of its own. It runs the `x86_64` runner, and
+`mergeBotRunnerArm64Image` runs the `arm64` one. The image is a release's `envoy-merge-bot-runner`
+index, pinned by digest, which holds the runner with Bazelisk as `bazel`, the Bazel `.bazelversion`
+pins seeded in Bazelisk's home, git, bash, python3 with PyYAML, jq, Go, Bun, and gcc for the C
+toolchain Bazel configures on its host (`packages/envoy/README.md`, "Merge bot runner"). Only the
+release workflow's arm64 job builds the arm64 image, after the merge, so the deployment sets
+`mergeBotRunnerArm64Image`, the same index digest, once that job has built it; until then no
+`arm64` runner is registered. Without `mergeBotRunnerImage` the component registers nothing of the
+runner and refuses every other `mergeBotRunner*` input by name, and `clusterOnly` refuses each of
+them.
 
 With it, the component registers ServiceAccount `<hostname>-merge-bot-runner`, which automounts
-no token and which both runners run under, and for each architecture these objects, each named
+no token and which both runners run under, and for each running architecture (`x86_64`, and
+`arm64` with `mergeBotRunnerArm64Image`) these objects, each named
 `<hostname>-merge-bot-runner-x86-64` or `<hostname>-merge-bot-runner-arm64`:
 
 | Object | What it is |
@@ -1434,7 +1438,8 @@ The inputs:
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `mergeBotRunnerImage` | unset | The image, pinned by digest. It needs `natsAudience`, since each runner publishes its run events as its own NATS identity, the projected token above; the component refuses it without `natsAudience`. |
+| `mergeBotRunnerImage` | unset | The image the `x86_64` runner runs, pinned by digest. It needs `natsAudience`, since each runner publishes its run events as its own NATS identity, the projected token above; the component refuses it without `natsAudience`. |
+| `mergeBotRunnerArm64Image` | unset | The image the `arm64` runner runs, pinned by digest: the release's index once the release workflow's arm64 job has built its arm64 image, which no check before the merge builds. Unset, the component registers no `arm64` runner, so no StatefulSet rolls an image that may hold no arm64 build, and `mergeBotRunnerPublicURLs` names `x86_64` alone; an `arm64` URL is then refused. Refused without `mergeBotRunnerImage`. |
 | `mergeBotRunnerRepo` | required with the image | The repository the runners test, `owner/name`, held to GitHub's rule for each part. |
 | `mergeBotRunnerBazelrcSecret` | required with the image | The name of the Kubernetes Secret, in Dispatch's namespace, whose key `bazelrc` holds the operator's file. |
 | `mergeBotRunnerURLKeySecret` | required with the image | The name of the Kubernetes Secret, in Dispatch's namespace, whose key `key` holds the key the runners sign their archive URLs with. |

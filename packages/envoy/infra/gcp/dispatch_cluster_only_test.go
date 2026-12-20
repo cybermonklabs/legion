@@ -194,6 +194,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
 		{"mergeBotRunnerImage", func(a *gcp.DispatchArgs) { a.MergeBotRunnerImage = dispatchMergeBotRunnerImage }},
+		{"mergeBotRunnerArm64Image", func(a *gcp.DispatchArgs) { a.MergeBotRunnerArm64Image = dispatchMergeBotRunnerImage }},
 		{"mergeBotRunnerRepo", func(a *gcp.DispatchArgs) { a.MergeBotRunnerRepo = "owner-a/repo-a" }},
 		{"mergeBotRunnerBazelrcSecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerBazelrcSecret = "example-runner-bazelrc" }},
 		{"mergeBotRunnerURLKeySecret", func(a *gcp.DispatchArgs) { a.MergeBotRunnerURLKeySecret = "example-runner-url-key" }},

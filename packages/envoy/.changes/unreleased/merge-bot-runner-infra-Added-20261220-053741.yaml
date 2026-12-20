@@ -1,8 +1,10 @@
 kind: Added
 body: |-
   `envoy-infra:gcp:Dispatch` runs the merge bot's runner with the new input `mergeBotRunnerImage`,
-  a release's `envoy-merge-bot-runner` index pinned by digest: for each architecture, `x86_64` and
-  `arm64`, a StatefulSet `<hostname>-merge-bot-runner-<x86-64|arm64>` of one pod on a node of that
+  a release's `envoy-merge-bot-runner` index pinned by digest, for `x86_64`, and with
+  `mergeBotRunnerArm64Image` for `arm64` too, which the deployment sets once the release
+  workflow's arm64 job has built that index's arm64 image: for each running architecture a
+  StatefulSet `<hostname>-merge-bot-runner-<x86-64|arm64>` of one pod on a node of that
   architecture (`kubernetes.io/arch`), with a PersistentVolumeClaim of `mergeBotRunnerVolumeGiB`
   (200 by default) for its checkout, Bazel's output base, its run records and its spool, whose
   limit is half the volume, `mergeBotRunnerCPU` CPU (16) and `mergeBotRunnerMemoryGiB` GiB of
@@ -16,14 +18,14 @@ body: |-
   listener on 8791, admitted from `mergeBotRunnerArchivePeer` alone (a namespace, or a load
   balancer's CIDRs). `mergeBotRunnerPublicURLs` gives each architecture's https origin,
   `mergeBotRunnerProjectToken` the project token of the runners' event subjects, and
-  `mergeBotRunnerExcludeTags` the tags they leave out. The front door's SOCKS5 proxy admits both
-  runners beside the app and the listener. Unset, the component renders nothing new, and refuses
+  `mergeBotRunnerExcludeTags` the tags they leave out. The front door's SOCKS5 proxy admits each
+  runner beside the app and the listener. Unset, the component renders nothing new, and refuses
   every other `mergeBotRunner*` input; `clusterOnly` refuses each of them.
 
   The image (`packages/envoy/docker/merge-bot-runner.Dockerfile`) holds the runner with bazelisk
-  as `bazel`, git, bash, python3 with PyYAML, jq, Go, Bun and gcc. It fetches bazelisk, Bun and jq
-  from their `.github/ci-tools.yaml` rows with `.github/scripts/fetch-ci-tool.sh`, which now
-  fetches Bun and jq too. The Envoy release workflow and the image candidate workflow build
+  as `bazel`, git, bash, python3 with PyYAML, jq, Go, Bun and gcc. It fetches bazelisk, Bun, jq and
+  the Bazel `.bazelversion` pins from their `.github/ci-tools.yaml` rows with
+  `.github/scripts/fetch-ci-tool.sh`, which now fetches Bun, jq and Bazel too. The Envoy release workflow and the image candidate workflow build
   `envoy-merge-bot-runner` for both architectures as they build `envoy-merge-window`, and CI builds
   it in the image target `//packages/envoy:merge_bot_runner_image`. The release's first push
   creates the GHCR package `envoy-merge-bot-runner` private, and the pods pull with no credential:
