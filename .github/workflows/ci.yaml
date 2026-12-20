@@ -946,6 +946,7 @@ jobs:
       - *setup-bazel
       - *docker-canary
       - *postgres-settings
+      - *postgres-ceiling
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
