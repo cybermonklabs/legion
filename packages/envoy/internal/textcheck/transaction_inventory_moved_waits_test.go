@@ -113,7 +113,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"the same batch bound as a landing's move (moveLandedBatch); no statement_timeout"}},
 	"internal/dispatch/delivery.upsertPullRequestHeadOnce": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
 		why: "the delivery's claim, then the pull request's head link read lock and the locked read of its head row's issue, each a try (refs.TryPullRequestHeadLock; store.TryWriteRows, lock_timeout 1 ms); " +
-			"a drop of a row stored under a second spelling tries both rows (dropRowsTry) and the owners of its move (store.TryOwnerLocks), and the copy of the head row's issue to the delivery row, its last statement, is a try of that row (store.TryWrite): " +
+			"a drop of a row stored under a second spelling tries both rows (dropRowsTry) and the owners of its move (store.TryOwnerLocks), and the copy of the head row's issue to the delivery row, its last statement, is a try of that row (store.WriteBatch.QueueTry, its bound sent with the batch of its events and owed link read where no other write comes between): " +
 			"a held lock or row rolls it back and is waited for outside it (passHeld for the lock, store.Pool.WaitForRefusedTry for the row), as the owners of an attribution move are; then its writes of the row, its lifetime, its former heads, its events and its owed link read, by key; no statement_timeout"}},
 	"internal/dispatch/delivery.writeStoredSlice": {way: "Pool.BeginTx", bound: transactionBound{function: "internal/dispatch/delivery.(*Attributor).AttributePullRequests",
 		text: "min(attributionSlice, limit-len(judgedRepos))",
