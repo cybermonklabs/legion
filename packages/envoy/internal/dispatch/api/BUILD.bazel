@@ -1289,6 +1289,7 @@ go_test(
         "document_read_one_version_test.go",
         "document_roles_test.go",
         "document_search_backfill_test.go",
+        "document_search_chunks_test.go",
         "document_search_oracle_test.go",
         "document_search_test.go",
         "document_search_trigger_test.go",

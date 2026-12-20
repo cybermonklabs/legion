@@ -22,14 +22,17 @@ import (
 // holds at most half of it, so a pass writes one or two whole buckets.
 const DocumentSearchLexemeBudget = 2000
 
-// documentSearchStoredBytesALexeme is the fewest stored bytes a lexeme of a document vector takes:
-// its 4-byte entry, before its text and its positions.
+// documentSearchStoredBytesALexeme is the fewest stored bytes a lexeme of a document vector takes
+// once compression is counted: uncompressed, its WordEntry alone is 4 bytes, before its text and its
+// positions, and the fixture's smallest stored bytes a lexeme among the documents the fill packs is
+// at least that (the pull request's body gives the figure).
 const documentSearchStoredBytesALexeme = 4
 
-// documentSearchFillBytes is the lexeme budget in the stored bytes of a document_search row's vector
-// (pg_column_size, read from its TOAST pointer without the vector), which the fill packs its batches
-// by where a lexeme count would read every candidate's vector: a batch within it holds at most the
-// lexeme budget. A document over it goes through the queue's passes.
+// documentSearchFillBytes is the lexeme budget in the stored bytes of a document_search row's vector,
+// which the fill packs its batches by: pg_column_size, the stored and possibly compressed size, read
+// from the TOAST pointer without the vector, where a lexeme count would read every candidate's
+// vector. A batch within it holds at most the lexeme budget. A document over it goes through the
+// queue's passes.
 const documentSearchFillBytes = DocumentSearchLexemeBudget * documentSearchStoredBytesALexeme
 
 // documentSearchCandidates is how many document_search rows a fill batch reads past its cursor.
