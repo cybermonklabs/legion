@@ -2,10 +2,11 @@
 // table, and reads the skills index a session's requests carry.
 //
 // A definition is a Markdown file with YAML front matter, in the form Claude Code and Oh My Pi
-// agent files share: name, description, model, fallback_models, tools and skills
-// (autoloadSkills is Oh My Pi's name for skills). A model is a selector: `provider/model`, a role
-// `@role` or a bare alias the deployment defines as a role, each with an optional effort suffix
-// such as `:high`. A model list is tried in order, and its fallback models after it.
+// agent files share: name, description, model, fallback_models, tools, skills (autoloadSkills is
+// Oh My Pi's name for skills) and compaction, the order of compaction methods. A model is a
+// selector: `provider/model`, a role `@role` or a bare alias the deployment defines as a role,
+// each with an optional effort suffix such as `:high`. A model list is tried in order, and its
+// fallback models after it.
 package agentdef
 
 import (
@@ -17,10 +18,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 // Definition is one agent definition, as its file states it.
@@ -36,9 +40,19 @@ type Definition struct {
 	Tools []string
 	// Prompt is the body after the front matter: the role prompt.
 	Prompt string
+	// Compaction is the order in which compaction methods are tried, DefaultCompaction where the
+	// definition names none.
+	Compaction []event.Method
 	// Digest is the SHA-256 of the file's bytes, which a session records beside the agent's name.
 	Digest string
 }
+
+// DefaultCompaction is the order of compaction methods a definition that names none takes.
+var DefaultCompaction = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodSoft}
+
+// compactionMethods are the methods a definition may name: every method but the first window's.
+var compactionMethods = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff,
+	event.MethodSoft, event.MethodNewWindow}
 
 // Load reads and parses the definition at path.
 func Load(path string) (Definition, error) {
@@ -63,6 +77,7 @@ type frontMatter struct {
 	Tools          *names `yaml:"tools"`
 	Skills         names  `yaml:"skills"`
 	AutoloadSkills names  `yaml:"autoloadSkills"`
+	Compaction     names  `yaml:"compaction"`
 }
 
 // names is a list written as a YAML sequence of strings or as one comma-separated string.
@@ -134,6 +149,17 @@ func Parse(data []byte) (Definition, error) {
 	for _, sel := range def.Models {
 		if _, err := ParseSelector(sel); err != nil {
 			return Definition{}, fmt.Errorf("model %q: %w", sel, err)
+		}
+	}
+	def.Compaction = slices.Clone(DefaultCompaction)
+	if fm.Compaction != nil {
+		def.Compaction = def.Compaction[:0]
+		for _, name := range dedupe(fm.Compaction) {
+			method := event.Method(name)
+			if !slices.Contains(compactionMethods, method) {
+				return Definition{}, fmt.Errorf("compaction method %q is none of %q", name, compactionMethods)
+			}
+			def.Compaction = append(def.Compaction, method)
 		}
 	}
 	return def, nil
@@ -228,7 +254,23 @@ type Provider struct {
 	Account string
 	// APIVersion is recorded on each reply, which is replayed only to the same API and model.
 	APIVersion string
-	Prices     map[string]agentloop.Price
+	// Models holds what the deployment knows of each of the provider's models, by model id; a
+	// model it does not list calls at no price and with no image or remote compaction.
+	Models map[string]ModelEntry
+}
+
+// ModelEntry is what a deployment knows of one model: what it charges, whether it reads images and
+// how many one request may carry, and whether its provider compacts its context remotely.
+type ModelEntry struct {
+	Price            agentloop.Price
+	Vision           bool
+	ImageLimit       int
+	RemoteCompaction bool
+}
+
+// Entry is the deployment's entry for the route's model.
+func (d Deployment) Entry(r Route) ModelEntry {
+	return d.Providers[r.Provider].Models[r.Model]
 }
 
 // Resolve is the ordered list of routes a turn of def may call: the deployment's entry for the
@@ -304,7 +346,7 @@ func (d Deployment) Model(r Route) (agentloop.Model, error) {
 		},
 		ID:     r.Model,
 		Effort: r.Effort,
-		Price:  p.Prices[r.Model],
+		Price:  p.Models[r.Model].Price,
 	}, nil
 }
 
