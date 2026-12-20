@@ -1384,6 +1384,11 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 				continue
 			}
 			requireKeyStatementTerms(t, name, texts[name])
+			if strings.Contains(name, "_stored_") {
+				// The stored form is the list's own read of the stored membership, whose text holds
+				// both filters' terms, each gated by its parameters (keyStatementTerms).
+				continue
+			}
 			for _, term := range []string{"priority_candidates", "priority_inherited", "filter_priority"} {
 				if !strings.Contains(name, "_priority") && regexp.MustCompile(`\b`+term+`\b`).MatchString(texts[name]) {
 					t.Errorf("the key statement %s holds no priority filter's terms, yet names %s", name, term)
