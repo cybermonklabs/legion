@@ -29,6 +29,8 @@ export interface IssueFiltersState {
    *  claim counts as held - no claim is called free from a list that did not answer - and the
    *  control row says so. `undefined` while the filter is off or the list is current or loading. */
   readonly unclaimedUnchecked: "refilling" | "unreachable" | undefined;
+  /** Only issues with no parent: the Board's Roots only. */
+  readonly roots: boolean;
   readonly activeFilterCount: number;
   /** The Board's chips, one per narrowing that is on, as `filterChips` draws them. */
   readonly activeFilters: FilterChip[];
@@ -37,6 +39,7 @@ export interface IssueFiltersState {
   readonly setNeedsYou: (next: boolean) => void;
   readonly setUnclaimed: (next: boolean) => void;
   readonly setUnread: (next: boolean) => void;
+  readonly setRoots: (next: boolean) => void;
   /** Whether `issue` passes every active filter. */
   readonly matches: (issue: IssueSummary, lastReadSequence: number) => boolean;
 }
@@ -60,15 +63,17 @@ const ISSUE_FILTER_PARAMS = {
   q: cappedTextParam(),
   unclaimed: flagParam(),
   unread: flagParam(),
+  roots: flagParam(),
 };
 
 /**
  * The project page's issue filters, read from and written to the URL - `?label=` (repeatable),
- * `?q=`, `?needs-you=1`, `?unread=1`, `?unclaimed=1` - so the control row and the issues table share
- * one filter state and a filtered view survives a reload. Every write replaces the history
- * entry, as the label filter always has. The table's own `?status=` column filter is its
- * business, not this hook's. `listed` is the issues `matches` judges: while the Unclaimed filter
- * is on, the registry read names every one's claim holder, drawn or not.
+ * `?q=`, `?needs-you=1`, `?unread=1`, `?unclaimed=1`, `?roots=1` - so the control row and the
+ * issues table share one filter state and a filtered view survives a reload. Every write replaces
+ * the history entry, as the label filter always has. The table's own `?status=` column filter is
+ * its business, not this hook's, and Roots only is the Board's: the table does not read it.
+ * `listed` is the issues `matches` judges: while the Unclaimed filter is on, the registry read
+ * names every one's claim holder, drawn or not.
  */
 export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): IssueFiltersState {
   const [params, setParams] = useAddressFields(ISSUE_FILTER_PARAMS);
@@ -77,6 +82,7 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
   const needsYou = params["needs-you"];
   const unread = params.unread;
   const unclaimed = params.unclaimed;
+  const roots = params.roots;
   const holders = useMemo(() => (unclaimed ? claimHolders(listed) : []), [listed, unclaimed]);
   const registry = useAgentRegistry({ sessions: holders }, unclaimed);
   const setSearch = useCallback((next: string) => setParams({ q: next }), [setParams]);
@@ -84,6 +90,7 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
   const setNeedsYou = useCallback((next: boolean) => setParams({ "needs-you": next }), [setParams]);
   const setUnread = useCallback((next: boolean) => setParams({ unread: next }), [setParams]);
   const setUnclaimed = useCallback((next: boolean) => setParams({ unclaimed: next }), [setParams]);
+  const setRoots = useCallback((next: boolean) => setParams({ roots: next }), [setParams]);
   const matches = useCallback(
     (issue: IssueSummary, lastReadSequence: number): boolean => {
       const query = search.trim().toLocaleLowerCase();
@@ -91,19 +98,21 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
         (!needsYou || issue.open_asks > 0) &&
         (!unread || issueIsUnread(issue, lastReadSequence)) &&
         (!unclaimed || issue.claim === null || claimIsTakeable(issue.claim, registry)) &&
+        (!roots || issue.parent === null) &&
         (query === "" ||
           issue.key.toLocaleLowerCase().includes(query) ||
           issue.title.toLocaleLowerCase().includes(query))
       );
     },
-    [needsYou, registry, search, unclaimed, unread]
+    [needsYou, registry, roots, search, unclaimed, unread]
   );
   const activeFilterCount =
     labels.length +
     Number(search.trim() !== "") +
     Number(needsYou) +
     Number(unread) +
-    Number(unclaimed);
+    Number(unclaimed) +
+    Number(roots);
   const activeFilters: FilterChip[] = [
     ...labels.map((label) => ({
       label: `Label: ${label}`,
@@ -115,6 +124,7 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
     ...(needsYou ? [{ label: "Needs you", remove: () => setNeedsYou(false) }] : []),
     ...(unread ? [{ label: "Unread", remove: () => setUnread(false) }] : []),
     ...(unclaimed ? [{ label: "Unclaimed", remove: () => setUnclaimed(false) }] : []),
+    ...(roots ? [{ label: "Roots only", remove: () => setRoots(false) }] : []),
   ];
   return {
     activeFilterCount,
@@ -122,9 +132,11 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
     labels,
     matches,
     needsYou,
+    roots,
     search,
     setLabels,
     setNeedsYou,
+    setRoots,
     setSearch,
     setUnclaimed,
     setUnread,

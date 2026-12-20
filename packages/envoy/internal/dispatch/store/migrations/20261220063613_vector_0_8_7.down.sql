@@ -1,0 +1,13 @@
+-- 20261220063613_vector_0_8_7.down.sql
+--
+-- Takes nothing back, on purpose: pgvector ships no downgrade script. Its update scripts only go
+-- up (vector--0.8.5--0.8.6.sql, vector--0.8.6--0.8.7.sql), so
+-- `alter extension vector update to '0.8.5'` fails with
+-- `extension "vector" has no update path from version "0.8.7" to version "0.8.5"`, and no
+-- statement moves an installed version back.
+--
+-- The release before this one runs on vector 0.8.7 as it ran on the older version, since the
+-- update changes no object a query uses (the up file says why), so a rollback of the image needs
+-- no rollback of the extension. To get an older version back, dump the database and restore the
+-- dump into a new database on a server whose pgvector is that version, where
+-- `create extension vector` installs it before the restore.

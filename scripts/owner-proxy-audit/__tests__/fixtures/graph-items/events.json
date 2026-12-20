@@ -9,7 +9,7 @@
     "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000e1" },
     "notify": false,
     "created_at": "2026-12-09T22:00:00.000000Z",
-    "payload": { "body": "A comment of the runner's actor from before the window." }
+    "payload": { "body": "A comment of a wake's actor from before the window." }
   },
   {
     "id": 20,
@@ -85,6 +85,6 @@
     "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000e1" },
     "notify": false,
     "created_at": "2026-12-11T01:00:00.000000Z",
-    "payload": { "body": "A comment of the runner's actor from after the window." }
+    "payload": { "body": "A comment of a wake's actor from after the window." }
   }
 ]

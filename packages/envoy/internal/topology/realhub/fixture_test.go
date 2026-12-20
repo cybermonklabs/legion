@@ -102,6 +102,7 @@ type hub struct {
 	members []*cmdtest.Process
 	callout *cmdtest.Process
 	http    *http.Client
+	ctx     context.Context
 }
 
 // newHub writes the cluster's keys, users and configurations into its own temporary directory.
@@ -109,8 +110,8 @@ type hub struct {
 // bind lost after LoopbackPorts returns retries the whole start on fresh ports and a fresh host.
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
-	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}}
-	h.http = &http.Client{Transport: &http.Transport{}, Timeout: 2 * time.Second}
+	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
+	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
 	keys, err := testnats.MakeCalloutKeys()
 	require.NoError(t, err)
@@ -200,27 +201,26 @@ cluster {
 			h.members = append(h.members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
 		}
 		var failure error
-		ready := testwait.Holds(30*time.Second, testwait.Poll, func() bool {
-			all := true
+		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
+			ready := 0
 			for _, p := range h.members {
 				out := p.Output.String()
 				if strings.Contains(out, "address already in use") {
 					failure = errors.New(out)
-					return true
+					return "", true
 				}
 				select {
 				case <-p.Exited:
 					failure = fmt.Errorf("member exited before ready:\n%s", out)
-					return true
+					return "", true
 				default:
 				}
-				all = all && strings.Contains(out, "Server is ready")
+				if strings.Contains(out, "Server is ready") {
+					ready++
+				}
 			}
-			return all
+			return fmt.Sprintf("%d of %d members ready", ready, len(h.members)), ready == len(h.members)
 		})
-		if !ready {
-			failure = errors.New("members did not become ready within 30 seconds")
-		}
 		if failure != nil {
 			for _, p := range h.members {
 				_ = p.Cmd.Process.Kill()
@@ -288,7 +288,11 @@ func (h *hub) stopCallout(t *testing.T) {
 
 // monitor reads a member's loopback-only HTTP monitoring endpoint without an environment proxy.
 func (h *hub) monitor(i int, path string, into any) error {
-	response, err := h.http.Get(h.monitors[i] + path)
+	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.monitors[i]+path, nil)
+	if err != nil {
+		return err
+	}
+	response, err := h.http.Do(request)
 	if err != nil {
 		return err
 	}
@@ -372,10 +376,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 	})
 	for i, server := range h.urls {
 		p := h.connect(t, user("admin"), server)
+		reads := testnats.NewReadLimit()
 		testwait.Until(t, fmt.Sprintf("JetStream answers through member %d", i+1), func() (string, bool) {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-			defer cancel()
-			msg, err := p.conn.RequestWithContext(ctx, jsAPI+"INFO", nil)
+			msg, err := h.request(reads, p.conn, jsAPI+"INFO", nil)
 			if err != nil {
 				return err.Error(), false
 			}
@@ -427,10 +430,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 		Name: placement, Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
 	})
 	require.NoError(t, err)
+	reads := testnats.NewReadLimit()
 	request := func(subject string, body []byte) string {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
-		msg, err := admin.conn.RequestWithContext(ctx, subject, body)
+		msg, err := h.request(reads, admin.conn, subject, body)
 		if err != nil {
 			return err.Error()
 		}
@@ -492,6 +494,18 @@ func (h *hub) routeSet() (string, bool, error) {
 	}
 	slices.Sort(set)
 	return strings.Join(set, " "), true, nil
+}
+
+// request sends one JetStream API request, bounded as testnats.ReadWithin bounds a read: only the
+// meta leader answers some requests, so one sent across a leader change gets no answer, and its
+// caller, inside testwait.Until, sends it again under the longer wait the ReadLimit has grown to.
+// The placement probe's create and delete go through it too, and were sent again on a lost answer
+// before: a create of the config the server already holds is answered as one, and after a delete
+// the server applied but did not answer, the probe's next round creates the stream again.
+func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
+	return testnats.ReadWithin(h.ctx, reads, func(ctx context.Context) (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, subject, body)
+	})
 }
 
 // reloadPoolSize rewrites member i's cluster block with a route pool of size connections, sends
@@ -570,7 +584,7 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 	case "revisions":
 		p.inbox = revisionsInbox
 	}
-	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()), nats.NoReconnect(), nats.Timeout(2 * time.Second),
+	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()),
 		nats.CustomInboxPrefix(p.inbox), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { p.errors <- err })}
 	if id.seeded {
 		option, err := nats.NkeyOptionFromSeed(h.seeds[id.name])
@@ -582,7 +596,7 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 		opts = append(opts, nats.UserInfo(natscred.ServiceUser, strings.TrimSpace(string(token))))
 	}
 	var err error
-	p.conn, err = nats.Connect(server, opts...)
+	p.conn, err = testnats.ConnectSeed(t, server, "", opts...)
 	require.NoError(t, err, "connect as %s with inbox %s", id, p.inbox)
 	t.Cleanup(p.conn.Close)
 	t.Logf("$ NATS connect %s as %s, inbox %s", server, id, p.inbox)
@@ -636,7 +650,7 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	sub, err := p.conn.ChanSubscribe(inbox, replies)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, p.conn.Flush())
+	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	data := body(t, value)
 	t.Logf("$ NATS request as %s, inbox %s: %s %s", p.id, p.inbox, subject, data)
 	require.NoError(t, p.conn.PublishRequest(subject, inbox, data))
@@ -650,7 +664,7 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("no asynchronous permission violation was observed; a timeout proves no refusal")
 	}
-	require.NoError(t, p.conn.Flush())
+	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	select {
 	case msg := <-replies:
 		t.Fatalf("refused request also received a reply: %s", msg.Data)

@@ -27,6 +27,10 @@ const IntrospectPath = "/v1/oauth/introspect"
 // which waits as its arm says.
 const introspectTimeout = 5 * time.Second
 
+// IntrospectTimeout is introspectTimeout, for a caller that bounds a request around this check:
+// the Envoy listener's bound on a stop whose caller has gone (cmd/listener's stopRequestBound).
+const IntrospectTimeout = introspectTimeout
+
 // WaitArm bounds one introspection, given its context and the production bound
 // (introspectTimeout), through the broker's answer and the read of its body. The returned cancel
 // function releases the introspection's context. An arm must keep an earlier cancellation or
@@ -182,6 +186,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	caller := Caller{
 		Session:      answer.Session,
 		Person:       answer.Person,
+		PersonPod:    answer.PersonPod,
 		Service:      answer.Service,
 		Projects:     slices.Clone(answer.Projects),
 		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),

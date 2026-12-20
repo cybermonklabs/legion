@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain removes the NATS server the package's tests share (testnats.Main).
@@ -80,23 +81,18 @@ func TestAwaitSignalsReadyOnlyAfterOpeningLog(t *testing.T) {
 	go func() {
 		done <- runAwait([]string{"-log", log, "-ready-file", ready, "-match", "found", "-timeout", "5s"})
 	}()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
+	testwait.Eventually(t, "the awaiter's ready file", func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("awaiter ended before ready: %v", err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("awaiter never signaled readiness")
+		_, err := os.Stat(ready)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond)
-	}
+		return err == nil
+	})
 	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)

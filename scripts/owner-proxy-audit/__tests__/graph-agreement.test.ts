@@ -347,17 +347,17 @@ test("no case directory names the record or the outcome its judge is scored agai
     expect(name).toMatch(/^case-[A-Za-z0-9]{6}$/);
     for (const leak of ["questions", "hand_on", "close", "link"]) expect(name).not.toContain(leak);
   }
-  // The report keeps each directory's case, in the runner's own record.
+  // The report keeps each directory's case, in the backtest's own record.
   const report = readFileSync(run.report, "utf8");
   for (const { dir } of run.judged) expect(report).toContain(dir);
 }, 30_000);
 
-test("the backtest leaves out an answer the runner would refuse, and counts it apart", async () => {
+test("the backtest leaves out an answer the judge's caller would refuse, and counts it apart", async () => {
   const run = await backtest([], () => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }));
   const report = readFileSync(run.report, "utf8");
 
   expect(run.code).toBe(2);
-  expect(report).toContain("whose answer the runner would refuse 2");
+  expect(report).toContain("whose answer the judge's caller would refuse 2");
 }, 30_000);
 
 test("the backtest refuses a case whose packet holds a thread it cannot hold to the cut, before its judge runs, and counts it", async () => {
@@ -496,7 +496,7 @@ test("the command with no arguments prints its usage and exits 2", () => {
   expect(r.stdout.toString()).toContain("usage:");
 });
 
-// --- the live outcome reading, over a runner state directory ---
+// --- the live outcome reading, over a state directory of the judge runs ---
 
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";
