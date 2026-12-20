@@ -592,7 +592,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     // A container, so the sidebar stands beside the body only where the page's own column has
     // room for both (60rem). The section is the page's own element, which says what scrolls it
     // (`theBoxThatScrollsIt`).
-    <section className="@container" ref={page}>
+    <section ref={page}>
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}
