@@ -42,10 +42,17 @@ type Model struct {
 	// Pace is the caller's share of the model's deployment on the process's one pacer
 	// (modelpace); nil paces nothing.
 	Pace *modelpace.Caller
-	// Timeout bounds one call, its wait for the pacer included; zero is DefaultTimeout.
+	// Timeout bounds one call, its wait for the pacer included; zero is DefaultTimeout (Bound).
 	Timeout time.Duration
-	// Clock sets the call's deadline and measures each try's model time; nil is clock.Real().
+	// Clock sets the call's deadline, runs each try's model run (agentloop.Request.Clock) and
+	// measures each try's model time; nil is clock.Real().
 	Clock clock.Clock
+}
+
+// Bound is how long one call of the model may take, its wait for the pacer included: Timeout, or
+// DefaultTimeout where Timeout is zero.
+func (m Model) Bound() time.Duration {
+	return cmp.Or(m.Timeout, DefaultTimeout)
 }
 
 func (m Model) clock() clock.Clock {
@@ -116,14 +123,14 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // redirect or a token that could not be read. Every try waits for the pacer first, charged with
 // the prompt's estimated tokens and the whole reply's bound, so every try is paid for, and settles
 // that charge to the tokens the provider reported it used, where the provider reported them.
-// Every try runs inside the call's one time bound (Model.Timeout, and ctx's own deadline where it
+// Every try runs inside the call's one time bound (Model.Bound, and ctx's own deadline where it
 // is sooner): a try that cannot start inside it is not made, and the call ends on the fault of the
 // try before it. So a retry never makes a call last longer. Every failure is a *ModelError, and
 // the Call holds every try made.
 func call[T any](ctx context.Context, m Model, purpose, system, input string, schema json.RawMessage, usable func(T) string) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
-	ctx, cancel := context.WithDeadline(ctx, m.clock().Now().Add(cmp.Or(m.Timeout, DefaultTimeout)))
+	ctx, cancel := context.WithDeadline(ctx, m.clock().Now().Add(m.Bound()))
 	defer cancel()
 	var last error
 	for c.Attempts < callTries {
@@ -182,7 +189,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 	}
 	clk := m.clock()
 	// The run's own bound is the time the call has left after the pacer's wait.
-	left := cmp.Or(m.Timeout, DefaultTimeout)
+	left := m.Bound()
 	if deadline, ok := ctx.Deadline(); ok {
 		left = deadline.Sub(clk.Now())
 	}
@@ -201,6 +208,7 @@ func (m Model) try(ctx context.Context, c *Call, system, input string, schema js
 		NoCache: true,
 		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
 		Final:   schema,
+		Clock:   clk,
 	})
 	c.Elapsed += clk.Now().Sub(started)
 	if reservation != nil && result.Usage.Metered {

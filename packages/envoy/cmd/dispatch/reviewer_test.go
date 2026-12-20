@@ -3,14 +3,19 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -147,5 +152,64 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 			t.Errorf("%s %q: the definition called %s %q with reasoning_effort %v, want %s %q with %v",
 				api.TestModelHeader, c.header, calls[0].Protocol, calls[0].Model, body["reasoning_effort"], c.protocol, c.model, c.effort)
 		}
+	}
+}
+
+// The model main builds for an anthropic group, the kind through which a deployment reaches the
+// operator's model gateway, still answers a rewrite that the gateway holds for one rate limit's
+// whole retry-after before its first byte, 60 s and 0.75 s of jitter, and that then takes 70 s to
+// generate, the longest rewrite of an ask measured through the gateway. The spans run on a fake
+// clock, which the stand-in gateway moves as it holds and as it generates; the call's bound and its
+// run's bound are armed on that clock.
+func TestTheGatewayModelOutlastsOneHoldAndTheLongestRewrite(t *testing.T) {
+	t.Parallel()
+	const (
+		hold       = 60*time.Second + 750*time.Millisecond
+		generation = 70 * time.Second
+	)
+	fake := clocktest.New(time.Now())
+	original := reviewer.Text{Kind: reviewer.KindAsk, Body: "Ship the pool's retry today?", Options: []model.AskOption{
+		{Label: "Ship", Description: "Turn the retry on today"},
+		{Label: "Hold", Description: "Wait for the client bounds"},
+	}}
+	reply, err := json.Marshal(map[string]any{"body": original.Body, "options": reviewer.OptionWords(original.Options), "multiple": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fake.Advance(hold)
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(event string, data any) {
+			encoded, err := json.Marshal(data)
+			if err != nil {
+				panic(err)
+			}
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, encoded)
+			w.(http.Flusher).Flush()
+		}
+		send("message_start", map[string]any{"type": "message_start", "message": map[string]any{
+			"id": "msg_gateway", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": []any{},
+			"stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 1000, "output_tokens": 1},
+		}})
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		fake.Advance(generation)
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": string(reply)}})
+		send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 9000}})
+		send("message_stop", map[string]any{"type": "message_stop"})
+	}))
+	t.Cleanup(gateway.Close)
+	boot := resolveWith(t, standInGroup(rewriteDefineModel, modelKindAnthropic, map[string]string{"DISPATCH_TEST_MODEL_URL": gateway.URL}))
+	m, err := boot.Writing.RewriteDefineModel.reviewerModel(modelpace.New(modelpace.Config{Now: fake.Now, Sleep: fake.Sleep}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Clock = fake
+	rewritten, err := reviewer.Rewrite(t.Context(), m, reviewer.DefaultRules, reviewer.Record{Text: original}, reviewer.Answer{})
+	if err != nil || len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 1 {
+		t.Fatalf("Rewrite = %+v, %v, want one call answered on its one try within the model's bound of %s", rewritten.Calls, err, m.Bound())
+	}
+	if call := rewritten.Calls[0]; call.Elapsed != hold+generation || call.Served != "claude-opus-5-5" {
+		t.Errorf("the call took %s and was served by %q, want the %s of the hold and the generation, by the gateway's claude-opus-5-5", call.Elapsed, call.Served, hold+generation)
 	}
 }

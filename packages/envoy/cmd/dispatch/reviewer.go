@@ -23,20 +23,30 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.Rewrite
 		slog.Info("dispatch: Rewrite and Define are off: their model group is unset", "setting", rewriteDefineModelSpec.prefix+"KIND")
 		return nil, nil
 	}
-	model, err := group.agentloopModel()
-	if err != nil {
-		return nil, fmt.Errorf("Rewrite and Define's model: %w", err)
-	}
-	pace, err := group.pace(pacer)
+	model, err := group.reviewerModel(pacer)
 	if err != nil {
 		return nil, fmt.Errorf("Rewrite and Define's model: %w", err)
 	}
 	slog.Info("dispatch: Rewrite and Define are on", "kind", group.Kind, "deployment", group.Deployment,
 		"stand_in", group.StandIn, "rules", cfg.ReviewerRules)
 	return api.NewRewriteDefine(api.RewriteDefineConfig{
-		Model: reviewer.Model{Model: model, Pace: pace},
+		Model: model,
 		Rules: cfg.ReviewerRules,
 	}), nil
+}
+
+// reviewerModel is the model Rewrite and Define call for the group, with its share of its
+// deployment on pacer.
+func (g modelGroup) reviewerModel(pacer *modelpace.Pacer) (reviewer.Model, error) {
+	model, err := g.agentloopModel()
+	if err != nil {
+		return reviewer.Model{}, err
+	}
+	pace, err := g.pace(pacer)
+	if err != nil {
+		return reviewer.Model{}, err
+	}
+	return reviewer.Model{Model: model, Pace: pace}, nil
 }
 
 // newTestModels builds the models a test request may name in its Dispatch-Test-Model header

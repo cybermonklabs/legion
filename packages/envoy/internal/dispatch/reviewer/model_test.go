@@ -279,13 +279,25 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	if _, err := m.Pace.Reserve(t.Context(), 0, 2*charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
-	fake.MoveAtEachArm(t)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
-	if err != nil || len(rewritten.Calls) != 1 {
-		t.Fatalf("Rewrite = %+v, %v, want the one rewrite call", rewritten.Calls, err)
+	// The try's run arms its bound on the fake too, so the test moves the fake through the
+	// pacer's wait alone, as the stand-in moves it through the model's time.
+	type outcome struct {
+		rewritten Rewritten
+		err       error
 	}
-	if got := rewritten.Calls[0]; got.Queued != 30*time.Second || got.Elapsed != held {
-		t.Errorf("the call queued %s and took %s, want 30s of queue, a charge at a quota of two a minute, and the %s the model took", got.Queued, got.Elapsed, held)
+	done := make(chan outcome, 1)
+	go func() {
+		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+		done <- outcome{rewritten, err}
+	}()
+	armed := fake.AwaitArmed(t, "the try's wait for half the minute's quota", 1)
+	fake.Set(armed[0])
+	got := testwait.Receive(t, "the rewrite's end", done)
+	if got.err != nil || len(got.rewritten.Calls) != 1 {
+		t.Fatalf("Rewrite = %+v, %v, want the one rewrite call", got.rewritten.Calls, got.err)
+	}
+	if call := got.rewritten.Calls[0]; call.Queued != 30*time.Second || call.Elapsed != held {
+		t.Errorf("the call queued %s and took %s, want 30s of queue, a charge at a quota of two a minute, and the %s the model took", call.Queued, call.Elapsed, held)
 	}
 }
 
