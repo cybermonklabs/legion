@@ -420,6 +420,15 @@ It adds `issues.search_whole` with no index, which the issues trigger writes at 
 The last step drops the old column, `search_narrow`.
 The cutover stays refused until a release clears `cut_refused_at`.
 
+**A document's search lexemes live in chunks a background build writes, and a version insert writes no GIN entry once the cutover is set.**
+Migration [`20261220224510_document_search_chunks`](migrations/20261220224510_document_search_chunks.up.sql) creates the owed versions `document_search_owed`, the builds in progress `document_search_builds`, the chunks `document_search_chunks` (one stripped vector of each hash bucket of whole lexemes, under its own GIN with `fastupdate` off), each document's complete state `document_search_state`, the cutover row `document_search_cutover` and the process registration `server_process_document_search_chunks`.
+A reader reads a document from its state where the state's version is at least its `document_search` row's, else from that row (`document_search_current`, and `documentSearchMatching` and `documentSearchHolding` in `../api/document_search_read.go` for a GIN reader): it takes candidates from the chunks the state names by digest and from the legacy GIN, and tests and ranks on the version's own `artifact_versions.search`.
+Before the cutover a version insert writes `document_search` as before, and its owed row; after it, the owed row alone.
+`BuildOwedDocumentSearch`, which a loop in every process runs, claims the owed document due first without waiting and builds it one transaction at a time: the plan of its version's buckets and digests, chunk passes of whole buckets within `DocumentSearchLexemeBudget` lexemes (a document within the budget in the plan's transaction), and one swap that writes the state and deletes the chunks it no longer names; after each pass the document goes behind every other due document.
+`StepDocumentSearchChunks` sets the cutover once no process of an earlier build is in the fleet and `cut_refused_at` is null, and fills the states of the documents stored before the migration in batches packed by the stored bytes of their vectors (`pg_column_size`, possibly compressed), a larger document owed to the build.
+Each transaction waits for no lock past 1 ms and ends at 5 s.
+Before rolling back to a build that reads `document_search` alone, past the cutover, run `envoy-dispatch document-search-rebuild` (`StepDocumentSearchRebuild`); [processes](../../../../../docs/site/src/content/docs/dispatch/server/processes.md) gives its steps.
+
 **The search table holds one row for every item that today's keyword arms search.**
 Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
 `search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
