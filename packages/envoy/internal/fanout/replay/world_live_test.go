@@ -163,11 +163,16 @@ func (w *world) register(c string, topics []string) uint64 {
 }
 
 // publish stores, as the test writer, a source of model topic on its subject and returns its
-// sequence.
+// sequence. A source of G is a GitHub event that names repoG, the repository whose set in force
+// fan-out decides it by.
 func (w *world) publish(topic string) uint64 {
 	w.t.Helper()
 	subject := subjectOf(topic)
-	ack, err := w.writer.Publish(testnats.Context(w.t), subject, []byte(`{"test":"replay"}`))
+	data := []byte(`{"test":"replay"}`)
+	if topic == "G" {
+		data = fanouttest.GitHubEvent(w.t, subject, fanouttest.RepositoryPayload(repoG))
+	}
+	ack, err := w.writer.Publish(testnats.Context(w.t), subject, data)
 	if err != nil || ack.Stream != bus.Stream {
 		w.t.Fatalf("store a source on %s: %+v, %v; want it in %s", subject, ack, err, bus.Stream)
 	}

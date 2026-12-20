@@ -1071,6 +1071,60 @@ func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *test
 	}
 }
 
+// (dl10) Retention past the checkpoint is decided by ENVOY_NOTIFICATIONS' first sequence alone,
+// never by a read that answers no message. Owner A copies s1 and checkpoints it, and s2 is stored.
+// Owner B recovers while every message get of s2 through its connection answers no message, as a
+// deposed leader or a failed load answers it, and the stream's first sequence is at or below s2:
+// the recovery owes no gap marker and starts after s1, and B copies s2 and checkpoints it. Once
+// retention has taken every message through s3, the stream's first sequence is above the source
+// after B's checkpoint: owner C's recovery owes a retention marker there, which each mailbox holds
+// before the copy of a later source.
+func TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1 := ctxN(1)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	notifications := r.streamID(t, bus.Stream)
+	mailbox := mailboxOf(t, sid(0), c1)
+
+	b, _, bProxy := r.acquire(t, 1, config(0, holderB))
+	bw := writerOf(t, b, 0)
+	for _, read := range []string{readFrom(s2, ""), fmt.Sprintf(`{"seq":%d}`, s2)} {
+		bProxy.NoMessageAnswers(t, notificationsGet, read, testnats.UntilReleased)
+	}
+	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	if len(rec.Gaps) != 0 || rec.After.Seq != s1 {
+		t.Fatalf("the recovery with every read of s2 answering no message is %+v, want no gap marker and its start after s1, %d", rec, s1)
+	}
+	r.process(t, bArm, s2)
+	r.commit(t, b, bw, s2)
+	r.requireLog(t, mailbox, native.MarkerRegistration, copyAt(notifications, s1), copyAt(notifications, s2))
+
+	s3 := r.publish(t, restoreTopic, bus.Stream)
+	s, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s3+1)); err != nil {
+		t.Fatalf("purge %s below %d: %v", bus.Stream, s3+1, err)
+	}
+	_, cw := r.owner(t, 0, holderC)
+	rec, cArm := r.recoverAndRebuild(t, cw, bArm.State())
+	if want := (protocol.Position{StreamID: notifications, Seq: s2 + 1}); len(rec.Gaps) != 1 || rec.Gaps[0].Kind != native.GapKindRetention || rec.Gaps[0].Gap != want {
+		t.Fatalf("the recovery once retention took the sources after the checkpoint owes %+v, want one retention marker at %+v", rec.Gaps, want)
+	}
+	s4 := r.processNew(t, cArm, restoreTopic)
+	r.requireLog(t, mailbox,
+		native.MarkerRegistration, copyAt(notifications, s1), copyAt(notifications, s2),
+		"gap "+native.GapKindRetention,
+		copyAt(notifications, s4))
+	r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindRetention, GapStreamID: notifications, GapFirstSeq: s2 + 1})
+}
+
 // familySubject is the daemon's agent-input family subject of the tests' project for the rig's
 // session.
 func familySubject(t *testing.T) string {

@@ -38,7 +38,14 @@ const (
 	// AuthorityRewriteInterval is the longest the authority writer leaves a key's set in force
 	// without storing it again, so the newest record of a key at or before a source lies within it.
 	AuthorityRewriteInterval = 24 * time.Hour
+	// RetentionAge is ENVOY_NOTIFICATIONS' age (contracts.DeliveryDuplicateWindow): a record more
+	// than RetentionAge and contracts.ClockSkewBound old by fan-out's clock has left the stream.
+	RetentionAge = 72 * time.Hour
 )
+
+// AuthorityRecords is the filter of every authority change and pass record, so a read of the chain
+// through it ends at a pass record itself, never at a "no message" between the records.
+const AuthorityRecords = "notifications.envoy.authority.>"
 
 // Position is a message's place in a stream: the stream's identity and the sequence.
 type Position struct {
@@ -47,7 +54,8 @@ type Position struct {
 }
 
 // Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it.
-// Header and Data never choose its route; sender-notice bodies must pass rolenotice's decoder.
+// Its headers never choose a route; GitHub authority uses the event's repository, and a
+// sender-notice body must pass rolenotice's decoder before any copy.
 type Source struct {
 	// StreamID is the identity of the stream that stored the source, and Seq its sequence there.
 	StreamID string
@@ -152,8 +160,16 @@ const (
 	// WithheldOutsideProjects is a source whose set in force names no project of the context's scope
 	// while each of them is fresh: outside its projects, with no marker.
 	WithheldOutsideProjects WithheldReason = "outside_projects"
-	// WithheldUnknownRepository is a source whose repository has no set in force.
-	WithheldUnknownRepository WithheldReason = "unknown_repository"
+	// WithheldNotInProject is a source whose event names no repository of its subject's key, with no
+	// marker, or names one that no set in force lists, with a marker only in a context a project of
+	// whose scope is stale, since that project's answer may list it.
+	WithheldNotInProject WithheldReason = "not_in_project"
+	// WithheldAmbiguousKey and WithheldPrototypeKey are a source whose event names its payload or repo
+	// under keys its readers disagree on (githubevent.ErrAmbiguousKey, githubevent.ErrPrototypeKey):
+	// no repository is read from it, so it is withheld from every context with no marker, under the
+	// reasons the edge listener counts such a frame under.
+	WithheldAmbiguousKey WithheldReason = "ambiguous_key"
+	WithheldPrototypeKey WithheldReason = "prototype_key"
 	// WithheldAuthorityNotRetained is a backfilled source whose authority at its own position needs a
 	// record the stream no longer keeps; it owes a repository_withheld marker.
 	WithheldAuthorityNotRetained WithheldReason = "authority_not_retained"
@@ -221,9 +237,14 @@ type Read struct {
 	// FirstSeq is the source stream's first sequence, which a backfill under floor_unknown starts
 	// before.
 	FirstSeq uint64
-	// FirstStoredAt is the stored time of the source stream's first sequence, which tells a
-	// backfill's authority read whether the records a decision needs are still retained.
+	// FirstStoredAt is the stored time of the source stream's first sequence, and ReadAt fan-out's
+	// clock when the read was made: a backfill's authority read takes a record it needs as no
+	// longer retained only where the first sequence's stored time is after it, or where it is more
+	// than RetentionAge and contracts.ClockSkewBound older than ReadAt. A stale server's first
+	// sequence is at or below the leader's, so its stored time can only make a record look
+	// retained.
 	FirstStoredAt time.Time
+	ReadAt        time.Time
 }
 
 // Result is what one source makes.
@@ -265,8 +286,9 @@ type State struct {
 	Contexts map[ContextKey]ContextState
 	// Presence is the stored time of each session's newest presence record the owner read.
 	Presence map[string]time.Time
-	// Authority is each project's repository keys in force and last successful pass
-	// (FanoutAuthorityState, stored under authority.<partition>.<project>).
+	// Authority is each project's repositories in force, each as its authority record names it
+	// (authorityRepository), and last successful pass (FanoutAuthorityState, its keys holding the
+	// repositories, stored under authority.<partition>.<project>).
 	Authority map[string]listenerwire.FanoutAuthorityState
 	// LastPass is the newest pass record of any kind the partition applied (FanoutCheckpoint's
 	// last_pass_seq and last_pass_at); nil before any.
@@ -335,8 +357,10 @@ type held struct {
 	pending Pending
 	source  Source
 	cls     Classification
-	// followers are a held GitHub source's following contexts, as the state at its position says.
-	followers []ContextKey
+	// followers are a held GitHub source's following contexts, as the state at its position says,
+	// and repository the repository its event names (eventRepository).
+	followers  []ContextKey
+	repository string
 	// key and context are a held registration's context and the state it takes once its backfill
 	// is resumed, which the partition stores only then, so its state never runs ahead of the
 	// source it decided last.

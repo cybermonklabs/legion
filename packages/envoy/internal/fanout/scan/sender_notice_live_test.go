@@ -85,7 +85,7 @@ func TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testing
 		w.register(t, sid, ctxN(1))
 		w.register(t, sid, ctxN(2))
 	}
-	w.register(t, other, ctxN(1), ">")
+	w.register(t, other, ctxN(1), "notifications.>")
 	cfg := w.config("notice-owner", unbounded)
 	cfg.Authority.PassEvery = time.Hour
 	a := w.startArm(t, 0, cfg)

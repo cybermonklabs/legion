@@ -1,0 +1,26 @@
+Control backfill-first-message-unread of fanout-v-engine: a "no message" for the read of the
+stream's first message leaves its stored time unread, so a backfilled repository's event whose change
+record retention took is withheld with no set and no repository_withheld marker.
+It must fail TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTakenAgain:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTakenAgain$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -166,10 +166,15 @@
+ 	read := protocol.Read{FirstSeq: status.FirstSequence, ReadAt: b.owner.clock.Now()}
+ 	if status.FirstSequence > 0 {
+ 		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", status.FirstSequence)
+-		if err != nil {
++		switch {
++		// Control backfill-first-message-unread: a "no message" for the first message leaves its
++		// stored time unread.
++		case errors.Is(err, bus.ErrNoMessage):
++		case err != nil:
+ 			return protocol.Read{}, fmt.Errorf("store: read %s's first message at %d: %w", bus.Stream, status.FirstSequence, err)
++		default:
++			read.FirstStoredAt = first.Time
+ 		}
+-		read.FirstStoredAt = first.Time
+ 	}
+ 	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, protocol.AuthorityRecords, pending.Since)
+ 	for {

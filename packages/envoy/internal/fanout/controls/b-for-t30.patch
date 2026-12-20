@@ -5,7 +5,7 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its row of a source at t=30:
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -112,7 +112,9 @@
+@@ -173,7 +173,9 @@
  		p.state.Applied = src.Position()
  		return result, nil
  	}
@@ -14,5 +14,5 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its row of a source at t=30:
 +	// in the 60 s before it included.
 +	if true {
  		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq}
- 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers}
+ 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
  		result.Pending = &pending

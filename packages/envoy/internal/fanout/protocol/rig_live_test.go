@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -403,17 +404,16 @@ func markersIn(writes []protocol.Write, names map[string]string) []string {
 	return out
 }
 
-// authorityChange is partition 0's change record of repository owner/repo, whose set is projects.
+// authorityChange is partition 0's change record of repository owner/repo, whose set is projects,
+// naming the repository in lower case on its key's subject.
 func authorityChange(t *testing.T, seq uint64, storedAt time.Time, owner, repo string, projects ...string) protocol.Source {
 	t.Helper()
 	subject, err := native.RepositoryAuthoritySubject(owner, repo)
 	if err != nil {
 		t.Fatalf("native.RepositoryAuthoritySubject: %v", err)
 	}
-	key := strings.TrimPrefix(subject, native.AuthorityRecordPrefix)
-	owner, repo, _ = strings.Cut(key, ".")
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{
-		Owner: owner, Repo: repo, Projects: slices.Sorted(slices.Values(projects)),
+		Owner: strings.ToLower(owner), Repo: strings.ToLower(repo), Projects: slices.Sorted(slices.Values(projects)),
 	})
 	if err != nil {
 		t.Fatalf("EncodeCatchup(an authority change): %v", err)
@@ -421,6 +421,21 @@ func authorityChange(t *testing.T, seq uint64, storedAt time.Time, owner, repo s
 	src := source(seq, subject, storedAt)
 	src.Data = data
 	return src
+}
+
+// githubEvent is a GitHub event stored at seq on subject, whose payload is payload
+// (fanouttest.GitHubEvent).
+func githubEvent(t *testing.T, seq uint64, subject string, storedAt time.Time, payload string) protocol.Source {
+	t.Helper()
+	src := source(seq, subject, storedAt)
+	src.Data = fanouttest.GitHubEvent(t, subject, payload)
+	return src
+}
+
+// widgetPush is a push event of acme/widget stored at seq, on its subject and naming it.
+func widgetPush(t *testing.T, seq uint64, storedAt time.Time) protocol.Source {
+	t.Helper()
+	return githubEvent(t, seq, "notifications.github.acme.widget.push", storedAt, fanouttest.RepositoryPayload("acme/widget"))
 }
 
 // passRecord is partition 0's pass record naming read projects as succeeded and failed ones as
