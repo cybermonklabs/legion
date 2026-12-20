@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -77,11 +76,7 @@ type keySetRead struct {
 func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
-	if err != nil {
-		t.Fatalf("seed Production: %v", err)
-	}
+	database, corpus := openSeededCorpus(t, issuelistseed.Production)
 	seedExec(t, database, "two restricted members", `insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`,
 		keySetWalkReader, keySetCutReader)
 	seedExec(t, database, "the walk reader on the largest project's access list", `
