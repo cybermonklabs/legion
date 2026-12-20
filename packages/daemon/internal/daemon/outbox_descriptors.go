@@ -46,11 +46,12 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	stateEventRetry := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
 		// record.LaneLifecycle
-		// Two of its checks stay in its executor because each follows an act there: the drop of a start whose issue left the workflow, or whose tree began to linger, while it created its claim (retireUnstartedOfLeftIssue reads the issue after the create), and the end of a start whose launch a stop cut short (supervise.ErrStartStopped, which only the launch answers).
+		// Its checks that stay in its executor are atomic with an act there or follow one: a pause stop's decision and the retirements' look and task fences (the machine lock); a start's supervise.ErrStartLeft (judged under the machine lock); the drop of a start whose issue left the workflow, or whose tree began to linger, while it created its claim (retireUnstartedOfLeftIssue reads the issue after the create); the end of a start whose launch a stop cut short (supervise.ErrStartStopped, which only the launch answers); a reserved tree close with no machine (it still drives the cleanup); and, in a start's own path, checkLookHeld on a role a rule holds (it ends the look), the second checkerWakeEnded (after the wake marks the claim's waiting message) and the boot rule-resume of a failed claim (inside the start's decision on the claim's state).
 		validated(r, r.validateSupervise, r.superviseEffect, none),
 		// Its stale checks are atomic with its act: the runtime's pod lock, and store.IssueSuspension under the lifecycle serializer.
 		effect(r, r.suspendIssue, none),
 		validated(r, r.validateIssueWorkspaceCheck, unread(r.checkIssueWorkspace), none),
+		// Its read of the release stays in its executor, inside the runtime's authorize callback: it is atomic with the release.
 		validated(r, r.validateIssueRelease, r.releaseIssue, none),
 		// No stale check here: the handler fences the fact in its own transaction (workflow's lingerExpired).
 		effect(r, r.linger, none),
@@ -84,6 +85,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		validated(r, r.validateControllerNotice, func(ctx context.Context, row record.OutboxRow, p record.ControllerNotice, _ struct{}) error {
 			return r.controllerNotice(ctx, row, p)
 		}, outboxkit.Retry{Permanent: alertHasNoTopic}),
+		// A conflict notice's sent-launch end stays in its executor (deliverHeld): it follows the executor's waits, since a wake that acts returns a wait first.
 		validated(r, r.validateRoleMessage, r.roleMessage, none),
 		// No validator: a boot replaces the payload of the project's one row (record.Store.EnqueueGatedSteps), so it sends the newest list.
 		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.GatedStepsPublish) error {
@@ -108,10 +110,13 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
 		validated(r, r.validateHookPrompt, r.hookPrompt, outboxkit.Retry{Permanent: hookPromptUndelivered}),
 		validated(r, r.validateCapPrompt, r.capPrompt, none),
+		// Its outcomes stay in its executor: supervise.Machine.PublishUpdateAsk reads them under the machine lock, atomic with the ask.
 		validated(r, r.validateUpdateAsk, r.updateAsk, none),
 		validated(r, r.validateMergeQueueRead, r.mergeQueueRead, none),
+		// Its sent-launch end stays in its executor (deliverHeld): it follows the executor's waits, since a wake that acts returns a wait first.
 		validated(r, r.validateMergeQueueRemoval, r.mergeQueueRemoval, none),
 		validated(r, r.validateConflictConfirm, r.conflictConfirm, none),
+		// Its sent-launch end stays in its executor (deliverHeld): it follows the executor's waits, since a wake that acts returns a wait first.
 		validated(r, r.validateMergeForwardMessage, r.mergeForwardMessage, none),
 		// No validator: the read is the act, and the workflow fences what it read when its fact
 		// applies: a link its issue no longer takes records nothing (workflow's pullRequestLinkRead).
@@ -122,7 +127,9 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		// record.LaneClaim
 		validated(r, r.validateClaimRelease, r.releaseClaim, dispatchWriteRetry),
 		// record.LaneDocuments
+		// settleNews's re-checks stay in its executor: they run under the fact lock, atomic with the settle.
 		validated(r, r.validateDesignChanges, r.designChanges, none),
+		// Its re-read of the issue after it completes a merge snapshot stays in its executor: it follows that act (completeSnapshotFromGitHub applies a fact).
 		validated(r, r.validateCloseRead, r.closeRead, none),
 		validated(r, r.validateMergeRead, r.mergeRead, githubRetry),
 		validated(r, r.validateForwardMergeRead, r.forwardMergeRead, none),
@@ -148,7 +155,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
 		// record.LaneCorePoint
-		// No validator: its stale checks must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent; TestAPointOfAnEndedObligationIsNotDelivered).
+		// No validator: its stale checks must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent, whose check that the table still holds the obligation TestAPointOfAnEndedObligationIsNotDelivered holds).
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
 			return r.corePoint(ctx, row.Issue, p)
 		}, none),
