@@ -429,19 +429,15 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	}
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
-	// s2 registers a new epoch after its consumer's state is stored.
-	// The relay restarts at the ack floor and delivers the held event again.
-	// A frame of an earlier run can still reach the stand-in after newest drains its queue.
-	// Its done moves nothing because the relay has forgotten its token.
-	// The control answers each frame of the held event until the consumer holds it acknowledged.
+	// A frame held in the stand-in's callback can arrive after the listener logs new_epoch,
+	// so draining the queue before registration does not exclude every epoch-1 frame.
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	newest(heldFrame)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
 	if lateFrame {
-		// handOver logs only after release has forgotten the old run's tokens.
-		// Let its frame enter two.frames after that fact, so the final control
-		// cannot assume the drain above excludes every pre-epoch delivery.
-		testwait.Until(t, "epoch-2 to retire the held epoch-1 frame's token", func() (string, bool) {
+		// Releasing after new_epoch makes the held frame arrive after that line, even though
+		// the queue was drained before registration.
+		testwait.Until(t, "the listener to log new_epoch for "+s2.id, func() (string, bool) {
 			output := listener.Output.String()
 			for line := range strings.SplitSeq(output, "\n") {
 				if strings.Contains(line, `"session_id":"`+s2.id+`"`) && strings.Contains(line, `"reason":"new_epoch"`) {
@@ -458,9 +454,9 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		// The stand-in's callback takes one message at a time, so epoch 2's delivery queues
 		// behind the held frame and the held frame comes first.
 		if again.msg.Reply != lateReply {
-			t.Fatalf("the first frame after epoch 2 carries reply subject %s, want the held epoch-1 frame's token: %s", again.msg.Reply, lateReply)
+			t.Fatalf("the first frame after the listener logged new_epoch for %s carries reply subject %s, want the held epoch-1 frame's reply subject %s", s2.id, again.msg.Reply, lateReply)
 		}
-		t.Logf("the first frame after epoch 2 is the held epoch-1 frame %s, whose token epoch 2 retired", again.msg.Reply)
+		t.Logf("the first frame after the listener logged new_epoch for %s is the held epoch-1 frame, with reply subject %s", s2.id, again.msg.Reply)
 	}
 	two.reply(again, relayReplyDone)
 	answeredAfter := 0
@@ -492,7 +488,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		}
 	})
 	if lateFrame && answeredAfter == 0 {
-		t.Fatalf("the consumer of %s acknowledged the frame at seq %d with no frame answered after the held epoch-1 frame %s: that frame's done, whose token epoch 2 retired, moved it",
+		t.Fatalf("the consumer of %s holds the event at seq %d acknowledged with no frame answered after the held epoch-1 frame %s",
 			s2.id, heldFrame.seq, lateReply)
 	}
 
