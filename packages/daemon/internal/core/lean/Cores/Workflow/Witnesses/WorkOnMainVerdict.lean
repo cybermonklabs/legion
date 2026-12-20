@@ -415,6 +415,95 @@ theorem control_naming_failed_beside_approval_refused :
       ["FAILED_TASKS_NEED_REJECTION"] := by
   decide +kernel
 
+/-! ## On main an approval on GitHub does not pass the step without the report
+
+The last case of Go's `TestAReviewOfWorkOnMainPassesAtItsReportsHead` (spec v135, "A review round": "No review on GitHub
+decides a round or passes the step"): `x` waits at its gate, its own pull request merged (so its work is on main), and
+its reviewer's row holds an approval at `x2` with no completed report; the settle waits for the report and ends nothing
+(`settleAttestations`). The control is its second control: the same gate off main (`x`'s pull request open), its
+reviewer's row reported at `x0` and approved at `x1`, which the settle ends at the approval's head `x1`, as GitHub still
+decides it. -/
+
+/-- Go's `msWaitingAt` (`msWaitingOpen` where `pull` is open): `id`, of `line`, waits for its attestation at place
+`place`, passed and joined at `x1`, its own pull request in state `pull` at `pullHead`, and `row` the row of its step
+there. -/
+def waitingAt (id : String) (line : List LineStep) (place : Int64) (pull pullHead : String) (row : Row) : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true, movedAt := 100,
+    pullRequest := { (default : PullRequest) with
+      state := pull, head := pullHead, repo := "o/r", number := 12, task := id, mergeState := MergeStateClean },
+    tasks := [{ (default : Task) with
+      id, line, «at» := place, state := TaskRunning, wait := WaitAttestation, passedHead := "x1", joinedHead := "x1",
+      pullState := pull, pullHead }],
+    runs := [{ (default : Run) with task := id, place, role := row.role, claim := row.claim, entry := 1, given := true }],
+    rows := [row] }
+
+/-- `x`'s reviewer's row at place 2: its report's commit and time of completion, and an approval at `head`. -/
+def approvedRow (commit : String) (completed : Core.Time) (head : String) : Row :=
+  { (default : Row) with
+    task := "x", place := 2, role := Reviewer, claim := "v", commit, completed, decision := decision DecisionApproved head }
+
+/-- The commit each end of `task`'s run names. -/
+def endsOf (task : String) (out : State × List Effect) : List String :=
+  (out.2.filter fun e => e.kind == EffectEndStep && e.step.task == task).map (·.step.commit)
+
+theorem case_approval_without_report_waits_on_main :
+    endsOf "x" (step (waitingAt "x" implReview 2 PullRequestMerged "x2" (approvedRow "" 0 "x2")) (NewSettle 300)) = [] := by
+  decide +kernel
+
+theorem control_approval_ends_at_its_head_off_main :
+    endsOf "x" (step (waitingAt "x" implReview 2 PullRequestOpen "x1" (approvedRow "x0" 250 "x1")) (NewSettle 300)) =
+      ["x1"] := by
+  decide +kernel
+
+/-! ## Off main an attester's review passes at its approval's head
+
+Go's `TestAnAttestersReviewPassesAtItsApprovalHeadOffMain` (`passAttested`): `c` reviews `a`, whose work is not on main,
+`c`'s own pull request approved at `c1`, and `c`'s reviewer reports at `a1`. The round passes on the approval, and `c`'s
+step ends, `c` passed and joined at `c1`, its own approved head, not at `a1`, the head its report read. It held before the
+rule too: the fault it catches is `passAttested` reading the report's head off main. -/
+
+/-- Whether `task`'s run ended, and `task`'s passed and joined heads. -/
+def passedAt (task : String) (out : State × List Effect) : Bool × String × String :=
+  let t := (out.1.tasks.find? (·.id == task)).getD default
+  (out.2.any fun e => e.kind == EffectEndStep && e.step.task == task, t.passedHead, t.joinedHead)
+
+theorem guard_attester_review_passes_at_approval_head :
+    passedAt "c" (step (integration (decision DecisionApproved "c1") false) (reviewOf "c" "a1" "" [])) =
+      (true, "c1", "c1") := by
+  decide +kernel
+
+/-! ## Off main a reviewer's fail with no decision tells the owner the review is stuck
+
+Go's `TestAReviewerFailOffMainWithNoDecisionTellsTheStuckRound`: off main a reviewer's verdict is read as none
+(`verdictOf`), so its fail with no decision on GitHub leaves the round undecided, and Legion tells the owner the
+review-stuck notice, as for a completion with no verdict (the control). The wait is not silent. -/
+
+/-- Whether the step told someone the review-stuck notice. -/
+def toldStuck (out : State × List Effect) : Bool :=
+  out.2.any fun e => e.kind == EffectNotice && e.notice.kind == NoticeReviewStuck && e.notice.to != ""
+
+theorem case_reviewer_fail_off_main_tells_stuck :
+    toldStuck (step (start implReview Reviewer "v" default [] true false) (review VerdictFail)) = true := by
+  decide +kernel
+
+theorem control_reviewer_none_off_main_tells_stuck :
+    toldStuck (step (start implReview Reviewer "v" default [] true false) (review "")) = true := by
+  decide +kernel
+
+/-! ## The linked tell keys on the head the linked review decided at
+
+Go's `TestTheLinkedTellKeysOnTheDecisionHeadNotTheMovedPullHead` (`rejectedPull`): `m`'s work is on main and its round
+holds a linked request for changes decided at `l1`, the linked pull request's head since moved to `l2`. The told key
+names `l1`, as the engine's does, so one linked request tells once. -/
+
+def movedLinked : PullRequest := { linkedRejected with head := "l2" }
+
+theorem guard_linked_tell_keys_on_decision_head :
+    (step (start implReviewMerge Reviewer "v" (decision DecisionApproved "m1") [movedLinked] true true)
+      (review VerdictPass)).1.told.any (·.key == "L-7:3:m:1:0:o/r#13:l1") = true := by
+  decide +kernel
+
 /--
 info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request' depends on axioms: [propext,
  Classical.choice,
@@ -595,5 +684,41 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.control_naming_failed_beside_approva
  Quot.sound]
 -/
 #guard_msgs in #print axioms control_naming_failed_beside_approval_refused
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_approval_without_report_waits_on_main' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_approval_without_report_waits_on_main
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_approval_ends_at_its_head_off_main' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_approval_ends_at_its_head_off_main
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_attester_review_passes_at_approval_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms guard_attester_review_passes_at_approval_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_fail_off_main_tells_stuck' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_reviewer_fail_off_main_tells_stuck
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_reviewer_none_off_main_tells_stuck
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms guard_linked_tell_keys_on_decision_head
 
 end Workflow.Witnesses.WorkOnMainVerdict
