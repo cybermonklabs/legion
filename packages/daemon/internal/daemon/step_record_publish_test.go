@@ -600,11 +600,12 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 // stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
 // write either: they go to Dispatch on a route of their own. The fixtures are the writes
 // production makes, to a value in every field between them, which a new field must get in the
-// write that carries it: the end of a step carries every field but the rating, and the retro's
-// rating (workflow's rateRetro) carries the step's identity, its pull request and the rating. A
-// third fixture is the end of a step with no call, whose empty list of answers must reach the
-// write as an empty list, not as nil, and which names no pull request, which must reach the write
-// as none. Each, as the write of an issue a draw put in an experiment, carries the experiment and
+// write that carries it: the end of a step carries every field but the rating, its pull request
+// among them, which only a run's end names, and the retro's rating (workflow's rateRetro) carries
+// the step's identity and the rating. A third fixture is the end of a step with no call, whose
+// empty list of answers must reach the write as an empty list, not as nil, and which names no pull
+// request, which must reach the write as none. Each, as the write of an issue a draw put in an
+// experiment, carries the experiment and
 // the variant. The run (outbox.run) sends each to its own route, the commits a record names to the
 // commits route, and then its pair to the experiment route, and each write carries its own
 // record's value of each field.
@@ -663,7 +664,6 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	noCall.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	rating.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "a"}
 	end.StepPullRequest = &record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}
-	rating.StepPullRequest = &record.StepPullRequest{Repo: "sjawhar/legion", Number: 43}
 	fixtures := []struct {
 		name string
 		rec  record.StepRecord
