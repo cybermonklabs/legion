@@ -1520,7 +1520,8 @@ theorem carried_finished {s : State} {t : Task} (hst : t.state = TaskVerifying �
     (hw : t.wait = "") : Carried s t := by
   have hr : t.state ≠ TaskRunning := by rcases hst with h | h <;> rw [h] <;> decide
   have hp : t.state ≠ TaskPassed := by rcases hst with h | h <;> rw [h] <;> decide
-  refine ⟨Or.inr (Or.inr hst), Or.inl hw, fun h => absurd h hr, fun h => ?_, fun h => absurd h hp, fun h => ?_,
+  refine ⟨Or.inr (Or.inr (hst.elim Or.inl fun h => Or.inr (Or.inl h))), Or.inl hw, fun h => absurd h hr, fun h => ?_,
+    fun h => absurd h hp, fun h => ?_,
     fun h => absurd h.1 hr, fun h => absurd h.1 hr, fun h => absurd h hr⟩
   · rcases h with h | h
     · exact absurd h hp
