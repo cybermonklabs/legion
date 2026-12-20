@@ -515,10 +515,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// anything of it is sent. The chosen secret and slot replace chosen for the decision, the
 	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
 	var account githubAccount
+	// The GraphQL request of a call the chooser decides, read once, bounded, and put back for the
+	// call (readGitHubGraphQL); a request allow rows of an operation alone admit is read below
+	// (operationRefused) where the chooser did not read it, and every other call's body streams to
+	// its service unread.
+	var graphql githubGraphQL
 	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil {
-		// The GraphQL request of a call the chooser decides, read once, bounded, and put back for
-		// the call (readGitHubGraphQL); every other call's body streams to its service unread.
-		graphql := readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
 		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
 		// line every call writes, marked owner_lookup (ownerLookupFields).
 		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
@@ -617,8 +620,29 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		return !allowed
 	}
+	// operationRefused answers a request the decision admitted by allow rows of a GraphQL operation
+	// alone (proxyrules.Operation) whose body is not one operation of that type
+	// (graphQLOperationRefusal), and reports that it did: a read-only profile's row of the
+	// operation query carries gh's GraphQL reads and no mutation. It reads the body once, bounded,
+	// and puts it back for the call, where the chooser has not read it already.
+	operationRefused := func() bool {
+		operation := proxyrules.Operation(rules, grant, request)
+		if operation == "" {
+			return false
+		}
+		if !graphql.read && graphql.body == nil {
+			if body, whole := readBoundedBody(r); whole {
+				graphql = parseGitHubGraphQL(body)
+			}
+		}
+		if why := graphQLOperationRefusal(graphql, operation); why != "" {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
+			return true
+		}
+		return false
+	}
 	if exchange {
-		if refused() {
+		if refused() || operationRefused() {
 			return
 		}
 		// The one request the proxy answers itself: the broker makes the exchange with the
@@ -635,7 +659,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// header never reaches the service and the signature never covers it.
 	header, rawQuery := http.Header(nil), r.URL.RawQuery
 	if way == proxyrules.WaySign {
-		if refused() {
+		if refused() || operationRefused() {
 			return
 		}
 		r.Header.Del(proxyrules.CipherRepositoryHeader)
@@ -668,6 +692,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// unreachable; refusing rather than forwarding is what keeps it unreachable and
 			// harmless if the two ever part.
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeSwapRefused, "the swap refused a request the decision allowed")
+			return
+		}
+		if operationRefused() {
 			return
 		}
 		header = headerOf(rewritten.Headers)

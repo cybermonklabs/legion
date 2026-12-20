@@ -79,12 +79,12 @@ func graphQLStoredTokenRefusal(graphql githubGraphQL, names []githubName) string
 	if !graphql.read {
 		return "its body is no GraphQL request the broker reads, so the broker cannot tell whether it writes"
 	}
-	operations, mutation := graphQLOperations(graphql.tokens)
-	if !mutation {
+	operations := graphQLOperationTypes(graphql.tokens)
+	if !slices.Contains(operations, "mutation") {
 		return ""
 	}
-	if operations != 1 {
-		return "it holds a mutation among " + strconv.Itoa(operations) + " operations, and the broker sends a write only as the one operation of its document"
+	if len(operations) != 1 {
+		return "it holds a mutation among " + strconv.Itoa(len(operations)) + " operations, and the broker sends a write only as the one operation of its document"
 	}
 	if !slices.ContainsFunc(names, func(name githubName) bool { return name.source != sourceHeader && name.repository != "" }) {
 		return "its mutation names no repository but by the Cipher-Repository header"
@@ -95,11 +95,11 @@ func graphQLStoredTokenRefusal(graphql githubGraphQL, names []githubName) string
 	return ""
 }
 
-// graphQLOperations reads a document's tokens for how many operations it defines, the shorthand
-// { … } among them, and whether one of them is a mutation. Each definition's selection set is
-// passed over whole, and so are its variables and directives' arguments, so a word inside them is
-// never read as an operation.
-func graphQLOperations(tokens []graphQLToken) (operations int, mutation bool) {
+// graphQLOperationTypes reads a document's tokens for the type of each operation it defines, in
+// order: "query" for the shorthand { … } and for query, and "mutation" and "subscription". A
+// fragment is no operation. Each definition's selection set is passed over whole, and so are its
+// variables and directives' arguments, so a word inside them is never read as an operation.
+func graphQLOperationTypes(tokens []graphQLToken) []string {
 	punct := func(i int, text string) bool {
 		return i < len(tokens) && tokens[i].kind == 'p' && tokens[i].text == text
 	}
@@ -117,15 +117,17 @@ func graphQLOperations(tokens []graphQLToken) (operations int, mutation bool) {
 		}
 		return i
 	}
+	var operations []string
 	for i := 0; i < len(tokens); {
 		keyword := tokens[i].kind == 'n' && (tokens[i].text == "query" || tokens[i].text == "mutation" || tokens[i].text == "subscription" || tokens[i].text == "fragment")
-		if !keyword && !punct(i, "{") {
+		switch {
+		case !keyword && !punct(i, "{"):
 			i++
 			continue
-		}
-		if !(keyword && tokens[i].text == "fragment") {
-			operations++
-			mutation = mutation || keyword && tokens[i].text == "mutation"
+		case !keyword:
+			operations = append(operations, "query")
+		case tokens[i].text != "fragment":
+			operations = append(operations, tokens[i].text)
 		}
 		for i < len(tokens) && !punct(i, "{") {
 			if punct(i, "(") {
@@ -136,7 +138,25 @@ func graphQLOperations(tokens []graphQLToken) (operations int, mutation bool) {
 		}
 		i = skip(i, "{", "}")
 	}
-	return operations, mutation
+	return operations
+}
+
+// graphQLOperationRefusal is why a request allow rows of an operation alone admitted
+// (proxyrules.Operation) is refused, and "" where it is carried: its body must be a GraphQL
+// request the broker reads (parseGitHubGraphQL) whose document is one operation, of that type. A
+// row of the operation query admits a read alone, so a mutation, a second operation (GitHub runs
+// the one operationName picks) and a subscription are each refused.
+func graphQLOperationRefusal(graphql githubGraphQL, operation string) string {
+	if !graphql.read {
+		return "the broker reads no GraphQL request in its body, so it cannot tell its operation"
+	}
+	switch operations := graphQLOperationTypes(graphql.tokens); {
+	case len(operations) != 1:
+		return "its document holds " + strconv.Itoa(len(operations)) + " operations"
+	case operations[0] != operation:
+		return "its document holds a " + operations[0]
+	}
+	return ""
 }
 
 // unreadNodeID is the first string of the request, in its variables at any depth or its
