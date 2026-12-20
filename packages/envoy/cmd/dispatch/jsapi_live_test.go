@@ -2595,7 +2595,11 @@ func (r *liveAPIRig) nativeUnclearEnds(t *testing.T, counted bool) map[string]li
 			relay := testnats.StartReplyHoldRelay(t, r.uri, streamInfoOf(liveAPIDirectStream))
 			r.open(t, id, relay.URL(), "")
 			if end == "closed" {
-				r.listener.Control.API(t, listenertest.APICommand{Action: "close", Client: id})
+				// The client's own stop, not a close of its connection alone: a legacy call on the
+				// closed connection of a running client answers bus.ErrRequestLostWithConnection until
+				// the client's recovery has replaced that connection, and nats.go's close error after,
+				// so only a stopped client answers that error whenever the call comes.
+				r.listener.Control.API(t, listenertest.APICommand{Action: "stop", Client: id})
 			}
 			method := path + "_stream_info"
 			want := map[string]uint64{"A STREAM.INFO sdk none": 1}

@@ -537,6 +537,108 @@ func published(producer, transport string, logical, records, retries float64) ma
 	return want
 }
 
+// trafficIssueCopies reads outbox issue events' project-keyed owner copies
+// (contracts.DispatchIssueSubject) from evidence of the test's own, never from the counters under
+// test: each send the wire shows on their subjects, and the messages the stream stores there. No
+// fixture holds or drops a reply on those subjects, so the server answers every send: one that
+// stored its copy is a record, and one answered with that copy already stored, or refused, a retry.
+type trafficIssueCopies struct {
+	admin  *natsgo.Conn
+	stream jetstream.Stream
+	wire   *natsgo.Subscription
+	sends  map[string]int
+}
+
+// trafficIssueCopyCount is what the wire and the stream hold of some project-keyed subjects.
+type trafficIssueCopyCount struct{ sends, stored int }
+
+// watchIssueCopies follows the project-keyed subjects subject matches from now on.
+func watchIssueCopies(t *testing.T, admin *natsgo.Conn, stream jetstream.Stream, subject string) *trafficIssueCopies {
+	t.Helper()
+	wire, err := admin.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wire.Unsubscribe() })
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return &trafficIssueCopies{admin: admin, stream: stream, wire: wire, sends: make(map[string]int)}
+}
+
+// count reads the sends seen on subjects since the watch began and what the stream stores there.
+func (c *trafficIssueCopies) count(t *testing.T, subjects ...string) trafficIssueCopyCount {
+	t.Helper()
+	if err := c.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	pending, _, err := c.wire.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range pending {
+		msg, err := c.wire.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.sends[msg.Subject]++
+	}
+	var n trafficIssueCopyCount
+	for _, subject := range subjects {
+		n.sends += c.sends[subject]
+		info, err := c.stream.Info(testwait.Context(t), jetstream.WithSubjectFilter(subject))
+		if err != nil {
+			t.Fatalf("read what the stream stores on %s: %v", subject, err)
+		}
+		n.stored += int(info.State.Subjects[subject])
+	}
+	return n
+}
+
+// since is what the copies added to the outbox's publication counters since mark: their records
+// and retries, and no logical publication, which counts once per event.
+func (n trafficIssueCopyCount) since(mark trafficIssueCopyCount) map[string]float64 {
+	records := n.stored - mark.stored
+	return published(bus.ProducerDispatchOutbox, "", 0, float64(records), float64(n.sends-mark.sends-records))
+}
+
+// await waits until read's publication series changed since before by base plus what the copies on
+// subjects added since mark, once they were sent at least sent times, and then requires that change
+// as requireChange does.
+func (c *trafficIssueCopies) await(t *testing.T, what string, before, base map[string]float64, mark trafficIssueCopyCount, sent int, read func() map[string]float64, subjects ...string) {
+	t.Helper()
+	var after, want map[string]float64
+	settled := testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		now := c.count(t, subjects...)
+		want = adding(base, now.since(mark))
+		after = read()
+		expected := make(map[string]float64)
+		for series, d := range want {
+			if d != 0 {
+				expected[series] = d
+			}
+		}
+		return now.sends-mark.sends >= sent && maps.Equal(changeOf(before, after, trafficPublished), expected)
+	})
+	if sends := c.count(t, subjects...).sends - mark.sends; sends < sent {
+		t.Fatalf("%s: the wire shows %d sends of the project-keyed owner copies on %v, want at least %d", what, sends, subjects, sent)
+	}
+	if !settled {
+		t.Logf("%s: accounting did not reach its expected change within one minute", what)
+	}
+	requireChange(t, what, before, after, trafficPublished, want)
+}
+
+// issueKeyOf reads the issue key of the outbox event id.
+func (r *trafficRig) issueKeyOf(t *testing.T, id int64) string {
+	t.Helper()
+	var key string
+	if err := r.database.Pool.QueryRow(testwait.Context(t), `select issue_key from events where id=$1`, id).Scan(&key); err != nil {
+		t.Fatalf("read the issue key of event %d: %v", id, err)
+	}
+	return key
+}
+
 // adding adds the changes of parts, series by series.
 func adding(parts ...map[string]float64) map[string]float64 {
 	all := make(map[string]float64)
@@ -932,11 +1034,12 @@ func (r *trafficRig) series(t *testing.T) {
 	requireChange(t, "webhook deliveries, body sizes, check observations and webhook publishes", before, after, trafficCounted, want)
 	requireChange(t, "the stored count of the webhook envelopes", before, after, trafficStored, storedWant(r.storedSince(t, head, last)))
 
-	// Dispatch's outbox: an event routed to a session, published to its owner topic and the
-	// session's agent subject over JetStream, and one routed to a role, published to its owner
-	// topic over JetStream and forwarded to the holder over core NATS: one logical publish each,
-	// under jetstream and other.
+	// Dispatch's outbox: an event routed to a session, published to both forms of its owner topic
+	// and the session's agent subject over JetStream, and one routed to a role, published to both
+	// forms of its owner topic over JetStream and forwarded to the holder over core NATS: one
+	// logical publish each, under jetstream and other.
 	head = r.caughtUp(t)
+	issueCopies := watchIssueCopies(t, r.admin, r.stream, "notifications.dispatch.issue.TRAF.>")
 	dispatchBefore := trafficSamples(r.dispatchProgram().metrics(t))
 	before, sent = standIns.metricsSettled(t, listener)
 	var ids []int64
@@ -947,7 +1050,11 @@ func (r *trafficRig) series(t *testing.T) {
 	})
 	wantDispatch := adding(published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 4, 0), map[string]float64{logicalCell(bus.ProducerDispatchOutbox, "other"): 1})
 	readDispatch := func() map[string]float64 { return trafficSamples(r.dispatchProgram().metrics(t)) }
-	requireChange(t, "Dispatch's outbox publishes", dispatchBefore, awaitChange(t, "the outbox publishes counted", dispatchBefore, wantDispatch, readDispatch), trafficPublished, wantDispatch)
+	var issueSubjects []string
+	for _, id := range ids {
+		issueSubjects = append(issueSubjects, contracts.DispatchIssueSubject("TRAF", r.issueKeyOf(t, id), "message.created"))
+	}
+	issueCopies.await(t, "Dispatch's outbox publishes", dispatchBefore, wantDispatch, trafficIssueCopyCount{}, len(ids), readDispatch, issueSubjects...)
 	testwait.Until(t, "both outbox copies handed to their sessions", func() (bool, bool) {
 		done := standIns[0].Frames() > 1 && standIns[3].Frames() > 2
 		return done, done
@@ -2107,6 +2214,9 @@ type trafficOutboxFixture struct {
 	relay                         *testnats.ReplyHoldRelay
 	subject, ownerSubject, prefix string
 	wire                          *natsgo.Subscription
+	// issueSubject is the event's project-keyed owner subject, which issueCopies follows.
+	issueSubject string
+	issueCopies  *trafficIssueCopies
 }
 
 func (r *trafficRig) startOutboxFixture(t *testing.T, name string, sessionCopy bool) *trafficOutboxFixture {
@@ -2131,7 +2241,9 @@ func (r *trafficRig) startOutboxFixture(t *testing.T, name string, sessionCopy b
 	database := storetest.Open(t)
 	fixture := &trafficRig{server: r.server, admin: r.admin, js: r.js, stream: r.stream, recorder: r.recorder, database: database, events: events.NewBroker()}
 	fixture.names.Store(first)
-	f := &trafficOutboxFixture{rig: fixture, relay: relay, subject: subject, ownerSubject: owner, prefix: trafficDispatchPrefix + "_" + name, wire: wire}
+	issueSubject := contracts.DispatchIssueSubject("TRAF", key, "message.created")
+	f := &trafficOutboxFixture{rig: fixture, relay: relay, subject: subject, ownerSubject: owner, prefix: trafficDispatchPrefix + "_" + name, wire: wire,
+		issueSubject: issueSubject, issueCopies: watchIssueCopies(t, r.admin, r.stream, issueSubject)}
 	f.start(t)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -2255,6 +2367,20 @@ func (f *trafficOutboxFixture) unchangedWire(t *testing.T, id int64, want int) {
 	t.Logf("outbox: %d native sends kept message_id=%s and identical envelope/header bytes", want, wantID)
 }
 
+// issueCopyMark reads the project-keyed copy's evidence now, the mark a step's change starts from.
+func (f *trafficOutboxFixture) issueCopyMark(t *testing.T) trafficIssueCopyCount {
+	t.Helper()
+	return f.issueCopies.count(t, f.issueSubject)
+}
+
+// requireChange waits for and requires the fixture's publication change since before: base, the
+// faulted copy's and the logical publication's, plus the project-keyed copy's own since mark, which
+// the step sent at least sent times.
+func (f *trafficOutboxFixture) requireChange(t *testing.T, what string, before, base map[string]float64, mark trafficIssueCopyCount, sent int) {
+	t.Helper()
+	f.issueCopies.await(t, what, before, base, mark, sent, func() map[string]float64 { return f.metrics(t) }, f.issueSubject)
+}
+
 func requireOutboxWarning(t *testing.T, output, subject, messageID string, want int) {
 	t.Helper()
 	requirePublishWarning(t, output, bus.ProducerDispatchOutbox, subject, messageID, "no_readback", want)
@@ -2270,6 +2396,7 @@ func (r *trafficRig) outboxPublications(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// Not parallel: the seed and repeated holder publish the same native event identity.
 			f := r.startOutboxFixture(t, name, false)
+			start := f.issueCopyMark(t)
 			if seeded {
 				f.recordFailure(t, true)
 			}
@@ -2278,7 +2405,7 @@ func (r *trafficRig) outboxPublications(t *testing.T) {
 			if seeded {
 				f.release(t)
 				f.held(t) // The failed record's replay is a native Duplicate, held unanswered.
-				requireChange(t, "earlier holder's counted copy", map[string]float64{}, f.metrics(t), trafficPublished, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 0, 1, 0))
+				f.requireChange(t, "earlier holder's counted copy", map[string]float64{}, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 0, 1, 0), start, 1)
 				stopTrafficDispatch(t, f.process)
 				f.relay.Drop()
 				f.recordFailure(t, false)
@@ -2287,7 +2414,7 @@ func (r *trafficRig) outboxPublications(t *testing.T) {
 				f.due(t, id)
 				f.held(t)
 			}
-			before := f.metrics(t)
+			before, mark := f.metrics(t), f.issueCopyMark(t)
 			f.rig.measured(t, name, []trafficProgram{f.program()}, func() {
 				f.relay.Drop()
 				f.held(t) // The unchanged native wait ends, and the next scan gets Duplicate.
@@ -2299,8 +2426,7 @@ func (r *trafficRig) outboxPublications(t *testing.T) {
 				attempts = 4
 			}
 			f.unchangedWire(t, id, attempts)
-			want := published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 0, 1)
-			requireChange(t, "outbox "+name, before, awaitChange(t, "committed outbox publication", before, want, func() map[string]float64 { return f.metrics(t) }), trafficPublished, want)
+			f.requireChange(t, "outbox "+name, before, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 0, 1), mark, 1)
 			messageID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", id), f.subject)
 			requireOutboxWarning(t, f.process.Output.String(), f.subject, messageID, 1)
 			stopTrafficDispatch(t, f.process)
@@ -2311,18 +2437,18 @@ func (r *trafficRig) outboxPublications(t *testing.T) {
 		// Not parallel: the two scans share the same held event and guarded database update.
 		f := r.startOutboxFixture(t, "failed_record_replay", false)
 		f.recordFailure(t, true)
-		before := f.metrics(t)
+		before, mark := f.metrics(t), f.issueCopyMark(t)
 		id := f.rig.outboxEvent(t, "", "an event whose first publication record fails")
 		f.held(t)
 		f.release(t)
 		f.held(t)
-		requireChange(t, "outbox failed database record", before, f.metrics(t), trafficPublished, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 0, 1, 0))
+		f.requireChange(t, "outbox failed database record", before, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 0, 1, 0), mark, 1)
 		f.recordFailure(t, false)
 		f.release(t)
 		f.rig.awaitPublished(t, id)
 		f.unchangedWire(t, id, 2)
-		want := published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 1, 1)
-		requireChange(t, "outbox successful committed replay", before, awaitChange(t, "outbox replay accounting", before, want, func() map[string]float64 { return f.metrics(t) }), trafficPublished, want)
+		// The failed record left the project-keyed copy unrecorded too, so the replay sends it again.
+		f.requireChange(t, "outbox successful committed replay", before, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 1, 1), mark, 2)
 		requireOutboxWarning(t, f.process.Output.String(), f.subject, bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", id), f.subject), 0)
 	})
 	t.Run("partial_end_hold", r.outboxPartialHold)
@@ -2578,13 +2704,12 @@ func (r *trafficRig) outboxPartialHold(t *testing.T) {
 	standIn := listenertest.StartStandIn(t, r.admin, trafficOutboxSession, listenertest.Done)
 	f := r.startOutboxFixture(t, "partial_end_hold", true)
 	f.parkRetries(t)
-	before := f.metrics(t)
+	before, mark := f.metrics(t), f.issueCopyMark(t)
 	id := f.rig.outboxEvent(t, "session:"+trafficOutboxSession, "partial event across publisher holds")
 	f.held(t)
 	f.relay.Drop()
 	f.attempts(t, id, 1)
-	want := published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 0, 1, 0)
-	requireChange(t, "partial success before endHold", before, f.metrics(t), trafficPublished, want)
+	f.requireChange(t, "partial success before endHold", before, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 0, 1, 0), mark, 1)
 	messageID := bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", id), f.subject)
 	requireOutboxWarning(t, f.process.Output.String(), f.subject, messageID, 0)
 	stopTrafficDispatch(t, f.process)
@@ -2592,7 +2717,7 @@ func (r *trafficRig) outboxPartialHold(t *testing.T) {
 	testwait.Eventually(t, "the native stored partial copy to reach its real session", func() bool { return standIn.Frames() > 0 })
 	f.prefix += "_later"
 	f.start(t)
-	before = f.metrics(t)
+	before, mark = f.metrics(t), f.issueCopyMark(t)
 	f.rig.measured(t, "later outbox hold", []trafficProgram{f.program()}, func() {
 		f.due(t, id)
 		f.held(t)
@@ -2600,8 +2725,7 @@ func (r *trafficRig) outboxPartialHold(t *testing.T) {
 		f.rig.awaitPublished(t, id)
 	})
 	f.unchangedWire(t, id, 2)
-	want = published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 0, 1)
-	requireChange(t, "later hold does not recover discarded ownership", before, awaitChange(t, "later committed outbox publication", before, want, func() map[string]float64 { return f.metrics(t) }), trafficPublished, want)
+	f.requireChange(t, "later hold does not recover discarded ownership", before, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 0, 1), mark, 0)
 	stopTrafficDispatch(t, f.process)
 	requireOutboxWarning(t, f.process.Output.String(), f.subject, messageID, 0)
 }
@@ -2613,14 +2737,13 @@ func (r *trafficRig) outboxMixed(t *testing.T) {
 	standIn := listenertest.StartStandIn(t, r.admin, target, listenertest.Done)
 	claimRecipientRole(t, r.main, target, role)
 	f := r.startOutboxFixture(t, "mixed", false)
-	before := f.metrics(t)
+	before, mark := f.metrics(t), f.issueCopyMark(t)
 	id := f.rig.outboxEvent(t, "role:"+role, "one mixed-transport outbox publication")
 	f.held(t)
 	f.release(t)
 	f.rig.awaitPublished(t, id)
 	f.unchangedWire(t, id, 1)
-	want := published(bus.ProducerDispatchOutbox, "other", 1, 2, 0)
-	requireChange(t, "one mixed-transport outbox event", before, awaitChange(t, "mixed outbox accounting", before, want, func() map[string]float64 { return f.metrics(t) }), trafficPublished, want)
+	f.requireChange(t, "one mixed-transport outbox event", before, published(bus.ProducerDispatchOutbox, "other", 1, 2, 0), mark, 1)
 	testwait.Eventually(t, "the mixed event to reach its role holder", func() bool { return standIn.Frames() > 0 })
 }
 
@@ -2652,7 +2775,7 @@ func (r *trafficRig) outboxFullStream(t *testing.T) {
 		requireChange(t, "publisher-entered stream refusal "+kind, before, trafficSamples(r.main.Metrics(t)), trafficPublished, published(producer, bus.TransportJetStream, 1, 0, 1))
 	}
 
-	before := f.metrics(t)
+	before, mark := f.metrics(t), f.issueCopyMark(t)
 	event := f.rig.outboxEvent(t, "", "ten native answered stream-full refusals")
 	for attempt := 1; attempt <= 10; attempt++ {
 		if attempt > 1 {
@@ -2676,8 +2799,7 @@ func (r *trafficRig) outboxFullStream(t *testing.T) {
 	f.release(t)
 	f.rig.awaitPublished(t, event)
 	f.unchangedWire(t, event, 11)
-	want := published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 1, 10)
-	requireChange(t, "outbox publishes after ten answered refusals", before, awaitChange(t, "post-exhaustion outbox accounting", before, want, func() map[string]float64 { return f.metrics(t) }), trafficPublished, want)
+	f.requireChange(t, "outbox publishes after ten answered refusals", before, published(bus.ProducerDispatchOutbox, bus.TransportJetStream, 1, 1, 10), mark, 1)
 }
 
 // localNoSend holds each message route to both sides of the producer's entry for an envelope past

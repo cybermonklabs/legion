@@ -90,18 +90,26 @@ func Reconnecting(err error) error {
 // stream's consumers with a page request of its own, which returns each page's error
 // (consumerNamesOn).
 //
-// conn is the connection the context sends on, whose state namedWith reads. operations is the bank
+// conn is the connection the context sends on, whose state namedWith reads. bank is the bank the
+// context's trace counts in (jetStreamObservedBy), named rather than found through conn, as a
+// client's own context is built before the client owns conn (Client.jetStreamOn): a raw create
+// counts its request there (createStream), and withoutOperations leaves it. operations is the bank
 // each method counts its outcome in, once per call (countedOperation), under the fixed caller of
 // the method: durable for a consumer's, kv for a bucket's, the account's info and a message get,
 // stream_subjects for a stream's (docs/architecture.md, "JetStream API families and callers"). It
 // is nil where nothing counts them: a context no client's bank observes, and one a refusalReads
-// holds, which counts each call itself, so no call counts twice (withoutOperations). unwatched is
-// the stream ensure's mark (unwatchedJetStream).
+// holds, which counts each call itself, so no call counts twice (withoutOperations).
+// bucketCreateWait, where it is not zero, sends a copied bucket's create-only STREAM.CREATE as a
+// raw request that waits that long (createStream, requestStreamCreate), which reads the did_create
+// the legacy AddStream drops; the request takes the default API prefix, as every context built
+// with it does (jetStreamObservedBy). unwatched is the stream ensure's mark (unwatchedJetStream).
 type namedRequests struct {
 	nats.JetStreamContext
-	conn       *nats.Conn
-	operations *JetStreamAPIBank
-	unwatched  bool
+	conn             *nats.Conn
+	bank             *JetStreamAPIBank
+	operations       *JetStreamAPIBank
+	bucketCreateWait time.Duration
+	unwatched        bool
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
@@ -115,7 +123,7 @@ func (j namedRequests) connection() *nats.Conn { return j.conn }
 // client that owns conn (JetStreamAPIBankOn, observedBy), and counts its operations' outcomes in
 // that bank; on a connection whose client counts nothing it is built with opts alone.
 func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
-	return jetStreamObservedBy(JetStreamAPIBankOn(conn), conn, opts...)
+	return jetStreamObservedBy(JetStreamAPIBankOn(conn), conn, 0, opts...)
 }
 
 // namedJetStream is js, a context a caller handed this package, with its requests named
@@ -383,6 +391,20 @@ func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 		return j.JetStreamContext.AddStream(cfg, opts...)
 	})
 	return countedOperation(j.operations, CallerStreamSubjects, info, err)
+}
+
+// createStream names the error of a copied bucket's STREAM.CREATE, including when the
+// underlying context offers only the legacy AddStream. Either send is made through namedCall, as
+// every other request of j is, so the loss of j's connection ends a create still in flight
+// (watchedRequest).
+func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	outcome, err := namedCall(j, context.Background(), func() (streamCreateOutcome, error) {
+		if j.bucketCreateWait != 0 {
+			return requestStreamCreate(j.conn, j.bank, j.bucketCreateWait, cfg)
+		}
+		return createStream(j.JetStreamContext, cfg)
+	})
+	return countedOperation(j.operations, CallerStreamSubjects, outcome, err)
 }
 
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

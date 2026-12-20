@@ -175,15 +175,17 @@ authorization {
 }
 
 // A listener process makes no census call before its first bind of its own durable
-// (censusStore.startAfterBind), the census store's probe of the session consumers' grant
-// (sessionDelivery.holdsConsumerGrant), a read of the stream's consumer list, included: a host's
-// grant refuses that read, so a listener whose bind its grant refuses would see the server refuse
-// the read besides the bind. Held at listener-before-bind, the listener has sent the recorder its
-// start's requests and no read of the consumer list. Released, it binds and is ready, and its
-// census, held before its first fetch, has probed the grant and opened. The recorder, which keeps
-// the requests in the order the server received them, then holds the listener's first read of the
-// consumer list after the create of its durable, which only the bind after the release sends: the
-// order, not a wait through the hold, shows that no read came during the hold.
+// (censusStore.startAfterBind): no request on the census bucket's stream and no read of the
+// stream's consumer list of its own. The start's create of ClickHouse's durable reads the session
+// consumers' grant before the bind (ensureClickHouseDurable), with the probe
+// (sessionDelivery.holdsConsumerGrant) that is one read of the consumer list, and the census takes
+// that answer. Held at listener-before-bind, the listener has sent the recorder its start's
+// requests: that probe, followed by the read of ClickHouse's durable, and no other read of the
+// consumer list. Released, it binds and is ready, and its census, held before its first fetch, has
+// opened. The recorder, which keeps the requests in the order the server received them, then holds
+// the census's first read of the consumer list after the create of the listener's durable, which
+// only the bind after the release sends: the order, not a wait through the hold, shows that no
+// census read came during the hold.
 func TestAListenerMakesNoCensusCallUntilItsDurableIsBound(t *testing.T) {
 	t.Parallel()
 	binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}})
@@ -212,10 +214,14 @@ func TestAListenerMakesNoCensusCallUntilItsDurableIsBound(t *testing.T) {
 	if len(held) == 0 {
 		t.Fatalf("the recorder holds no request under %s while the bind is held, though the listener's start makes some", prefix)
 	}
-	for _, subject := range held {
-		if subject == consumerList || subject == durableCreate {
+	probe := slices.Index(held, consumerList)
+	for i, subject := range held {
+		if subject == durableCreate || strings.Contains(subject, "KV_"+bus.CensusBucket) || (subject == consumerList && i != probe) {
 			t.Fatalf("the listener held before its durable's bind sent %s:\n%s", subject, strings.Join(held, "\n"))
 		}
+	}
+	if clickHouseInfo := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable; probe >= 0 && !slices.Contains(held[probe+1:], clickHouseInfo) {
+		t.Fatalf("the read of the consumer list at %d before the bind is no probe for ClickHouse's durable, whose read %s follows it:\n%s", probe, clickHouseInfo, strings.Join(held, "\n"))
 	}
 
 	for _, hold := range listener.Control.Holds(t) {
@@ -228,12 +234,15 @@ func TestAListenerMakesNoCensusCallUntilItsDurableIsBound(t *testing.T) {
 		return event.Kind == listenertest.EventReached && event.Barrier == listenertest.BarrierCensusBeforeFetch
 	})
 	subjects := recorded()
-	created, listed := slices.Index(subjects, durableCreate), slices.Index(subjects, consumerList)
+	created, listed := slices.Index(subjects, durableCreate), -1
+	if after := slices.Index(subjects[len(held):], consumerList); after >= 0 {
+		listed = len(held) + after
+	}
 	if created < 0 || listed < created {
-		t.Fatalf("of the %d requests recorded, the durable's create is at %d and the first read of the consumer list at %d, want both, the read after the create:\n%s",
+		t.Fatalf("of the %d requests recorded, the durable's create is at %d and the census's first read of the consumer list at %d, want both, the read after the create:\n%s",
 			len(subjects), created, listed, strings.Join(subjects, "\n"))
 	}
-	t.Logf("of the %d requests recorded, %d during the hold: the durable's create is at %d and the first read of the consumer list at %d",
+	t.Logf("of the %d requests recorded, %d during the hold: the durable's create is at %d and the census's first read of the consumer list at %d",
 		len(subjects), len(held), created, listed)
 	listener.Stopped(t)
 }

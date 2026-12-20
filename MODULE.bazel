@@ -79,11 +79,51 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The clickhouse-server row: the Image of the event store's image helper
+# (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
+# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+oci.pull(
+    name = "ci_clickhouse_server",
+    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
+# start.
+oci.pull(
+    name = "ci_nats_2_15_4_alpine",
+    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The connect-4.123.0 row: the ReaderImage of telemetrytest's image helper, the reader the event
+# store's container tests start.
+oci.pull(
+    name = "ci_redpanda_connect",
+    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
+    "ci_clickhouse_server",
     "ci_nats_2_10",
+    "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
+    "ci_redpanda_connect",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
@@ -513,7 +553,7 @@ go_deps.module_override(
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_1password_onepassword_sdk_go", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_buildtools", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_github_v93", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgservicefile", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
+use_repo(go_deps, "com_authelia_provider_oauth2", "com_github_1password_onepassword_sdk_go", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_buildtools", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_github_v93", "com_github_google_pprof", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgservicefile", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_kms", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools")
 
 # Bun (bazel/bun/repositories.bzl): the binary .bun-version pins, and the workspace's install.
 bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")
@@ -610,12 +650,19 @@ deb_package(
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to.
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
+# Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
+# apply-order test pairs the head's.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
+)
+
+change_base(
+    name = "dispatch_migrations_base",
+    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it

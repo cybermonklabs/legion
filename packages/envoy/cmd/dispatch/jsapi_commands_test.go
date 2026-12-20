@@ -71,9 +71,8 @@ var countedModes = []countedMode{
 	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", onPlainHub(nil, serveTailMode)},
 	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra topology check", serveTopologyMode("check")},
 	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra topology apply", serveTopologyMode("apply")},
-	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets check", serveBucketsMode(false, "", "check", "--first-deployment")},
-	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets create", serveBucketsMode(false, bus.CopiedBuckets()[len(bus.CopiedBuckets())-1], "create")},
-	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets recreate", serveBucketsMode(true, bus.SessionBucket, "recreate", "--bucket", bus.SessionBucket)},
+	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets check", serveBucketsMode("", "check", "--first-deployment")},
+	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets create", serveBucketsMode(bus.CopiedBuckets()[len(bus.CopiedBuckets())-1], "create")},
 	{"github.com/sjawhar/envoy/infra/cmd/envoy-infra", "envoy-infra buckets create --break-glass", serveBreakGlassMode},
 }
 
@@ -81,10 +80,12 @@ var countedModes = []countedMode{
 // whose builds link internal/bus or nats.go, each with why it counts no JetStream API request.
 var exemptCommands = map[string]string{
 	"github.com/sjawhar/envoy/cmd/dispatch-seed":                     "it seeds Postgres and makes no NATS request",
+	"github.com/sjawhar/envoy/cmd/dispatch-freeze-test":              "it runs HNSW freeze proofs on a scratch Postgres and the envoy-dispatch servers it starts with DISPATCH_NATS_DISABLED=1, and makes no NATS request",
 	"github.com/sjawhar/envoy/cmd/natsprobe":                         "it is the operator's permission probe, a tool, exempt as such and not as a program that makes no API call: its --publish subject is unrestricted",
 	"github.com/sjawhar/envoy/cmd/envoy-probe":                       "it makes no JetStream API request (bus.Dial, a core subscription and receipt publishes), which its own recorder row, TestTheProbeMakesNoJetStreamAPIRequest, proves",
 	"github.com/sjawhar/envoy/cmd/cipherd":                           "its NATS auth service connects with bus.Dial and is core only",
 	"github.com/sjawhar/envoy/cmd/dispatch-grant":                    "it renders a grant and connects to nothing",
+	"github.com/sjawhar/envoy/cmd/merge-bot-check":                   "it checks the merge bot's evidence from GitHub's and Dispatch's HTTP APIs, files and git, and makes no NATS request",
 	"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra": "the Pulumi plugin renders grants, settings and subjects from internal/bus and connects to no NATS",
 }
 
@@ -94,7 +95,7 @@ var exemptCommands = map[string]string{
 var dispatchModesBeforeTheBus = []string{
 	"backfill-block-ids", "backfill-anchor-blocks", "backfill-graph-store", "restore-answered-asks", "convert-decisions",
 	"rebuild-refs", "census", "versions", "backfill-files", "lens-kind-add", "premortem-convert", "keyword-versions-restore",
-	"stored-order", "delivery-audit", "project-owner", "merge-window-tail", "settings", "routes", "mounted-paths", "operating-limits", "openapi",
+	"stored-order", "delivery-audit", "project-owner", "issue-records", "merge-window-tail", "settings", "routes", "mounted-paths", "operating-limits", "openapi",
 }
 
 // TestEveryCommandThatLinksTheBusIsCountedOrExempt drives each counted command mode as a real
@@ -516,40 +517,34 @@ func serveTopologyMode(word string) func(t *testing.T, prefix string) servedMode
 }
 
 // serveBucketsMode starts `envoy-infra buckets` with args on a hub of its own, a single server that
-// holds no copied bucket but the session bucket where withSession says, made before the recorder
-// starts, as an nkey user that may send any JetStream API request and receive replies under
-// bucketsInbox alone. Its writer proof names one host, which a stand-in for ssh answers
-// (startHeldSSH). A mode that creates names the bucket it creates last, heldCreate, and connects
-// through a relay, and the row reads it while the relay holds the hub's answer to that create:
-// everything before it, the reads, the proofs, a recreate's delete and the other creates, is sent
-// by then. check, which creates nothing, names none, and the row reads it while the stand-in holds
-// its proof's host query, after its every request. Its requests are SDK requests through the bus,
-// under the bus's own operation callers, which the row reads by the recorder's bounds. The run
-// takes its replies under bucketsInbox, and leaves the row's prefix unused.
-func serveBucketsMode(withSession bool, heldCreate string, args ...string) func(t *testing.T, prefix string) servedMode {
+// holds no copied bucket, as an nkey user that may send any JetStream API request and receive
+// replies under bucketsInbox alone. create, which takes no writer proof, names the bucket it
+// creates last, heldCreate, and connects through a relay, and the row reads it while the relay
+// holds the hub's answer to that create: everything before it, the reads and the other creates, is
+// sent by then. check, which creates nothing, names none: its writer proof names one host, which a
+// stand-in for ssh answers (startHeldSSH), and the row reads it while the stand-in holds its proof's
+// host query, after its every request. create's read of each bucket's stream and its creates are
+// raw requests of the bus's caller stream_subjects, and its other requests, and check's, SDK
+// requests through the bus, under the bus's own operation callers, which the row reads by the
+// recorder's bounds. The run takes its replies under bucketsInbox, and leaves the row's prefix
+// unused.
+func serveBucketsMode(heldCreate string, args ...string) func(t *testing.T, prefix string) servedMode {
 	return func(t *testing.T, _ string) servedMode {
 		hub, seed := grantedHub(t, natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{bucketsInbox + ".>"}})
-		if withSession {
-			conn := bustest.Connect(t, hub)
-			js, err := conn.JetStream()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := bus.CreateCopiedBucket(testwait.Context(t), conn, js, bus.SessionBucket, 1); err != nil {
-				t.Fatalf("make the session bucket the run recreates: %v", err)
-			}
-		}
-		natsURL, holds, request := hub, 1, ""
+		natsURL, request := hub, ""
 		var relay *testnats.ReplyHoldRelay
+		var ssh heldSSH
 		if heldCreate != "" {
 			request = "$JS.API.STREAM.CREATE.KV_" + heldCreate
 			relay = testnats.StartReplyHoldRelay(t, hub, request)
-			natsURL, holds = relay.URL(), 0
+			natsURL = relay.URL()
+		} else {
+			ssh = startHeldSSH(t, 1)
+			args = append(slices.Clip(args), "--host", "writer-host", "--ssh", ssh.program)
 		}
-		ssh := startHeldSSH(t, holds)
 		recorder := testnats.RecordJSAPI(t, hub, bucketsInbox)
 		name := "envoy-infra buckets " + strings.Join(args, " ")
-		cmd := exec.Command(envoyInfra(t), append(append([]string{"buckets"}, args...), "--nats", natsURL, "--host", "writer-host", "--ssh", ssh.program)...)
+		cmd := exec.Command(envoyInfra(t), append(append([]string{"buckets"}, args...), "--nats", natsURL)...)
 		cmd.Env = []string{"NATS_NKEY_SEED=" + seed, "ENVOY_METRICS_ADDR=" + net.JoinHostPort(testport.LoopbackIP().String(), "0")}
 		process := cmdtest.Start(t, name, cmd)
 		process.WaitForOutput(t, "metrics listening on ")

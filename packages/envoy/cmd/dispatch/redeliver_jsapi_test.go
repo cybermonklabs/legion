@@ -376,13 +376,13 @@ func TestTheRedeliverySweepCountsEveryJetStreamAPIRequestTheServerSaw(t *testing
 		"R CONSUMER.CREATE sdk none none":    1,
 		"A CONSUMER.DELETE sdk none":         1,
 		"R CONSUMER.DELETE sdk none none":    1,
-		"A DIRECT.GET sdk none":              1,
-		"R DIRECT.GET sdk none 404":          1,
+		"A DIRECT.GET sdk none":              2,
+		"R DIRECT.GET sdk none 404":          2,
 		"O stream_subjects api success none": 2,
 		"O kv api returned_error none":       1,
 		"O kv api success none":              3,
 	}
-	listenertest.RequireExactAPIDelta(t, "redeliver-webhooks scripted startup, bucket open, scan and claim before held GitHub call", listenertest.APIAtStart(heldCut), heldCut, wantSweep)
+	listenertest.RequireExactAPIDelta(t, "redeliver-webhooks scripted startup, bucket open, listing progress read, scan and claim before held GitHub call", listenertest.APIAtStart(heldCut), heldCut, wantSweep)
 	againCut := listenertest.MustAPICut(t, scrape())
 	listenertest.RequireExactAPIDelta(t, "redeliver-webhooks while final GitHub call is held", heldCut, againCut, map[string]uint64{})
 	sweep.finish(t, false)

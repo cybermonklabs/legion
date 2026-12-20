@@ -23,8 +23,9 @@ import (
 )
 
 // TestApprovalCarry reads real Git proofs through the HTTP worker. Only base merges carry a
-// standing review to a new head, including conflict resolutions and either parent order.
-// Every required check still has to pass at that head.
+// standing review to a new head, in either parent order and whatever tree each records: a clean
+// merge, a conflict resolution, or a merge that adds an edit. An ordinary commit and a merge of
+// three parents carry none. Every required check still has to pass at that head.
 func TestApprovalCarry(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -55,7 +56,7 @@ func TestApprovalCarry(t *testing.T) {
 		{"approval of a resolution carries", suffix, resolved, "", true},
 		{"approval at the resolution", resolved, resolved, "", true},
 		{"ordinary edit", ordinary, apart, "", false},
-		{"edited clean merge", edited, apart, "", false},
+		{"merge of main with an edit carries", edited, apart, "", true},
 		{"octopus merge", octopus, apart, "", false},
 		{"nonancestor approval", clean, same, "", false},
 		{"clean merge with running required check", clean, apart, "running", false},
@@ -65,7 +66,7 @@ func TestApprovalCarry(t *testing.T) {
 		{"resolution with checks at the approved head only", resolved, same, "old", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := pull(n+1, issueRank(2, "ACME", "A"), atHead(row.head))
+			p := pull(n+1, issueAt("ACME", 30), atHead(row.head))
 			p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: row.approved}}
 			switch row.checks {
 			case "running":
@@ -169,7 +170,7 @@ func TestApprovalCarry(t *testing.T) {
 		worker := h.Evaluator.Worker
 		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 		defer func() { h.Evaluator.Worker = worker }()
-		p := pull(100, issueRank(2, "ACME", "A"), atHead(resolved))
+		p := pull(100, issueAt("ACME", 30), atHead(resolved))
 		s := window(p)
 		s.Repo = mergewindowtest.Repo
 		s.BaseSHA = o.Commit(t, work, nextBase, "base for unavailable proof", map[string]string{"unavailable.txt": "base\n"})
@@ -223,7 +224,7 @@ func TestApprovalCarry(t *testing.T) {
 		defer func() { h.Evaluator.Worker = worker }()
 		// A distinct base avoids reusing the evaluator's already-known new-worker answer.
 		olderBase := o.Commit(t, work, nextBase, "base for old worker", map[string]string{"old-worker.txt": "base\n"})
-		p := pull(101, issueRank(2, "ACME", "A"), atHead(clean))
+		p := pull(101, issueAt("ACME", 30), atHead(clean))
 		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: apart}}
 		s := window(p)
 		s.Repo, s.BaseSHA = mergewindowtest.Repo, olderBase
@@ -245,7 +246,7 @@ func TestApprovalCarry(t *testing.T) {
 		worker := h.Evaluator.Worker
 		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 		defer func() { h.Evaluator.Worker = worker }()
-		p := pull(400, issueRank(2, "ACME", "A"), atHead(resolved))
+		p := pull(400, issueAt("ACME", 30), atHead(resolved))
 		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: same}}
 		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: resolved, AppID: 7, ID: 1, Conclusion: "success"}
 		s := window(p)
@@ -276,9 +277,9 @@ func TestApprovalCarry(t *testing.T) {
 			{"head approval at unknown base", st.clean, "gone", st.clean, "approved at " + st.clean[:7]},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				upper := pull(301+i, issueRank(2, "ACME", "A"), atHead(row.head), layerOf(9, row.baseRef))
+				upper := pull(301+i, issueAt("ACME", 30), atHead(row.head), layerOf(9, row.baseRef))
 				upper.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: row.approved}}
-				s := window(pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main")), upper)
+				s := window(pull(300, issueAt("ACME", 30), atHead(st.lowerHead), layerOf(9, "main")), upper)
 				s.Repo, s.BaseSHA = mergewindowtest.Repo, nextBase
 				h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 				h.Pass()
@@ -309,9 +310,9 @@ func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 	earlier := o.Commit(t, work, main, "first change", map[string]string{"one.txt": "one\n"})
 	head := mergeOn(t, o, work, earlier, base, "merge main")
 	other := o.Commit(t, work, base, "second change", map[string]string{"two.txt": "two\n"})
-	p := pull(1, issueRank(1, "ACME", "A"), atHead(head))
+	p := pull(1, issueAt("ACME", 1), atHead(head))
 	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}}
-	s := window(p, pull(2, issueRank(2, "ACME", "A"), atHead(other)))
+	s := window(p, pull(2, issueAt("ACME", 2), atHead(other)))
 	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	held := holdCarryAt(t, h, base)
@@ -344,11 +345,11 @@ func TestAPartialCarryKeepsAnsweredBases(t *testing.T) {
 	base := o.Commit(t, work, main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
 	mine := o.Commit(t, work, main, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
 	resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 resolved"})}, "resolve main merge", mine, base)
-	p := pull(1, issueRank(2, "ACME", "A"), atHead(resolved))
+	p := pull(1, issueAt("ACME", 2), atHead(resolved))
 	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: mine}}
 	st := stackedLayer(t, o, work, main)
-	lower := pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main"))
-	upper := pull(301, issueRank(2, "ACME", "A"), atHead(st.clean), layerOf(9, "b300"))
+	lower := pull(300, issueAt("ACME", 2), atHead(st.lowerHead), layerOf(9, "main"))
+	upper := pull(301, issueAt("ACME", 2), atHead(st.clean), layerOf(9, "b300"))
 	upper.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: st.upperApart}}
 	s := window(p, lower, upper)
 	s.Repo, s.BaseSHA = mergewindowtest.Repo, base
@@ -382,7 +383,7 @@ func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
 	var pairs []conflicts.ForwardMergePair
 	for n := 1; n <= 33; n++ {
 		head, earlier, second := fmt.Sprintf("%040x", n), fmt.Sprintf("%040x", n+100), fmt.Sprintf("%040x", n+200)
-		p := pull(n, issueRank(2, "ACME", "A"), atHead(head))
+		p := pull(n, issueAt("ACME", 2), atHead(head))
 		p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: earlier}, {Reviewer: "bob", Commit: second}}
 		prs = append(prs, p)
 		pairs = append(pairs, conflicts.ForwardMergePair{From: earlier, To: head}, conflicts.ForwardMergePair{From: second, To: head})
