@@ -163,10 +163,11 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// actionsResultEvents are the events whose runs of ci.yaml a GitHub Actions token writes the
-// results of: a pull request's, a merge queue's and a scheduled run, and a push, which
-// actionsResultRun admits only on the merge bot's staging branches.
-var actionsResultEvents = []string{"pull_request", "merge_group", "schedule", "push"}
+// actionsResultEvents are the events every run of ci.yaml of which a GitHub Actions token writes
+// the results of: a pull request's, a merge queue's and a scheduled run. A push is not among them:
+// actionsResultRun admits a push only on the merge bot's staging branches, so a reader of the run's
+// event asks actionsResultRun, never this list.
+var actionsResultEvents = []string{"pull_request", "merge_group", "schedule"}
 
 // actionsResultRuns names the runs actionsResultRun admits, as each refusal of another says.
 const actionsResultRuns = "a pull_request, merge_group or schedule run, or a push run of the merge bot's staging branches (refs/heads/" + mergeBotStagingBranches + "*)"
