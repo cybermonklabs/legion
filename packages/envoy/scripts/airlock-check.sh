@@ -45,7 +45,7 @@
 # setting changed, or a binary built from a copy of this module with one defect put in.
 #
 # Usage: packages/envoy/scripts/airlock-check.sh <id> [--keep-stack]
-#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or routed. --keep-stack leaves the stack and
+#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47, routed or writekeys. --keep-stack leaves the stack and
 #        the work directory up for a person to look at a failure with. --help prints this usage.
 #        A usage error exits 2.
 #
@@ -57,7 +57,8 @@
 # installs (az, gcloud, pulumi and boto3), k9 needs git, k15 needs lake from the Lean toolchain
 # this environment names and builds the models command (`go -C tools run ./models/cmd/models
 # cpus`, whose module dependencies go fetches), k47 builds two control brokers with go, and routed
-# fetches the GitHub CLI release it pins (ROUTED_GH_VERSION, held to its SHA-256) from github.com.
+# and writekeys fetch the GitHub CLI release they pin (ROUTED_GH_VERSION, held to its SHA-256) from
+# github.com.
 # DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
 # there.
@@ -76,6 +77,12 @@
 # GITHUB_PUBLIC_TEST (a stored token), drives that pinned gh at the GitHub stand under GitHub's own
 # names (dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, which it sets), and reads which
 # installation or token each call reached GitHub with from the stand's record of every call.
+#
+# writekeys is AGC-2's acceptance of the keys of GitHub writes (INFRA-3663) on the same stack: under
+# one grant of GITHUB_ROUTED_TEST, that pinned gh posts a comment whose answer the GitHub stand
+# cuts (AIRLOCK_GITHUB_DROP_URL) and runs the same command again, posts one comment twice at once,
+# and, its negative control, posts one comment twice in turn; the issues' comments, read back
+# through the proxy, and the stand's record of every call say how many of each GitHub made.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,7 +107,7 @@ usage: airlock-check.sh <id> [--keep-stack]
 Runs one before_merge check of the airlock's verification document and prints, for each
 property the check's outcome sentence names, what it expected beside what it got.
 
-  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or routed
+  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47, routed or writekeys
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
   --help         print this
 
@@ -109,8 +116,9 @@ names of the operator's gcloud and Google Workspace logins) and AIRLOCK_GWS_TIER
 key in gws/accounts.json whose read tier it reports) in its environment, and refuses to start
 without them.
 
-routed starts the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its GitHub
-stand, and runs the GitHub CLI release it pins, fetched from github.com and held to its SHA-256.
+routed and writekeys start the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its
+GitHub stand, and run the GitHub CLI release they pin, fetched from github.com and held to its
+SHA-256. writekeys waits out the proxy's 15 s settle before its lost comment's rerun reads it back.
 
 --keep-stack does not work with k6: k6 starts a second stack (its --no-kind control) after the
 first, and with the first kept up the second cannot bind (listen tcp 127.0.0.2:443: bind: address
@@ -156,9 +164,9 @@ if [ -z "$CHECK_ID" ]; then
 fi
 
 case "$CHECK_ID" in
-k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47 | routed) ;;
+k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47 | routed | writekeys) ;;
 *)
-	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 and routed" >&2
+	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47, routed and writekeys" >&2
 	usage >&2
 	exit 2
 	;;
@@ -3651,6 +3659,175 @@ check_routed() {
 }
 
 ###############################################################################################
+# writekeys
+###############################################################################################
+
+# The texts of the writekeys check's three comments, each on an issue of its own, so the comments
+# an issue holds and the POSTs the stand took of its path are that step's alone.
+WRITEKEYS_LOST="cipher write keys: a comment whose answer was lost"
+WRITEKEYS_TWICE="cipher write keys: one comment sent twice at once"
+WRITEKEYS_REPEAT="cipher write keys: one comment sent twice in turn"
+
+# The properties check_writekeys judges, in its order. A run that cannot reach its steps fails
+# each of them, naming why (writekeys_not_run).
+WRITEKEYS_PROPERTIES=(
+	"a comment whose answer the GitHub stand cut, run again with the same gh command, is answered 201 with the one comment the cut send made, ending with the attempt's marker: the issue holds it once, and the stand took one POST of it"
+	"two identical comments sent at once are both answered 201 with the same comment: the issue holds it once, and the stand took one POST of it"
+	"negative control: one comment sent twice in turn, the second after the first's answer, makes two comments, so the counts above can read more than one"
+)
+
+# writekeys_not_run fails every property of the check with why its steps did not run.
+writekeys_not_run() { # <why>
+	local property
+	for property in "${WRITEKEYS_PROPERTIES[@]}"; do
+		fail "$property — not run: $1"
+	done
+}
+
+# writekeys_steps writes the one command the writekeys check runs under one grant of the routed App
+# profile, each gh call with the grant's proxy password as its token, as agent-secrets gh will
+# carry it. Each comment is the pinned gh's `gh api -i -f body=…`, its output starting with the
+# status line; the lost one's answer is cut by a POST to the stand's drop route first (plain http
+# on loopback, past the proxy). Each issue's comments are then read back through the proxy.
+writekeys_steps() {
+	local d="$WORK_DIR/writekeys"
+	cat >"$d/steps.sh" <<EOF
+set -u
+d=$(printf %q "$d")
+out="\$d/out"
+: >"\$out"
+say() { printf '%s\n' "\$1" >>"\$out"; }
+export GH_CONFIG_DIR="\$d/gh-config" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 NO_COLOR=1
+unset GITHUB_TOKEN GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+mkdir -p "\$GH_CONFIG_DIR"
+password="\${HTTPS_PROXY#*://}"
+password="\${password#*:}"
+password="\${password%%@*}"
+comment() {
+	local step="\$1" issue="\$2" text="\$3"
+	GH_TOKEN="\$password" $(printf %q "$ROUTED_GH") api -i $(printf %q "repos/$AIRLOCK_GITHUB_REPOSITORY")/issues/"\$issue"/comments -f body="\$text" >"\$d/\$step.out" 2>"\$d/\$step.err"
+	say "\$step=\$?"
+}
+say "drop=\$(curl -sS --noproxy '*' -X POST -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_DROP_URL") 2>/dev/null)"
+comment lost 1 $(printf %q "$WRITEKEYS_LOST")
+comment rerun 1 $(printf %q "$WRITEKEYS_LOST")
+comment twice_a 2 $(printf %q "$WRITEKEYS_TWICE") &
+comment twice_b 2 $(printf %q "$WRITEKEYS_TWICE") &
+wait
+comment repeat_a 3 $(printf %q "$WRITEKEYS_REPEAT")
+comment repeat_b 3 $(printf %q "$WRITEKEYS_REPEAT")
+for issue in 1 2 3; do
+	GH_TOKEN="\$password" $(printf %q "$ROUTED_GH") api $(printf %q "repos/$AIRLOCK_GITHUB_REPOSITORY")/issues/"\$issue"/comments?per_page=100 >"\$d/list\$issue.json" 2>"\$d/list\$issue.err"
+	say "list\$issue=\$?"
+done
+EOF
+}
+
+# writekeys_status is the HTTP status gh api -i printed first for one step, and writekeys_answer
+# the JSON answer after its headers; each is empty where gh printed none.
+writekeys_status() { awk '/^HTTP\/[0-9.]+ [0-9][0-9][0-9]/ { print $2; exit }' "$WORK_DIR/writekeys/$1.out" 2>/dev/null; }
+writekeys_answer() { awk 'body { print } /^\r?$/ { body = 1 }' "$WORK_DIR/writekeys/$1.out" 2>/dev/null; }
+
+# writekeys_id is the id of the comment one step was answered with, or empty.
+writekeys_id() { writekeys_answer "$1" | jq -r '.id // empty' 2>/dev/null; }
+
+# writekeys_said is gh's whole output of one step on one line and cut, for a FAIL: line.
+writekeys_said() { cat "$WORK_DIR/writekeys/$1.out" "$WORK_DIR/writekeys/$1.err" 2>/dev/null | routed_masked | tr -d '\r' | tr '\n' ' ' | cut -c1-400; }
+
+# writekeys_held is how many comments of one issue, as read back through the proxy, hold text, and
+# the ids of those, comma-separated; "unread" where the list was not read.
+writekeys_held() { # <issue> <text>
+	jq -r --arg t "$2" '[.[] | select(.body | startswith($t))] | "\(length) \(map(.id | tostring) | join(","))"' "$WORK_DIR/writekeys/list$1.json" 2>/dev/null || echo unread
+}
+
+check_writekeys() {
+	expect "${WRITEKEYS_PROPERTIES[0]}"
+	expect "${WRITEKEYS_PROPERTIES[1]}"
+	expect "${WRITEKEYS_PROPERTIES[2]}"
+
+	local d="$WORK_DIR/writekeys"
+	mkdir -p "$d"
+	if ! routed_gh; then
+		writekeys_not_run "the GitHub CLI this check runs: $ROUTED_GH_WHY"
+		return
+	fi
+	local version
+	version="$("$ROUTED_GH" --version 2>&1)"
+	observe "gh: ${version%%$'\n'*}, fetched from cli/cli's release into this run's work directory and held to its pinned SHA-256"
+
+	DEV_AIRLOCK_PROXIED_GITHUB=1 start_stack
+	stack_facts
+	local missing="" name
+	for name in AIRLOCK_ROUTED_GITHUB_PROFILE AIRLOCK_GITHUB_REPOSITORY AIRLOCK_GITHUB_CALLS_URL AIRLOCK_GITHUB_DROP_URL AIRLOCK_GITHUB_PROXIED_ADDRESS; do
+		[ -n "${!name:-}" ] || missing+=" $name"
+	done
+	if [ -n "$missing" ]; then
+		writekeys_not_run "the stack, dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, exports none of:$missing"
+		stop_stack
+		return
+	fi
+	observe "the stack: $AIRLOCK_ROUTED_GITHUB_PROFILE asks for $(jq -c --arg n "$AIRLOCK_ROUTED_GITHUB_PROFILE" '[.profiles[] | select(.name == $n) | .github.permissions][0]' "$AIRLOCK_PROFILES_FILE"); the comments go to $AIRLOCK_GITHUB_REPOSITORY's issues 1, 2 and 3 at the GitHub stand on GitHub's names ($AIRLOCK_GITHUB_PROXIED_ADDRESS)"
+
+	writekeys_steps
+	agent-secrets "$AIRLOCK_ROUTED_GITHUB_PROFILE" --ttl 10m -- bash "$d/steps.sh" >"$d/cli.out" 2>"$d/cli.err"
+	local cli_exit=$?
+	observe "agent-secrets $AIRLOCK_ROUTED_GITHUB_PROFILE -- bash steps.sh exited $cli_exit$([ -s "$d/cli.err" ] && printf ': %s' "$(head -n 3 "$d/cli.err" | routed_masked | tr '\n' ' ' | cut -c1-300)")"
+
+	local -A out=()
+	local key value
+	if [ -f "$d/out" ]; then
+		while IFS='=' read -r key value; do [ -n "$key" ] && out["$key"]="$value"; done <"$d/out"
+	fi
+	local calls
+	calls="$(curl -sS --noproxy '*' "$AIRLOCK_GITHUB_CALLS_URL" 2>/dev/null)"
+	posts() { # <issue>: how many POSTs of the issue's comments the stand took, and how many it cut
+		jq -r --arg p "/repos/$AIRLOCK_GITHUB_REPOSITORY/issues/$1/comments" \
+			'[.[] | select(.method == "POST" and (.path | ascii_downcase) == ($p | ascii_downcase))] | "\(length) cut=\(map(select(.dropped)) | length)"' <<<"$calls" 2>/dev/null
+	}
+
+	# The lost answer and its rerun.
+	local held lost_status rerun_status rerun_id held_count held_ids took marker=""
+	held="$(writekeys_held 1 "$WRITEKEYS_LOST")"
+	read -r held_count held_ids <<<"$held"
+	took="$(posts 1)"
+	lost_status="$(writekeys_status lost)"
+	rerun_status="$(writekeys_status rerun)"
+	rerun_id="$(writekeys_id rerun)"
+	if [ "$held_count" = 1 ] && jq -e --arg t "$WRITEKEYS_LOST" '[.[] | select(.body | startswith($t))][0].body | test("<!-- cipher-key: [0-9a-f]{16} -->\\s*$")' "$d/list1.json" >/dev/null 2>&1; then
+		marker=" ending with its marker"
+	fi
+	observe "the stand's drop answered ${out[drop]:-nothing}; the lost comment: gh exit ${out[lost]:-none}, HTTP ${lost_status:-none}; its rerun: gh exit ${out[rerun]:-none}, HTTP ${rerun_status:-none}, comment ${rerun_id:-none}; issue 1 holds ${held_count:-unread} such comment(s) (${held_ids:-none})$marker; the stand took ${took:-an unread number of} POST(s) of it"
+	judge "$([[ "${out[drop]:-}" =~ ^2[0-9][0-9]$ ]] && [ -n "${out[lost]:-}" ] && [ "${out[lost]}" != 0 ] && [ "${out[rerun]:-}" = 0 ] && [ "$rerun_status" = 201 ] \
+		&& [ "$held_count" = 1 ] && [ "$held_ids" = "$rerun_id" ] && [ -n "$marker" ] && [ "$took" = "1 cut=1" ] && echo 0 || echo 1)" \
+		"${WRITEKEYS_PROPERTIES[0]}" "drop ${out[drop]:-none}; lost: exit ${out[lost]:-none}, HTTP ${lost_status:-none}; rerun: exit ${out[rerun]:-none}, HTTP ${rerun_status:-none}, comment ${rerun_id:-none}$([ "${out[rerun]:-}" = 0 ] || printf ' (gh said: %s)' "$(writekeys_said rerun)"); issue 1 holds ${held_count:-unread} (${held_ids:-none})$marker; the stand took ${took:-unread} POST(s)"
+
+	# Two at once.
+	local a_status b_status a_id b_id
+	held="$(writekeys_held 2 "$WRITEKEYS_TWICE")"
+	read -r held_count held_ids <<<"$held"
+	took="$(posts 2)"
+	a_status="$(writekeys_status twice_a)" b_status="$(writekeys_status twice_b)"
+	a_id="$(writekeys_id twice_a)" b_id="$(writekeys_id twice_b)"
+	observe "two at once: gh exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} such comment(s) (${held_ids:-none}); the stand took ${took:-an unread number of} POST(s) of it"
+	judge "$([ "${out[twice_a]:-}" = 0 ] && [ "${out[twice_b]:-}" = 0 ] && [ "$a_status" = 201 ] && [ "$b_status" = 201 ] && [ -n "$a_id" ] && [ "$a_id" = "$b_id" ] \
+		&& [ "$held_count" = 1 ] && [ "$held_ids" = "$a_id" ] && [ "$took" = "1 cut=0" ] && echo 0 || echo 1)" \
+		"${WRITEKEYS_PROPERTIES[1]}" "exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} (${held_ids:-none}); the stand took ${took:-unread} POST(s)"
+
+	# The negative control: twice in turn is a deliberate repeat, two comments.
+	held="$(writekeys_held 3 "$WRITEKEYS_REPEAT")"
+	read -r held_count held_ids <<<"$held"
+	took="$(posts 3)"
+	a_status="$(writekeys_status repeat_a)" b_status="$(writekeys_status repeat_b)"
+	a_id="$(writekeys_id repeat_a)" b_id="$(writekeys_id repeat_b)"
+	control "twice in turn: gh exits ${out[repeat_a]:-none} and ${out[repeat_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 3 holds ${held_count:-unread} such comment(s) (${held_ids:-none}); the stand took ${took:-an unread number of} POST(s) of it"
+	judge "$([ "${out[repeat_a]:-}" = 0 ] && [ "${out[repeat_b]:-}" = 0 ] && [ "$a_status" = 201 ] && [ "$b_status" = 201 ] && [ -n "$a_id" ] && [ -n "$b_id" ] && [ "$a_id" != "$b_id" ] \
+		&& [ "$held_count" = 2 ] && [ "$took" = "2 cut=0" ] && echo 0 || echo 1)" \
+		"${WRITEKEYS_PROPERTIES[2]}" "exits ${out[repeat_a]:-none} and ${out[repeat_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 3 holds ${held_count:-unread} (${held_ids:-none}); the stand took ${took:-unread} POST(s)"
+
+	stop_stack
+}
+
+###############################################################################################
 
 # From here on a step that answers non-zero is a property that did not pass, not the end of the
 # run: a check must report every one of its properties, and a refused request, a command that
@@ -3677,6 +3854,7 @@ k9) check_k9 ;;
 k15) check_k15 ;;
 k47) check_k47 ;;
 routed) check_routed ;;
+writekeys) check_writekeys ;;
 esac
 
 policy_stale_approvals

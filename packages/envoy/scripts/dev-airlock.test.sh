@@ -570,7 +570,7 @@ routed_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_ROUTED_TEST")' "
 public_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_PUBLIC_TEST")' "$profiles_file" 2>/dev/null || true)"
 swap_kind="$(jq -c '.kinds[] | select(.name == "githubswap") | {hosts, headers, ways}' "$profiles_file" 2>/dev/null || true)"
 want_routed="$(jq -cS . <<<'{"name": "GITHUB_ROUTED_TEST", "source": "AIRLOCK_ROUTED_GITHUB_APP", "tier": "agent", "requesters": ["legion-daemon"],
-  "github": {"accounts": ["acme-org", "beta-org"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["acme-org/*", "beta-org/*"]}')"
+  "github": {"accounts": ["acme-org", "beta-org"], "permissions": {"contents": "read", "issues": "write", "metadata": "read"}}, "serves": ["acme-org/*", "beta-org/*"]}')"
 want_public="$(jq -cS . <<<'{"name": "GITHUB_PUBLIC_TEST", "source": "AIRLOCK_PUBLIC_GITHUB_TOKEN", "tier": "agent", "requesters": ["legion-daemon"], "serves": ["upstream/*"]}')"
 routed_tags="$(jq -cS '.secrets[] | select(.name == "example/agent-secrets/airlock-routed-github-app") | .tags' "$store_file" 2>/dev/null || true)"
 public_tags="$(jq -cS '.secrets[] | select(.name == "example/agent-secrets/airlock-public-github-token") | .tags' "$store_file" 2>/dev/null || true)"
@@ -585,6 +585,8 @@ if [[ -z "$routed_profile" || "$routed_profile" != "$want_routed" || -z "$public
 fi
 stands_call="$(grep -- '^stands .*--clock-offset-file' "$stands_calls" || true)"
 for want in '--installation acme-org=7 ' '--installation beta-org=9 ' '--repository acme-org/a=700000101 ' \
+  '--installation-permissions acme-org=actions:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,statuses:read ' \
+  '--installation-permissions beta-org=actions:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,statuses:read ' \
   '--repository beta-org/b=900000202 ' "--personal-token upstream/u=$public_value "; do
   if [[ -z "$public_value" || "$stands_call" != *"$want"* ]]; then
     echo "FAIL: the stands were not started with ${want% } (the stored token's value where it names one): $stands_call" >&2

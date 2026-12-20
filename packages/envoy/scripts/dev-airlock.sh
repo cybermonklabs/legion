@@ -321,6 +321,13 @@ ROUTED_GITHUB_PROFILE="GITHUB_ROUTED_TEST"
 ROUTED_GITHUB_SOURCE="AIRLOCK_ROUTED_GITHUB_APP"
 SECOND_GITHUB_OWNER="beta-org"
 SECOND_GITHUB_INSTALLATION=9
+# What GITHUB_ROUTED_TEST asks for: GITHUB_PERMISSIONS and issues at write, so AGC-2's acceptance
+# (airlock-check.sh writekeys) comments through it, an App installation's slot, which alone marks a
+# write. Both owners' installations hold it beside the stand's own map (ROUTED_GITHUB_HELD, that
+# map, proxyrulestest's standInGitHubPermissions, with issues at write), so neither cut leaves it out
+# and nothing another profile of those installations asked for is lost.
+ROUTED_GITHUB_PERMISSIONS='{"contents": "read", "issues": "write", "metadata": "read"}'
+ROUTED_GITHUB_HELD="actions:read,checks:read,contents:write,issues:write,metadata:read,pull_requests:write,statuses:read"
 GITHUB_REPOSITORY="$GITHUB_OWNER/a"
 GITHUB_REPOSITORY_ID=700000101
 SECOND_GITHUB_REPOSITORY="$SECOND_GITHUB_OWNER/b"
@@ -627,9 +634,11 @@ STANDS_ARGS=(--dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE"
   --address "aws=$AWS_ADDRESS" --host "aws=$AWS_HOST"
   --address "anthropic=$ANTHROPIC_ADDRESS" --host "anthropic=$ANTHROPIC_HOST"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
+  --installation-permissions "$GITHUB_OWNER=$ROUTED_GITHUB_HELD"
   --installation "$POD_GITHUB_OWNER=$POD_GITHUB_INSTALLATION"
   --installation-permissions "$POD_GITHUB_OWNER=$POD_GITHUB_HELD"
   --installation "$SECOND_GITHUB_OWNER=$SECOND_GITHUB_INSTALLATION"
+  --installation-permissions "$SECOND_GITHUB_OWNER=$ROUTED_GITHUB_HELD"
   --repository "$GITHUB_REPOSITORY=$GITHUB_REPOSITORY_ID"
   --repository "$SECOND_GITHUB_REPOSITORY=$SECOND_GITHUB_REPOSITORY_ID"
   --personal-token "$PUBLIC_GITHUB_REPOSITORY=$PUBLIC_GITHUB_VALUE"
@@ -750,7 +759,7 @@ cat >"$PROFILES_FILE" <<EOF
   {"name": "$POD_GITHUB_PROFILE", "source": "$POD_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
    "github": {"accounts": ["$POD_GITHUB_OWNER"], "permissions": $POD_GITHUB_PERMISSIONS, "value": "token"}},
   {"name": "$ROUTED_GITHUB_PROFILE", "source": "$ROUTED_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
-   "github": {"accounts": ["$GITHUB_OWNER", "$SECOND_GITHUB_OWNER"], "permissions": $GITHUB_PERMISSIONS},
+   "github": {"accounts": ["$GITHUB_OWNER", "$SECOND_GITHUB_OWNER"], "permissions": $ROUTED_GITHUB_PERMISSIONS},
    "serves": ["$GITHUB_OWNER/*", "$SECOND_GITHUB_OWNER/*"]},
   {"name": "$PUBLIC_GITHUB_PROFILE", "source": "$PUBLIC_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
    "serves": ["$PUBLIC_GITHUB_OWNER/*"]},

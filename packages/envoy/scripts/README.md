@@ -688,6 +688,17 @@ such a guess makes, which the record must show as installation 7 and 404. The gh
 pod the `gh` on `PATH` is Legion's wrapper, which refuses a set `GH_TOKEN`, and a remote-test pod
 has none unless it runs a merge of the commit (`--pr-base`).
 
+`writekeys` is AGC-2's acceptance of the keys of GitHub writes (INFRA-3663) on the same stack and
+the same pinned gh, under one grant of `GITHUB_ROUTED_TEST`, an App installation's slot, which alone
+marks a write (the profile asks for `issues` at write, which both owners' installations hold). It
+posts a comment to `acme-org/a` issue 1 after a POST to `AIRLOCK_GITHUB_DROP_URL`, so the stand
+makes it and cuts the answer, and runs the same `gh api` again, which waits out the proxy's 15 s
+settle and must be answered 201 with that one comment, ending with its attempt's marker; it posts
+one comment to issue 2 twice at once, both of which must be answered with one comment; and, its
+negative control, one comment to issue 3 twice in turn, which must make two, so its counts can read
+more than one. It reads each issue's comments back through the proxy and the POSTs the stand took
+of each from its record of every call.
+
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule
 of the verification document itself.
