@@ -106,9 +106,9 @@ func TestAStreamFailureOfAnotherTextIsLoggedAtOnce(t *testing.T) {
 // Each acknowledgement starts a new failure count and timestamp. After the first acknowledged
 // connection drops and a later hello is refused, the next acknowledgement must report only those
 // two failures, dated from the drop rather than from the startup failure or the refused hello.
-// After that connection drops too, the third acknowledgement reports one failure, dated from the
-// third drop. Each outage starts in a whole second of its own, and the refused hello a second
-// after its drop, because the log line carries the time in whole seconds.
+// After that connection drops too, the third acknowledgement reports one failure, dated from that
+// drop. Each outage starts in a whole second of its own, and the refused hello a second after its
+// drop, because the log line carries the time in whole seconds.
 func TestAStreamAckedAfterFailuresLogsOneLineAndTheCountStartsAgain(t *testing.T) {
 	path := socketPath(t)
 	clock := newClock()
