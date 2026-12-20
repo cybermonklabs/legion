@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,6 +206,77 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 			len(attempts) == 0 || !joinRowActs(x, attempts[len(attempts)-1]) {
 			t.Errorf("after the review App's request for changes A = state %s; X = wait %q, attempt %d, rows %v; want A passed and X still waiting for its join at attempt 1, its row acting",
 				after["a"].State, x.StepWait, x.JoinAttempt, attempts)
+		}
+	})
+}
+
+// keptStartReason is a reason written into the start X's first join keeps, as startReady writes the
+// reason of a first start (the reason kept at no act, the defects carried for the task, the change's
+// reasons).
+const keptStartReason = "carried defect D-1 of this task; read it before you review."
+
+// keepStartReason writes keptStartReason into the start X's first join keeps, and answers that start
+// as it was before.
+func keepStartReason(t *testing.T, j firstJoin) record.WaitedStart {
+	t.Helper()
+	x := tasksOf(t, j.f.pool, j.f.engine, j.key)["x"]
+	kept := x.WaitedStart
+	kept.StartReason = keptStartReason
+	seedRecord(t, j.f.pool, func(tx pgx.Tx) error {
+		return record.NewStore().KeepWaitedStart(t.Context(), tx, j.key, 1, "x", kept)
+	})
+	return x.WaitedStart
+}
+
+// reviewerStarts is the text of each queued start of X's reviewer.
+func reviewerStarts(t *testing.T, j firstJoin) []string {
+	t.Helper()
+	var texts []string
+	for _, s := range taskStarts(t, j.f.pool, j.key, "x") {
+		if s.Role == claim.RoleReviewer {
+			texts = append(texts, s.Task)
+		}
+	}
+	return texts
+}
+
+// TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart: X's reviewer never ran, so the rejoin joins again with
+// the whole start X's first join kept, as the engine does where an input's return overtakes a join
+// (taskJoined, requeueJoin): its reason, its first-start mark, not moved back. The control shows the
+// instrument reads that reason in a start's text.
+func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
+	t.Parallel()
+	t.Run("control: the first join's end tells the kept reason", func(t *testing.T) {
+		t.Parallel()
+		j := newFirstJoin(t, "")
+		keepStartReason(t, j)
+		joinEnds(t, j.f.pool, j.f.engine, j.key, "x")
+		if texts := reviewerStarts(t, j); len(texts) != 1 || !strings.Contains(texts[0], keptStartReason) {
+			t.Fatalf("control: X's reviewer starts %q; want one start telling %q", texts, keptStartReason)
+		}
+	})
+	t.Run("the rejoin before X's first join keeps its first start", func(t *testing.T) {
+		t.Parallel()
+		j := newFirstJoin(t, "")
+		if before := keepStartReason(t, j); !before.StartFirst {
+			t.Fatalf("setup: X's kept start %+v is no first start", before)
+		}
+		j.sentBack(t, j.requestChanges(t, false))
+		x := j.passAAgain(t)["x"]
+		t.Logf("X after the rejoin: wait %q, attempt %d, pass %d; kept start: reason %q, first %t, moved back %t, from %q, readmission %v",
+			x.StepWait, x.JoinAttempt, x.Counts.Pass, x.WaitedStart.StartReason, x.WaitedStart.StartFirst, x.WaitedStart.StartMovedBack,
+			x.WaitedStart.StepWaitFrom, x.WaitedStart.Readmission)
+		if x.StepWait != record.StepWaitJoin || x.JoinAttempt != 2 {
+			t.Fatalf("setup: X was not joined again: wait %q, attempt %d", x.StepWait, x.JoinAttempt)
+		}
+		joinEnds(t, j.f.pool, j.f.engine, j.key, "x")
+		texts := reviewerStarts(t, j)
+		if x.WaitedStart.StartReason != keptStartReason || !x.WaitedStart.StartFirst || x.WaitedStart.StartMovedBack {
+			t.Errorf("the rejoin replaced X's kept first start: reason %q, first %t, moved back %t, from %q; want reason %q, a first start, not moved back",
+				x.WaitedStart.StartReason, x.WaitedStart.StartFirst, x.WaitedStart.StartMovedBack, x.WaitedStart.StepWaitFrom, keptStartReason)
+		}
+		if len(texts) != 1 || !strings.Contains(texts[0], keptStartReason) {
+			t.Errorf("X's reviewer, which never ran, has %d start(s) %q, none telling the reason its first start kept (%q)", len(texts), texts, keptStartReason)
 		}
 	})
 }
