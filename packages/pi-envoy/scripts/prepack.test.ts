@@ -161,6 +161,28 @@ describe("the dispatch CLI the package ships", () => {
       for (const [file, mode] of plantedModes) await chmod(file, mode);
     });
 
+    // The control for the row below: the same bin/dispatch over a bundle that imports a package it
+    // does not carry fails under that PATH, where plain bun would install the package and pass.
+    test("a bin/dispatch whose bundle lacks a package fails under that PATH", () => {
+      const plugin = path.join(work, "lacking");
+      mkdirSync(path.join(plugin, "bin"), { recursive: true });
+      mkdirSync(path.join(plugin, "dist"), { recursive: true });
+      writeFileSync(
+        path.join(plugin, "bin/dispatch"),
+        readFileSync(path.join(unpacked, "bin/dispatch"))
+      );
+      chmodSync(path.join(plugin, "bin/dispatch"), 0o755);
+      writeFileSync(
+        path.join(plugin, "dist/dispatch.js"),
+        'import isNumber from "is-number";\nconsole.log(isNumber(1));\n'
+      );
+      const run = Bun.spawnSync([path.join(plugin, "bin/dispatch")], {
+        env: { PATH: noInstallPath, HOME: work },
+      });
+      expect(run.exitCode).not.toBe(0);
+      expect(run.stderr.toString()).toContain("is-number");
+    });
+
     test("carries an executable bin/dispatch that runs the bundled CLI", async () => {
       const listing = Bun.spawnSync(["tar", "tvzf", tarball]).stdout.toString().split("\n");
       const entry = (name: string) => listing.find((line) => line.endsWith(` package/${name}`));
