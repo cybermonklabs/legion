@@ -8,7 +8,6 @@ name: CI (approved head)
 # same check name, workflow and event. A later push tests at once, since the repository keeps an
 # approval through pushes. A dismissal re-runs nothing. Where its job fails, a re-run of that job
 # starts the tests.
-# why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
 on:
   pull_request_review:
     types: [submitted]
