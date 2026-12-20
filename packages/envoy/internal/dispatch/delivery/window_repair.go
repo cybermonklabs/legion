@@ -160,7 +160,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 	var cold bool
 	err := r.pool.QueryRow(ctx, `
 		select coalesce((select w.complete_read_at is null
-				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
+				or false -- PLANTED FAULT: gaps owe no cold start
 			from merge_window_repositories w where w.repo = $1), true)`, full).Scan(&cold)
 	return cold, err
 }
