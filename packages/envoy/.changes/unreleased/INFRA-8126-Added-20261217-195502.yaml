@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A project's Board has Roots only in its Filters panel: with it on, the Board draws only the
+  issues with no parent, and the address holds it as `roots=1`, so a reload, Back and Forward,
+  and a shared link keep it. A card moved while it is on names only the cards shown as its
+  neighbours, so the issues it hides keep their order.
+time: 2026-12-17T19:55:02Z
+custom:
+  Issue: INFRA-8126

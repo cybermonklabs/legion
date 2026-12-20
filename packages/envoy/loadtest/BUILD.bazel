@@ -17,6 +17,21 @@ POSTGRES = [
     "TestTheWindowEndReadingIsTakenAtTheWindowsEnd",
 ]
 
+# Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
+# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
+# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
+# and ci-excluded, so no CI run reports their skip as a pass.
+# keep
+LOOPSEED_DB = [
+    "TestLoopSeedCheckLive",
+    "TestLoopSeedExportCountsWhatItCouldNotFill",
+    "TestLoopSeedExportFromAWrittenSeed",
+    "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
+    "TestLoopSeedWriteLiveResume",
+    "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
+    "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
+]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -254,7 +269,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + POSTGRES),
+        anchored(ALONE + POSTGRES + LOOPSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
@@ -263,8 +278,8 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server,
-    # and the rows of POSTGRES run in loadtest_postgres_test.
+    # It starts no server: POSTGRES runs in loadtest_postgres_test and LOOPSEED_DB in the manual
+    # loadtest_seed_db_test. The variable stays empty so no other row finds a server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -291,6 +306,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/logtest",
@@ -356,6 +372,25 @@ go_test_part(
         }),
     },
     services = ["postgres"],
+)
+
+# LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with
+# LEGION_TEST_PG_DSN naming a server it may make databases on
+# (bazel test --test_env=LEGION_TEST_PG_DSN=<url> :loadtest_seed_db_test); without one its rows skip.
+# keep
+go_test_part(
+    name = "loadtest_seed_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(LOOPSEED_DB),
+    ],
+    env = {},
+    env_inherit = ["LEGION_TEST_PG_DSN"],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
