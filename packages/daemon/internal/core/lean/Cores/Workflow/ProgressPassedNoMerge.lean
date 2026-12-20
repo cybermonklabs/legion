@@ -1762,45 +1762,47 @@ theorem acts_passedNoMerge {guard : State → Act → Prop} {final : State → P
     exact acts_passedNoMerge acts s' _ hC.1.1 (write_passedNoMerge hw hN h) hF
 
 /-- The close of a fact keeps `PassedNoMerge` and distinct task ids: its `Settle`, the engine's acts inside it, its
-`AgentAvailable`. -/
-theorem close_passedNoMerge (s : State) («at» : Core.Time) (mid : List Act) (hN : (s.tasks.map (·.id)).Nodup)
-    (h : PassedNoMerge s) (hC : CloseOK step «at» mid s) :
-    PassedNoMerge (closeFact step s «at» mid) ∧ ((closeFact step s «at» mid).tasks.map (·.id)).Nodup := by
+`AgentAvailable`, and the acts after it. -/
+theorem close_passedNoMerge (s : State) («at» : Core.Time) (mid post : List Act) (hN : (s.tasks.map (·.id)).Nodup)
+    (h : PassedNoMerge s) (hC : CloseOK step «at» mid post s) :
+    PassedNoMerge (closeFact step s «at» mid post) ∧ ((closeFact step s «at» mid post).tasks.map (·.id)).Nodup := by
   obtain ⟨-, hM⟩ := hC
   obtain ⟨h1, hN1⟩ := step_passedNoMerge s (NewSettle «at») hN h
-  obtain ⟨h2, hN2, -⟩ := acts_passedNoMerge mid _ [] hN1 h1 hM
-  unfold closeFact
-  exact step_passedNoMerge (runActs step (step s (NewSettle «at»)).1 mid)
+  obtain ⟨h2, hN2, -, hpost⟩ := acts_passedNoMerge mid _ [] hN1 h1 hM
+  obtain ⟨h3, hN3⟩ := step_passedNoMerge (runActs step (step s (NewSettle «at»)).1 mid)
     (NewAgentAvailable «at» (step s (NewSettle «at»)).1.generation) hN2 h2
+  obtain ⟨h4, hN4, -⟩ := acts_passedNoMerge post _ [] hN3 h3 hpost
+  exact ⟨h4, hN4⟩
 
 /-- **Every fact keeps `PassedNoMerge`**, from a state whose task ids are distinct (`Inv` holds them so). -/
-theorem factOf_passedNoMerge {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act}
-    (hN : (s.tasks.map (·.id)).Nodup) (h : PassedNoMerge s) (hF : FactActs step «at» mid s [] acts) :
-    PassedNoMerge (factOf step s acts «at» mid) ∧ ((factOf step s acts «at» mid).tasks.map (·.id)).Nodup := by
+theorem factOf_passedNoMerge {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act}
+    (hN : (s.tasks.map (·.id)).Nodup) (h : PassedNoMerge s) (hF : FactActs step «at» mid post s [] acts) :
+    PassedNoMerge (factOf step s acts «at» mid post) ∧
+      ((factOf step s acts «at» mid post).tasks.map (·.id)).Nodup := by
   obtain ⟨h1, hN1, hc⟩ := acts_passedNoMerge acts s [] hN h hF
-  exact close_passedNoMerge _ «at» mid hN1 h1 hc
+  exact close_passedNoMerge _ «at» mid post hN1 h1 hc
 
 /-- **Every run of facts keeps `PassedNoMerge`**, from a state whose task ids are distinct. -/
 theorem runFacts_passedNoMerge :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), (s.tasks.map (·.id)).Nodup → PassedNoMerge s →
-      FactsOK step s facts → PassedNoMerge (runFacts step s facts)
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), (s.tasks.map (·.id)).Nodup →
+      PassedNoMerge s → FactsOK step s facts → PassedNoMerge (runFacts step s facts)
   | [], _, _, h, _ => h
-  | (acts, «at», mid) :: facts, s, hN, h, hok => by
-    have hok' : FactActs step «at» mid s [] acts ∧ FactsOK step (factOf step s acts «at» mid) facts := hok
+  | (acts, «at», mid, post) :: facts, s, hN, h, hok => by
+    have hok' : FactActs step «at» mid post s [] acts ∧ FactsOK step (factOf step s acts «at» mid post) facts := hok
     obtain ⟨h1, hN1⟩ := factOf_passedNoMerge hN h hok'.1
     rw [runFacts]
     exact runFacts_passedNoMerge facts _ hN1 h1 hok'.2
 
 /-- The facts a run's contract admits, cut at any length, are admitted too. -/
 theorem factsOK_prefix {stepFn : State → Event → State × List Effect} :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat), FactsOK stepFn s facts →
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat), FactsOK stepFn s facts →
       FactsOK stepFn s (facts.take k)
   | [], _, _, _ => by rw [List.take_nil]; trivial
   | _ :: _, _, 0, _ => trivial
-  | (_, _, _) :: facts, _, k + 1, ⟨hF, hrest⟩ => ⟨hF, factsOK_prefix facts _ k hrest⟩
+  | (_, _, _, _) :: facts, _, k + 1, ⟨hF, hrest⟩ => ⟨hF, factsOK_prefix facts _ k hrest⟩
 
 /-- Every state a run of facts reaches, at each of its prefixes, keeps `PassedNoMerge`. -/
-theorem runFacts_take_passedNoMerge (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat)
+theorem runFacts_take_passedNoMerge (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat)
     (hN : (s.tasks.map (·.id)).Nodup) (h : PassedNoMerge s) (hok : FactsOK step s facts) :
     PassedNoMerge (runFacts step s (facts.take k)) :=
   runFacts_passedNoMerge _ s hN h (factsOK_prefix facts s k hok)

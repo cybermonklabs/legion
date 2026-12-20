@@ -119,7 +119,12 @@ var progressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.Prog
 	"Workflow.Progress.Close.closeProgressExcluded_step",
 	"Workflow.Progress.Close.close_heldBlocked",
 	"Workflow.Progress.Close.mid_generation",
-	"Workflow.Progress.Close.midActs_keep")
+	"Workflow.Progress.Close.midActs_keep",
+	"Workflow.Progress.Close.availRel",
+	"Workflow.Progress.Close.avail_inv_step",
+	"Workflow.Progress.Close.post_keeps",
+	"Workflow.Progress.Close.post_heldBlocked",
+	"Workflow.Progress.Close.closeRel_post")
 
 func TestLean_Progress_close_progress(t *testing.T) {
 	progressCloseWhole.Check(t, "Workflow.Progress.Close.close_progress")
@@ -139,6 +144,26 @@ func TestLean_Progress_mid_generation(t *testing.T) {
 
 func TestLean_Progress_midActs_keep(t *testing.T) {
 	progressCloseWhole.Check(t, "Workflow.Progress.Close.midActs_keep")
+}
+
+func TestLean_Progress_availRel(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.availRel")
+}
+
+func TestLean_Progress_avail_inv_step(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.avail_inv_step")
+}
+
+func TestLean_Progress_post_keeps(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.post_keeps")
+}
+
+func TestLean_Progress_post_heldBlocked(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.post_heldBlocked")
+}
+
+func TestLean_Progress_closeRel_post(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.closeRel_post")
 }
 
 var progressHeldBlocked = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBlocked",
@@ -198,7 +223,9 @@ var progressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progr
 	"Workflow.Progress.Close.ActsControl.acts_progress",
 	"Workflow.Progress.Close.ActsControl.regression_hold",
 	"Workflow.Progress.Close.ActsControl.regression_ok",
-	"Workflow.Progress.Close.ActsControl.preFix_refuted")
+	"Workflow.Progress.Close.ActsControl.preFix_refuted",
+	"Workflow.Progress.Close.ActsControl.postU_acts",
+	"Workflow.Progress.Close.ActsControl.regression_refused")
 
 func TestLean_Progress_x1_write(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.x1_write")
@@ -250,6 +277,14 @@ func TestLean_Progress_regression_ok(t *testing.T) {
 
 func TestLean_Progress_preFix_refuted(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.preFix_refuted")
+}
+
+func TestLean_Progress_postU_acts(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.postU_acts")
+}
+
+func TestLean_Progress_regression_refused(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_refused")
 }
 
 var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",

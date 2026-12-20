@@ -8,16 +8,18 @@ import Cores.Workflow.ProgressHeldChain
 HeldReleaseFix 216cc20f models the close of a fact as `HeldRelease.closeFact s at mid hs` (`HeldRelease.lean`): the
 core's `Settle`, the engine's writes `mid : State → State`, each start the fact handed the core given (`SettleStartAgain`
 of its place with entry 0 and no role, then `AwaitAgent`), then the hand-on (`AgentAvailable` at the generation the
-hand-offs leave). Guarantee 1's close (`Progress.closeFact step s at mid`, `Fact.lean`) is the same where its acts before
-the `AgentAvailable` come in Go's order (`HandOrder`: the engine's writes, then the hand-offs, none interleaved). Ported
-from G1On10082's copy (`origin/infra-6532/g1-on-head` 545f354d, `ProgressHeldBridge.lean`) onto this copy's close,
-which ends at the hand-on as `HeldRelease.closeFact` does (`closeFact`'s named gap), so no acts follow; and `HandOrder`
-(with `handActs`, `handOffsOf`, `NotHandOff`, defined here, where G1On10082's `Fact.lean` holds them) is the bridge's
-premise, not a part of `CloseOK`, so guarantee 1 still covers every order of the close's acts.
+hand-offs leave). Guarantee 1's close (`Progress.closeFact step s at mid post`, `Fact.lean`) is the same, then the acts
+after the hand-on (`post`, `AvailAct`: that apply's own end, which `HeldRelease.closeFact` does not model), where its
+acts before the `AgentAvailable` come in Go's order (`HandOrder`: the engine's writes, then the hand-offs, none
+interleaved). Ported from G1On10082's copy (`origin/infra-6532/g1-on-head` 545f354d, `ProgressHeldBridge.lean`) onto
+this copy's close; `HandOrder` (with `handActs`, `handOffsOf`, `NotHandOff`, defined here, where G1On10082's `Fact.lean`
+holds them) is the bridge's premise, not a part of `CloseOK`, so guarantee 1 still covers every order of the close's
+acts.
 
 - `close_eq_heldRelease`: under `CloseOK` and `HandOrder`, the acts before the `AgentAvailable` are writes, then the
-  hand-offs `hs`, and the close is `HeldRelease.closeFact` with those writes (`fun x => runActs step x writes`) and
-  those hand-offs (the generation the hand-on reads is the settle's: the acts keep it, `Close.mid_generation`).
+  hand-offs `hs`; the state the hand-on leaves (`availOf`) is `HeldRelease.closeFact`'s with those writes
+  (`fun x => runActs step x writes`) and those hand-offs (the generation the hand-on reads is the settle's: the acts
+  keep it, `Close.mid_generation`), and the close is that state with the acts after it.
 - **The loader's contracts `HeldRelease.LoadContract` reads**, both of which `Inv` gives (`loadContract_of_inv`):
   `WaitersRunNothing` (`waitersRunNothing_of_inv`: `Occupants` names, for each running step, a task that waits for
   nothing at a step or for its join, and the ids are distinct), and `HeldStartsOwned`, every held start the core's own
@@ -122,23 +124,29 @@ theorem gives_fst («at» : Core.Time) : ∀ (o : State × List Effect) (hs : Li
     simp only [handActs, List.flatMap_cons, runActs, List.foldl_append]
     rfl
 
-/-- **Guarantee 1's close is HeldReleaseFix's close.** Under the close's contract and Go's order of its acts
-(`HandOrder`), the acts before the `AgentAvailable` are the engine's writes, with no hand-off among them, then the
-hand-offs `hs`; the state the close leaves is `HeldRelease.closeFact`'s of the same writes and hand-offs. -/
-theorem close_eq_heldRelease (s : State) («at» : Core.Time) (mid : List Act) (hM : CloseOK step «at» mid s)
-    (hO : HandOrder «at» mid) :
+/-- **Guarantee 1's close is HeldReleaseFix's close, then the acts after the hand-on.** Under the close's contract and
+Go's order of its acts (`HandOrder`), the acts before the `AgentAvailable` are the engine's writes, with no hand-off
+among them, then the hand-offs `hs`; the state the hand-on leaves is `HeldRelease.closeFact`'s of the same writes and
+hand-offs, and the close is that state with the acts after it (`post`). -/
+theorem close_eq_heldRelease (s : State) («at» : Core.Time) (mid post : List Act)
+    (hM : CloseOK step «at» mid post s) (hO : HandOrder «at» mid) :
     ∃ writes hs, mid = writes ++ handActs «at» hs ∧ (∀ a ∈ writes, NotHandOff a) ∧
-      closeFact step s «at» mid = (HeldRelease.closeFact s «at» (fun x => runActs step x writes) hs).1 := by
+      availOf step s «at» mid = (HeldRelease.closeFact s «at» (fun x => runActs step x writes) hs).1 ∧
+      closeFact step s «at» mid post =
+        runActs step (HeldRelease.closeFact s «at» (fun x => runActs step x writes) hs).1 post := by
   obtain ⟨writes, hs, he, hw⟩ := hO.split
-  refine ⟨writes, hs, he, hw, ?_⟩
   have hgen := mid_generation mid _ [] hM.2
   have hg : (HeldRelease.gives (HeldRelease.settled s «at» fun x => runActs step x writes) «at» hs).1 =
       runActs step (step s (NewSettle «at»)).1 mid := by
     rw [gives_fst, he]
     simp only [HeldRelease.settled, runActs, List.foldl_append]
-  simp only [HeldRelease.closeFact, HeldRelease.handOn, HeldRelease.handed]
-  rw [hg, hgen]
-  rfl
+  have hA : availOf step s «at» mid = (HeldRelease.closeFact s «at» (fun x => runActs step x writes) hs).1 := by
+    simp only [HeldRelease.closeFact, HeldRelease.handOn, HeldRelease.handed]
+    rw [hg, hgen]
+    rfl
+  refine ⟨writes, hs, he, hw, hA, ?_⟩
+  show runActs step (availOf step s «at» mid) post = _
+  rw [hA]
 
 /-- **`WaitersRunNothing` holds in every state `Inv` admits**: each running step names a task that waits for nothing at
 a step or for its join (`Occupants`), and the first task of that id is it (the ids are distinct). -/

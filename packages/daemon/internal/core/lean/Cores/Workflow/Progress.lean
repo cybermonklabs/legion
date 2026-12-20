@@ -15,8 +15,8 @@ before the `AgentAvailable` as on main, `workflow/run_end.go:125-144` at 6ad3bb3
 2026-12-19): the core's `Settle`, the engine's acts at the end of that apply and the hand-offs they queued (`CloseAct`:
 the starts and run ends the `Settle` queued, the start of each task it made ready, and the hand-off of each start
 queued, a `SettleStart` then `AwaitAgent`), then `AgentAvailable` at the issue's generation (`workflow/run_end.go:121-165`
-calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2). The `AgentAvailable` apply's own end is a
-named gap (`closeFact`'s docstring).
+calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2), then that apply's own end (`AvailAct`: the
+start of each held start the hand-on released, `corerun/workflowcore/carry.go:1051-1079` at 216cc20f).
 
 A task is **open** when the core has not finished it: it is not verifying or done, and its own pull request did not
 merge to main after its steps passed (`Finished`, which is the copy's `inputDone`: R7, R12, R24).
@@ -481,42 +481,61 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
+/-- A list of acts the contract on acts admits under one guard is admitted under a wider one. -/
+theorem ActsOK.mono {stepFn : State → Event → State × List Effect} {guard guard' : State → Act → Prop}
+    {final final' : State → Prop} (hg : ∀ x a, guard x a → guard' x a) (hf : ∀ x, final x → final' x) :
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), ActsOK stepFn guard final s P acts →
+      ActsOK stepFn guard' final' s P acts
+  | [], _, _, h => ⟨h.1, hf _ h.2⟩
+  | .event e :: acts, s, P, h => by
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    exact ⟨hg _ _ h1, h2, h3, ActsOK.mono hg hf acts _ _ h4⟩
+  | .write s' :: acts, s, P, h => by
+    obtain ⟨h1, Q, R, h2, h3, h4, h5, h6⟩ := h
+    exact ⟨hg _ _ h1, Q, R, h2, h3, h4, h5, ActsOK.mono hg hf acts _ _ h6⟩
+
 /-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
 LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts inside
-the close (the end of its apply and every hand-off it queued) are `CloseAct`s meeting the contract on acts, and give
-every start they leave owed before the `AgentAvailable` (`ActsOK`: none owed at its end); the `AgentAvailable` mints ids
-above 0. -/
-def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) (s : State) : Prop :=
+the close before the `AgentAvailable` (the end of its apply and every hand-off it queued) are `CloseAct`s meeting the
+contract on acts, and give every start they leave owed before the `AgentAvailable` (`ActsOK`: none owed at its end);
+the `AgentAvailable` mints ids above 0; and the engine's acts `post` after it (that apply's own end, the start of each
+held start the hand-on released) are `AvailAct`s meeting the contract on acts, which give every start they owe before
+the close ends (Main's option (a) of 2026-12-19; G1On10082's `origin/infra-6532/g1-on-head` 124b950f). -/
+def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) (s : State) :
+    Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
     ActsOK stepFn CloseAct
-      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2)
+      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
+        ActsOK stepFn AvailAct (fun _ => True)
+          (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 [] post)
       (stepFn s (NewSettle «at»)).1 [] mid
 
 /-- The contract on a fact: its acts meet the contract on acts, with no start owed at its close, and its close meets
 `CloseOK`. -/
-def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) :
+def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) :
     State → List (String × Int64) → List Act → Prop :=
-  ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid)
+  ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid post)
 
 /-- **Progress over a fact** for a step function: from a state that keeps the invariant, every fact whose acts meet the
 contract leaves the invariant and, where each notice the state then owes reaches its recipient, a next move for every
 open task of an issue that wants agents. -/
 def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    Inv s → FactActs stepFn «at» mid s [] acts →
-    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
-    Inv (factOf stepFn s acts «at» mid) ∧ Progressing reaches (factOf stepFn s acts «at» mid)
+  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
+    Inv s → FactActs stepFn «at» mid post s [] acts →
+    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
+    Inv (factOf stepFn s acts «at» mid post) ∧ Progressing reaches (factOf stepFn s acts «at» mid post)
 
 /-- Every fact of a run meets the contract on its acts, from the state the facts before it left. -/
-def FactsOK (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop
+def FactsOK (stepFn : State → Event → State × List Effect) :
+    State → List (List Act × Core.Time × List Act × List Act) → Prop
   | _, [] => True
-  | s, (acts, «at», mid) :: facts =>
-    FactActs stepFn «at» mid s [] acts ∧ FactsOK stepFn (factOf stepFn s acts «at» mid) facts
+  | s, (acts, «at», mid, post) :: facts =>
+    FactActs stepFn «at» mid post s [] acts ∧ FactsOK stepFn (factOf stepFn s acts «at» mid post) facts
 
 /-- **Progress over a run**: at every state a run of facts reaches from one that keeps the invariant, every open task of
 an issue that wants agents has a next move, where each notice owed there reaches its recipient. -/
 def RunKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), Inv s →
+  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act × List Act)), Inv s →
     FactsOK stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
       (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
@@ -544,9 +563,10 @@ def WriteKeeps : Prop :=
 
 /-- The close of a fact keeps the invariant and leaves a next move for each open task of an issue that wants agents. -/
 def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s → CloseOK stepFn «at» mid s →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) →
-    Inv (closeFact stepFn s «at» mid) ∧ Progressing reaches (closeFact stepFn s «at» mid)
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
+    CloseOK stepFn «at» mid post s →
+    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    Inv (closeFact stepFn s «at» mid post) ∧ Progressing reaches (closeFact stepFn s «at» mid post)
 
 /-! ## Reading the cases -/
 

@@ -1094,32 +1094,51 @@ theorem acts_jha {guard : State → Act → Prop} {final : State → Prop} :
     obtain ⟨hr, hH⟩ := hH
     exact acts_jha acts s' _ (write_jha hw h hCs hr) hA hH hRC
 
-/-- **The close of a fact keeps `JHA`**: its `Settle`, the engine's acts inside it, its `AgentAvailable`. -/
-theorem close_jha (s : State) (at_ : Core.Time) (mid : List Act) (h : JHA s) (hCl : CloseOKN step at_ mid s)
-    (hM : Heads.ActsHeads (step s (NewSettle at_)).1 mid) (hRC : ReadsCommit mid) :
-    JHA (closeFact step s at_ mid) := by
+/-- The acts after the close's `AgentAvailable` carry no report (`AvailAct`: a run's end or start, or a `SettleStart`),
+so each report's read names its commit. -/
+theorem readsCommit_of_avail {final : State → Prop} : ∀ (post : List Act) (x : State) (P : List (String × Int64)),
+    ActsOKN step AvailAct final x P post → ReadsCommit post
+  | [], _, _, _ => trivial
+  | .event e :: post, x, P, h => by
+    obtain ⟨hg, -, -, -, hrest⟩ := h
+    refine ⟨fun hk => ?_, readsCommit_of_avail post _ _ hrest⟩
+    cases hg with
+    | settleStart at_ p => exact absurd hk (by simp [NewSettleStartAgain, EventSettleStart, EventReport])
+  | .write s' :: post, x, P, h => by
+    obtain ⟨-, Q, R, -, -, -, -, -, hrest⟩ := h
+    exact readsCommit_of_avail post _ _ hrest
+
+/-- **The close of a fact keeps `JHA`**: its `Settle`, the engine's acts inside it, its `AgentAvailable`, and the acts
+after it. -/
+theorem close_jha (s : State) (at_ : Core.Time) (mid post : List Act) (h : JHA s) (hCl : CloseOKN step at_ mid post s)
+    (hM : Heads.ActsHeads (step s (NewSettle at_)).1 mid) (hP : Heads.ActsHeads (availOf step s at_ mid) post)
+    (hRC : ReadsCommit mid) :
+    JHA (closeFact step s at_ mid post) := by
   have k1 : (NewSettle at_).kind = EventSettle := rfl
   have k2 : ∀ g, (NewAgentAvailable at_ g).kind = EventAgentAvailable := fun _ => rfl
   have h1 := step_jha (e := NewSettle at_) h (fun he => absurd (k1.symm.trans he) (by decide))
     (fun he => absurd (k1.symm.trans he) (by decide)) (fun he => absurd (k1.symm.trans he) (by decide))
     (fun he => absurd (k1.symm.trans he) (by decide)) (fun he => absurd (k1.symm.trans he) (by decide))
-  obtain ⟨h2, -⟩ := acts_jha mid _ [] h1 hCl.2 hM hRC
-  exact step_jha h2 (fun he => absurd ((k2 _).symm.trans he) (by decide))
+  obtain ⟨h2, -, hpost⟩ := acts_jha mid _ [] h1 hCl.2 hM hRC
+  have h3 := step_jha (e := NewAgentAvailable at_ (step s (NewSettle at_)).1.generation) h2
+    (fun he => absurd ((k2 _).symm.trans he) (by decide))
     (fun he => absurd ((k2 _).symm.trans he) (by decide)) (fun he => absurd ((k2 _).symm.trans he) (by decide))
     (fun he => absurd ((k2 _).symm.trans he) (by decide)) (fun he => absurd ((k2 _).symm.trans he) (by decide))
+  exact (acts_jha post _ [] h3 hpost hP (readsCommit_of_avail post _ _ hpost)).1
 
 /-- **Every fact keeps `JoinedHeadKept`** with the rows' contract, or leaves the issue out of the workflow: its acts and
 its close's acts as `FactActsN` admits them and as `Heads.ActsHeads` reads them, each report's read naming its commit,
 from a state that keeps `HeadsInv` with distinct ids. -/
-theorem factOf_joinedHeadKept {s : State} {acts : List Act} {at_ : Core.Time} {mid : List Act}
+theorem factOf_joinedHeadKept {s : State} {acts : List Act} {at_ : Core.Time} {mid post : List Act}
     (hJ : s.outOfWorkflow = true ∨ (JoinedHeadKept s ∧ Rows.Contract s)) (hH : Heads.HeadsInv s)
-    (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActsN step at_ mid s [] acts) (hA : Heads.ActsHeads s acts)
+    (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActsN step at_ mid post s [] acts) (hA : Heads.ActsHeads s acts)
     (hM : Heads.ActsHeads (step (runActs step s acts) (NewSettle at_)).1 mid)
+    (hP : Heads.ActsHeads (availOf step (runActs step s acts) at_ mid) post)
     (hRC : ReadsCommit acts ∧ ReadsCommit mid) :
-    (factOf step s acts at_ mid).outOfWorkflow = true ∨
-      (JoinedHeadKept (factOf step s acts at_ mid) ∧ Rows.Contract (factOf step s acts at_ mid)) := by
+    (factOf step s acts at_ mid post).outOfWorkflow = true ∨
+      (JoinedHeadKept (factOf step s acts at_ mid post) ∧ Rows.Contract (factOf step s acts at_ mid post)) := by
   obtain ⟨h1, hCl⟩ := acts_jha acts s [] ⟨hJ, hH, hN⟩ hF hA hRC.1
-  exact (close_jha _ at_ mid h1 hCl hM hRC.2).1
+  exact (close_jha _ at_ mid post h1 hCl hM hP hRC.2).1
 
 end JHWalk
 end Workflow

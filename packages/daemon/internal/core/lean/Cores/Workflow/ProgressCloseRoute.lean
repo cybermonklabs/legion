@@ -104,7 +104,7 @@ def reported : Event := NewReport 200 reviewerReport
 /-- Fact 1: the reviewer's report; then its close. -/
 def acts1 : List Act := [.event reported]
 
-def r1 : State := factOf step r0 acts1 210 []
+def r1 : State := factOf step r0 acts1 210 [] []
 
 /-- `a`'s implementer's run at place 1, entry 2 (the entry `returnInput`'s `enter` raised), in the generation. -/
 def aRun : OpenRun :=
@@ -130,7 +130,7 @@ def implReport : Report :=
 def acts2 (s : State) : List Act :=
   [.write (started s), .event (NewDelivered 250 1), .event (NewReport 260 implReport)]
 
-def r2 : State := factOf step r1 (acts2 r1) 300 []
+def r2 : State := factOf step r1 (acts2 r1) 300 [] []
 
 /-! ## Helpers -/
 
@@ -166,8 +166,8 @@ theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := b
 
 /-! ## Fact 1: the reviewer's report -/
 
-theorem acts1_ok : FactActs step 210 [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- Fact 1 as the copy takes it: the report owes `a`'s start (its return to its implementation step), opens its
 obligation and ends `c`'s step failed; `c`'s evidence holds a fail of `a` at `a1`, read at `c1`; `a` runs again at its
@@ -193,13 +193,13 @@ theorem r1_progressing (reaches : Notice → Prop) : Progressing reaches r1 := b
 
 /-! ## Fact 2: `a` passes again at `a1` -/
 
-theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
+theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)],
     .startRun r1 aRun aRunRow _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
       (by unfold StartsStep; decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **The route ends at fact 2.** Fact 2's close passes `a` at `a1` and rejoins `c`: `c`'s evidence still fails `a` at
 `a1`, its current passed head, and the settle's stale-evidence rerun rejoins an attester that implements nothing and is

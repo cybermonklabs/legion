@@ -36,7 +36,7 @@ def selfFail : State :=
       task := "a", attester := "a", position := 2, sourceHead := "h1", readHead := "r0", verdict := VerdictFail }] }
 
 /-- The close leaves `selfFail` as it is. -/
-theorem selfFail_close : closeFact step selfFail 300 [] = selfFail := by decide +kernel
+theorem selfFail_close : closeFact step selfFail 300 [] [] = selfFail := by decide +kernel
 
 /-- **Invariant gap (an attester that implements failed itself at its current head).** Task `a` passed at `h1`, its own
 head read, while its own test's evidence is a fail of `a` at `h1`. The close changes nothing (`selfFail_close`):
@@ -48,10 +48,10 @@ at entry 0 and `putAttestation` keeps the older fail. No run of the engine reach
 is that each passed implementing task holds its own current pass at each attesting place (`ProgressSelfCovered.lean`,
 not yet a part of `Kept`). -/
 theorem cx_selfFail :
-    Inv selfFail ∧ Inv (closeFact step selfFail 300 []) ∧ CloseOK step 300 [] selfFail ∧
-      Kept (closeFact step selfFail 300 []) ∧ FailedAtHead (closeFact step selfFail 300 []) ∧
-      ¬ OwnAttestationStale (closeFact step selfFail 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step selfFail 300 []) := by
+    Inv selfFail ∧ Inv (closeFact step selfFail 300 [] []) ∧ CloseOK step 300 [] [] selfFail ∧
+      Kept (closeFact step selfFail 300 [] []) ∧ FailedAtHead (closeFact step selfFail 300 [] []) ∧
+      ¬ OwnAttestationStale (closeFact step selfFail 300 [] []) ∧
+      ¬ Progressing (fun _ => True) (closeFact step selfFail 300 [] []) := by
   rw [selfFail_close]
   refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), closeOK_nil (by decide +kernel) (by decide +kernel),
     by kept_dec, by decide +kernel, by decide +kernel, ?_⟩
@@ -79,28 +79,30 @@ settle rejoins `m`, whose own evidence of `t` is stale, so it waits for its join
 which does not cover it (M6). Before the rule `m`'s gate waited for `t` and neither had a next move (`cx_mainGate` at
 `infra-6532/progress` da0c2cae). -/
 theorem mainGate_control :
-    Inv mainGate ∧ ((closeFact step mainGate 300 []).tasks.getD 1 default).wait = WaitJoin ∧
-      ∀ reaches, Progressing reaches (closeFact step mainGate 300 []) := by
+    Inv mainGate ∧ ((closeFact step mainGate 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (closeFact step mainGate 300 [] []) := by
   refine ⟨by inv_dec gateRank, by decide +kernel, fun reaches => ?_⟩
-  have hm : NextMove reaches (closeFact step mainGate 300 []) ((closeFact step mainGate 300 []).tasks.getD 1 default) :=
+  have hm : NextMove reaches (closeFact step mainGate 300 [] [])
+      ((closeFact step mainGate 300 [] []).tasks.getD 1 default) :=
     NextMove.join (by decide +kernel) (by decide +kernel)
   refine progressing_two (by decide +kernel) (fun _ => NextMove.waitsOn (Or.inl (by decide +kernel)) ?_ hm)
     fun _ => hm
-  exact WaitsFor.attester (x := ((closeFact step mainGate 300 []).tasks.getD 0 default).id) (by decide +kernel)
+  exact WaitsFor.attester (x := ((closeFact step mainGate 300 [] []).tasks.getD 0 default).id) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- **The on-main witness of `FailedAtHead` now moves**, as `mainGate_control`: `m`'s evidence fails `t` at `h1`, and
 the settle rejoins `m`, which waits for its join (M5); `t` waits for its attester `m` (M6). Before the rule neither had
 a next move (`cx_mainFail` at `infra-6532/progress` da0c2cae). -/
 theorem mainFail_control :
-    Inv mainFail ∧ ((closeFact step mainFail 300 []).tasks.getD 1 default).wait = WaitJoin ∧
-      ∀ reaches, Progressing reaches (closeFact step mainFail 300 []) := by
+    Inv mainFail ∧ ((closeFact step mainFail 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches (closeFact step mainFail 300 [] []) := by
   refine ⟨by inv_dec gateRank, by decide +kernel, fun reaches => ?_⟩
-  have hm : NextMove reaches (closeFact step mainFail 300 []) ((closeFact step mainFail 300 []).tasks.getD 1 default) :=
+  have hm : NextMove reaches (closeFact step mainFail 300 [] [])
+      ((closeFact step mainFail 300 [] []).tasks.getD 1 default) :=
     NextMove.join (by decide +kernel) (by decide +kernel)
   refine progressing_two (by decide +kernel) (fun _ => NextMove.waitsOn (Or.inl (by decide +kernel)) ?_ hm)
     fun _ => hm
-  exact WaitsFor.attester (x := ((closeFact step mainFail 300 []).tasks.getD 0 default).id) (by decide +kernel)
+  exact WaitsFor.attester (x := ((closeFact step mainFail 300 [] []).tasks.getD 0 default).id) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-! ## A current pass with no read head: `Kept` excludes it -/
@@ -112,7 +114,7 @@ def noReadHead : State :=
       task := "t", attester := "m", position := 1, sourceHead := "h1", readHead := "", verdict := VerdictPass }] }
 
 /-- The close leaves `noReadHead` as it is. -/
-theorem noReadHead_close : closeFact step noReadHead 300 [] = noReadHead := by decide +kernel
+theorem noReadHead_close : closeFact step noReadHead 300 [] [] = noReadHead := by decide +kernel
 
 /-- **The control that `Kept` is needed: a current pass with no read head.** As `gateDeadlock`, with `m`'s evidence a
 pass of `t` at `h1` that records no read head. The close changes nothing (`noReadHead_close`): the stale-evidence
@@ -122,9 +124,9 @@ excluded configurations (`Excluded`), and it is not `Kept`: its pass records no 
 close's guarantee excludes it through `Kept`, which every fact keeps (`ProgressPassHead.lean`, `factOf_kept`). It was
 `OwnAttestationStale`'s `NoReadHead` case (`cx_noReadHead` at `infra-6532/progress` da0c2cae). -/
 theorem noReadHead_control :
-    Inv noReadHead ∧ Inv (closeFact step noReadHead 300 []) ∧ CloseOK step 300 [] noReadHead ∧
-      Excluded (closeFact step noReadHead 300 []) ∧ ¬ Kept (closeFact step noReadHead 300 []) ∧
-      ¬ Progressing (fun _ => True) (closeFact step noReadHead 300 []) := by
+    Inv noReadHead ∧ Inv (closeFact step noReadHead 300 [] []) ∧ CloseOK step 300 [] [] noReadHead ∧
+      Excluded (closeFact step noReadHead 300 [] []) ∧ ¬ Kept (closeFact step noReadHead 300 [] []) ∧
+      ¬ Progressing (fun _ => True) (closeFact step noReadHead 300 [] []) := by
   rw [noReadHead_close]
   refine ⟨by inv_dec gateRank, by inv_dec gateRank, closeOK_nil (by decide +kernel) (by decide +kernel), ?_,
     fun hK => absurd hK.passReadHead (by unfold PassReadHead; decide +kernel), ?_⟩

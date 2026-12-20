@@ -273,8 +273,8 @@ def awaiting : State := { planning implementStep with openChildren := [openChild
 /-- The control of (1) and (3): from `planning implementStep`, which keeps the invariant, the planner's completion moves
 task `a` to its implementing step and owes its start; the close ends the planning run. Task `a` has M1. -/
 theorem planning_impl_control :
-    Inv (planning implementStep) ∧ FactActs step 300 [] (planning implementStep) [] plannedFact ∧
-    ∀ reaches, Progressing reaches (factOf step (planning implementStep) plannedFact 300 []) := by
+    Inv (planning implementStep) ∧ FactActs step 300 [] [] (planning implementStep) [] plannedFact ∧
+    ∀ reaches, Progressing reaches (factOf step (planning implementStep) plannedFact 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -287,8 +287,8 @@ for nothing, with nothing owed and no run open: no next move. -/
 theorem lingers_cx :
     Contract lingering ∧ Ledger [] lingering ∧ Occupants lingering ∧ ¬ NoHolds lingering ∧
     lingering = { planning implementStep with lingers := true } ∧
-    FactActs step 300 [] lingering [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 []) := by
+    FactActs step 300 [] [] lingering [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -301,8 +301,8 @@ theorem lingers_cx :
 /-- The control of (2): from `planning retroStep`, which keeps the invariant, the planner's completion moves task `a` to
 its retro and owes its start. Task `a` has M1. -/
 theorem planning_retro_control :
-    Inv (planning retroStep) ∧ FactActs step 300 [] (planning retroStep) [] plannedFact ∧
-    ∀ reaches, Progressing reaches (factOf step (planning retroStep) plannedFact 300 []) := by
+    Inv (planning retroStep) ∧ FactActs step 300 [] [] (planning retroStep) [] plannedFact ∧
+    ∀ reaches, Progressing reaches (factOf step (planning retroStep) plannedFact 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -314,8 +314,8 @@ the close's `releaseHeldRetro` holds it again. No next move. -/
 theorem beneath_cx :
     Contract beneathHeld ∧ Ledger [] beneathHeld ∧ Occupants beneathHeld ∧ ¬ NoHolds beneathHeld ∧
     beneathHeld = { planning retroStep with beneath := ["L-8"] } ∧
-    FactActs step 300 [] beneathHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 []) := by
+    FactActs step 300 [] [] beneathHeld [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -326,8 +326,8 @@ theorem beneath_cx :
 theorem resting_cx :
     Contract restingHeld ∧ Ledger [] restingHeld ∧ Occupants restingHeld ∧ ¬ NoHolds restingHeld ∧
     restingHeld = { planning retroStep with resting := [restingRoot] } ∧
-    FactActs step 300 [] restingHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 []) := by
+    FactActs step 300 [] [] restingHeld [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -338,8 +338,8 @@ theorem resting_cx :
 theorem child_retro_cx :
     Contract childOpenRetro ∧ Ledger [] childOpenRetro ∧ Occupants childOpenRetro ∧ ¬ NoHolds childOpenRetro ∧
     childOpenRetro = { planning retroStep with openChildren := [openChild] } ∧
-    FactActs step 300 [] childOpenRetro [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step childOpenRetro plannedFact 300 []) := by
+    FactActs step 300 [] [] childOpenRetro [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step childOpenRetro plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -354,8 +354,8 @@ releases it. No next move. -/
 theorem awaiting_cx :
     Contract awaiting ∧ Ledger [] awaiting ∧ Occupants awaiting ∧ ¬ NoHolds awaiting ∧
     awaiting = { planning implementStep with openChildren := [openChild] } ∧
-    FactActs step 300 [] awaiting [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step awaiting plannedFact 300 []) := by
+    FactActs step 300 [] [] awaiting [] plannedFact ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step awaiting plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -594,8 +594,8 @@ def heldTask : State := { unheldStart with tasks := unheldStart.tasks.map fun t 
 
 /-- (4)'s control: the close changes nothing of task `a` in `unheldStart`, which has M1. -/
 theorem held_control :
-    Inv unheldStart ∧ FactActs step 300 [] unheldStart [] [] ∧
-    ∀ reaches, Progressing reaches (factOf step unheldStart [] 300 []) := by
+    Inv unheldStart ∧ FactActs step 300 [] [] unheldStart [] [] ∧
+    ∀ reaches, Progressing reaches (factOf step unheldStart [] 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -605,8 +605,8 @@ theorem held_control :
 its step stays open: `stepStanding` reads `held` as standing), and has no next move. -/
 theorem held_cx :
     Contract heldTask ∧ Occupants heldTask ∧ ¬ Ledger [] heldTask ∧ ¬ NoHolds heldTask ∧
-    FactActs step 300 [] heldTask [] [] ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 []) := by
+    FactActs step 300 [] [] heldTask [] [] ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, ?_, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -640,8 +640,8 @@ def agentHeld : State :=
 /-- (5)'s control: from `waitingAgent`, which keeps the invariant, the close's `AgentAvailable` releases the held start
 (`close`, `started`) and owes task `a`'s start. Task `a` has M1. -/
 theorem agent_free_control :
-    Inv waitingAgent ∧ FactActs step 300 [] waitingAgent [] [] ∧
-    ∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 []) := by
+    Inv waitingAgent ∧ FactActs step 300 [] [] waitingAgent [] [] ∧
+    ∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -659,9 +659,9 @@ the same fact. -/
 theorem agent_held_cx :
     Contract agentHeld ∧ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
     agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } } ∧
-    FactActs step 300 [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] = agentHeld ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 []) := by
-  have hf : factOf step agentHeld [] 300 [] = agentHeld := by decide +kernel
+    FactActs step 300 [] [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] [] = agentHeld ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 [] []) := by
+  have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -717,8 +717,8 @@ theorem readmit_children :
 /-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission ends task `a`'s wait for its agent
 and drops both held starts; the hand-off owes its start. Task `a` has M1. -/
 theorem stale_free_control :
-    Inv staleFree ∧ FactActs step 300 [] staleFree [] (readmitFact staleFree) ∧
-    ∀ reaches, Progressing reaches (factOf step staleFree (readmitFact staleFree) 300 []) := by
+    Inv staleFree ∧ FactActs step 300 [] [] staleFree [] (readmitFact staleFree) ∧
+    ∀ reaches, Progressing reaches (factOf step staleFree (readmitFact staleFree) 300 [] []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [readmitFact, FactActs, ActsOK, CloseOK, true_and]
     exact ⟨handOffs (readmitted staleFree), [], readmit_free, by contract_dec,
@@ -733,7 +733,7 @@ theorem stale_children_moves :
     Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
     EngineWrite staleChildren (readmitted staleChildren) (handOffs (readmitted staleChildren)) [] ∧
     NoHolds (readmitted staleChildren) ∧
-    ∀ reaches, Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 []) := by
+    ∀ reaches, Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, readmit_children,
     by decide +kernel, fun reaches => ?_⟩
   exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))

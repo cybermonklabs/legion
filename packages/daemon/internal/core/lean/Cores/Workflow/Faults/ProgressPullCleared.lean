@@ -127,11 +127,11 @@ theorem old_gitHub_admits : OldGitHubOwn mergeTaken (pullCleared mergeTaken) [] 
 def gitHubActs : List Act := [.event (NewReport 200 mergerReport), .write (pullCleared mergeTaken)]
 
 /-- The state the GitHub fact leaves. -/
-def gitHubPlanted : State := factOf step mergeOwedOpen gitHubActs 300 []
+def gitHubPlanted : State := factOf step mergeOwedOpen gitHubActs 300 [] []
 
 theorem gitHub_acts_ok (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : W mergeTaken (pullCleared mergeTaken) [] []) :
-    FactActsWith W Contract step 300 [] mergeOwedOpen [] gitHubActs := by
+    FactActsWith W Contract step 300 [] [] mergeOwedOpen [] gitHubActs := by
   simp only [gitHubActs, FactActsWith, ActsOKWith, Progress.CloseOK, ActsOK, true_and]
   refine ⟨by decide +kernel, by kdecide, ?_⟩
   refine ⟨[], [], ?_, ?_⟩
@@ -154,16 +154,17 @@ theorem gitHub_stated : Close.StatedExcluded gitHubPlanted :=
 /-- **GitHub's write without the own-row rule refutes the guarantee**, over every write relation that admits it. -/
 theorem gitHub_refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : W mergeTaken (pullCleared mergeTaken) [] []) (K : State → Prop) (hK : K mergeOwedOpen)
-    (L : State → List Act → Core.Time → List Act → Prop) (hL : L mergeOwedOpen gitHubActs 300 []) :
+    (L : State → List Act → Core.Time → List Act → List Act → Prop) (hL : L mergeOwedOpen gitHubActs 300 [] []) :
     ¬ FactKeepsProgressExcludedWith W Contract K L step := fun h =>
-  gitHub_stuck ((h (fun _ => True) mergeOwedOpen gitHubActs 300 [] before_inv hK (gitHub_acts_ok W hW) hL).2
+  gitHub_stuck ((h (fun _ => True) mergeOwedOpen gitHubActs 300 [] [] before_inv hK (gitHub_acts_ok W hW) hL).2
     gitHub_stated (fun _ _ _ => trivial))
 
 /-- **The plant refutes the guarantee**: the engine's writes with GitHub's write before the own-row rule, for every
 invariant of the evidence `mergeOwedOpen` keeps (`KeptAll`, `before_keptAll`) and every loads condition the fact
 meets. -/
-theorem gitHub_refutes (K : State → Prop) (hK : K mergeOwedOpen) (L : State → List Act → Core.Time → List Act → Prop)
-    (hL : L mergeOwedOpen gitHubActs 300 []) : ¬ FactKeepsProgressExcludedWith PlantedGitHub Contract K L step :=
+theorem gitHub_refutes (K : State → Prop) (hK : K mergeOwedOpen)
+    (L : State → List Act → Core.Time → List Act → List Act → Prop)
+    (hL : L mergeOwedOpen gitHubActs 300 [] []) : ¬ FactKeepsProgressExcludedWith PlantedGitHub Contract K L step :=
   gitHub_refutes_of PlantedGitHub (Or.inr old_gitHub_admits) K hK L hL
 
 /-- **Control**: the engine's GitHub write keeps the own pull request of a task at its merge (`GitHubKeepsOwn`), which
@@ -211,10 +212,10 @@ theorem clear_old : OldTreeClear takenClosed treeCleared := by
 def clearActs : List Act := [.write treeCleared]
 
 /-- The state the clear's fact leaves. -/
-def clearPlanted : State := factOf step takenClosed clearActs 300 []
+def clearPlanted : State := factOf step takenClosed clearActs 300 [] []
 
 theorem clear_acts_ok (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (hW : W takenClosed treeCleared [] []) : FactActsWith W Contract step 300 [] takenClosed [] clearActs := by
+    (hW : W takenClosed treeCleared [] []) : FactActsWith W Contract step 300 [] [] takenClosed [] clearActs := by
   simp only [clearActs, FactActsWith, ActsOKWith, Progress.CloseOK, ActsOK, true_and]
   refine ⟨[], [], hW, ?_⟩
   repeat' apply And.intro
@@ -231,15 +232,16 @@ theorem clear_stated : Close.StatedExcluded clearPlanted :=
 
 theorem clear_refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : W takenClosed treeCleared [] []) (K : State → Prop) (hK : K takenClosed)
-    (L : State → List Act → Core.Time → List Act → Prop) (hL : L takenClosed clearActs 300 []) :
+    (L : State → List Act → Core.Time → List Act → List Act → Prop) (hL : L takenClosed clearActs 300 [] []) :
     ¬ FactKeepsProgressExcludedWith W Contract K L step := fun h =>
-  clear_stuck ((h (fun _ => True) takenClosed clearActs 300 [] closed_inv hK (clear_acts_ok W hW) hL).2
+  clear_stuck ((h (fun _ => True) takenClosed clearActs 300 [] [] closed_inv hK (clear_acts_ok W hW) hL).2
     clear_stated (fun _ _ _ => trivial))
 
 /-- **The old clear refutes the guarantee**, for every invariant of the evidence `takenClosed` keeps (`KeptAll`,
 `closed_keptAll`) and every loads condition the fact meets. -/
-theorem clear_refutes (K : State → Prop) (hK : K takenClosed) (L : State → List Act → Core.Time → List Act → Prop)
-    (hL : L takenClosed clearActs 300 []) : ¬ FactKeepsProgressExcludedWith PlantedClear Contract K L step :=
+theorem clear_refutes (K : State → Prop) (hK : K takenClosed)
+    (L : State → List Act → Core.Time → List Act → List Act → Prop)
+    (hL : L takenClosed clearActs 300 [] []) : ¬ FactKeepsProgressExcludedWith PlantedClear Contract K L step :=
   clear_refutes_of PlantedClear (Or.inr ⟨clear_old, rfl, rfl⟩) K hK L hL
 
 /-! ## The old clear, then the merger's start -/
@@ -259,11 +261,11 @@ theorem restart_write : EngineWrite treeCleared restarted [] [("m", 2)] :=
 
 def restartActs : List Act := [.write treeCleared, .write restarted]
 
-def restartPlanted : State := factOf step takenClosed restartActs 300 []
+def restartPlanted : State := factOf step takenClosed restartActs 300 [] []
 
 theorem restart_acts_ok (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : W takenClosed treeCleared [] []) (hS : W treeCleared restarted [] [("m", 2)]) :
-    FactActsWith W Contract step 300 [] takenClosed [] restartActs := by
+    FactActsWith W Contract step 300 [] [] takenClosed [] restartActs := by
   simp only [restartActs, FactActsWith, ActsOKWith, Progress.CloseOK, ActsOK, true_and]
   refine ⟨[], [], hW, ?_⟩
   repeat' apply And.intro
@@ -285,9 +287,10 @@ theorem restart_stated : Close.StatedExcluded restartPlanted :=
 
 /-- **The old clear, then the merger's start, refutes the guarantee**, for every invariant of the evidence
 `takenClosed` keeps and every loads condition the fact meets. -/
-theorem restart_refutes (K : State → Prop) (hK : K takenClosed) (L : State → List Act → Core.Time → List Act → Prop)
-    (hL : L takenClosed restartActs 300 []) : ¬ FactKeepsProgressExcludedWith PlantedClear Contract K L step :=
-  fun h => restart_stuck ((h (fun _ => True) takenClosed restartActs 300 [] closed_inv hK
+theorem restart_refutes (K : State → Prop) (hK : K takenClosed)
+    (L : State → List Act → Core.Time → List Act → List Act → Prop)
+    (hL : L takenClosed restartActs 300 [] []) : ¬ FactKeepsProgressExcludedWith PlantedClear Contract K L step :=
+  fun h => restart_stuck ((h (fun _ => True) takenClosed restartActs 300 [] [] closed_inv hK
     (restart_acts_ok PlantedClear (Or.inr ⟨clear_old, rfl, rfl⟩) (Or.inl restart_write)) hL).2
     restart_stated (fun _ _ _ => trivial))
 

@@ -130,7 +130,7 @@ def s : State :=
 nothing; `t` is open and waits for its agent on held start 1 alone, which no running step blocks and the earlier held
 start 0 (`u`'s) blocks; `w`'s running step blocks `u`'s held start. -/
 theorem route :
-    Inv s ∧ Kept s ∧ FactActs step 300 [] s [] [] ∧ factOf step s [] 300 [] = s ∧ s.outOfWorkflow = false ∧
+    Inv s ∧ Kept s ∧ FactActs step 300 [] [] s [] [] ∧ factOf step s [] 300 [] [] = s ∧ s.outOfWorkflow = false ∧
       OpenTask s t ∧ t.wait = WaitAgent ∧ HeldStart s t 1 ∧ (∀ i, HeldStart s t i → i = 1) ∧
       (∀ a, ¬ OccupantHolds s 1 a) ∧ EarlierHolds s 1 0 ∧ OccupantHolds s 0 occW := by
   refine ⟨by inv_dec, ⟨by unfold PassReadHead; decide +kernel, by unfold PassedNoMerge; decide +kernel⟩, ?_,

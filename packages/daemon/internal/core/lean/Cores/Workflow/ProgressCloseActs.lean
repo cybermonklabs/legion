@@ -4,12 +4,12 @@ import Cores.Workflow.ProgressHolds
 /-!
 # The engine's acts inside the close change the release of the agents (INFRA-6532)
 
-A control for the close's shape (`closeFact stepFn s at mid`, `Fact.lean`), in the order Go runs it with LEGION's fix of
-the held start (HeldReleaseFix 216cc20f, `HeldRelease.closeFact`; main's order, `workflow/run_end.go:125-144` at main
-6ad3bb3e, `handOnAgents` after the settle's starts; Main's decision of 2026-12-19): the engine's acts at the end of the
-`Settle`'s apply and every hand-off they queue (`mid`), then `AgentAvailable`; and the order #10082 ran before the fix.
-Ported from G1On10082's control (`origin/infra-6532/g1-on-head` 75bf59e7, `ProgressCloseActs.lean`) onto this copy's
-close, which ends at the `AgentAvailable` (`closeFact`'s named gap).
+A control for the close's shape (`closeFact stepFn s at mid post`, `Fact.lean`), in the order Go runs it with LEGION's
+fix of the held start (HeldReleaseFix 216cc20f, `HeldRelease.closeFact`; main's order, `workflow/run_end.go:125-144` at
+main 6ad3bb3e, `handOnAgents` after the settle's starts; Main's decision of 2026-12-19): the engine's acts at the end of
+the `Settle`'s apply and every hand-off they queue (`mid`), `AgentAvailable`, then that apply's own end (`post`,
+`AvailAct`); and a plant: the order #10082 ran before the fix. Ported from G1On10082's control
+(`origin/infra-6532/g1-on-head` 75bf59e7 and 124b950f, `ProgressCloseActs.lean`).
 
 `s0` is `C5Witness.freed` with its task `b` replaced by `u`, and the record's running steps known and empty. Task `a`
 (index 0) holds its implementer start (episode 1) for agent `x`. Task `u` (index 1) has not started: place 0, running,
@@ -18,25 +18,27 @@ This is the engine test's case (`workflow/held_release_test.go`: #10082's side `
 31b64a10, main's `origin/infra-6532/held-release-test-main` 29a37362): `a` waits for `x`, which is free, and the
 fact's settle starts `u`, also of `x`.
 
-* With no acts (`mid = []`), no running step holds `x`, so the release starts `a`: its wait ends and its start is
+* With no acts (`mid = post = []`), no running step holds `x`, so the release starts `a`: its wait ends and its start is
   owed (`no_acts_release`).
-* With the acts Go makes (`midU`; the close's contract holds of them, `closeU_ok`): the engine starts `u`, which needs
-  no task, at its first step (`CloseAct.readyMove`, `startReady`, `workflow/tasks.go:185`) and queues its hand-off
-  (`handOff`, `workflow/effects_tasks.go:83-93`); the hand-off's load reads the running steps, which list `u` under `x`
-  (`CloseAct.snapshot`, `pods/pods.go:389-391`). Between these acts and `u`'s hand-off `u` stands idle at its step with
-  no run and nothing owed (its start is owed to the fact), and holds `x` (`between_acts`). The hand-off (`giveStarts`,
-  `workflow/run_end.go:346-352`: a `SettleStart`, then `AwaitAgent`) finds `x` waited for by `a`'s earlier held start,
-  so the core holds `u`'s start behind it and forgets `u`'s running step: no running step holds `x` (`acts_hold`,
-  `acts_unoccupied`). Then the close's `AgentAvailable` releases `a`: its wait ends, its start is owed and its running
-  step put; `u` waits behind `a`'s running step (`acts_release`), as on main ("the same settle starts a, and u waits
-  behind it"). Both tasks have a next move: `a` M1, `u` M2 behind `a` (`acts_held_move`, `acts_progress`).
+* With the acts Go makes (`midU`, `postU`; the close's contract holds of them, `closeU_ok`): the engine starts `u`, which
+  needs no task, at its first step (`CloseAct.readyMove`, `startReady`, `workflow/tasks.go:185`) and queues its
+  hand-off (`handOff`, `workflow/effects_tasks.go:83-93`); the hand-off's load reads the running steps, which list `u`
+  under `x` (`CloseAct.snapshot`, `pods/pods.go:389-391`). Between these acts and `u`'s hand-off `u` stands idle at its
+  step with no run and nothing owed (its start is owed to the fact), and holds `x` (`between_acts`). The hand-off
+  (`giveStarts`, `workflow/run_end.go:346-352`: a `SettleStart`, then `AwaitAgent`) finds `x` waited for by `a`'s
+  earlier held start, so the core holds `u`'s start behind it and forgets `u`'s running step: no running step holds `x`
+  (`acts_hold`, `acts_unoccupied`). Then the close's `AgentAvailable` releases `a`: its wait ends, its start is owed and
+  its running step put; `u` waits behind `a`'s running step, as on main ("the same settle starts a, and u waits behind
+  it"). That apply's own end starts `a`'s run (`postU`, `postU_acts`: a `SettleStart`, then `record.StartRun`;
+  `corerun/workflowcore/carry.go:1051-1079` at 216cc20f), so `a`'s run is open at the close's end (`acts_release`).
+  Both tasks have a next move: `a` M1, `u` M2 behind `a` (`acts_held_move`, `acts_progress`).
 * **The plant: the order before the fix** (`regressionMid`, then `regressionPost` after the `AgentAvailable`: `u`'s
-  hand-off after it, `preFixClose`). The close (`closeFact`) has no act after its `AgentAvailable`, so it does not admit
-  this order. Under the contract it ran by (`CloseOKPreFix`; `regression_ok`) it leaves the REGRESSION the engine test
-  found: the release runs while `u` holds `x`, so `a` stays held, and `u`'s hand-off then queues `u` behind `a` with no
-  running step holding `x`, so no act of the fact starts either (`regression_hold`). Nothing blocks `a`'s held start,
-  so `a` has no next move (M2 needs a blocker), and guarantee 1 over that contract is false (`preFix_refuted`);
-  `acts_release` and `acts_progress` are its control.
+  hand-off after it, `preFixClose`). The close's contract refuses it: `u`'s hand-off is no act of the `AgentAvailable`
+  apply's end (`regression_refused`). Under the contract it ran by (`CloseOKPreFix`; `regression_ok`) it leaves the
+  REGRESSION the engine test found: the release runs while `u` holds `x`, so `a` stays held, and `u`'s hand-off then
+  queues `u` behind `a` with no running step holding `x`, so no act of the fact starts either (`regression_hold`).
+  Nothing blocks `a`'s held start, so `a` has no next move (M2 needs a blocker), and guarantee 1 over that contract is
+  false (`preFix_refuted`); `acts_release` and `acts_progress` are its control.
 -/
 
 namespace Workflow
@@ -92,8 +94,31 @@ def h2 : State := (step h1 handU).1
 /-- The engine's acts before the `AgentAvailable`: `u` started, the running steps read, `u`'s hand-off. -/
 def midU : List Act := [.write x1, .write x2, .event settleU, .event handU]
 
-/-- The state the `AgentAvailable` leaves: the close's result. -/
+/-- The state the `AgentAvailable` leaves. -/
 def y0 : State := (step h2 (NewAgentAvailable 300 s1.generation)).1
+
+/-- The `SettleStart` before the start of `a`'s owed step, at its entry (`workflow/steps.go:344`). -/
+def settleA : Event := NewSettleStartAgain 300 "a" 2 1 Implementer
+
+/-- The state `a`'s `SettleStart` leaves. -/
+def y1 : State := (step y0 settleA).1
+
+/-- `a`'s open run at its implementation step, in the generation (`record.StartRun`, `workflow/steps.go:369`). -/
+def runA : OpenRun :=
+  { (default : OpenRun) with
+    generation := s0.generation, task := "a", place := 2, role := Implementer, claim := "i", entry := 1 }
+
+/-- `a`'s run among the generation's runs. -/
+def runOfA : Run := { (default : Run) with task := "a", place := 2, role := Implementer, claim := "i", entry := 1 }
+
+/-- The rows `a`'s run's start leaves (`StartRows`: the owner's sign-off at the place deleted). -/
+def rowsA : List Row := withoutSignOffAt y1 "a" 2
+
+/-- The state `a`'s run's start leaves: the close's result. -/
+def y2 : State := startWrite y1 runA runOfA rowsA
+
+/-- The engine's acts after the `AgentAvailable`, at that apply's end: the start of `a`'s released step. -/
+def postU : List Act := [.event settleA, .write y2]
 
 /-- The record's running step of `a`, under agent `x`, as the release puts it. -/
 def occA : AgentOccupant := { task := "a", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }
@@ -112,22 +137,34 @@ theorem midU_acts : CloseActs step s1 midU :=
   ⟨CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel), CloseAct.snapshot x1 [occU],
     CloseAct.settleStart x2 300 { task := "u", place := 1 }, CloseAct.handOff _ 300 startU, trivial⟩
 
+/-- Each act of `postU` is one of the `AgentAvailable` apply's end (`AvailAct`). -/
+theorem postU_acts : AvailAct y0 (.event settleA) ∧ AvailAct y1 (.write y2) :=
+  ⟨AvailAct.settleStart y0 300 { task := "a", place := 2, entry := 1, role := Implementer },
+    AvailAct.startRun y1 runA runOfA rowsA (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl
+      rfl (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel)⟩
+
 /-- **The close meets its contract with these acts** (`CloseOK`): `u`'s start, owed to the fact from its move, is given
-by its hand-off before the `AgentAvailable`, where no start is owed; every write leaves the loader's contract, no hold
+by its hand-off before the `AgentAvailable`, where no start is owed; the start of `a`, which the release owes, is owed
+to the close from its `SettleStart` and given by its run's start; every write leaves the loader's contract, no hold
 and the running steps; each event meets its contract and mints ids above 0. -/
-theorem closeU_ok : CloseOK step 300 midU s0 :=
+theorem closeU_ok : CloseOK step 300 midU postU s0 :=
   ⟨by decide +kernel, CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel), _, _, x1_write,
     by contract_dec, by decide +kernel, by decide +kernel,
     CloseAct.snapshot x1 [occU], [], [], EngineWrite.snapshot x1 [occU] (by decide +kernel),
     by contract_dec, by decide +kernel, by decide +kernel,
     CloseAct.settleStart x2 300 { task := "u", place := 1 }, by decide +kernel, by decide +kernel,
-    CloseAct.handOff _ 300 startU, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+    CloseAct.handOff _ 300 startU, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    postU_acts.1, by decide +kernel, by decide +kernel,
+    postU_acts.2, [], [("a", 2)],
+    EngineWrite.startRun y1 runA runOfA rowsA (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl
+      (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel) (by decide +kernel),
+    by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, trivial⟩
 
 /-- **With no acts the release starts `a`**: its wait ends and its start is owed. -/
 theorem no_acts_release :
     (s0.tasks.getD 0 default).wait = WaitAgent ∧ HeldStart s1 (s1.tasks.getD 0 default) 0 ∧
-      ((closeFact step s0 300 []).tasks.getD 0 default).wait = "" ∧
-      StartOwed (closeFact step s0 300 []) ((closeFact step s0 300 []).tasks.getD 0 default) := by
+      ((closeFact step s0 300 [] []).tasks.getD 0 default).wait = "" ∧
+      StartOwed (closeFact step s0 300 [] []) ((closeFact step s0 300 [] []).tasks.getD 0 default) := by
   decide +kernel
 
 /-- **The state between `u`'s start and its hand-off** (the close's own state `CloseOK` names): `u` stands idle at its
@@ -153,26 +190,28 @@ theorem acts_unoccupied (i : Nat) (a : AgentOccupant) : ¬ OccupantHolds h2 i a 
     rw [acts_hold.1] at hm
     cases hm
 
-/-- **The close's `AgentAvailable` releases `a`**, as main does: its wait ends, its start is owed and its running step
-is put (M1); `u` waits for its agent behind `a`'s running step. -/
+/-- **The close releases `a`**, as main does: its wait ends, its start is owed, its running step is put and the start of
+its step opens its run (M1); `u` waits for its agent behind `a`'s running step. -/
 theorem acts_release :
-    closeFact step s0 300 midU = y0 ∧
-      (y0.tasks.map (·.id)) = ["a", "u"] ∧ (y0.tasks.map (·.id)).Nodup ∧ y0.outOfWorkflow = false ∧
-      Idle (y0.tasks.getD 0 default) ∧ StartOwed y0 (y0.tasks.getD 0 default) ∧
-      y0.runningAgents = [occA] ∧
-      (y0.tasks.getD 1 default).state = TaskRunning ∧ (y0.tasks.getD 1 default).wait = WaitAgent ∧
-      HeldStart y0 (y0.tasks.getD 1 default) 0 ∧ OccupantHolds y0 0 occA ∧ y0.agentWaiters.length = 1 := by
+    closeFact step s0 300 midU postU = y2 ∧
+      (y2.tasks.map (·.id)) = ["a", "u"] ∧ (y2.tasks.map (·.id)).Nodup ∧ y2.outOfWorkflow = false ∧
+      Idle (y2.tasks.getD 0 default) ∧ StartOwed y2 (y2.tasks.getD 0 default) ∧
+      OpenRunAt y2 (y2.tasks.getD 0 default) ∧ ReportOwed y2 (y2.tasks.getD 0 default) ∧
+      y2.runningAgents = [occA] ∧
+      (y2.tasks.getD 1 default).state = TaskRunning ∧ (y2.tasks.getD 1 default).wait = WaitAgent ∧
+      HeldStart y2 (y2.tasks.getD 1 default) 0 ∧ OccupantHolds y2 0 occA ∧ y2.agentWaiters.length = 1 := by
   refine ⟨rfl, ?_⟩
   decide +kernel
 
 /-- **`u`'s next move after the close is M2**: the one running step that holds its agent is `a`'s (its blocker), whose
 next move is M1 (its start owed), and no held start precedes `u`'s. -/
 theorem acts_held_move (reaches : Notice → Prop) :
-    NextMove reaches (closeFact step s0 300 midU) ((closeFact step s0 300 midU).tasks.getD 1 default) := by
-  obtain ⟨he, -, hN, -, hi, ho, hra, hs1, hw1, hh1, hocc, -⟩ := acts_release
+    NextMove reaches (closeFact step s0 300 midU postU)
+      ((closeFact step s0 300 midU postU).tasks.getD 1 default) := by
+  obtain ⟨he, -, hN, -, hi, ho, -, -, hra, hs1, hw1, hh1, hocc, -⟩ := acts_release
   rw [he]
-  have ha : y0.tasks.getD 0 default ∈ y0.tasks := Rows.getD_mem (by decide +kernel)
-  have hid : (y0.tasks.getD 0 default).id = occA.task := by decide +kernel
+  have ha : y2.tasks.getD 0 default ∈ y2.tasks := Rows.getD_mem (by decide +kernel)
+  have hid : (y2.tasks.getD 0 default).id = occA.task := by decide +kernel
   refine NextMove.held 0 hs1 hw1 hh1 (Or.inl ⟨occA, hocc⟩) (fun a h => ?_) (fun a h v hv hva => ?_)
     (fun j hj => absurd hj.1 (Nat.not_lt_zero j))
   · have hm := h.1
@@ -182,22 +221,22 @@ theorem acts_held_move (reaches : Notice → Prop) :
   · have hm := h.1
     rw [hra, List.mem_singleton] at hm
     subst hm
-    have : v = y0.tasks.getD 0 default := C5Frames.eq_of_ids_nodup hN hv ha (hva.trans hid.symm)
+    have : v = y2.tasks.getD 0 default := C5Frames.eq_of_ids_nodup hN hv ha (hva.trans hid.symm)
     subst this
     exact NextMove.owed hi ho
 
 /-- **Every open task has a next move after the close**: `a`'s is M1, `u`'s is M2 behind `a`. -/
-theorem acts_progress (reaches : Notice → Prop) : Progressing reaches (closeFact step s0 300 midU) := by
+theorem acts_progress (reaches : Notice → Prop) : Progressing reaches (closeFact step s0 300 midU postU) := by
   have hu := acts_held_move reaches
   obtain ⟨he, hids, -, -, hi, ho, -⟩ := acts_release
   rw [he] at hu ⊢
-  have ha : NextMove reaches y0 (y0.tasks.getD 0 default) := NextMove.owed hi ho
-  have hlen : y0.tasks.length = 2 := by
+  have ha : NextMove reaches y2 (y2.tasks.getD 0 default) := NextMove.owed hi ho
+  have hlen : y2.tasks.length = 2 := by
     have := congrArg List.length hids
     simpa using this
   intro _ t ⟨ht, _⟩
   obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
-  have hget : y0.tasks[k] = y0.tasks.getD k default := by simp [List.getD_eq_getElem?_getD, hk]
+  have hget : y2.tasks[k] = y2.tasks.getD k default := by simp [List.getD_eq_getElem?_getD, hk]
   rw [hget]
   rcases (by omega : k = 0 ∨ k = 1) with rfl | rfl
   · exact ha
@@ -206,9 +245,10 @@ theorem acts_progress (reaches : Notice → Prop) : Progressing reaches (closeFa
 /-! ## The order before the fix -/
 
 /-- The close in the order #10082 ran before the fix (`events.go:77`, then `giveStarts("")`, `run_end.go:194`, at
-#10082's head 0d2156a2): the `Settle`, the engine's acts `mid`, the `AgentAvailable`, then the hand-offs `post`. -/
+#10082's head 0d2156a2): the `Settle`, the engine's acts `mid`, the `AgentAvailable`, then the hand-offs `post`. It is
+the state the close computes (`closeFact`); what differs is the contract it ran by (`CloseOKPreFix`). -/
 def preFixClose (s : State) («at» : Core.Time) (mid post : List Act) : State :=
-  runActs step (closeFact step s «at» mid) post
+  closeFact step s «at» mid post
 
 /-- The state the `AgentAvailable` leaves where `u`'s hand-off comes after it, #10082's order before the fix. -/
 def r0 : State := (step x2 (NewAgentAvailable 300 s1.generation)).1
@@ -218,6 +258,19 @@ def regressionMid : List Act := [.write x1, .write x2]
 
 /-- The engine's acts after the `AgentAvailable` in that order: `u`'s hand-off. -/
 def regressionPost : List Act := [.event settleU, .event handU]
+
+/-- An event of the `AgentAvailable` apply's end is a `SettleStart`: that apply gives no hand-off. -/
+theorem availAct_event {s : State} {e : Event} (h : AvailAct s (.event e)) : e.kind = EventSettleStart := by
+  cases h
+  rfl
+
+/-- **The close's contract refuses the order before the fix**: `u`'s hand-off after the `AgentAvailable` is no act of
+that apply's end (`AvailAct`). -/
+theorem regression_refused : ¬ CloseOK step 300 regressionMid regressionPost s0 := by
+  intro h
+  obtain ⟨-, hpost⟩ := acts_final regressionMid _ [] h.2
+  simp only [regressionPost, ActsOK] at hpost
+  exact absurd (availAct_event hpost.2.2.2.1) (by decide +kernel)
 
 /-- **The REGRESSION the fix removes** (the engine test's case, `origin/infra-6532/held-release-test-10082` 31b64a10):
 in the order before the fix the release reads `u` holding `x` and keeps `a` held, then `u`'s hand-off queues `u` behind
@@ -262,7 +315,7 @@ def CloseOKPreFix (stepFn : State → Event → State × List Effect) («at» : 
 /-- A fact whose close runs in the order before the fix: its acts, then `preFixClose`'s order. -/
 def preFixFact (stepFn : State → Event → State × List Effect) (s : State) (acts : List Act) («at» : Core.Time)
     (mid post : List Act) : State :=
-  runActs stepFn (factOf stepFn s acts «at» mid) post
+  factOf stepFn s acts «at» mid post
 
 /-- Guarantee 1 over a fact whose close runs in the order before the fix (`CloseOKPreFix`), under the proof's
 invariant and `Kept`: every open task has a next move after it. -/
@@ -319,6 +372,8 @@ theorem preFix_refuted : ¬ FactKeepsProgressPreFix step := by
 #guard_msgs in #print axioms x1_write
 /-- info: 'Workflow.Progress.Close.ActsControl.midU_acts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms midU_acts
+/-- info: 'Workflow.Progress.Close.ActsControl.postU_acts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms postU_acts
 /-- info: 'Workflow.Progress.Close.ActsControl.closeU_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeU_ok
 /-- info: 'Workflow.Progress.Close.ActsControl.no_acts_release' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -337,6 +392,8 @@ theorem preFix_refuted : ¬ FactKeepsProgressPreFix step := by
 #guard_msgs in #print axioms acts_progress
 /-- info: 'Workflow.Progress.Close.ActsControl.regression_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms regression_hold
+/-- info: 'Workflow.Progress.Close.ActsControl.regression_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms regression_refused
 /-- info: 'Workflow.Progress.Close.ActsControl.regression_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms regression_ok
 /-- info: 'Workflow.Progress.Close.ActsControl.preFix_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/

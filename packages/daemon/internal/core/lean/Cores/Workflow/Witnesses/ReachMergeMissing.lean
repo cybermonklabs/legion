@@ -180,10 +180,10 @@ def tReport : Report :=
     record := "rec-t", version := 1, session := "s-t" }
 
 def acts1 : List Act := [.event (NewReport 200 tReport)]
-def r1 : State := factOf step r0 acts1 210 []
+def r1 : State := factOf step r0 acts1 210 [] []
 
-theorem acts1_ok : FactActs step 210 [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `t`'s pass of `w` at `hw`, read at `h`. -/
 def tPassW : Attestation :=
@@ -219,7 +219,7 @@ def readOf (s : State) : State :=
                                  readCompared := (readInputs s (taskAt s 2)).1, readComparedKnown := true }
 
 def acts2 (s : State) : List Act := [.write (readOf s)]
-def r2 : State := factOf step r1 (acts2 r1) 300 []
+def r2 : State := factOf step r1 (acts2 r1) 300 [] []
 
 /-- The guard: the join expects `attestation:w:v:1` at `r`; the guard takes the answer without it and the answer with
 it. -/
@@ -230,10 +230,10 @@ theorem guard_takes :
       PullHeadRules.ReadAnswerOK r1 2 [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" }] := by
   refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
 
-theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
+theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, [], [], .readAnswer r1 2 answer (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- **The route now moves** (LEGION 2026-12-18 19:40Z, `GateLackRules.gate_lacking_rejoins`). `r2` keeps `Inv`; the
 close's last pass rejoined `t`, which runs at its test waiting for its join (M5); `w` and `v` are done, so every open
@@ -255,12 +255,12 @@ def full : List Input := [{ key := "attestation:w:v:1", head := "r" }, { key := 
 def readFull (s : State) : State :=
   withTask s 2 { taskAt s 2 with joinedInputs := PullHeadRules.answered (taskAt s 2) full,
                                  readCompared := (readInputs s (taskAt s 2)).1, readComparedKnown := true }
-def r2full : State := factOf step r1 [.write (readFull r1)] 300 []
+def r2full : State := factOf step r1 [.write (readFull r1)] 300 [] []
 
-theorem full_ok : FactActs step 300 [] r1 [] [.write (readFull r1)] := by
+theorem full_ok : FactActs step 300 [] [] r1 [] [.write (readFull r1)] := by
   refine ⟨trivial, [], [], .readAnswer r1 2 full (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- The answer that holds every expected head (the Prop a Go contract would keep) opens the gate: `t` moves to its
 merge, its merge queued on the issue's open pull request (M8), and every open task has a next move. -/

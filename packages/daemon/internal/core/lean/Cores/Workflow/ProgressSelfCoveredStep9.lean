@@ -63,13 +63,13 @@ theorem excludes_of_frame {s : State} (hF : SelfFrame s) : ¬ OwnAttestationStal
   ⟨not_ownAttestationStale hF.nodup hF.ind, not_failedAtHead hF.ind⟩
 
 /-- **No state a fact leaves from a `SelfFrame` state holds `OwnAttestationStale` or `FailedAtHead`.** -/
-theorem factOf_excludes {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : SelfFrame s)
-    (hF : FactActsN step «at» mid s [] acts) :
-    ¬ OwnAttestationStale (factOf step s acts «at» mid) ∧ ¬ FailedAtHead (factOf step s acts «at» mid) :=
+theorem factOf_excludes {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : SelfFrame s)
+    (hF : FactActsN step «at» mid post s [] acts) :
+    ¬ OwnAttestationStale (factOf step s acts «at» mid post) ∧ ¬ FailedAtHead (factOf step s acts «at» mid post) :=
   excludes_of_frame (factOf_selfFrame h hF)
 
 /-- **No state a run of facts reaches from a `SelfFrame` state holds `OwnAttestationStale` or `FailedAtHead`.** -/
-theorem runFacts_excludes (facts : List (List Act × Core.Time × List Act)) (s : State) (h : SelfFrame s)
+theorem runFacts_excludes (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (h : SelfFrame s)
     (hok : FactsOKN step s facts) :
     ¬ OwnAttestationStale (runFacts step s facts) ∧ ¬ FailedAtHead (runFacts step s facts) :=
   excludes_of_frame (runFacts_selfFrame facts s h hok)

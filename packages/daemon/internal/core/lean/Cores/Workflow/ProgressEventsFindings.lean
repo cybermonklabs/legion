@@ -101,13 +101,13 @@ theorem apart_apart : OwesApart apart1 :=
 22:40Z keeps `OwesApart`; the fact (the re-admission, the hand-off, the close) meets `FactActs`, and every open task of
 its result has a next move: `a` keeps its owed start (M1). -/
 theorem apart_moves (reaches : Notice → Prop) :
-    FactActs step 101 [] apart0 [] apartActs ∧ Progressing reaches (factOf step apart0 apartActs 101 []) := by
-  have ht : (factOf step apart0 apartActs 101 []).tasks = [idleTask] := by decide +kernel
+    FactActs step 101 [] [] apart0 [] apartActs ∧ Progressing reaches (factOf step apart0 apartActs 101 [] []) := by
+  have ht : (factOf step apart0 apartActs 101 [] []).tasks = [idleTask] := by decide +kernel
   refine ⟨?_, fun _ t hto => ?_⟩
   · simp only [apartActs, FactActs, ActsOK, Progress.CloseOK, true_and]
     refine ⟨handOffs apart1, [], apart_write, ?_⟩
     repeat' apply And.intro
-    all_goals first | exact apart_apart | exact ⟨fun _ => 0, by kdecide⟩ | kdecide
+    all_goals first | exact apart_apart | exact True.intro | exact rfl | exact ⟨fun _ => 0, by kdecide⟩ | kdecide
   · have hm := hto.1
     rw [ht] at hm
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hm

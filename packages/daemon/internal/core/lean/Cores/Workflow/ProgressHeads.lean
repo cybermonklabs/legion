@@ -386,7 +386,7 @@ def foreignReport (claim role : String) : Report :=
 def foreignFact (claim role : String) : List Act := [.event (NewReport 5 (foreignReport claim role))]
 
 /-- The state the fact of `y`'s completion leaves: its report, then the close at time 6 with no engine acts. -/
-def foreignResult : State := factOf step foreignState (foreignFact "LEG-7/y" "y") 6 []
+def foreignResult : State := factOf step foreignState (foreignFact "LEG-7/y" "y") 6 [] []
 
 /-- The rank of the need `w → t`. -/
 def rankF (x : String) : Nat := if x = "w" then 1 else 0
@@ -430,13 +430,14 @@ report's row is `rowAt s.rows "u" 1 "y"`, `roleEntryRun`'s run), which is the ro
 theorem cx_foreignRoleReport :
     Inv foreignState ∧ HeadsKept foreignState ∧ HeadsRecorded foreignState ∧
       (∀ u ∈ foreignState.tasks, Shape u) ∧ ¬ ReportOfStep foreignState (foreignReport "LEG-7/y" "y") ∧
-      FactActs step 6 [] foreignState [] (foreignFact "LEG-7/y" "y") ∧
+      FactActs step 6 [] [] foreignState [] (foreignFact "LEG-7/y" "y") ∧
       Inv foreignResult ∧ ¬ HeadsRecorded foreignResult ∧ ¬ HeadsKept foreignResult ∧
       (foreignResult.tasks.getD 0 default).state = TaskPassed ∧ (foreignResult.tasks.getD 0 default).passedHead = "" ∧
       (foreignResult.tasks.getD 0 default).joinedHead = "" ∧ (foreignResult.tasks.getD 2 default).state = TaskPassed ∧
-      (closeFact step foreignResult 7 []).tasks = foreignResult.tasks := by
+      (closeFact step foreignResult 7 [] []).tasks = foreignResult.tasks := by
   refine ⟨by heads_inv_dec rankF, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    ⟨trivial, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩,
+    ⟨trivial, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl,
+      trivial⟩,
     by heads_inv_dec rankF, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩
 
@@ -448,9 +449,9 @@ theorem cx_foreignRoleReport_controls :
         ["HANDOFF_NOT_THE_STEPS_WORKER"] ∧
       (step foreignState (NewReport 5 (foreignReport "LEG-7/z" "y"))).1.tasks = foreignState.tasks ∧
       ReportOfStep foreignState (foreignReport "LEG-7/x" "x") ∧
-      ((factOf step foreignState (foreignFact "LEG-7/x" "x") 6 []).tasks.getD 0 default).passedHead = "c1" ∧
-      HeadsKept (factOf step foreignState (foreignFact "LEG-7/x" "x") 6 []) ∧
-      HeadsRecorded (factOf step foreignState (foreignFact "LEG-7/x" "x") 6 []) := by
+      ((factOf step foreignState (foreignFact "LEG-7/x" "x") 6 [] []).tasks.getD 0 default).passedHead = "c1" ∧
+      HeadsKept (factOf step foreignState (foreignFact "LEG-7/x" "x") 6 [] []) ∧
+      HeadsRecorded (factOf step foreignState (foreignFact "LEG-7/x" "x") 6 [] []) := by
   decide +kernel
 
 
@@ -8417,47 +8418,51 @@ theorem acts_headsKept {guard : State → Act → Prop} {final : State → Prop}
     exact acts_headsKept acts s' _ (write_headsInv hw h hN hr hC) hC.1.1 hH hF
 
 /-- **The close of a fact keeps `HeadsInv`** and the tasks' distinct ids: its `Settle`, the engine's acts inside it as
-`ActsHeads` reads them, its `AgentAvailable`. -/
-theorem close_headsKept (s : State) («at» : Core.Time) (mid : List Act) (h : HeadsInv s)
-    (hN : (s.tasks.map (·.id)).Nodup) (hC : CloseOK step «at» mid s)
-    (hM : ActsHeads (step s (NewSettle «at»)).1 mid) :
-    HeadsInv (closeFact step s «at» mid) ∧ ((closeFact step s «at» mid).tasks.map (·.id)).Nodup := by
+`ActsHeads` reads them, its `AgentAvailable`, and the acts after it as `ActsHeads` reads them. -/
+theorem close_headsKept (s : State) («at» : Core.Time) (mid post : List Act) (h : HeadsInv s)
+    (hN : (s.tasks.map (·.id)).Nodup) (hC : CloseOK step «at» mid post s)
+    (hM : ActsHeads (step s (NewSettle «at»)).1 mid) (hP : ActsHeads (availOf step s «at» mid) post) :
+    HeadsInv (closeFact step s «at» mid post) ∧ ((closeFact step s «at» mid post).tasks.map (·.id)).Nodup := by
   obtain ⟨-, hMok⟩ := hC
   have k1 : (NewSettle «at»).kind = EventSettle := rfl
   have k2 : ∀ g, (NewAgentAvailable «at» g).kind = EventAgentAvailable := fun _ => rfl
   have hs1 := step_headsInv s (NewSettle «at») h hN (fun he => absurd (k1.symm.trans he) (by decide))
     (fun he => absurd (k1.symm.trans he) (by decide))
-  obtain ⟨h2, hN2, -⟩ := acts_headsKept mid _ [] hs1 (step_nodup _ _ hN) hM hMok
-  exact ⟨step_headsInv _ _ h2 hN2 (fun he => absurd ((k2 _).symm.trans he) (by decide))
-    (fun he => absurd ((k2 _).symm.trans he) (by decide)), step_nodup _ _ hN2⟩
+  obtain ⟨h2, hN2, -, hpost⟩ := acts_headsKept mid _ [] hs1 (step_nodup _ _ hN) hM hMok
+  have h3 := step_headsInv _ (NewAgentAvailable «at» (step s (NewSettle «at»)).1.generation) h2 hN2
+    (fun he => absurd ((k2 _).symm.trans he) (by decide)) (fun he => absurd ((k2 _).symm.trans he) (by decide))
+  obtain ⟨h4, hN4, -⟩ := acts_headsKept post _ [] h3 (step_nodup _ _ hN2) hP hpost
+  exact ⟨h4, hN4⟩
 
 /-- **Every fact keeps `HeadsInv`** and the tasks' distinct ids, where its acts and its close's acts are as `ActsHeads`
 reads them. -/
-theorem factOf_headsKept {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act}
+theorem factOf_headsKept {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act}
     (h : HeadsInv s) (hN : (s.tasks.map (·.id)).Nodup)
-    (hF : FactActs step «at» mid s [] acts) (hH : ActsHeads s acts)
-    (hM : ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid) :
-    HeadsInv (factOf step s acts «at» mid) ∧ ((factOf step s acts «at» mid).tasks.map (·.id)).Nodup := by
+    (hF : FactActs step «at» mid post s [] acts) (hH : ActsHeads s acts)
+    (hM : ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid)
+    (hP : ActsHeads (availOf step (runActs step s acts) «at» mid) post) :
+    HeadsInv (factOf step s acts «at» mid post) ∧ ((factOf step s acts «at» mid post).tasks.map (·.id)).Nodup := by
   obtain ⟨h1, hN1, hc⟩ := acts_headsKept acts s [] h hN hH hF
-  exact close_headsKept _ «at» mid h1 hN1 hc hM
+  exact close_headsKept _ «at» mid post h1 hN1 hc hM hP
 
 /-- What the walk reads of a run of facts: each fact's acts and its close's acts as `ActsHeads` reads them, from the
 state the facts before it left. -/
-def FactsHeads : State → List (List Act × Core.Time × List Act) → Prop
+def FactsHeads : State → List (List Act × Core.Time × List Act × List Act) → Prop
   | _, [] => True
-  | s, (acts, «at», mid) :: facts => ActsHeads s acts ∧ ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid ∧
-      FactsHeads (factOf step s acts «at» mid) facts
+  | s, (acts, «at», mid, post) :: facts => ActsHeads s acts ∧
+      ActsHeads (step (runActs step s acts) (NewSettle «at»)).1 mid ∧
+      ActsHeads (availOf step (runActs step s acts) «at» mid) post ∧ FactsHeads (factOf step s acts «at» mid post) facts
 
 /-- **Every run of facts keeps `HeadsInv`** and the tasks' distinct ids. -/
 theorem runFacts_headsKept :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), HeadsInv s →
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), HeadsInv s →
       (s.tasks.map (·.id)).Nodup → FactsOK step s facts → FactsHeads s facts →
       HeadsInv (runFacts step s facts) ∧ ((runFacts step s facts).tasks.map (·.id)).Nodup
   | [], _, h, hN, _, _ => ⟨h, hN⟩
-  | (acts, «at», mid) :: facts, s, h, hN, hok, hH => by
-    have hok' : FactActs step «at» mid s [] acts ∧ FactsOK step (factOf step s acts «at» mid) facts := hok
-    obtain ⟨hH1, hM1, hH2⟩ := hH
-    obtain ⟨h1, hN1⟩ := factOf_headsKept h hN hok'.1 hH1 hM1
+  | (acts, «at», mid, post) :: facts, s, h, hN, hok, hH => by
+    have hok' : FactActs step «at» mid post s [] acts ∧ FactsOK step (factOf step s acts «at» mid post) facts := hok
+    obtain ⟨hH1, hM1, hP1, hH2⟩ := hH
+    obtain ⟨h1, hN1⟩ := factOf_headsKept h hN hok'.1 hH1 hM1 hP1
     rw [runFacts]
     exact runFacts_headsKept facts _ h1 hN1 hok'.2 hH2
 

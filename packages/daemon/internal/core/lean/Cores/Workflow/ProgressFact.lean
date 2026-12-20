@@ -32,20 +32,21 @@ the invariant (`AllEventsKeep`), every write does (`WriteKeeps`), and the close 
 `excluded_of_stated`'s, and out of the workflow `Progressing` reads nothing. -/
 theorem fact_keeps_progress_excluded_of (hE : AllEventsKeep step) (hW : WriteKeeps)
     (hC : CloseProgressExcluded step) : FactKeepsProgressExcluded step := by
-  intro reaches s acts «at» mid h hk hF hL
+  intro reaches s acts «at» mid post h hk hF hL
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
-  have hI := close_inv hE hW (runActs step s acts) «at» mid h' hc
+  have hI := close_inv hE hW (runActs step s acts) «at» mid post h' hc
   have hK := factOf_keptAll hk hL
   refine ⟨hI, fun hX hR => ?_⟩
-  cases hout : (factOf step s acts «at» mid).outOfWorkflow
-  · exact hC reaches (runActs step s acts) «at» mid h' hI hc hK.kept
+  cases hout : (factOf step s acts «at» mid post).outOfWorkflow
+  · exact hC reaches (runActs step s acts) «at» mid post h' hI hc hK.kept
       (excluded_of_stated hI hK hL.shapes hout hX) hR
   · exact fun ho => absurd (hout.symm.trans ho) (by decide)
 
 /-- Progress over a run of the copy, the close's stated exclusions carried, from progress over a fact: each fact keeps
 `Inv` and `KeptAll` (`factOf_keptAll`). -/
 theorem run_keeps_progress_excluded_of (hF : FactKeepsProgressExcluded step) : RunKeepsProgressExcluded step := by
-  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
+  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act × List Act)) (s : State),
+      Inv s →
       KeptAll s → FactsOK step s facts → FactsLoads step s facts → ∀ k, k ≤ facts.length →
         Inv (runFacts step s (facts.take k)) ∧
           (0 < k → StatedExcluded (runFacts step s (facts.take k)) →
@@ -60,15 +61,15 @@ theorem run_keeps_progress_excluded_of (hF : FactKeepsProgressExcluded step) : R
       exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
     | cons f facts ih =>
       intro s h hk hok hl k hkl
-      obtain ⟨acts, «at», mid⟩ := f
+      obtain ⟨acts, «at», mid, post⟩ := f
       obtain ⟨hF1, hrest⟩ := hok
       obtain ⟨hL1, hlrest⟩ := hl
       cases k with
       | zero => exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hkl
-        have hfact := hF reaches s acts «at» mid h hk hF1 hL1
-        obtain ⟨hI, hP⟩ := ih (factOf step s acts «at» mid) hfact.1 (factOf_keptAll hk hL1) hrest hlrest k hk'
+        have hfact := hF reaches s acts «at» mid post h hk hF1 hL1
+        obtain ⟨hI, hP⟩ := ih (factOf step s acts «at» mid post) hfact.1 (factOf_keptAll hk hL1) hrest hlrest k hk'
         refine ⟨by simpa [runFacts] using hI, fun _ hX hR => ?_⟩
         cases k with
         | zero =>

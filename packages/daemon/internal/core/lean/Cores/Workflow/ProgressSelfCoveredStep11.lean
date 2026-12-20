@@ -42,23 +42,28 @@ def ActsOKN (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧ LoaderFrame s' ∧
       ActsOKN stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
-/-- `CloseOK` (`Progress.lean`) over `ActsOKN`. -/
-def CloseOKN (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) (s : State) : Prop :=
+/-- `CloseOK` (`Progress.lean`) over `ActsOKN`: the acts before the `AgentAvailable` and the acts after it
+(`AvailAct`). -/
+def CloseOKN (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) (s : State) :
+    Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
     ActsOKN stepFn CloseAct
-      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2)
+      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
+        ActsOKN stepFn AvailAct (fun _ => True)
+          (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 [] post)
       (stepFn s (NewSettle «at»)).1 [] mid
 
 /-- `FactActs` (`Progress.lean`) over `ActsOKN`. -/
-def FactActsN (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) :
+def FactActsN (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) :
     State → List (String × Int64) → List Act → Prop :=
-  ActsOKN stepFn (fun _ _ => True) (CloseOKN stepFn «at» mid)
+  ActsOKN stepFn (fun _ _ => True) (CloseOKN stepFn «at» mid post)
 
 /-- `FactsOK` (`Progress.lean`) over `FactActsN`. -/
-def FactsOKN (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop
+def FactsOKN (stepFn : State → Event → State × List Effect) :
+    State → List (List Act × Core.Time × List Act × List Act) → Prop
   | _, [] => True
-  | s, (acts, «at», mid) :: facts =>
-    FactActsN stepFn «at» mid s [] acts ∧ FactsOKN stepFn (factOf stepFn s acts «at» mid) facts
+  | s, (acts, «at», mid, post) :: facts =>
+    FactActsN stepFn «at» mid post s [] acts ∧ FactsOKN stepFn (factOf stepFn s acts «at» mid post) facts
 
 theorem ActsOKN.toActsOK {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
     {final final' : State → Prop} (hf : ∀ x, final x → final' x) :
@@ -72,19 +77,20 @@ theorem ActsOKN.toActsOK {stepFn : State → Event → State × List Effect} {gu
     obtain ⟨h1, Q, R, hw, h2, h3, h4, -, h5⟩ := h
     exact ⟨h1, Q, R, hw, h2, h3, h4, ActsOKN.toActsOK hf acts _ _ h5⟩
 
-theorem CloseOKN.toCloseOK {stepFn : State → Event → State × List Effect} {«at» : Core.Time} {mid : List Act}
-    {s : State} (h : CloseOKN stepFn «at» mid s) : CloseOK stepFn «at» mid s :=
-  ⟨h.1, ActsOKN.toActsOK (fun _ hx => hx) mid _ [] h.2⟩
+theorem CloseOKN.toCloseOK {stepFn : State → Event → State × List Effect} {«at» : Core.Time} {mid post : List Act}
+    {s : State} (h : CloseOKN stepFn «at» mid post s) : CloseOK stepFn «at» mid post s :=
+  ⟨h.1, ActsOKN.toActsOK (fun _ hx => ⟨hx.1, ActsOKN.toActsOK (fun _ hy => hy) post _ [] hx.2⟩) mid _ [] h.2⟩
 
-theorem FactActsN.toFactActs {stepFn : State → Event → State × List Effect} {«at» : Core.Time} {mid : List Act}
-    {s : State} {P : List (String × Int64)} {acts : List Act} (h : FactActsN stepFn «at» mid s P acts) :
-    FactActs stepFn «at» mid s P acts :=
+theorem FactActsN.toFactActs {stepFn : State → Event → State × List Effect} {«at» : Core.Time}
+    {mid post : List Act} {s : State} {P : List (String × Int64)} {acts : List Act}
+    (h : FactActsN stepFn «at» mid post s P acts) : FactActs stepFn «at» mid post s P acts :=
   ActsOKN.toActsOK (fun _ hx => CloseOKN.toCloseOK hx) acts s P h
 
 theorem FactsOKN.toFactsOK {stepFn : State → Event → State × List Effect} :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), FactsOKN stepFn s facts → FactsOK stepFn s facts
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), FactsOKN stepFn s facts →
+      FactsOK stepFn s facts
   | [], _, _ => trivial
-  | (_acts, _at, _mid) :: facts, _s, ⟨h1, h2⟩ => ⟨h1.toFactActs, FactsOKN.toFactsOK facts _ h2⟩
+  | (_acts, _at, _mid, _post) :: facts, _s, ⟨h1, h2⟩ => ⟨h1.toFactActs, FactsOKN.toFactsOK facts _ h2⟩
 
 end Progress
 
@@ -816,35 +822,40 @@ theorem newAgentAvailable_kind (at' : Core.Time) (g : Int64) :
   intro h
   simp at h
 
-/-- The close of a fact keeps the frame: its `Settle`, the engine's acts inside it, its `AgentAvailable`. -/
-theorem close_selfFrame (s : State) («at» : Core.Time) (mid : List Act) (h : SelfFrame s)
-    (hC : CloseOKN step «at» mid s) : SelfFrame (closeFact step s «at» mid) := by
+/-- The close of a fact keeps the frame: its `Settle`, the engine's acts inside it, its `AgentAvailable`, and the acts
+after it. -/
+theorem close_selfFrame (s : State) («at» : Core.Time) (mid post : List Act) (h : SelfFrame s)
+    (hC : CloseOKN step «at» mid post s) : SelfFrame (closeFact step s «at» mid post) := by
   obtain ⟨-, hM⟩ := hC
-  obtain ⟨h2, -⟩ := actsN_selfFrame mid _ []
+  obtain ⟨h2, -, hpost⟩ := actsN_selfFrame mid _ []
     (step_selfFrame s (NewSettle «at») h fun hk => (newSettle_kind «at» hk).elim) hM
-  exact step_selfFrame _ _ h2 fun hk => (newAgentAvailable_kind _ _ hk).elim
+  have h3 := step_selfFrame _ (NewAgentAvailable «at» (step s (NewSettle «at»)).1.generation) h2
+    fun hk => (newAgentAvailable_kind _ _ hk).elim
+  exact (actsN_selfFrame post _ [] h3 hpost).1
 
 /-- **Every fact keeps `SelfFrame`, so `SelfCoveredInd`.** -/
-theorem factOf_selfFrame {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : SelfFrame s)
-    (hF : FactActsN step «at» mid s [] acts) : SelfFrame (factOf step s acts «at» mid) := by
+theorem factOf_selfFrame {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : SelfFrame s)
+    (hF : FactActsN step «at» mid post s [] acts) : SelfFrame (factOf step s acts «at» mid post) := by
   obtain ⟨h1, hc⟩ := actsN_selfFrame acts s [] h hF
-  exact close_selfFrame _ «at» mid h1 hc
+  exact close_selfFrame _ «at» mid post h1 hc
 
-theorem factOf_selfCoveredInd {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : SelfFrame s)
-    (hF : FactActsN step «at» mid s [] acts) : SelfCoveredInd (factOf step s acts «at» mid) :=
+theorem factOf_selfCoveredInd {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act}
+    (h : SelfFrame s) (hF : FactActsN step «at» mid post s [] acts) :
+    SelfCoveredInd (factOf step s acts «at» mid post) :=
   (factOf_selfFrame h hF).ind
 
 /-- **Every run of facts keeps `SelfFrame`, so `SelfCoveredInd`.** -/
 theorem runFacts_selfFrame :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), SelfFrame s → FactsOKN step s facts →
-      SelfFrame (runFacts step s facts)
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), SelfFrame s →
+      FactsOKN step s facts → SelfFrame (runFacts step s facts)
   | [], _, h, _ => h
-  | (acts, «at», mid) :: facts, s, h, hok => by
-    have hok' : FactActsN step «at» mid s [] acts ∧ FactsOKN step (factOf step s acts «at» mid) facts := hok
+  | (acts, «at», mid, post) :: facts, s, h, hok => by
+    have hok' : FactActsN step «at» mid post s [] acts ∧ FactsOKN step (factOf step s acts «at» mid post) facts := hok
     rw [runFacts]
     exact runFacts_selfFrame facts _ (factOf_selfFrame h hok'.1) hok'.2
 
-theorem runFacts_selfCoveredInd (facts : List (List Act × Core.Time × List Act)) (s : State) (h : SelfFrame s)
+theorem runFacts_selfCoveredInd (facts : List (List Act × Core.Time × List Act × List Act)) (s : State)
+    (h : SelfFrame s)
     (hok : FactsOKN step s facts) : SelfCoveredInd (runFacts step s facts) :=
   (runFacts_selfFrame facts s h hok).ind
 
