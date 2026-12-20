@@ -119,6 +119,9 @@ type Result[F any] struct {
 	Repeat bool
 	// Spent: the apply spent its key (Core.Spent), so the same event is answered Repeat from now on.
 	Spent bool
+	// Judged: the judge the apply ran under (Judging) did not keep what its step emitted, so the
+	// apply saved, carried and spent nothing and rolled back what it wrote; Effects are the step's.
+	Judged bool
 }
 
 // Clock is the narrowing of clock.Clock the runner reads.

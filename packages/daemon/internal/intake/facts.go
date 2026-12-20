@@ -2063,7 +2063,9 @@ type HandoffComplete struct {
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
 	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's
 	// report, the record's body, and Session the session the claim registered, which the record was
-	// written for. Empty and zero for a phase that writes none.
+	// written for. Empty and zero for a phase that writes none, and in the fact the route applies to
+	// have the workflow core judge the completion before it writes the record (workflowcore.Judge),
+	// which carries Report alone.
 	HandoffRecord  string
 	HandoffVersion int
 	Report         string

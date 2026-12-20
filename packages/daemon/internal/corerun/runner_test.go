@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 )
 
 // An event applied a second time under its key changes nothing and is answered the first apply's
@@ -98,6 +99,53 @@ func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 	want := []tallyEffect{{ID: 2, Kind: "answer", Total: 3}, {ID: 3, Kind: "ask"}}
 	if retried.Repeat || !reflect.DeepEqual(retried.Effects, want) {
 		t.Fatalf("the event applied again answered %+v, want %+v applied", retried, want)
+	}
+}
+
+// An apply under a judge (corerun.Judging) that keeps none of what its step emitted answers those
+// effects as judged and leaves nothing: no state, no queue row, no kept effect, no subject row and
+// no spent key, so the same event applied with no judge applies as if the judged apply never ran,
+// minting the same ids. An apply under a judge that keeps its step's effects applies as one with
+// no judge.
+func TestAJudgeThatKeepsNothingLeavesNothing(t *testing.T) {
+	t.Parallel()
+	pool := tallyPool(t)
+	r := newTally(pool, clocktest.New(epoch))
+	var judged [][]tallyEffect
+	none := corerun.Judging(t.Context(), func(effects []tallyEffect) bool {
+		judged = append(judged, effects)
+		return false
+	})
+	want := []tallyEffect{{ID: 1, Kind: "answer", Total: 2}, {ID: 2, Kind: "ask"}}
+	result, err := r.Apply(none, "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true})
+	if err != nil || !result.Judged || result.Spent || result.Repeat || !reflect.DeepEqual(result.Effects, want) {
+		t.Fatalf("the judged apply answered %+v, %v; want %+v judged, unspent", result, err, want)
+	}
+	if !reflect.DeepEqual(judged, [][]tallyEffect{want}) {
+		t.Fatalf("the judge read %+v, want the step's effects once", judged)
+	}
+	for what, query := range map[string]string{
+		"tallies":      `select count(*) from corerun_tallies`,
+		"queue rows":   `select count(*) from corerun_queue`,
+		"kept effects": `select count(*) from core_effects`,
+		"spent keys":   `select count(*) from core_events`,
+		"subject rows": `select count(*) from core_subjects`,
+	} {
+		if n := count(t, pool, query); n != 0 {
+			t.Errorf("%s after the judged apply = %d, want 0", what, n)
+		}
+	}
+	if applied := apply(t, r, "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true}); applied.Judged || applied.Repeat || !reflect.DeepEqual(applied.Effects, want) {
+		t.Fatalf("the same event with no judge answered %+v, want %+v applied", applied, want)
+	}
+
+	keeps := corerun.Judging(t.Context(), func([]tallyEffect) bool { return true })
+	kept, err := r.Apply(keeps, "s", "add-3", tallyEvent{Kind: "add", N: 3})
+	if err != nil || kept.Judged || !kept.Spent || total(t, pool, "s") != 5 {
+		t.Fatalf("the apply its judge kept answered %+v, %v with the tally at %d; want it applied and spent at 5", kept, err, total(t, pool, "s"))
+	}
+	if again := apply(t, r, "s", "add-3", tallyEvent{Kind: "add", N: 3}); !again.Repeat {
+		t.Fatalf("the kept apply's event again answered %+v, want the repeat of its spent key", again)
 	}
 }
 
