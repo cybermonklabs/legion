@@ -52,6 +52,21 @@ var jobServers = []string{"nats-0", "nats-1", "nats-2"}
 // none: production's, whose clustered hub runs each server at a 10 GiB limit.
 const DefaultNATSMemory = "10Gi"
 
+// jobNATSCPU is each NATS container's CPU request and limit on the listener.
+const jobNATSCPU = "2"
+
+// The CPU and memory, requests equal to limits, of each NATS container and each fan-out replica's
+// container of a native run: the limits the deciding fan-out benchmark records as its inputs for a
+// NATS server and for a replica. The run measures each layout against 60% of a replica's, and a
+// layout above that mark is the run's result, never a reason to raise them. The inputs name no
+// ephemeral storage and no GOMEMLIMIT for a replica, so its container sets neither.
+const (
+	nativeNATSCPU    = "5"
+	nativeNATSMemory = "32Gi"
+	jobReplicaCPU    = "2"
+	jobReplicaMemory = "8Gi"
+)
+
 // natsMemoryPattern is a NATS container's memory as a run file writes it: a whole number of Mi or
 // Gi.
 var natsMemoryPattern = regexp.MustCompile(`^([1-9][0-9]{0,6})(Mi|Gi)$`)
@@ -364,11 +379,18 @@ type jobTemplateData struct {
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
+	NATSCPU             string
 	NATSMemory          string
 	NATSGoMemLimit      string
+	// NATSSizePurpose is where each NATS container's size annotation says its size comes from.
+	NATSSizePurpose string
 	// NATSBin is the nats-server each node runs: a native run's, fetched from the production
 	// image, or "" for the worker image's own.
 	NATSBin string
+	// Replicas are a native run's fan-out replicas, one container each, none on the listener.
+	Replicas      []string
+	ReplicaCPU    string
+	ReplicaMemory string
 }
 
 // RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
@@ -433,11 +455,18 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,
+		NATSCPU:             jobNATSCPU,
+		NATSSizePurpose:     "template default allocation",
 		NATSMemory:          plan.Run.NATS.Memory,
 		NATSGoMemLimit:      natsGoMemLimit(plan.NATSMemory),
+		ReplicaCPU:          jobReplicaCPU,
+		ReplicaMemory:       jobReplicaMemory,
 	}
 	if plan.Native != nil {
-		data.NATSBin = jobNATSBin
+		data.NATSBin, data.NATSCPU, data.NATSSizePurpose = jobNATSBin, nativeNATSCPU, "recorded NATS limit of the deciding run"
+		for i := range plan.Native.Settings.Replicas {
+			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
+		}
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {

@@ -79,8 +79,8 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 		return nil, err
 	}
 	notifications := topology.Store{Stream: &nats.StreamConfig{
-		Name: bus.Stream,
-		Subjects: nativeaccounts.NotificationsSubjects(),
+		Name:      bus.Stream,
+		Subjects:  nativeaccounts.NotificationsSubjects(),
 		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
 		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
 		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},

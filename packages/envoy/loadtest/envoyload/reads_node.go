@@ -29,7 +29,9 @@ var fsTypeNames = map[int64]string{
 }
 
 // CgroupSnapshot is one read of a container's cgroup v2 files. MemoryMax is memory.max as the file
-// writes it (max for no limit); it and MemoryEvents are nil where their file was not read.
+// writes it (max for no limit); CPUUsageUsec is cpu.stat's usage_usec, the CPU time of every
+// process of the container in microseconds. MemoryMax, MemoryEvents, CPUMax and CPUUsageUsec are
+// nil where their file was not read.
 type CgroupSnapshot struct {
 	MemoryCurrent uint64            `json:"memory_current"`
 	MemoryStat    map[string]uint64 `json:"memory_stat"`
@@ -37,6 +39,16 @@ type CgroupSnapshot struct {
 	FSType        string            `json:"fs_type"`
 	MemoryMax     *string           `json:"memory_max"`
 	MemoryEvents  map[string]uint64 `json:"memory_events"`
+	CPUMax        *CPUMax           `json:"cpu_max"`
+	CPUUsageUsec  *uint64           `json:"cpu_usage_usec"`
+}
+
+// CPUMax is cpu.max (results-v1.schema.json, cpu_max): the container may use QuotaUsec
+// microseconds of CPU in each PeriodUsec, so its limit is QuotaUsec/PeriodUsec cores; QuotaUsec is
+// nil where the file writes max, for no limit.
+type CPUMax struct {
+	QuotaUsec  *uint64 `json:"quota_usec"`
+	PeriodUsec uint64  `json:"period_usec"`
 }
 
 // IOStatEntry is one device's line of io.stat.
@@ -172,6 +184,41 @@ func parseCgroupCounts(file string, data []byte) (map[string]uint64, error) {
 	return counts, nil
 }
 
+// ParseCPUMax reads cpu.max: `<quota> <period>` in microseconds, the quota max for no limit.
+func ParseCPUMax(data []byte) (CPUMax, error) {
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		return CPUMax{}, fmt.Errorf("cpu.max: %q is not <quota> <period>", strings.TrimSpace(string(data)))
+	}
+	var limit CPUMax
+	if fields[0] != "max" {
+		quota, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			return CPUMax{}, fmt.Errorf("cpu.max quota: %w", err)
+		}
+		limit.QuotaUsec = &quota
+	}
+	period, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || period == 0 {
+		return CPUMax{}, fmt.Errorf("cpu.max: period %q is not a positive count of microseconds", fields[1])
+	}
+	limit.PeriodUsec = period
+	return limit, nil
+}
+
+// ParseCPUStatUsage reads cpu.stat's usage_usec: one `<name> <microseconds or count>` per line.
+func ParseCPUStatUsage(data []byte) (uint64, error) {
+	counts, err := parseCgroupCounts("cpu.stat", data)
+	if err != nil {
+		return 0, err
+	}
+	usage, ok := counts["usage_usec"]
+	if !ok {
+		return 0, errors.New("cpu.stat: no usage_usec")
+	}
+	return usage, nil
+}
+
 // ParseIOStat reads io.stat: one `<major>:<minor> <key>=<value>...` per device.
 func ParseIOStat(data []byte) ([]IOStatEntry, error) {
 	var entries []IOStatEntry
@@ -211,8 +258,8 @@ func ParseIOStat(data []byte) ([]IOStatEntry, error) {
 }
 
 // ReadCgroupDir reads the cgroup v2 files of dir, as /sys/fs/cgroup in a container. io.stat is
-// read where the io controller gives it. memory.max and memory.events are read where they can be;
-// either one's failure leaves it not read and fails nothing else.
+// read where the io controller gives it. memory.max, memory.events, cpu.max and cpu.stat are read
+// where they can be; each one's failure leaves it not read and fails nothing else.
 func ReadCgroupDir(dir string) (CgroupSnapshot, error) {
 	var s CgroupSnapshot
 	var st syscall.Statfs_t
@@ -255,6 +302,16 @@ func ReadCgroupDir(dir string) (CgroupSnapshot, error) {
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "memory.events")); err == nil {
 		s.MemoryEvents, _ = ParseMemoryEvents(data)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "cpu.max")); err == nil {
+		if limit, err := ParseCPUMax(data); err == nil {
+			s.CPUMax = &limit
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "cpu.stat")); err == nil {
+		if usage, err := ParseCPUStatUsage(data); err == nil {
+			s.CPUUsageUsec = &usage
+		}
 	}
 	return s, nil
 }

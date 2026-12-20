@@ -26,8 +26,8 @@ var (
 )
 
 // nativeRunHead is the part every native run file opens with: its check, driver, seed and arm,
-// with one replica stopped, and its builds and program.
-func nativeRunHead(layout string, partitions, seed int) string {
+// with stopped of its replicas stopped, and its builds and program.
+func nativeRunHead(layout string, partitions, seed, stopped int) string {
 	return fmt.Sprintf(`checks: [fanout-v-bench-run]
 driver: native
 executor: load
@@ -35,7 +35,7 @@ seed: %d
 native:
   layout: %s
   partitions: %d
-  stopped_replicas: 1
+  stopped_replicas: %d
 builds:
   - program: fanoutproto
     commit: %s
@@ -43,7 +43,7 @@ builds:
 programs:
   - program: fanoutproto
 phases:
-`, seed, layout, partitions, benchmarkCommitWord)
+`, seed, layout, partitions, stopped, benchmarkCommitWord)
 }
 
 // nativeRunPhase is one phase of a native run file at scale, with its events or fault.
@@ -53,19 +53,28 @@ func nativeRunPhase(name, scale, extra string) string {
 
 const nativeRunSettle = "settle:\n  bound: 2m\n"
 
-// nativeRunKinds are the stress profiles and planted faults, each one phase, that a native run
-// file of the bracket counts holds; nativeRouterKinds are the read-once arm's alone: its second
-// named kill, of the holder of owner.router.
+// nativeRunKind is a stress profile or planted fault of one phase, with the replicas its file stops.
+type nativeRunKind struct {
+	name, phase string
+	stopped     int
+}
+
+// nativeRunKinds are the stress profiles and planted faults that a native run file of the bracket
+// counts holds; nativeRouterKinds are the read-once arm's alone: its second named kill, of the
+// holder of owner.router. Each kind stops one replica, as a load file does, but a kill or a pause
+// of a replica stops none: of two replicas with one stopped, the kill would leave no survivor to
+// deliver next and the pause no replica to take the paused one's partitions over, so the fault
+// starts with both serving and the survivor serves alone after it.
 var (
-	nativeRunKinds = []struct{ name, phase string }{
-		{"broad-follow", nativeRunPhase("broad-follow", "fanout", "")},
-		{"reconnect-all", nativeRunPhase("reconnect-all", "1", "    events:\n      - event: reconnect_all\n        at: 9m\n")},
-		{"kill-delivering-replica", nativeRunPhase("kill-delivering-replica", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        messages_after_move: 200\n")},
-		{"kill-nats-server", nativeRunPhase("kill-nats-server", "1", "    events:\n      - event: kill_nats_server\n        at: 9m\n        server: nats-2\n        down_for: 1m\n")},
-		{"paused-former-holder", nativeRunPhase("paused-former-holder", "1", "    fault:\n      fault: paused_former_holder\n")},
+	nativeRunKinds = []nativeRunKind{
+		{"broad-follow", nativeRunPhase("broad-follow", "fanout", ""), 1},
+		{"reconnect-all", nativeRunPhase("reconnect-all", "1", "    events:\n      - event: reconnect_all\n        at: 9m\n"), 1},
+		{"kill-delivering-replica", nativeRunPhase("kill-delivering-replica", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        messages_after_move: 200\n"), 0},
+		{"kill-nats-server", nativeRunPhase("kill-nats-server", "1", "    events:\n      - event: kill_nats_server\n        at: 9m\n        server: nats-2\n        down_for: 1m\n"), 1},
+		{"paused-former-holder", nativeRunPhase("paused-former-holder", "1", "    fault:\n      fault: paused_former_holder\n"), 0},
 	}
-	nativeRouterKinds = []struct{ name, phase string }{
-		{"kill-router-owner", nativeRunPhase("kill-router-owner", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        owner: router\n        messages_after_move: 200\n")},
+	nativeRouterKinds = []nativeRunKind{
+		{"kill-router-owner", nativeRunPhase("kill-router-owner", "1", "    events:\n      - event: kill_delivering_replica\n        at: 9m\n        owner: router\n        messages_after_move: 200\n"), 0},
 	}
 )
 
@@ -81,12 +90,12 @@ func nativeRunFiles() map[string]string {
 		}
 		for _, seed := range nativeRunSeeds {
 			for partitions := 1; partitions <= nativeMostPartitions; partitions++ {
-				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed) +
+				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed, 1) +
 					nativeRunPhase("one-times", "1", "") + nativeRunPhase("ten-times", "10", "") + nativeRunSettle
 			}
 			for _, partitions := range nativeBracketCounts {
 				for _, kind := range kinds {
-					files[fmt.Sprintf("runs/native/%s/%s-p%d-s%d.yaml", layout, kind.name, partitions, seed)] = nativeRunHead(layout, partitions, seed) + kind.phase + nativeRunSettle
+					files[fmt.Sprintf("runs/native/%s/%s-p%d-s%d.yaml", layout, kind.name, partitions, seed)] = nativeRunHead(layout, partitions, seed, kind.stopped) + kind.phase + nativeRunSettle
 				}
 			}
 		}
@@ -112,9 +121,10 @@ func TestWriteNativeRunFiles(t *testing.T) {
 }
 
 // A committed native run file of each arm and kind renders, with its measured inputs, into the
-// run the driver executes: its arm, partition count and seed, one replica stopped, the benchmark
-// commit's fanoutproto, and the phases, scales, events and fault the file names, the read-once
-// arm's kill of the router's owner among them.
+// run the driver executes: its arm, partition count and seed, its stopped replicas (one, but none
+// in a file that kills or pauses a replica), the benchmark commit's fanoutproto, and the phases,
+// scales, events and fault the file names, the read-once arm's kill of the router's owner among
+// them.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
@@ -125,16 +135,18 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		layout     string
 		partitions uint32
 		seed       int64
+		stopped    int
 		phases     []phase
 	}{
-		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, []phase{{scale: "1"}, {scale: "10"}}},
-		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, []phase{{scale: "1"}, {scale: "10"}}},
-		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, []phase{{scale: "fanout"}}},
-		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, []phase{{scale: "1", event: "reconnect_all"}}},
-		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, []phase{{scale: "1", event: "kill_delivering_replica"}}},
-		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, []phase{{scale: "1", event: "kill_delivering_replica", owner: killOwnerRouter}}},
-		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, []phase{{scale: "1", event: "kill_nats_server"}}},
-		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, []phase{{scale: "1", fault: "paused_former_holder"}}},
+		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, 1, []phase{{scale: "fanout"}}},
+		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
+		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, 0, []phase{{scale: "1", event: "kill_delivering_replica"}}},
+		{"runs/native/router/kill-delivering-replica-p8-s20904.yaml", NativeLayoutRouter, 8, 20904, 0, []phase{{scale: "1", event: "kill_delivering_replica"}}},
+		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, 0, []phase{{scale: "1", event: "kill_delivering_replica", owner: killOwnerRouter}}},
+		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, 1, []phase{{scale: "1", event: "kill_nats_server"}}},
+		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, 0, []phase{{scale: "1", fault: "paused_former_holder"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
@@ -153,8 +165,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the rendered run does not validate: %v", err)
 			}
-			if eff.Run.Seed != c.seed || eff.Native == nil || eff.Native.Setup.Layout != c.layout || eff.Native.Setup.Partitions != c.partitions || eff.Native.StoppedReplicas != 1 {
-				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, one replica stopped", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions)
+			if eff.Run.Seed != c.seed || eff.Native == nil || eff.Native.Setup.Layout != c.layout || eff.Native.Setup.Partitions != c.partitions || eff.Native.StoppedReplicas != c.stopped {
+				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, %d replicas stopped", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions, c.stopped)
 			}
 			for _, b := range eff.Builds {
 				if b.Program == programFanout && b.Commit != nativeTestBenchmarkCommit {

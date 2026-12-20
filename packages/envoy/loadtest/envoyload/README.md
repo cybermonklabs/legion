@@ -45,7 +45,7 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 | Session identity sources | `workload.go`, `RegisterSessionIdentitySource` ("Session identity sources") | the sessions another side's makers start during a run, reserved by prefix before any server starts: each reserved id's NATS user, the refusals before authorization is written, and the pool that gives each id to one session |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
 | The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
-| The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
+| The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node`, `loadgen envoy-replica` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
 
 ## Where a run runs
 
@@ -55,6 +55,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
 - **One pod, no Kubernetes API.**
   The pod holds no service-account token and makes no `exec`, as `internal/dispatch/legion/legionbench/r8.yaml` runs one.
   Its main container `driver` builds every program, then writes `/work/bin/ready` on the pod's shared `emptyDir`; the containers `nats-0`, `nats-1` and `nats-2` each start `loadgen envoy-node` once that file exists.
+  A native run ("The native driver") adds one container `fanoutproto-<i>` for each replica of its measured `native_inputs.replicas`, after the NATS containers, which starts `loadgen envoy-replica` once that file exists; the supervisor starts the replica's program only on the driver's request.
   No init container runs, so the pod is Ready when its containers start.
   No two harness pods share a node: the Job's required pod anti-affinity keys on `<label domain>/kind: envoy-harness` and the node's host name, since two runs on one node slowed each other's session registrations about fourfold.
 
@@ -64,12 +65,12 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Prometheus comes from the release archive that the `promtool` row of `.github/ci-tools.yaml` names, checked against that row's digest: the harness sets no second pin.
 
 - **An unsandboxed class.**
-  The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`) and the drives see real kernel socket queues.
+  The pod runs unsandboxed, so each NATS container and each replica's container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`, `cpu.max`, `cpu.stat`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
 
 - **Default allocations.**
-  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's memory (below).
-  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`.
+  `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's memory (below) and a native run's NATS and replica containers (below).
+  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`; the sizing JSON of a native run's NATS and replica containers names them as the deciding run's recorded limits.
   The render does not read the build farm's live kind measurements.
   The annotations record allocation provenance, not a measurement or capacity result.
   Use the run's measured resource and workload results to assess whether its allocations suffice.
@@ -78,7 +79,13 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Each NATS container's memory request and limit is the run file's `nats.memory`, production's `10Gi` by default: the deployed clustered hub runs each server at a 10 GiB limit.
   Each server runs under `GOMEMLIMIT` by the hub's rule for that memory, ⌊80%⌋ of it in whole MiB (`8192MiB` for `10Gi`; `infra/README.md`, "Sizing"); the container sets it, and `envoy-node` starts `nats-server` with its own environment.
   A run file sets more only with the run whose cgroup peak it is sized from ("Top-level fields"), and never less.
-  The record keeps the memory and the `GOMEMLIMIT` each container ran with, read from it ("R3: counts, times and reads").
+  The record keeps the memory, the CPU limit and the `GOMEMLIMIT` each container ran with, read from it ("R3: counts, times and reads").
+
+- **A native run's limits.**
+  The deciding fan-out benchmark records its NATS and replica limits as inputs, so a native run's containers run at those alone, each request equal to its limit (`nativeNATSCPU` and `jobReplicaCPU` with their memories in `job.go`).
+  Each NATS container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`; a native run file that sets another `nats.memory` is refused.
+  Each replica's container runs at 2 CPU and `8Gi`, with no ephemeral storage and no `GOMEMLIMIT`, which the inputs do not name; the run measures each layout against 60% of these limits, and a layout above that mark is the run's result, never a reason to raise them.
+  The pod then requests 23 CPU and 118 GiB with two replicas (the driver's 4 and `6Gi`, three NATS containers' 15 and `96Gi`, two replicas' 4 and `16Gi`); the manager's server dry run decides whether the build class admits it.
 
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
@@ -332,7 +339,7 @@ expect_fail: []
 | `rule_overrides` | `[]` | Alert rules of the rules file replaced for this run: each entry names an `alert` and gives its `expr`, its `for`, or both. The record names each override. |
 | `settle` | required for `load` | `bound`: the longest the run waits, after a phase or an event, for the work it waits on. |
 | `knobs` | `{}` | Settings that exist for one control each ("Knobs"). |
-| `nats` | `memory: 10Gi` | `memory`: each NATS container's memory request and limit, a whole number of `Mi` or `Gi`, under which its server runs with the clustered hub's `GOMEMLIMIT` ("Where a run runs"). Below production's `10Gi` is refused. More is refused unless `sized_from` names the run whose cgroup peak it is sized from (`run`) and that peak in bytes (`cgroup_peak_bytes`, a NATS server's `peak_memory_bytes` in that run's record); `sized_from` beside `10Gi` is refused. No committed run file sets it. |
+| `nats` | `memory: 10Gi`; `memory: 32Gi` on a native run | `memory`: each NATS container's memory request and limit, a whole number of `Mi` or `Gi`, under which its server runs with the clustered hub's `GOMEMLIMIT` ("Where a run runs"). Below production's `10Gi` is refused. More is refused unless `sized_from` names the run whose cgroup peak it is sized from (`run`) and that peak in bytes (`cgroup_peak_bytes`, a NATS server's `peak_memory_bytes` in that run's record); `sized_from` beside `10Gi` is refused. A native run's is the deciding run's recorded `32Gi` alone, and anything else is refused ("A native run's limits"). No committed run file sets it. |
 | `expect_fail` | `[]` | For a control: the exact clause ids that must fail, with each aggregate clause they fail. Every other clause of the check must pass. |
 | `must_pass` | `false` | For a control that a correct harness passes: every clause of its check must pass. Refused beside a non-empty `expect_fail`. |
 
@@ -465,11 +472,12 @@ A native run starts no listener, role service or Dispatch, so it refuses `sessio
 Its events are `kill_delivering_replica`, `kill_nats_server` and `reconnect_all`, and its one planted fault is `paused_former_holder` ("The native driver").
 `kill_delivering_replica` takes no `machine_id`: its `owner` is `partitions` (the default) or, on the read-once arm alone, `router`.
 
-The files under `runs/native/<layout>/` are the output of one generator, `nativeRunFiles` in `runs_native_test.go`; `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` renders a selection of them with synthetic measured inputs and checks the run each becomes: its arm, partition count, seed, stopped replica, benchmark commit, scales, events and fault.
+The files under `runs/native/<layout>/` are the output of one generator, `nativeRunFiles` in `runs_native_test.go`; `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` renders a selection of them with synthetic measured inputs and checks the run each becomes: its arm, partition count, seed, stopped replicas, benchmark commit, scales, events and fault.
 For each layout and each engineering seed (20903, 20904 and 20905), `nativeRunFiles` writes `load-p<n>-s<seed>.yaml` at every partition count from 1 to 32, with a one-times and a ten-times phase of 15 minutes each.
 At each bracket count (1, 2, 4, 8, 16 and 32), the generator writes one file for each stress profile and fault: `broad-follow`, `reconnect-all`, `kill-delivering-replica`, `kill-nats-server` and `paused-former-holder`, plus `kill-router-owner` on the read-once arm.
 Run every file twice, as separate Jobs with the same seed, for one complete repeat of the paired matrix.
-Every file stops one replica.
+Every load file and every stress profile file stops one replica, so that with the measured two replicas one serves alone and the run measures it against its container's limits ("A native run's limits").
+A file that kills or pauses a replica (`kill-delivering-replica`, `paused-former-holder` and `kill-router-owner`) stops none: with one of two stopped, the kill would leave no replica to deliver next and the pause none to take the paused one's partitions over, so the fault starts with both serving and the survivor serves alone after it.
 The load at every count has its own file; a stress profile or fault at a count outside the bracket, below the first passing count, runs from the bracket file of the same kind with only `native.partitions` changed, and the evidence records the rendered file.
 Write them again after a change to the generator:
 
@@ -635,6 +643,11 @@ It creates the arm's notification durables from `scan.ConsumerConfig` or `router
 `NATSNativeOps` uses the owning-account connection for each stream's head, mailbox, position and presence operations; only live subscriptions use session credentials.
 The record keeps the setup and its changes in `cluster.native_setup`.
 The driver then starts `native_inputs.replicas` replicas of `fanoutproto`, `fanoutproto-0` to `fanoutproto-<N-1>`, all as fan-out's one user in the isolated `FANOUT` account, each ready once it logs its start, with the broker stand-in as its Cipher (`ENVOY_FANOUT_CIPHER_URL`), and stops `native.stopped_replicas` of them with SIGTERM, the last started first, so that every phase runs with that many replicas stopped (`replica_stopped`).
+Each replica runs in its own container `fanoutproto-<i>` ("Where a run runs"), whose `loadgen envoy-replica` the driver reaches as it reaches each `envoy-node`, by request files in the replica's control directory `/work/control/fanoutproto-<i>`.
+For a start, the driver writes the replica's settings to `<control directory>/env`, 0600: a JSON object of paths and settings, never a credential, since the replica reads its seed and the broker's bearer from the 0600 files whose paths it names.
+The supervisor runs `/work/builds/fanoutproto` with them over its own environment, its standard output and error to `/work/out/fanoutproto-<i>.log`, and the driver reads that log for the start line.
+A SIGTERM of a replica is the supervisor's `term` (SIGTERM, then SIGKILL after 20 seconds), a SIGKILL its `kill`, a pause and a resume its `stop` and `continue`; each `term` and `kill` answers how the program ended, which is the replica's Wait result, and its program's output streams reached their ends by then, since the supervisor reads them through pipes to their ends before it answers.
+A replica whose program still runs when the run ends, as on a run that ended before its end stop, is ended by its supervisor's `term` in the shutdown evidence, before its log is stored.
 
 Each step lays out its sessions' contexts and the subject of each message so that each message of a family reaches the number of contexts its histogram drew, through that family's own routing class (`planNative` in `workload_native.go`).
 A topic family's message goes on a subject that exactly that many contexts follow; a GitHub event goes on a repository that exactly that many contexts follow and that the broker stand-in answers for the workload's project; direct mail and a sender notice go to a session with at least that many contexts, under a project that exactly that many of its contexts see.
@@ -647,6 +660,7 @@ On a native run `kill_delivering_replica` reads `envoy_fanout`'s owner records j
 Its record gives the owners before and after and, for every partition the kill affected, the time until it copies again.
 `reconnect_all` closes every session's live subjects at once; each reconnects and reads its mailbox from its position.
 `paused_former_holder` pauses (SIGSTOP) a replica that owns partitions until another replica takes them, publishes to its recipients while it is paused, and then resumes it, so the copy and mailbox fences must refuse its writes.
+The moment of a kill or a pause opens a window of each replica's container to the end of its step, beside the step's steady window, so the record holds the survivor's CPU and memory after the fault ("R3: counts, times and reads").
 
 ## The event catalogue
 
@@ -1147,7 +1161,7 @@ Each object is written once: it is created on the condition that no object of it
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
 | `metrics/<instance id>-<n>.prom` | at each scrape the record cites | a program's raw `/metrics` answer |
-| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log` |
+| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log`, and on a native run each replica's log as `artifacts/fanoutproto-<i>.log` |
 | `results.json` or `failed.json` | once, last | the end record, `testdata/results-v1.schema.json` |
 
 ### Attempt states
@@ -1178,9 +1192,9 @@ Shutdown-evidence collection, artifact uploads, finalizers and successful end pu
 
 1. Keep the settled workload cut: the metrics, taps and transcripts as the phase's fence left them.
    The driver records the cut (`workload_cut_at`) once the hooks of `before_end_stop` return, after every observer's settle, and before the sessions end and `run_end_stop`; a run that ends before then records its cut when its workload ends.
-2. Stop the measured programs and the workload's producers, every remaining listener among them (`run_end_stop`), while any start hold of a control still denies.
+2. Stop the measured programs and the workload's producers, every remaining listener and native replica among them (`run_end_stop`), while any start hold of a control still denies.
    Keep the NATS servers, the audit subscriptions and the capture of shutdown evidence running.
-3. Collect each listener's Wait result, both of its output EOFs and its spool flush.
+3. Collect each listener's Wait result, both of its output EOFs and its spool flush, and each native replica's from its supervisor's answer ("The native driver").
 4. Finalize every `process_output` manifest.
 5. Complete the shutdown evidence: run all `programs_stopped` hooks, then close the observer connections that send JetStream API requests the audit counts.
 6. In the audit run only: the drain, the last reads and the markers of the API audit tally, so that the API calls of the shutdown fall inside both of its totals.
@@ -1191,7 +1205,7 @@ A timeout, a missing Wait result, EOF or flush, or a capture error makes the rec
 After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
 A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
-Load shutdown evidence stores each existing NATS server log byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`.
+Load shutdown evidence stores each existing NATS server log, and each native replica's log, byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`; it first ends each native replica whose program still runs, through its supervisor's `term`.
 The shutdown hook artifact `artifacts/driver-programs-stopped.json` records the moment, phase, start and end, and each hook's observer, start, end and error, for audit and non-audit runs.
 This collection runs under the same finalization bound after child output is final, including when workload preparation or a sample failed; it does not depend on observer-finalizer admission.
 It snapshots the file while the NATS server still runs, so it does not claim to include later server output.
@@ -1200,6 +1214,7 @@ An unreadable or unstored existing log is a finalization failure, with its path 
 ### Process output
 
 The supervisor opens each child's stdout and stderr pipes before it starts the child, and streams their bytes, unfiltered from byte 0, into contiguous numbered parts under `output/<instance id>/`.
+A native replica is no child of the driver: it runs in a container of its own, and its output is its log artifact ("Finalization"), not an entry of `process_output`.
 `process_output` in the record has one entry per child process:
 
 - `program`, `instance_id`, `pid` and `started_at`;
@@ -1267,7 +1282,7 @@ Judges that do not check timings leave the transcripts undecoded.
 | the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers`, one line for each read; `r3_summary` |
 | the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket | `r3_summary` |
 | the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | `r3_summary` |
-| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness, and each NATS server's `container` (below) | `process_sample`, with the values so far at each sample; `r3_summary` |
+| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container, each native replica's container and the harness, and each NATS server's `container` and each replica's `replica_container` (below) | `process_sample`, with the values so far at each sample; `r3_summary` |
 | each planted fault | `faults.<name>`: a made fault holds every measured field; a failed, refused or not-run one holds the fields it read before it stopped and its `boundaries`, and its `error` says why | `event` (the fault's record) |
 
 Each phase entry has its `step` index, `started_at`, `ramp_end_at` and `ended_at`, and, in a run that selects an observer other than `core`, its `offered_labels` ("The observer driver handle").
@@ -1323,10 +1338,18 @@ The resource summary keeps its last real CPU measurement until restart.
 After restart, it adds each retired generation's last observed CPU ticks to the current generation's ticks.
 PID and process start time identify each generation.
 A decrease in the same live generation, an unexpected death, or a live process or cgroup read failure still fails the run.
-Each NATS server's entry of `processes` has `container`: its container's `memory.current`, `memory.max` and `memory.events` and its server's `GOMEMLIMIT`, from its node's last read-cgroup answer of a process sample, each `null` where that answer did not read it.
+Each NATS server's entry of `processes` has `container`: its container's `memory.current`, `memory.max`, `memory.events` and `cpu.max` (`quota_usec` and `period_usec`, `quota_usec` null for no limit) and its server's `GOMEMLIMIT`, from its node's last read-cgroup answer of a process sample, each `null` where that answer did not read it.
 An OOM kill that `memory.events` counts (`oom_kill` above 0) fails the run as an unexpected death does, and the failure names the container's state.
 A node that answers no read-cgroup of a process sample within 30 seconds loses its server: `container.lost_at` is set, the other values stay its last answer's, and the run fails naming them.
 The kubelet's OOM kill of a whole container ends `envoy-node` with its server, so no answer can read that kill: the record then holds the last state read before it and the lost server.
+
+Each native replica's entry of `processes` is a program's, `memory_source` `cgroup`: each process sample reads its container through its supervisor's read-cgroup, as it reads a server's, and takes the replica's memory from the container's `memory.current` and its CPU from `cpu.stat`'s `usage_usec`, since the container holds the program and its supervisor alone; a read that gives no `usage_usec` fails the sample.
+A replica whose program ended with no `term` or `kill` of the harness fails the sample, as a dead server does; a stopped or killed replica's container is still read.
+Its `replica_container` holds the container's `memory.current`, `memory.max`, `memory.events` and `cpu.max` from the last answer, with the same OOM and lost rules as a NATS container, and `windows`: for each step, its steady window (`kind: steady`, from `ramp_end_at` to `ended_at`), and in a step where the harness killed or paused a replica, the rest of the step from that moment (`kind: after_fault`, `fault` naming the event or fault), over which the survivor serves alone.
+Each window holds the samples in it, `peak_memory_bytes`, the most `memory.current` a sample read, `peak_cpu_cores`, the most CPU between two samples in turn, and `mean_cpu_cores`, the CPU from its first sample to its last, each null where its samples give none.
+The serving replica's share of its limits is `peak_memory_bytes` over `memory_max`, and its CPU cores over `cpu_max`'s `quota_usec`/`period_usec`; the deciding run compares each with 60% of the limit, and no clause of the harness judges it.
+A kill's `killed_at` is when the driver read its supervisor's answer, which comes once the program ended, so it lies up to the driver's 20 ms read poll after the kill itself.
+
 If the step's sampler fails, the failure record puts the labeled sampler cause before the schedule's cancellation error.
 Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
 For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.

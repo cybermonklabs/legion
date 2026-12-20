@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -172,6 +173,16 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		if s, ok := yamlAt(t, at("spec", "template", "metadata", "annotations"), "size.example.com/"+name).(string); !ok || s == "" {
 			t.Errorf("no size annotation for %s", name)
 		}
+	}
+	var sized []string
+	for key := range at("spec", "template", "metadata", "annotations").(map[string]any) {
+		if name, ok := strings.CutPrefix(key, "size.example.com/"); ok {
+			sized = append(sized, name)
+		}
+	}
+	slices.Sort(sized)
+	if want := []string{"driver", "nats-0", "nats-1", "nats-2", "source"}; !slices.Equal(sized, want) {
+		t.Errorf("the listener run's size annotations name %v, want %v alone", sized, want)
 	}
 	if at("spec", "backoffLimit") != 1 || at("spec", "podReplacementPolicy") != "Failed" || at("spec", "ttlSecondsAfterFinished") != 86400 {
 		t.Errorf("backoffLimit %v podReplacementPolicy %v ttlSecondsAfterFinished %v", at("spec", "backoffLimit"), at("spec", "podReplacementPolicy"), at("spec", "ttlSecondsAfterFinished"))

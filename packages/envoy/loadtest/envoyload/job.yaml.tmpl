@@ -7,8 +7,12 @@
 # git bundle, or from the repository), builds loadgen, writes /work/bin/ready, and runs the attempt;
 # each nats-<n> container starts `loadgen envoy-node` once that file exists and ends at the stop
 # file. Each nats-<n> container runs at the run file's nats.memory, production's 10Gi by default,
-# under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit). Each deadline holds the run
-# and its 300-second reserve, which holds the 120-second finalization; the Job's holds two attempts.
+# under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit); on a native run each runs at
+# the deciding run's recorded NATS limits instead. A native run has one fanoutproto-<i> container
+# for each replica of its measured count, at the deciding run's recorded replica limits, whose
+# `loadgen envoy-replica` starts the replica's program on the driver's request. Each deadline holds
+# the run and its 300-second reserve, which holds the 120-second finalization; the Job's holds two
+# attempts.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -42,7 +46,10 @@ spec:
         size.{{.LabelDomain}}/source: default-allocations
         size.{{.LabelDomain}}/driver: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
 {{- range .Servers}}
-        size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
+        size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"{{$.NATSSizePurpose}}; not measured sizing evidence"}'
+{{- end}}
+{{- range .Replicas}}
+        size.{{$.LabelDomain}}/{{.}}: '{"source":"default-allocations","purpose":"recorded replica limit of the deciding run; not measured sizing evidence"}'
 {{- end}}
     spec:
       restartPolicy: Never
@@ -115,7 +122,7 @@ spec:
               set +x
               set -Eeo pipefail
               mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/bin /work/control /work/out /work/src /work/run
-              # However the driver ends, the stop file ends the nats containers.
+              # However the driver ends, the stop file ends the nats and fanoutproto containers.
               trap 'touch /work/control/stop' EXIT
               auth_header() {
                 curl -sS --fail -m 20 -H 'Metadata-Flavor: Google' \
@@ -167,8 +174,8 @@ spec:
         - name: {{.}}
           image: {{q $.Image}}
           resources:
-            requests: {cpu: "2", memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
-            limits: {cpu: "2", memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
+            requests: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
+            limits: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
           volumeMounts:
             - {name: work, mountPath: /work}
           env:
@@ -190,4 +197,30 @@ spec:
               exec /work/bin/loadgen envoy-node -name {{.}} -config /work/nats/{{.}}.conf \
                 -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log{{if $.NATSBin}} \
                 -nats-bin {{$.NATSBin}}{{end}}
+{{- end}}
+{{- range .Replicas}}
+        - name: {{.}}
+          image: {{q $.Image}}
+          resources:
+            requests: {cpu: {{q $.ReplicaCPU}}, memory: {{q $.ReplicaMemory}}}
+            limits: {cpu: {{q $.ReplicaCPU}}, memory: {{q $.ReplicaMemory}}}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-{{.}}}
+            - {name: TMPDIR, value: /work/tmp-{{.}}}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt {{$.ReadyWaitSeconds}} ] || exit 1
+                sleep 1
+              done
+              cd /work
+              exec /work/bin/loadgen envoy-replica -name {{.}} -program /work/builds/fanoutproto \
+                -control-dir /work/control/{{.}} -stop-file /work/control/stop -log /work/out/{{.}}.log
 {{- end}}

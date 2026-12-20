@@ -278,3 +278,87 @@ func TestANodeAnswerCarriesTheContainersMemoryAndTheServersGoMemLimit(t *testing
 		t.Errorf("the answer %s, want memory.max 10737418240, memory.events with oom_kill 0 and GOMEMLIMIT 8192MiB", raw)
 	}
 }
+
+// A replica's supervisor starts no program until a start request, which runs the program with the
+// settings of its environment file over the supervisor's own environment, and refuses, naming the
+// file, where it cannot read one. A term request ends the program as a shutdown does and answers
+// how it ended, as a kill request answers the signal that ended it; a read after either is a
+// planned end's, with the container's memory and CPU still read, and a term of no program fails.
+func TestAReplicaSupervisorStartsItsProgramOnRequestAndEndsItOnTerm(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+		"memory.max":     []byte("8589934592\n"),
+		"cpu.max":        []byte("200000 100000\n"),
+		"cpu.stat":       []byte("usage_usec 4200000\nuser_usec 4000000\nsystem_usec 200000\n"),
+	})
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "env")
+	out := &nodeTestOutput{}
+	s := &NodeSupervisor{Args: []string{"/bin/sh", "-c", `echo "setting $REPLICA_TEST_SETTING"; trap 'echo term; exit 0' TERM; while :; do sleep 0.05; done`},
+		EnvFile: envFile, Stdout: out, Stderr: out, Grace: 10 * time.Second, CgroupDir: cgroup}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), DefaultNodeGrace+killGrace)
+		defer cancel()
+		_, _ = s.Shutdown(cleanup)
+	})
+	index := 0
+	request := func(command string) nodeAnswer {
+		t.Helper()
+		index++
+		base := filepath.Join(dir, strconv.Itoa(index))
+		if err := os.WriteFile(base+".req", []byte(command), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.answer(ctx, base); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(base + ".done")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer nodeAnswer
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+
+	if refused := request("start"); refused.Error == "" || refused.Running || !strings.Contains(refused.Error, envFile) {
+		t.Errorf("a start with no environment file answers %+v, want a refusal naming %s", refused, envFile)
+	}
+	if err := os.WriteFile(envFile, []byte(`{"REPLICA_TEST_SETTING":"from-the-file"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if started := request("start"); started.Error != "" || !started.Running || started.PID == 0 || started.Exit != nil {
+		t.Fatalf("start answers %+v, want the program running", started)
+	}
+	testwait.Eventually(t, "the program to read its setting", func() bool { return out.lines("setting from-the-file") == 1 })
+	live := request("read-cgroup")
+	if c := live.Cgroup; live.Error != "" || live.Proc == nil || c == nil || c.CPUUsageUsec == nil || *c.CPUUsageUsec != 4200000 ||
+		c.CPUMax == nil || c.CPUMax.QuotaUsec == nil || *c.CPUMax.QuotaUsec != 200000 || c.CPUMax.PeriodUsec != 100000 {
+		t.Errorf("a read of the running program answers %s, want its container's cpu.max 200000/100000 and usage_usec 4200000", workloadRaw(live))
+	}
+
+	ended := request("term")
+	if ended.Error != "" || ended.Running || ended.Ended == "" || ended.Exit == nil || ended.Exit.ExitCode == nil || *ended.Exit.ExitCode != 0 || out.lines("term") != 1 {
+		t.Errorf("term answers %s, want the program's exit 0 from its trap", workloadRaw(ended))
+	}
+	if down := request("read-cgroup"); down.Error != "" || !down.PlannedDown || down.Proc != nil || down.Cgroup == nil || down.Cgroup.CPUUsageUsec == nil || down.Exit == nil {
+		t.Errorf("a read after term answers %s, want the planned end with the container's memory and CPU", workloadRaw(down))
+	}
+	if again := request("term"); again.Error == "" {
+		t.Errorf("a term of no program answers %+v, want a failure", again)
+	}
+
+	if restarted := request("start"); restarted.Error != "" || !restarted.Running {
+		t.Fatalf("a second start answers %+v", restarted)
+	}
+	killed := request("kill")
+	if killed.Error != "" || killed.Running || killed.Exit == nil || killed.Exit.Signal == nil || *killed.Exit.Signal != syscall.SIGKILL.String() || killed.Exit.ExitCode != nil {
+		t.Errorf("kill answers %s, want the program killed by SIGKILL", workloadRaw(killed))
+	}
+}

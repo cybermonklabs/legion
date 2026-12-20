@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"encoding/base64"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +178,10 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 
 // With its inputs, the render of each arm's run file writes a Job that stages the measured
 // profiles file whole with its SHA-256, the benchmark commit as the fanoutproto build's, the image
-// and version as the nats-server build's, and has each node run that nats-server.
+// and version as the nats-server build's, and has each node run that nats-server at the deciding
+// run's recorded NATS limits. Each replica of the measured count runs in a container of its own
+// after the NATS containers, at the deciding run's recorded replica limits, requests equal to
+// limits, under the supervisor that starts its program on the driver's request.
 func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 	t.Parallel()
 	for _, name := range nativeTestRunFiles {
@@ -217,12 +222,89 @@ func TestANativeRenderStagesItsMeasuredInputs(t *testing.T) {
 					t.Errorf("the fanoutproto build is %+v, want the benchmark commit %s", b, nativeTestBenchmarkCommit)
 				}
 			}
+			if eff.Run.NATS.Memory != "32Gi" || eff.NATSMemory != 32<<30 {
+				t.Errorf("the native run's NATS memory is %s (%d bytes), want the deciding run's 32Gi", eff.Run.NATS.Memory, eff.NATSMemory)
+			}
+			containers := yamlAt(t, job, "spec", "template", "spec", "containers").([]any)
+			replicas := []string{"fanoutproto-0", "fanoutproto-1", "fanoutproto-2"}
+			var names []string
+			for _, c := range containers {
+				names = append(names, c.(map[string]any)["name"].(string))
+			}
+			if want := slices.Concat([]string{"driver"}, jobServers, replicas); !slices.Equal(names, want) {
+				t.Errorf("the native Job's containers are %v, want %v", names, want)
+			}
+			natsResources := map[string]any{"cpu": "5", "memory": "32Gi", "ephemeral-storage": "4Gi"}
 			for i := range jobServers {
-				args := yamlAt(t, job, "spec", "template", "spec", "containers", i+1, "args", 0).(string)
+				container := containers[i+1].(map[string]any)
+				args := yamlAt(t, container, "args", 0).(string)
 				if !strings.Contains(args, "-nats-bin "+jobNATSBin) {
 					t.Errorf("node %d runs no nats-server of the image: %s", i, args)
 				}
+				for _, kind := range []string{"requests", "limits"} {
+					if got := yamlAt(t, container, "resources", kind); !reflect.DeepEqual(got, natsResources) {
+						t.Errorf("node %d's %s are %v, want %v", i, kind, got, natsResources)
+					}
+				}
+				if env := containerEnv(container); env["GOMEMLIMIT"] != "26214MiB" {
+					t.Errorf("node %d runs with GOMEMLIMIT %v, want the hub's rule for 32Gi, 26214MiB", i, env["GOMEMLIMIT"])
+				}
+			}
+			annotations := yamlAt(t, job, "spec", "template", "metadata", "annotations").(map[string]any)
+			replicaResources := map[string]any{"cpu": "2", "memory": "8Gi"}
+			for i, name := range replicas {
+				container := containers[1+len(jobServers)+i].(map[string]any)
+				for _, kind := range []string{"requests", "limits"} {
+					if got := yamlAt(t, container, "resources", kind); !reflect.DeepEqual(got, replicaResources) {
+						t.Errorf("%s's %s are %v, want %v", name, kind, got, replicaResources)
+					}
+				}
+				if mounts := container["volumeMounts"]; !reflect.DeepEqual(mounts, []any{map[string]any{"name": "work", "mountPath": "/work"}}) {
+					t.Errorf("%s mounts %v, want the work volume at /work alone", name, mounts)
+				}
+				if limit, ok := containerEnv(container)["GOMEMLIMIT"]; ok {
+					t.Errorf("%s sets GOMEMLIMIT %v, which the recorded input names for no replica", name, limit)
+				}
+				args := yamlAt(t, container, "args", 0).(string)
+				for _, part := range []string{"until [ -e /work/bin/ready ]", "envoy-replica -name " + name, "-program /work/builds/fanoutproto",
+					"-control-dir /work/control/" + name, "-stop-file /work/control/stop", "-log /work/out/" + name + ".log"} {
+					if !strings.Contains(args, part) {
+						t.Errorf("%s's command holds no %q: %s", name, part, args)
+					}
+				}
+				if size, ok := annotations["size.example.com/"+name].(string); !ok || size == "" {
+					t.Errorf("no size annotation for %s", name)
+				}
 			}
 		})
+	}
+}
+
+// containerEnv is a container's env by name.
+func containerEnv(container map[string]any) map[string]any {
+	env := map[string]any{}
+	for _, e := range container["env"].([]any) {
+		env[e.(map[string]any)["name"].(string)] = e.(map[string]any)["value"]
+	}
+	return env
+}
+
+// A native run's NATS containers run at the deciding run's recorded limits alone: a run file that
+// sets another nats.memory is refused, naming them, and one that writes the same memory renders.
+func TestANativeRunRefusesAnotherNATSMemory(t *testing.T) {
+	t.Parallel()
+	for _, nats := range []string{"nats: {memory: 10Gi}\n", "nats: {memory: 64Gi, sized_from: {run: h-v-traffic-261214-070539-3732, cgroup_peak_bytes: 10737418240}}\n"} {
+		opts := nativeTestOptions(t, nativeTestRunFiles[0])
+		opts.RunFileData = append([]byte(nats), opts.RunFileData...)
+		if _, err := RenderJobManifest(opts); err == nil || !strings.Contains(err.Error(), "32Gi") {
+			t.Errorf("a native run file that writes %q renders: %v, want a refusal naming 32Gi", nats, err)
+		}
+	}
+	for _, nats := range []string{"nats: {memory: 32Gi}\n", "nats: {memory: 32768Mi}\n"} {
+		opts := nativeTestOptions(t, nativeTestRunFiles[0])
+		opts.RunFileData = append([]byte(nats), opts.RunFileData...)
+		if _, err := RenderJobManifest(opts); err != nil {
+			t.Errorf("a native run file that writes %q is refused: %v", nats, err)
+		}
 	}
 }

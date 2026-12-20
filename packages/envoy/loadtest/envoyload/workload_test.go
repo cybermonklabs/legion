@@ -4361,11 +4361,11 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 }
 
 // natsContainerAnswer is a node's read-cgroup answer of a live server whose container reads give
-// memory.max, memory.events counting oomKills, and GOMEMLIMIT.
+// memory.max, memory.events counting oomKills, cpu.max of five cores, and GOMEMLIMIT.
 func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
 	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
 		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
-			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}},
+			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}, CPUMax: &CPUMax{QuotaUsec: new(uint64(500000)), PeriodUsec: 100000}},
 		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
 }
 
@@ -4383,8 +4383,8 @@ func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.Wait
 	return w
 }
 
-// A process sample keeps each NATS container's memory.max, memory.events and GOMEMLIMIT from its
-// node's answer, and a value the node did not read as null, never as a value.
+// A process sample keeps each NATS container's memory.max, memory.events, cpu.max and GOMEMLIMIT
+// from its node's answer, and a value the node did not read as null, never as a value.
 func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -4396,15 +4396,15 @@ func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) 
 		func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) },
 		func(command string) nodeAnswer {
 			a := natsContainerAnswer(command, at, 0)
-			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Proc.GoMemLimit = nil, nil, nil
+			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Cgroup.CPUMax, a.Proc.GoMemLimit = nil, nil, nil, nil
 			return a
 		})
 	if err := w.sampleProcesses(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"gomemlimit":"8192MiB","lost_at":null}`,
-		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"gomemlimit":null,"lost_at":null}`,
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"cpu_max":{"quota_usec":500000,"period_usec":100000},"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"cpu_max":null,"gomemlimit":null,"lost_at":null}`,
 	}
 	schema := resultsSchema(t, "#/$defs/process_resources")
 	for name, want := range want {
@@ -4562,6 +4562,211 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 	}
 	execed()
 	sample("after the restart", "8192MiB")
+}
+
+// replicaContainerAnswer is a replica supervisor's read-cgroup answer of a live program at at, whose
+// container reads give memory bytes, cpu.stat's usage microseconds, memory.max of 8 GiB,
+// memory.events counting oomKills, and cpu.max of two cores.
+func replicaContainerAnswer(command string, at time.Time, memory, usage, oomKills uint64) nodeAnswer {
+	return nodeAnswer{Command: command, At: at, PID: 7, Running: true,
+		Cgroup: &CgroupSnapshot{MemoryCurrent: memory, MemoryMax: new("8589934592"), MemoryEvents: map[string]uint64{"oom_kill": oomKills},
+			CPUMax: &CPUMax{QuotaUsec: new(uint64(200000)), PeriodUsec: 100000}, CPUUsageUsec: new(usage)},
+		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 7}, Stat: ProcStat{Pid: 7}}}
+}
+
+// replicaContainerWorkload is a native workload whose started replicas' supervisors answer each
+// request with answers[id]; each serves until ctx ends.
+func replicaContainerWorkload(t *testing.T, ctx context.Context, serving *sync.WaitGroup, answers map[string]func(command string) nodeAnswer) *loadWorkload {
+	t.Helper()
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "replica-container", "pod-1", time.Now().UTC(), ExecutorLoad), WorkDir: t.TempDir()},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100, native: &nativeWorkload{}}
+	for _, id := range slices.Sorted(maps.Keys(answers)) {
+		w.native.replicas = append(w.native.replicas, id)
+		node := &workloadTestNode{dir: w.replicaControlDir(id), answer: answers[id]}
+		serving.Go(func() { node.serve(ctx, nil) })
+	}
+	return w
+}
+
+// A process sample reads each fan-out replica's container through its supervisor, as it reads
+// each server's: a program whose memory and CPU are its container's cgroup's, its container's
+// memory.max and cpu.max beside them. Each step's steady window, and a fault's from the kill or
+// pause to the step's end, keep each replica's peak memory and its peak and mean CPU in cores over
+// the samples in it, so the serving replica's share of its limits reads from the record.
+func TestAProcessSampleKeepsEachReplicaContainersLimitsAndWindows(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	var serving sync.WaitGroup
+	defer serving.Wait()
+	defer cancel()
+	start := time.Date(2026, 12, 20, 7, 0, 0, 0, time.UTC)
+	// Each read comes 10 seconds after the last. The serving replica's container uses 1, 1.2 and
+	// 0.8 cores between its reads, and the stopped one's none.
+	reads := func(memory, usage []uint64) func(string) nodeAnswer {
+		n := 0
+		return func(command string) nodeAnswer {
+			a := replicaContainerAnswer(command, start.Add(time.Duration(n)*10*time.Second), memory[n], usage[n], 0)
+			n++
+			return a
+		}
+	}
+	w := replicaContainerWorkload(t, ctx, &serving, map[string]func(string) nodeAnswer{
+		"fanoutproto-0": reads([]uint64{1 << 30, 2 << 30, 3 << 30, 2 << 30}, []uint64{0, 10_000_000, 22_000_000, 30_000_000}),
+		"fanoutproto-1": reads([]uint64{64 << 20, 64 << 20, 64 << 20, 64 << 20}, []uint64{500_000, 500_000, 500_000, 500_000}),
+	})
+	sample := func() {
+		t.Helper()
+		if err := w.sampleProcesses(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sample()
+	sample()
+	w.native.markFault("kill_delivering_replica", start.Add(20*time.Second))
+	sample()
+	sample()
+	w.recordReplicaWindows("one-times", 0, start.Add(10*time.Second), start.Add(30*time.Second))
+
+	const limits = `"memory_max":"8589934592","memory_events":{"oom_kill":0},"cpu_max":{"quota_usec":200000,"period_usec":100000},"lost_at":null`
+	want := map[string]string{
+		"fanoutproto-0": `{"read_at":"2026-12-20T07:00:30Z","memory_current":2147483648,` + limits + `,"windows":[` +
+			`{"phase":"one-times","step":0,"kind":"steady","fault":null,"from":"2026-12-20T07:00:10Z","to":"2026-12-20T07:00:30Z","samples":3,"peak_memory_bytes":3221225472,"peak_cpu_cores":1.2,"mean_cpu_cores":1},` +
+			`{"phase":"one-times","step":0,"kind":"after_fault","fault":"kill_delivering_replica","from":"2026-12-20T07:00:20Z","to":"2026-12-20T07:00:30Z","samples":2,"peak_memory_bytes":3221225472,"peak_cpu_cores":0.8,"mean_cpu_cores":0.8}]}`,
+		"fanoutproto-1": `{"read_at":"2026-12-20T07:00:30Z","memory_current":67108864,` + limits + `,"windows":[` +
+			`{"phase":"one-times","step":0,"kind":"steady","fault":null,"from":"2026-12-20T07:00:10Z","to":"2026-12-20T07:00:30Z","samples":3,"peak_memory_bytes":67108864,"peak_cpu_cores":0,"mean_cpu_cores":0},` +
+			`{"phase":"one-times","step":0,"kind":"after_fault","fault":"kill_delivering_replica","from":"2026-12-20T07:00:20Z","to":"2026-12-20T07:00:30Z","samples":2,"peak_memory_bytes":67108864,"peak_cpu_cores":0,"mean_cpu_cores":0}]}`,
+	}
+	schema := resultsSchema(t, "#/$defs/process_resources")
+	for id, want := range want {
+		resource := w.resources[id]
+		if resource == nil || resource.Kind != "program" || resource.MemorySource != "cgroup" || resource.InstanceID == nil || *resource.InstanceID != id || resource.Container != nil {
+			t.Fatalf("%s's process record is %s, want a program's whose memory is its container's", id, workloadRaw(resource))
+		}
+		if got := string(workloadRaw(resource.ReplicaContainer)); got != want {
+			t.Errorf("%s's container is %s, want %s", id, got, want)
+		}
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(resource)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Errorf("%s's process record %s violates the schema: %v", id, workloadRaw(resource), err)
+		}
+	}
+	if r := w.resources["fanoutproto-0"]; r.PeakCPUCores == nil || *r.PeakCPUCores != 1.2 || r.CPUSeconds == nil || *r.CPUSeconds != 30 ||
+		r.PeakMemoryBytes == nil || *r.PeakMemoryBytes != 3<<30 || r.EndMemoryBytes == nil || *r.EndMemoryBytes != 2<<30 {
+		t.Errorf("the serving replica's resources are %s, want peak 1.2 cores, 30 CPU seconds, peak 3 GiB and end 2 GiB", workloadRaw(r))
+	}
+}
+
+// An OOM kill that a replica container's memory.events counts fails the sample, naming the
+// container's state, as a NATS container's does; so does a read that gives no CPU time of the
+// container, whose CPU is the replica's.
+func TestAReplicaContainersOOMKillOrMissingCPUTimeFailsTheSample(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*nodeAnswer)
+		want []string
+	}{
+		{"an OOM kill", func(a *nodeAnswer) { a.Cgroup.MemoryEvents["oom_kill"] = 1 },
+			[]string{"fanoutproto-0 was OOM-killed", "memory.max 8589934592", "oom_kill=1", "cpu.max 200000/100000", "program running true"}},
+		{"no CPU time", func(a *nodeAnswer) { a.Cgroup.CPUUsageUsec = nil }, []string{"fanoutproto-0", "usage_usec"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			var serving sync.WaitGroup
+			defer serving.Wait()
+			defer cancel()
+			w := replicaContainerWorkload(t, ctx, &serving, map[string]func(string) nodeAnswer{"fanoutproto-0": func(command string) nodeAnswer {
+				a := replicaContainerAnswer(command, time.Now().UTC(), 1<<30, 1000, 0)
+				row.edit(&a)
+				return a
+			}})
+			err := w.sampleProcesses(ctx)
+			for _, want := range row.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the sample fails with %v, want it to name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// A native replica starts through its own container's supervisor: the driver writes its settings
+// to the supervisor's environment file, 0600, asks it to start the program, records the program's
+// generation and waits for the start line in the log the supervisor writes. The replica's SIGTERM
+// is its supervisor's term, and its Wait answers the program's exit, both of its output streams
+// ended, from the supervisor's answer; the replica is then no running one.
+func TestANativeReplicaStartsAndEndsThroughItsSupervisor(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	const id = "fanoutproto-0"
+	workDir := t.TempDir()
+	cgroup := t.TempDir()
+	writeTestFiles(t, cgroup, map[string][]byte{
+		"memory.current": capturedBytes(t, "node/memory.current"),
+		"memory.stat":    capturedBytes(t, "node/memory.stat"),
+		"cpu.max":        []byte("200000 100000\n"),
+		"cpu.stat":       []byte("usage_usec 1000\n"),
+	})
+	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "native-replica", "pod-1", time.Now().UTC(), ExecutorLoad), WorkDir: workDir},
+		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100, native: &nativeWorkload{}}
+	w.opts.ReadyTimeout = 30 * time.Second
+	if err := os.MkdirAll(filepath.Dir(w.replicaLog(id)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.OpenFile(w.replicaLog(id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	out := struct{ io.Writer }{log}
+	node := &NodeSupervisor{Args: []string{"/bin/sh", "-c", `echo "{\"msg\":\"fan-out prototype started\",\"holder\":\"$ENVOY_FANOUT_HOLDER\"}"; trap 'exit 0' TERM; while :; do sleep 0.05; done`},
+		EnvFile: filepath.Join(w.replicaControlDir(id), "env"), Stdout: out, Stderr: out, Grace: 10 * time.Second, CgroupDir: cgroup}
+	var serving sync.WaitGroup
+	serving.Go(func() { _ = node.serveControl(ctx, w.replicaControlDir(id), "", 20*time.Millisecond) })
+	defer func() {
+		cancel()
+		serving.Wait()
+		cleanup, end := context.WithTimeout(context.Background(), DefaultNodeGrace+killGrace)
+		defer end()
+		_, _ = node.Shutdown(cleanup)
+	}()
+
+	env := map[string]string{"ENVOY_FANOUT_HOLDER": id, "HOME": filepath.Join(workDir, "home-"+id)}
+	if err := w.startReplica(ctx, RunGeneration{InstanceID: id, NATSUser: "fanout-user"}, env); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(w.replicaControlDir(id), "env")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the environment file is %v (%v), want mode 0600", info, err)
+	}
+	if running := w.nativeReplicas(); len(running) != 1 || running[0].InstanceID != id {
+		t.Errorf("the running replicas are %v, want %s", running, id)
+	}
+	if len(w.programs) != 1 || w.programs[0]["instance_id"] != id || w.programs[0]["pid"] != node.PID() || w.programs[0]["ended_at"] != nil {
+		t.Errorf("the programs are %s, want %s with its program's pid %d, not ended", workloadRaw(w.programs), id, node.PID())
+	}
+
+	replicas := workloadReplicas{work: w}
+	if err := replicas.SIGTERM(ctx, ReplicaProcess{InstanceID: id}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := replicas.Wait(ctx, ReplicaProcess{InstanceID: id})
+	if err != nil || result.InstanceID != id || result.ExitCode != 0 || result.Signal != "" || !result.StdoutEOF || !result.StderrEOF {
+		t.Errorf("Wait answers %+v, %v; want the program's exit 0 with both of its streams ended", result, err)
+	}
+	if running := w.nativeReplicas(); len(running) != 0 {
+		t.Errorf("the running replicas are %v after the term, want none", running)
+	}
+	if w.programs[0]["ended_at"] == nil {
+		t.Errorf("the program %s has no ended_at", workloadRaw(w.programs[0]))
+	}
+	if c := w.resources[id].ReplicaContainer; c == nil || c.CPUMax == nil || c.CPUMax.PeriodUsec != 100000 {
+		t.Errorf("the replica's container is %s, want its cpu.max from the sample before the term", workloadRaw(c))
+	}
 }
 
 type timingTestTransport struct{}

@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -108,8 +107,13 @@ type nativeWorkload struct {
 	storeConns   map[string]*nats.Conn
 
 	mu sync.Mutex
-	// replicas are fanoutproto's running replicas, by instance id, in start order.
+	// replicas are fanoutproto's replicas whose supervisors started their program, by instance id,
+	// in start order; ended is each one's supervisor's answer to the term or kill that ended it.
 	replicas []string
+	ended    map[string]nodeAnswer
+	// fault is when the harness killed or paused a replica in the current step, nil where it did
+	// neither (recordReplicaWindows).
+	fault *nativeFault
 	// plan is the current step's plan (planNative).
 	plan *nativePlan
 	// gauges are the 10-second samples of the absent contexts registered and of the contexts of
@@ -124,12 +128,26 @@ type nativeGauge struct {
 	contextsPerSession float64
 }
 
+// nativeFault is a kill or pause of a replica: the event or fault's name, and its moment.
+type nativeFault struct {
+	name string
+	at   time.Time
+}
+
+// markFault records that the harness killed or paused a replica at at, by the event or fault
+// name, for the step's window after it (recordReplicaWindows).
+func (n *nativeWorkload) markFault(name string, at time.Time) {
+	n.mu.Lock()
+	n.fault = &nativeFault{name: name, at: at}
+	n.mu.Unlock()
+}
+
 // newNativeWorkload is the native state of a run of driver native, nil for any other.
 func newNativeWorkload(eff *EffectiveRun) *nativeWorkload {
 	if eff == nil || eff.Native == nil {
 		return nil
 	}
-	return &nativeWorkload{run: eff.Native, sessions: map[string]nkeyUser{}}
+	return &nativeWorkload{run: eff.Native, sessions: map[string]nkeyUser{}, ended: map[string]nodeAnswer{}}
 }
 
 // nativeMaxima are the most sessions, absent contexts and GitHub audiences of every phase's
@@ -318,11 +336,11 @@ func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, er
 	return env, nil
 }
 
-// startNativeReplicas starts native_inputs.replicas of fanoutproto, fanoutproto-0 to N-1, each
-// ready once it logs its start, then stops native.stopped_replicas of them, the last started
-// first, with SIGTERM and their exits awaited, so the phases run on the rest.
+// startNativeReplicas starts native_inputs.replicas of fanoutproto, fanoutproto-0 to N-1, each in
+// a container of its own through that container's supervisor (startReplica), then stops
+// native.stopped_replicas of them, the last started first, with SIGTERM and their exits awaited,
+// so the phases run on the rest.
 func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
-	program := RunProgram{Program: programFanout}
 	for i := range w.native.run.Settings.Replicas {
 		generation := RunGeneration{InstanceID: fanoutInstanceID(i), InboxPrefix: nativeaccounts.FanoutInboxPrefix, NATSUser: w.native.fanout.public}
 		env, err := w.nativeFanoutEnv(generation.InstanceID)
@@ -335,21 +353,14 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 			}
 		}
 		env["HOME"] = w.home(generation)
-		fields := map[string]any{"account": nativeaccounts.FanoutAccount, "holder": generation.InstanceID, "connection_names": []string{}}
-		if _, _, err := w.launch(ctx, program, generation, os.Environ(), env, fields, nil); err != nil {
+		if err := w.startReplica(ctx, generation, env); err != nil {
 			return err
 		}
-		w.native.mu.Lock()
-		w.native.replicas = append(w.native.replicas, generation.InstanceID)
-		w.native.mu.Unlock()
 	}
+	running := w.nativeReplicas()
 	replicas := workloadReplicas{work: w}
-	for range w.native.run.StoppedReplicas {
-		w.native.mu.Lock()
-		last := w.native.replicas[len(w.native.replicas)-1]
-		w.native.replicas = w.native.replicas[:len(w.native.replicas)-1]
-		w.native.mu.Unlock()
-		replica := ReplicaProcess{InstanceID: last}
+	for i := range w.native.run.StoppedReplicas {
+		replica := running[len(running)-1-i]
 		if err := replicas.SIGTERM(ctx, replica); err != nil {
 			return err
 		}
@@ -357,31 +368,60 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := w.emit(ctx, "replica_stopped", map[string]any{"instance_id": last, "at": time.Now().UTC(), "wait": result}); err != nil {
+		if err := w.emit(ctx, "replica_stopped", map[string]any{"instance_id": replica.InstanceID, "at": time.Now().UTC(), "wait": result}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// waitFanout waits until fanoutproto's replica instanceID logs its start ("fan-out prototype
-// started"), within the ready timeout; a replica whose process ends first fails the wait.
-func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string) error {
-	child := w.children[instanceID]
-	reader, ok := w.oc.Recorder.Store.(ObjectReader)
-	if child == nil || !ok {
-		return fmt.Errorf("load workload: fanoutproto %s has no output to read its start from", instanceID)
+// startReplica starts generation, a fanoutproto replica, through the supervisor of its own
+// container (`loadgen envoy-replica`): it writes env, which holds paths and settings and no
+// credential, to the supervisor's environment file, 0600, and asks for the start. It records the
+// generation in programs as launch records a child, with its program's pid in that container, and
+// once the program logs its start (waitFanout) writes that entry as a process_start line.
+func (w *loadWorkload) startReplica(ctx context.Context, generation RunGeneration, env map[string]string) error {
+	id := generation.InstanceID
+	if err := os.MkdirAll(env["HOME"], 0o700); err != nil {
+		return err
 	}
+	dir := w.replicaControlDir(id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "env"), workloadRaw(env), 0o600); err != nil {
+		return err
+	}
+	started := time.Now().UTC()
+	answer, err := w.replicaRequest(ctx, id, "start")
+	if err != nil {
+		return fmt.Errorf("load workload: fanoutproto %s: start: %w", id, err)
+	}
+	w.native.mu.Lock()
+	w.native.replicas = append(w.native.replicas, id)
+	w.native.mu.Unlock()
+	entry := w.recordProgram(RunProgram{Program: programFanout}, generation, answer.PID, started,
+		map[string]any{"account": nativeaccounts.FanoutAccount, "holder": id, "connection_names": []string{}})
+	if err := w.waitFanout(ctx, id); err != nil {
+		return err
+	}
+	return w.emit(ctx, "process_start", entry)
+}
+
+// waitFanout waits until replica instanceID's log, which its supervisor has its program write,
+// holds the program's start line ("fan-out prototype started"), within the ready timeout. The
+// supervisor answers at its next poll, so the wait asks it whether the program still runs once a
+// second rather than at each read of the log; a program that ended first fails the wait, naming
+// how it ended.
+func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string) error {
 	readCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
+	var asked time.Time
 	for {
-		var ended bool
-		select {
-		case <-child.Done():
-			ended = true
-		default:
+		data, err := os.ReadFile(w.replicaLog(instanceID))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("load workload: fanoutproto %s: %w", instanceID, err)
 		}
-		data, err := child.Snapshot(readCtx, reader)
 		for line := range bytes.Lines(data) {
 			var started struct {
 				Msg string `json:"msg"`
@@ -390,11 +430,17 @@ func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string) error 
 				return nil
 			}
 		}
-		switch {
-		case err != nil:
-			return fmt.Errorf("load workload: fanoutproto %s: %w", instanceID, err)
-		case ended:
-			return fmt.Errorf("load workload: fanoutproto %s ended before it started: %s", instanceID, workloadRaw(child.Output().WaitResult))
+		if time.Since(asked) >= time.Second {
+			asked = time.Now()
+			answer, err := w.replicaRequest(readCtx, instanceID, "read-cgroup")
+			switch {
+			case readCtx.Err() != nil:
+				return fmt.Errorf("load workload: fanoutproto %s logged no start within the ready timeout: %w", instanceID, readCtx.Err())
+			case answer.Exit != nil:
+				return fmt.Errorf("load workload: fanoutproto %s ended before it started: %s", instanceID, workloadRaw(answer.Exit))
+			case err != nil:
+				return fmt.Errorf("load workload: fanoutproto %s: %w", instanceID, err)
+			}
 		}
 		if err := workloadSleep(readCtx, 50*time.Millisecond); err != nil {
 			return fmt.Errorf("load workload: fanoutproto %s logged no start within the ready timeout: %w", instanceID, err)
@@ -402,24 +448,180 @@ func (w *loadWorkload) waitFanout(ctx context.Context, instanceID string) error 
 	}
 }
 
-// nativeReplicas are fanoutproto's running replicas.
+// nativeReplicas are fanoutproto's running replicas: each started one whose supervisor answered
+// no term or kill that ended its program.
 func (w *loadWorkload) nativeReplicas() []ReplicaProcess {
 	w.native.mu.Lock()
 	defer w.native.mu.Unlock()
 	var replicas []ReplicaProcess
 	for _, id := range w.native.replicas {
-		child := w.children[id]
-		if child == nil {
-			continue
+		if _, ended := w.native.ended[id]; !ended {
+			replicas = append(replicas, ReplicaProcess{InstanceID: id})
 		}
-		select {
-		case <-child.Done():
-			continue
-		default:
-		}
-		replicas = append(replicas, ReplicaProcess{InstanceID: id})
 	}
 	return replicas
+}
+
+// startedReplicas are the replicas whose supervisors started their program, ended or not, whose
+// containers each process sample reads; none on the listener.
+func (w *loadWorkload) startedReplicas() []string {
+	if w.native == nil {
+		return nil
+	}
+	w.native.mu.Lock()
+	defer w.native.mu.Unlock()
+	return slices.Clone(w.native.replicas)
+}
+
+// replicaControlDir is replica id's supervisor's control directory, and replicaLog the log its
+// program writes, both under the work volume, as job.yaml.tmpl starts the supervisor.
+func (w *loadWorkload) replicaControlDir(id string) string {
+	return filepath.Join(w.oc.WorkDir, "control", id)
+}
+
+func (w *loadWorkload) replicaLog(id string) string {
+	return filepath.Join(w.oc.WorkDir, "out", id+".log")
+}
+
+// replicaRequest asks replica id's supervisor for command and answers its answer.
+func (w *loadWorkload) replicaRequest(ctx context.Context, id, command string) (nodeAnswer, error) {
+	return w.request(ctx, w.replicaControlDir(id), command)
+}
+
+// endReplica asks replica id's supervisor for command, term or kill, which it answers once the
+// program ended, and keeps that answer for Wait (replicaWait), with the program's end in its
+// entry of programs.
+func (w *loadWorkload) endReplica(ctx context.Context, id, command string) error {
+	answer, err := w.replicaRequest(ctx, id, command)
+	if err != nil {
+		return fmt.Errorf("load workload: fanoutproto %s: %s: %w", id, command, err)
+	}
+	if answer.Exit == nil {
+		return fmt.Errorf("load workload: fanoutproto %s: its supervisor answered %s with no end of its program", id, command)
+	}
+	w.native.mu.Lock()
+	if w.native.ended == nil {
+		w.native.ended = map[string]nodeAnswer{}
+	}
+	w.native.ended[id] = answer
+	w.native.mu.Unlock()
+	w.recordMu.Lock()
+	for _, program := range w.programs {
+		if program["instance_id"] == id {
+			program["ended_at"] = answer.Exit.At
+		}
+	}
+	w.recordMu.Unlock()
+	return nil
+}
+
+// replicaWait is how replica's program ended, as its supervisor answered (endReplica). The
+// program writes its log through pipes that its supervisor reads to their ends before it answers
+// any end, so both of its streams reached their ends.
+func (w *loadWorkload) replicaWait(replica ReplicaProcess) (ReplicaWaitResult, error) {
+	w.native.mu.Lock()
+	answer, ok := w.native.ended[replica.InstanceID]
+	w.native.mu.Unlock()
+	if !ok {
+		return ReplicaWaitResult{}, fmt.Errorf("load workload: fanoutproto %s: its supervisor answered no end of its program", replica.InstanceID)
+	}
+	result := ReplicaWaitResult{InstanceID: replica.InstanceID, StdoutEOF: true, StderrEOF: true}
+	if answer.Exit.ExitCode != nil {
+		result.ExitCode = *answer.Exit.ExitCode
+	}
+	if answer.Exit.Signal != nil {
+		result.Signal = *answer.Exit.Signal
+	}
+	return result, nil
+}
+
+// stopNativeReplicas ends, through its supervisor's term, each replica whose program still runs,
+// as on a run that ended before its end stop, so that its log is whole before the shutdown
+// evidence stores it. A supervisor that does not answer within its grace and a lost node's bound
+// fails the finalization, without holding the rest of it.
+func (w *loadWorkload) stopNativeReplicas(ctx context.Context) []FailureRecord {
+	var mu sync.Mutex
+	var failures []FailureRecord
+	var ended sync.WaitGroup
+	for _, replica := range w.nativeReplicas() {
+		ended.Go(func() {
+			termCtx, cancel := context.WithTimeout(ctx, DefaultNodeGrace+cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter))
+			defer cancel()
+			if err := w.endReplica(termCtx, replica.InstanceID, "term"); err != nil {
+				mu.Lock()
+				failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
+				mu.Unlock()
+			}
+		})
+	}
+	ended.Wait()
+	return failures
+}
+
+// replicaSample is one read of a replica's container: when, its memory.current and cpu.stat's
+// usage_usec.
+type replicaSample struct {
+	at     time.Time
+	memory uint64
+	usage  uint64
+}
+
+// recordReplicaWindows adds to each replica's container the windows of a step of phase that ends
+// at ended: its steady window from rampEnd, and, where the harness killed or paused a replica in
+// the step, the rest of the step from that moment.
+func (w *loadWorkload) recordReplicaWindows(phase string, step int, rampEnd, ended time.Time) {
+	w.native.mu.Lock()
+	fault := w.native.fault
+	w.native.fault = nil
+	w.native.mu.Unlock()
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
+	for _, id := range w.startedReplicas() {
+		resource := w.resources[id]
+		if resource == nil || resource.ReplicaContainer == nil {
+			continue
+		}
+		samples := w.replicaSamples[id]
+		windows := []ReplicaWindow{replicaWindow(phase, step, replicaWindowSteady, nil, rampEnd, ended, samples)}
+		if fault != nil && !fault.at.After(ended) {
+			windows = append(windows, replicaWindow(phase, step, replicaWindowAfterFault, &fault.name, fault.at, ended, samples))
+		}
+		resource.ReplicaContainer.Windows = append(resource.ReplicaContainer.Windows, windows...)
+	}
+}
+
+// replicaWindow is a window of kind of a step of phase over the samples in [from, to].
+func replicaWindow(phase string, step int, kind string, fault *string, from, to time.Time, samples []replicaSample) ReplicaWindow {
+	window := ReplicaWindow{Phase: phase, Step: step, Kind: kind, Fault: fault, From: from, To: to}
+	var first, last *replicaSample
+	for i := range samples {
+		s := &samples[i]
+		if s.at.Before(from) || s.at.After(to) {
+			continue
+		}
+		window.Samples++
+		if window.PeakMemoryBytes == nil || s.memory > *window.PeakMemoryBytes {
+			window.PeakMemoryBytes = new(s.memory)
+		}
+		if last != nil {
+			if cores := replicaCores(*last, *s); window.PeakCPUCores == nil || cores > *window.PeakCPUCores {
+				window.PeakCPUCores = new(cores)
+			}
+		}
+		if first == nil {
+			first = s
+		}
+		last = s
+	}
+	if first != last {
+		window.MeanCPUCores = new(replicaCores(*first, *last))
+	}
+	return window
+}
+
+// replicaCores is the CPU, in cores, a replica's container used from sample a to the later b.
+func replicaCores(a, b replicaSample) float64 {
+	return float64(b.usage-a.usage) / 1e6 / b.at.Sub(a.at).Seconds()
 }
 
 // newNativeDriver uses session credentials only for live subscriptions; store stand-ins use each
@@ -915,14 +1117,12 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	}
 	killed := e.now().UTC()
 	record.Fields["killed_at"] = killed
+	w.native.markFault("kill_delivering_replica", killed)
 	e.evidence(record, "replica_kill", target.InstanceID)
 	if err := e.recordWait(ctx, target, record); err != nil {
 		return err
 	}
 	e.retire(target.InstanceID)
-	w.native.mu.Lock()
-	w.native.replicas = slices.DeleteFunc(w.native.replicas, func(id string) bool { return id == target.InstanceID })
-	w.native.mu.Unlock()
 	fence := w.tracker.LastObservedSeq()
 	for i := range count {
 		if len(reached) == 0 {
@@ -1042,22 +1242,24 @@ func (n *nativeEventContext) reconnectAll(ctx context.Context, e *EventContext, 
 const nativePausedHolderWait = 30 * time.Second
 
 // pauseFanoutHolder is paused_former_holder on a native run: fan-out's own former holder. Its first
-// step reads the owner records, pauses (SIGSTOP) the running replica that owns the most
-// partitions, and stores marked direct messages to the sessions of those partitions; its second,
-// nativePausedHolderWait later, reads the owners again, resumes the replica (SIGCONT) and takes
-// the marked messages as the stream stored them. The paused replica's writes after another took
-// its partitions over must be refused by the copy and mailbox fences, with no copy lost or
-// delivered twice: the step's accounting and the committed read show it.
+// step reads the owner records, pauses (its supervisor's stop, SIGSTOP) the running replica that
+// owns the most partitions, and stores marked direct messages to the sessions of those partitions;
+// its second, nativePausedHolderWait later, reads the owners again, resumes the replica (its
+// supervisor's continue, SIGCONT) and takes the marked messages as the stream stored them. The
+// paused replica's writes after another took its partitions over must be refused by the copy and
+// mailbox fences, with no copy lost or delivered twice: the step's accounting and the committed
+// read show it.
 func (w *loadWorkload) pauseFanoutHolder(sessions *workloadSessions) StoreFaultInjector {
 	var target string
 	var partitions []uint32
-	resume := func() error {
+	resume := func(ctx context.Context) error {
 		if target == "" {
 			return nil
 		}
-		child := w.children[target]
+		paused := target
 		target = ""
-		return child.Signal(syscall.SIGCONT)
+		_, err := w.replicaRequest(ctx, paused, "continue")
+		return err
 	}
 	return StoreFaultInjector{
 		Steps: []StoreFaultStep{
@@ -1096,10 +1298,11 @@ func (w *loadWorkload) pauseFanoutHolder(sessions *workloadSessions) StoreFaultI
 					return fmt.Errorf("paused_former_holder: no running session lies in a partition of %s", target)
 				}
 				slices.Sort(recipients)
-				if err := w.children[target].Signal(syscall.SIGSTOP); err != nil {
+				if _, err := w.replicaRequest(ctx, target, "stop"); err != nil {
 					return err
 				}
 				act.DisconnectedAt = new(time.Now().UTC())
+				w.native.markFault("paused_former_holder", *act.DisconnectedAt)
 				for i := range faultMessages {
 					sid := recipients[i%len(recipients)]
 					subject := contracts.AgentSubject(workloadProject, sid)
@@ -1112,7 +1315,7 @@ func (w *loadWorkload) pauseFanoutHolder(sessions *workloadSessions) StoreFaultI
 			{After: nativePausedHolderWait, Run: func(ctx context.Context, act *StoreFaultAct) error {
 				owners, err := w.fanoutOwners(ctx)
 				if err != nil {
-					return errors.Join(err, resume())
+					return errors.Join(err, resume(ctx))
 				}
 				var kept []uint32
 				for _, p := range partitions {
@@ -1120,7 +1323,7 @@ func (w *loadWorkload) pauseFanoutHolder(sessions *workloadSessions) StoreFaultI
 						kept = append(kept, p)
 					}
 				}
-				if err := resume(); err != nil {
+				if err := resume(ctx); err != nil {
 					return err
 				}
 				act.ReconnectedAt = new(time.Now().UTC())
@@ -1136,7 +1339,7 @@ func (w *loadWorkload) pauseFanoutHolder(sessions *workloadSessions) StoreFaultI
 			}},
 		},
 		Committed: w.committedRead(false),
-		Restore:   func(context.Context, StoreFaultAct) error { return resume() },
+		Restore:   func(ctx context.Context, _ StoreFaultAct) error { return resume(ctx) },
 	}
 }
 

@@ -113,6 +113,9 @@ commands:
                    the run as the driver applies it (envoyload/run.go)
   envoy-node       -name <server> -config <nats.conf> -control-dir <dir>: run one NATS server of the
                    harness Job's cluster and answer the driver's control requests (envoyload/node.go)
+  envoy-replica    -name <replica> -program <binary> -control-dir <dir> -log <file>: supervise one
+                   replica of a native run in its own container, start its program on the driver's
+                   request and answer the driver's control requests (envoyload/node.go)
   envoy-corpus     -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]:
                    build a byte-for-byte corpus from the committed GitHub and Slack fixtures; or
                    reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>: verify a corpus
@@ -232,6 +235,8 @@ func main() {
 		err = envoyload.RunCommand(os.Args[2:])
 	case "envoy-node":
 		err = envoyload.RunNodeCommand(os.Args[2:])
+	case "envoy-replica":
+		err = envoyload.RunReplicaCommand(os.Args[2:])
 	case "envoy-corpus":
 		err = envoyload.RunCorpusCommand(os.Args[2:])
 	case "envoy-stage":

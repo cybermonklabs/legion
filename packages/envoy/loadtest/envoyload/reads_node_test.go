@@ -156,6 +156,46 @@ func TestTheNodeReadsTheContainersMemoryAndGoMemLimit(t *testing.T) {
 	}
 }
 
+// The node reads its container's cpu.max, the quota and period of its CPU limit (no quota for no
+// limit), and the CPU time cpu.stat's usage_usec counts. A file it cannot read or parse is not read,
+// and fails no other read.
+func TestTheNodeReadsTheContainersCPULimitAndUsage(t *testing.T) {
+	t.Parallel()
+	memoryCurrent := capturedBytes(t, "node/memory.current")
+	memoryStat := capturedBytes(t, "node/memory.stat")
+	cpuStat := []byte("usage_usec 81234567\nuser_usec 70000000\nsystem_usec 11234567\nnr_periods 912\nnr_throttled 3\nthrottled_usec 40000\nnr_bursts 0\nburst_usec 0\n")
+	for _, row := range []struct {
+		name  string
+		files map[string][]byte
+		max   *CPUMax
+		usage *uint64
+	}{
+		{"a limit of two cores", map[string][]byte{"cpu.max": []byte("200000 100000\n"), "cpu.stat": cpuStat}, &CPUMax{QuotaUsec: new(uint64(200000)), PeriodUsec: 100000}, new(uint64(81234567))},
+		{"no limit", map[string][]byte{"cpu.max": []byte("max 100000\n"), "cpu.stat": cpuStat}, &CPUMax{PeriodUsec: 100000}, new(uint64(81234567))},
+		{"absent", map[string][]byte{}, nil, nil},
+		{"malformed", map[string][]byte{"cpu.max": []byte("two cores\n"), "cpu.stat": []byte("user_usec 70000000\n")}, nil, nil},
+	} {
+		dir := t.TempDir()
+		writeTestFiles(t, dir, map[string][]byte{"memory.current": memoryCurrent, "memory.stat": memoryStat})
+		writeTestFiles(t, dir, row.files)
+		snap, err := ReadCgroupDir(dir)
+		if err != nil || snap.MemoryCurrent != 22736896 || !reflect.DeepEqual(snap.CPUMax, row.max) || !reflect.DeepEqual(snap.CPUUsageUsec, row.usage) {
+			t.Errorf("%s: cpu.max %s and usage_usec %s beside memory.current %d, %v; want %s and %s", row.name,
+				workloadRaw(snap.CPUMax), workloadRaw(snap.CPUUsageUsec), snap.MemoryCurrent, err, workloadRaw(row.max), workloadRaw(row.usage))
+		}
+	}
+	for what, refused := range map[string]func() error{
+		"cpu.max with no period":        func() error { _, err := ParseCPUMax([]byte("200000\n")); return err },
+		"cpu.max with a zero period":    func() error { _, err := ParseCPUMax([]byte("200000 0\n")); return err },
+		"cpu.max with a negative quota": func() error { _, err := ParseCPUMax([]byte("-1 100000\n")); return err },
+		"cpu.stat with no usage_usec":   func() error { _, err := ParseCPUStatUsage([]byte("user_usec 7\n")); return err },
+	} {
+		if refused() == nil {
+			t.Errorf("%s was read", what)
+		}
+	}
+}
+
 func TestTheProcessReadsParseTheCapturedProcFiles(t *testing.T) {
 	t.Parallel()
 	procIO := capturedBytes(t, "node/proc-io")

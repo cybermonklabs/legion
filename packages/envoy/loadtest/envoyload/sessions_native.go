@@ -17,8 +17,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/positions"
@@ -149,7 +149,7 @@ func NewNATSNativeOps(cfg NATSNativeOpsConfig) (*NATSNativeOps, error) {
 	return &NATSNativeOps{cfg: cfg, js: js, mailboxes: mailboxes,
 		leader: &bus.Client{Conn: cfg.Stores(bus.Stream)}, mailboxRead: &bus.Client{Conn: cfg.Stores(native.MailboxStream)},
 		records: &bus.Client{Conn: cfg.Stores("KV_" + native.ContextRecordsBucket)},
-		heads: heads, origin: origin, contexts: map[string]*nativeHead{}}, nil
+		heads:   heads, origin: origin, contexts: map[string]*nativeHead{}}, nil
 }
 
 func (o *NATSNativeOps) Project() string { return o.cfg.Project }

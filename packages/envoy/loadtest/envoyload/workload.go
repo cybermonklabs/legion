@@ -152,6 +152,9 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
+	// replicaSamples are each replica container's reads so far (recordReplicaWindows), guarded by
+	// sampleMu.
+	replicaSamples map[string][]replicaSample
 	// listResendAfter is how long after its first send an unanswered CONSUMER.LIST page is sent
 	// once more, consumerListResendAfter where zero; only a control of the sampler sets another.
 	listResendAfter time.Duration
@@ -190,7 +193,7 @@ type loadWorkload struct {
 	// operationUsers is each listener generation's operation user (operationUser) by instance id,
 	// in a run that declares them (LoadDriver.operationClients). prepareCluster fills it before the
 	// first moment, and nothing changes it after.
-	operationUsers map[string]AuthUserSpec
+	operationUsers    map[string]AuthUserSpec
 	sessionIdentities sessionIdentityPool
 	// native is a native run's state (workload_native.go), nil for a run on the listener.
 	native *nativeWorkload
@@ -424,7 +427,9 @@ const defaultSampleInterval = 10 * time.Second
 
 // defaultNodeLostAfter is NodeLostAfter where the runtime options name none. A node answers at its
 // next 200 ms poll, and no kill or restart, which can keep it longer, runs beside a sample: both
-// hold sampleMu.
+// hold sampleMu. The driver takes no sampleMu for a replica's kill, which ends within a poll, or
+// for its term, which can take the 20-second grace but runs only where no step samples: the
+// replicas' start, the end stop and the shutdown evidence.
 const defaultNodeLostAfter = 30 * time.Second
 
 // errNodeSilent ends a read-cgroup request that its node did not answer within NodeLostAfter.
@@ -1095,11 +1100,10 @@ func (w *loadWorkload) home(generation RunGeneration) string {
 
 // launch starts generation of program as a child of the attempt, its output spooled and its
 // resources sampled (sampleProcesses), from the work directory, with values over base
-// (workloadEnv), values' HOME made. It appends the generation's entry of programs, its identities,
-// process, build and connection names, with fields, which its program records beside them. Once
-// the generation is ready (waitProgram), ready, where not nil, reads the generation's child and
-// the fields it answers join the entry, an error of its own failing the start; then launch writes
-// that entry as a process_start line.
+// (workloadEnv), values' HOME made. It appends the generation's entry of programs, with fields
+// (recordProgram). Once the generation is ready (waitProgram), ready, where not nil, reads the
+// generation's child and the fields it answers join the entry, an error of its own failing the
+// start; then launch writes that entry as a process_start line.
 func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generation RunGeneration, base []string, values map[string]string, fields map[string]any, ready func(*ProcessSpool) (map[string]any, error)) (ReplicaProcess, *ProcessSpool, error) {
 	if err := os.MkdirAll(values["HOME"], 0o700); err != nil {
 		return ReplicaProcess{}, nil, err
@@ -1117,16 +1121,7 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 	w.children[generation.InstanceID] = child
 	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
 	w.sampleMu.Unlock()
-	entry := map[string]any{
-		"program": program.Program, "measured": true, "instance_id": generation.InstanceID,
-		"address": generation.Address, "inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser,
-		"account": AccountENVOY, "pid": child.PID(), "started_at": started, "ended_at": nil,
-		"build": program.Program, "r7_process_id": nil, "connection_names": []string{programConnectionName(program, generation)},
-	}
-	maps.Copy(entry, fields)
-	w.recordMu.Lock()
-	w.programs = append(w.programs, entry)
-	w.recordMu.Unlock()
+	entry := w.recordProgram(program, generation, child.PID(), started, fields)
 	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
 	if err := w.waitProgram(ctx, replica, program.Program); err != nil {
 		return replica, child, err
@@ -1143,14 +1138,28 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 	return replica, child, w.emit(ctx, "process_start", entry)
 }
 
+// recordProgram appends generation of program's entry of programs, started at started as pid: its
+// identities, process, build and connection names, with fields, which its program records beside
+// them. It answers the entry, which a later write changes under recordMu.
+func (w *loadWorkload) recordProgram(program RunProgram, generation RunGeneration, pid int, started time.Time, fields map[string]any) map[string]any {
+	entry := map[string]any{
+		"program": program.Program, "measured": true, "instance_id": generation.InstanceID,
+		"address": generation.Address, "inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser,
+		"account": AccountENVOY, "pid": pid, "started_at": started, "ended_at": nil,
+		"build": program.Program, "r7_process_id": nil, "connection_names": []string{programConnectionName(program, generation)},
+	}
+	maps.Copy(entry, fields)
+	w.recordMu.Lock()
+	w.programs = append(w.programs, entry)
+	w.recordMu.Unlock()
+	return entry
+}
+
 // waitProgram waits until replica, a generation of program, is ready, within the ready timeout: a
 // listener once its /readyz answers 2xx (its /v1 is then read, for replacement evidence),
 // Dispatch once its /healthz answers ok with NATS, and the probe once its /metrics answers 200,
 // since it serves no /readyz. A generation whose process ends first fails the wait, naming it.
 func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, program string) error {
-	if program == programFanout {
-		return w.waitFanout(ctx, replica.InstanceID)
-	}
 	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
 	path := "/readyz"
@@ -1545,7 +1554,12 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 	if index < 0 {
 		return nodeAnswer{}, fmt.Errorf("load cluster: no server %s", name)
 	}
-	dir := w.opts.Servers[index].ControlDir
+	return w.request(ctx, w.opts.Servers[index].ControlDir, command)
+}
+
+// request writes command as a request to the supervisor of the control directory dir, envoy-node
+// or envoy-replica, and answers its answer once it is whole; an answer's error is the request's.
+func (w *loadWorkload) request(ctx context.Context, dir, command string) (nodeAnswer, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nodeAnswer{}, err
 	}
@@ -1706,9 +1720,9 @@ func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int,
 	return errors.Join(err, w.emit(ctx, "step", step))
 }
 
-// sampleProcesses observes the memory and CPU of each program generation, the harness and each
-// server, and writes them as a process_sample line. The step's sampler and the replica
-// controller's signals both call it, so it holds sampleMu.
+// sampleProcesses observes the memory and CPU of each program generation, the harness, each server
+// and each fan-out replica's container, and writes them as a process_sample line. The step's
+// sampler and the replica controller's signals both call it, so it holds sampleMu.
 func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	w.sampleMu.Lock()
 	defer w.sampleMu.Unlock()
@@ -1753,8 +1767,9 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
 		return err
 	}
-	// Each server's node answers at its next poll, so every server is asked at once; the answers
-	// apply in server order, and the first error in that order is the sample's.
+	// Each server's node and each replica's supervisor answers at its next poll, so every one is
+	// asked at once; the answers apply in server order, then replica order, and the first error in
+	// that order is the sample's.
 	type serverRead struct {
 		varz   []byte
 		answer nodeAnswer
@@ -1762,6 +1777,9 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		lost   bool
 	}
 	reads := make([]serverRead, len(w.opts.Servers))
+	replicas := w.startedReplicas()
+	replicaReads := make([]serverRead, len(replicas))
+	lostAfter := cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter)
 	var asked sync.WaitGroup
 	for i, server := range w.opts.Servers {
 		asked.Go(func() {
@@ -1769,10 +1787,18 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 				reads[i].varz, reads[i].err = w.stepRead(ctx, w.opts.HTTP, StepServer{Name: server.Name}, "/varz")
 				return
 			}
-			readCtx, cancel := context.WithTimeoutCause(ctx, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter), errNodeSilent)
+			readCtx, cancel := context.WithTimeoutCause(ctx, lostAfter, errNodeSilent)
 			defer cancel()
 			reads[i].answer, reads[i].err = w.node(readCtx, server.Name, "read-cgroup")
 			reads[i].lost = reads[i].err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
+		})
+	}
+	for i, id := range replicas {
+		asked.Go(func() {
+			readCtx, cancel := context.WithTimeoutCause(ctx, lostAfter, errNodeSilent)
+			defer cancel()
+			replicaReads[i].answer, replicaReads[i].err = w.replicaRequest(readCtx, id, "read-cgroup")
+			replicaReads[i].lost = replicaReads[i].err != nil && ctx.Err() == nil && errors.Is(context.Cause(readCtx), errNodeSilent)
 		})
 	}
 	asked.Wait()
@@ -1812,6 +1838,21 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			}
 		}
 	}
+	for i, id := range replicas {
+		if w.resources[id] == nil {
+			w.resources[id] = &R3Process{Name: id, Kind: "program", InstanceID: &id, MemorySource: "cgroup"}
+		}
+		read := replicaReads[i]
+		if err := w.recordReplicaContainer(id, read.answer, read.lost); err != nil {
+			return err
+		}
+		if read.err != nil {
+			return fmt.Errorf("load workload: %s: %w", id, read.err)
+		}
+		if err := w.observeReplicaSample(id, read.answer); err != nil {
+			return err
+		}
+	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
 }
 
@@ -1828,11 +1869,7 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 		}
 		container.LostAt = new(time.Now().UTC())
 		resource.Container = &container
-		err := fmt.Errorf("load cluster: %s is lost: its node answered no read-cgroup within %s", name, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter))
-		if container.ReadAt == nil {
-			return fmt.Errorf("%w, and never answered one", err)
-		}
-		return fmt.Errorf("%w; its container's last %s", err, container.state())
+		return w.containerLost("load cluster: "+name, container.ReadAt, container.state)
 	}
 	if answer.At.IsZero() {
 		return nil
@@ -1840,20 +1877,87 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 	container := &NATSContainer{ReadAt: new(answer.At)}
 	if answer.Cgroup != nil {
 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
-		container.MemoryMax, container.MemoryEvents = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents
+		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
 	}
 	if answer.Proc != nil {
 		container.GoMemLimit = answer.Proc.GoMemLimit
 	}
 	resource.Container = container
-	if container.MemoryEvents["oom_kill"] == 0 {
+	return containerOOMKilled("load cluster: "+name, "server", container.MemoryEvents, container.state, answer)
+}
+
+// recordReplicaContainer keeps replica id's container (R3Process.ReplicaContainer) from its
+// supervisor's read-cgroup answer, with the windows the container's record holds so far, as
+// recordContainer keeps a server's: a lost supervisor, and an OOM kill that memory.events counts,
+// each fail the sample, naming the container's state.
+func (w *loadWorkload) recordReplicaContainer(id string, answer nodeAnswer, lost bool) error {
+	resource := w.resources[id]
+	previous := resource.ReplicaContainer
+	if lost {
+		var container ReplicaContainer
+		if previous != nil {
+			container = *previous
+		}
+		container.LostAt = new(time.Now().UTC())
+		resource.ReplicaContainer = &container
+		return w.containerLost("load workload: "+id, container.ReadAt, container.state)
+	}
+	if answer.At.IsZero() {
 		return nil
 	}
-	err := fmt.Errorf("load cluster: %s was OOM-killed: its container's %s; server running %t, PID %d", name, container.state(), answer.Running, answer.PID)
+	container := &ReplicaContainer{ReadAt: new(answer.At), Windows: []ReplicaWindow{}}
+	if previous != nil {
+		container.Windows = previous.Windows
+	}
+	if answer.Cgroup != nil {
+		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
+		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
+	}
+	resource.ReplicaContainer = container
+	return containerOOMKilled("load workload: "+id, "program", container.MemoryEvents, container.state, answer)
+}
+
+// containerLost is the failure of the container what names, whose supervisor answered no
+// read-cgroup within NodeLostAfter, naming its last read where readAt says it answered one.
+func (w *loadWorkload) containerLost(what string, readAt *time.Time, state func() string) error {
+	err := fmt.Errorf("%s is lost: its node answered no read-cgroup within %s", what, cmp.Or(w.opts.NodeLostAfter, defaultNodeLostAfter))
+	if readAt == nil {
+		return fmt.Errorf("%w, and never answered one", err)
+	}
+	return fmt.Errorf("%w; its container's last %s", err, state())
+}
+
+// containerOOMKilled is the failure of the container what names, whose memory.events counts an
+// OOM kill, as a dead process's is, naming its state and whether its process, as process names it,
+// still ran; nil where events counts none.
+func containerOOMKilled(what, process string, events map[string]uint64, state func() string, answer nodeAnswer) error {
+	if events["oom_kill"] == 0 {
+		return nil
+	}
+	err := fmt.Errorf("%s was OOM-killed: its container's %s; %s running %t, PID %d", what, state(), process, answer.Running, answer.PID)
 	if answer.Error != "" {
 		err = fmt.Errorf("%w; its node: %s", err, answer.Error)
 	}
 	return err
+}
+
+// observeReplicaSample keeps replica id's resources from its supervisor's read-cgroup answer: the
+// memory and CPU of its container's cgroup, since the container holds the program and its
+// supervisor alone, and its limits are the container's. Each read joins the replica's samples
+// (recordReplicaWindows).
+func (w *loadWorkload) observeReplicaSample(id string, answer nodeAnswer) error {
+	if answer.Cgroup == nil || answer.Cgroup.CPUUsageUsec == nil {
+		return fmt.Errorf("load workload: %s's container read gave no memory.current and cpu.stat usage_usec", id)
+	}
+	memory, usage := answer.Cgroup.MemoryCurrent, *answer.Cgroup.CPUUsageUsec
+	if err := w.resources[id].Observe(answer.At, memory, time.Duration(usage)*time.Microsecond); err != nil {
+		return fmt.Errorf("load workload: %s: %w", id, err)
+	}
+	if w.replicaSamples == nil {
+		w.replicaSamples = map[string][]replicaSample{}
+	}
+	w.replicaSamples[id] = append(w.replicaSamples[id], replicaSample{at: answer.At, memory: memory, usage: usage})
+	return nil
 }
 
 // serverProcessSample stitches sampled CPU across a harness-planted restart. The resource's
@@ -3262,16 +3366,24 @@ func (p *sessionIdentityPool) next(prefix string) (string, error) {
 	return sessionIdentityID(prefix, reservation.taken), nil
 }
 
+// storeServerLogs stores each NATS server's log, and on a native run each replica's, that exists
+// as an artifact of its own file name.
 func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, execution *ExecutionRecord) []FailureRecord {
 	var failures []FailureRecord
+	var logs []string
 	for _, server := range w.opts.Servers {
-		if server.LogFile == "" {
+		if server.LogFile != "" {
+			logs = append(logs, server.LogFile)
+		}
+	}
+	for _, id := range w.startedReplicas() {
+		logs = append(logs, w.replicaLog(id))
+	}
+	for _, file := range logs {
+		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if _, err := os.Stat(server.LogFile); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		artifacts, missing, found := w.oc.Recorder.storeArtifacts(ctx, filepath.Dir(server.LogFile), []string{filepath.Base(server.LogFile)})
+		artifacts, missing, found := w.oc.Recorder.storeArtifacts(ctx, filepath.Dir(file), []string{filepath.Base(file)})
 		execution.Artifacts = append(execution.Artifacts, artifacts...)
 		execution.MissingArtifacts = append(execution.MissingArtifacts, missing...)
 		failures = append(failures, found...)
@@ -3283,9 +3395,14 @@ func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, e
 }
 
 // shutdownEvidence stores the programs-stopped hook record through the execution's artifacts,
-// since the recorder refuses ordinary event parts once finalization has claimed the end.
+// since the recorder refuses ordinary event parts once finalization has claimed the end. On a
+// native run it first ends each replica still running, which no child sweep of the recorder
+// reaches, since each runs in a container of its own.
 func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
+	if w.native != nil {
+		failures = append(failures, w.stopNativeReplicas(ctx)...)
+	}
 	if err := w.stopObservers(ctx); err != nil {
 		failures = append(failures, FailureRecord{Kind: "workload", Detail: err.Error(), At: new(time.Now().UTC())})
 	}
@@ -3624,8 +3741,8 @@ type workloadDriver interface {
 // concurrently (StartConcurrency).
 type workloadSessions struct {
 	workloadDriver
-	work *loadWorkload
-	mu   sync.Mutex
+	work    *loadWorkload
+	mu      sync.Mutex
 	plugins []sessionPlugin
 	// specs is each running session's spec as its schedule gave it, with its assigned listener.
 	specs         map[string]SessionSpec
@@ -4053,21 +4170,34 @@ func (r workloadReplicas) WaitReady(ctx context.Context, replica ReplicaProcess)
 	return r.work.waitProgram(ctx, replica, programListener)
 }
 
+// SIGKILL kills replica: a native replica through its own container's supervisor, which answers
+// once the program ended (endReplica), and any other as the attempt's child.
 func (r workloadReplicas) SIGKILL(ctx context.Context, replica ReplicaProcess) error {
 	if err := r.work.sampleProcesses(ctx); err != nil {
 		return err
 	}
+	if r.work.native != nil {
+		return r.work.endReplica(ctx, replica.InstanceID, "kill")
+	}
 	return r.work.children[replica.InstanceID].Signal(syscall.SIGKILL)
 }
 
+// SIGTERM ends replica as SIGKILL does, with its supervisor's term for a native one, which sends
+// SIGKILL only once the program outlived its grace.
 func (r workloadReplicas) SIGTERM(ctx context.Context, replica ReplicaProcess) error {
 	if err := r.work.sampleProcesses(ctx); err != nil {
 		return err
+	}
+	if r.work.native != nil {
+		return r.work.endReplica(ctx, replica.InstanceID, "term")
 	}
 	return r.work.children[replica.InstanceID].Signal(syscall.SIGTERM)
 }
 
 func (r workloadReplicas) Wait(ctx context.Context, replica ReplicaProcess) (ReplicaWaitResult, error) {
+	if r.work.native != nil {
+		return r.work.replicaWait(replica)
+	}
 	child := r.work.children[replica.InstanceID]
 	if child == nil {
 		return ReplicaWaitResult{}, errors.New("load workload: replica has no recorded process")
@@ -4708,6 +4838,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	defer func() {
 		if ended.IsZero() {
 			ended = time.Now().UTC()
+		}
+		if w.native != nil {
+			// The windows' bounds are the schedule's only once its clock started.
+			select {
+			case <-scheduleStarted:
+				w.recordReplicaWindows(phase.Name, index, rampEnd, ended)
+			default:
+			}
 		}
 		registrations := sessions.recordRegistrations()
 		// count_at_send reads each listener's /metrics after its window before the transcripts are

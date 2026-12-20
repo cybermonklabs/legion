@@ -1357,7 +1357,7 @@
       }
     },
     "process_resources": {
-      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server.",
+      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server. replica_container is a fan-out replica's alone, whose memory and CPU are its own container's cgroup's.",
       "type": "object",
       "required": [
         "name",
@@ -1380,11 +1380,12 @@
         "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
         "end_cpu_cores": { "$ref": "#/$defs/nullable_number" },
         "cpu_seconds": { "$ref": "#/$defs/nullable_number" },
-        "container": { "$ref": "#/$defs/nats_container" }
+        "container": { "$ref": "#/$defs/nats_container" },
+        "replica_container": { "$ref": "#/$defs/replica_container" }
       }
     },
     "nats_container": {
-      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's.",
+      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. cpu_max is its cgroup's cpu.max; it is not required, since an earlier record holds no such key.",
       "type": "object",
       "required": ["read_at", "memory_current", "memory_max", "memory_events", "gomemlimit", "lost_at"],
       "properties": {
@@ -1392,8 +1393,49 @@
         "memory_current": { "$ref": "#/$defs/nullable_count" },
         "memory_max": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }] },
         "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "cpu_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cpu_max" }] },
         "gomemlimit": { "type": ["string", "null"] },
         "lost_at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
+    "cpu_max": {
+      "$comment": "A container's cgroup cpu.max: it may use quota_usec microseconds of CPU in each period_usec, so its limit is quota_usec/period_usec cores; quota_usec is null where the file writes max, for no limit.",
+      "type": "object",
+      "required": ["quota_usec", "period_usec"],
+      "properties": {
+        "quota_usec": { "$ref": "#/$defs/nullable_count" },
+        "period_usec": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "replica_container": {
+      "$comment": "A fan-out replica's container as its supervisor's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit), memory.events and cpu.max. A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its supervisor answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. windows holds, in order, each step's steady window and, in a step where the harness killed or paused a replica, the rest of the step from that moment.",
+      "type": "object",
+      "required": ["read_at", "memory_current", "memory_max", "memory_events", "cpu_max", "lost_at", "windows"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/nullable_time" },
+        "memory_current": { "$ref": "#/$defs/nullable_count" },
+        "memory_max": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }] },
+        "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+        "cpu_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cpu_max" }] },
+        "lost_at": { "$ref": "#/$defs/nullable_time" },
+        "windows": { "type": "array", "items": { "$ref": "#/$defs/replica_window" } }
+      }
+    },
+    "replica_window": {
+      "$comment": "A fan-out replica's container over one window of a step, from its samples at or after from and at or before to: steady is the step's steady window, from its ramp's end to its end; after_fault is the rest of the step from the moment the harness killed or paused a replica, fault naming the event or fault, over which the survivor serves alone. peak_memory_bytes is the most memory.current a sample read, peak_cpu_cores the most CPU between two samples in turn and mean_cpu_cores the CPU from the first sample to the last, in cores; each null where the samples give none. The serving replica's share of its limits is peak_memory_bytes over its container's memory_max and the CPU cores over cpu_max's quota_usec/period_usec.",
+      "type": "object",
+      "required": ["phase", "step", "kind", "fault", "from", "to", "samples", "peak_memory_bytes", "peak_cpu_cores", "mean_cpu_cores"],
+      "properties": {
+        "phase": { "type": "string", "minLength": 1 },
+        "step": { "$ref": "#/$defs/count" },
+        "kind": { "enum": ["steady", "after_fault"] },
+        "fault": { "oneOf": [{ "type": "null" }, { "enum": ["kill_delivering_replica", "paused_former_holder"] }] },
+        "from": { "$ref": "#/$defs/time" },
+        "to": { "$ref": "#/$defs/time" },
+        "samples": { "$ref": "#/$defs/count" },
+        "peak_memory_bytes": { "$ref": "#/$defs/nullable_count" },
+        "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
+        "mean_cpu_cores": { "$ref": "#/$defs/nullable_number" }
       }
     },
     "step": {

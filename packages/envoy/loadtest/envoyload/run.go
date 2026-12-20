@@ -678,7 +678,7 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 	eff.Builds = c.builds(run.Builds)
 	c.expectations(run)
 	c.extras(run)
-	eff.NATSMemory = c.nats(run.NATS)
+	eff.NATSMemory = c.nats(run.NATS, run.Driver == DriverNative)
 
 	switch {
 	case run.Executor == ExecutorLoad && run.Driver == DriverNative:
@@ -713,6 +713,7 @@ func (rf RunFile) withDefaults() RunFile {
 	rf.Dispatch = cmp.Or(rf.Dispatch, DispatchOn)
 	if rf.Driver == DriverNative {
 		rf.Dispatch = DispatchOff
+		rf.NATS.Memory = cmp.Or(rf.NATS.Memory, nativeNATSMemory)
 	}
 	rf.Harness.Controls = nonNilSlice(slices.Clone(rf.Harness.Controls))
 	rf.Knobs = nonNilMap(maps.Clone(rf.Knobs))
@@ -900,12 +901,19 @@ func (c *runCheck) extras(rf *RunFile) {
 }
 
 // nats checks the NATS containers' memory and answers it in bytes: never below production's, and
-// above it only with the run whose cgroup peak sized it.
-func (c *runCheck) nats(n RunNATS) int64 {
+// above it only with the run whose cgroup peak sized it; on a native run, the deciding run's
+// recorded NATS memory alone.
+func (c *runCheck) nats(n RunNATS, native bool) int64 {
 	memory, err := natsMemoryBytes(n.Memory)
 	if err != nil {
 		c.join(err)
 		return 0
+	}
+	if recorded, _ := natsMemoryBytes(nativeNATSMemory); native {
+		if memory != recorded || n.SizedFrom != nil {
+			c.add("nats.memory %s is refused on a native run: its NATS containers run at the deciding run's recorded limits, %s CPU and %s each", n.Memory, nativeNATSCPU, nativeNATSMemory)
+		}
+		return memory
 	}
 	production, _ := natsMemoryBytes(DefaultNATSMemory)
 	sized := n.SizedFrom != nil && runIDPattern.MatchString(n.SizedFrom.Run) && n.SizedFrom.CgroupPeakBytes > 0
@@ -1475,51 +1483,113 @@ type R3ConsumerReads struct {
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,
 // process_resources). Container is a NATS server's container, nil for every other process and for
-// an in-process server.
+// an in-process server; ReplicaContainer is a fan-out replica's, nil for every other process.
 type R3Process struct {
-	Name         string         `json:"name"`
-	Kind         string         `json:"kind"`
-	InstanceID   *string        `json:"instance_id"`
-	MemorySource string         `json:"memory_source"`
-	Container    *NATSContainer `json:"container,omitempty"`
+	Name             string            `json:"name"`
+	Kind             string            `json:"kind"`
+	InstanceID       *string           `json:"instance_id"`
+	MemorySource     string            `json:"memory_source"`
+	Container        *NATSContainer    `json:"container,omitempty"`
+	ReplicaContainer *ReplicaContainer `json:"replica_container,omitempty"`
 	ProcessResourceSummary
 }
 
 // NATSContainer is a NATS server's container as its node's last read-cgroup answer read it
 // (results-v1.schema.json, nats_container): its cgroup's memory.current, memory.max (max for no
-// limit) and memory.events, and the GOMEMLIMIT of its server process's environment ("" where it
-// holds none), each nil where that answer did not read it. LostAt is when its node answered no
-// read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+// limit), memory.events and cpu.max, and the GOMEMLIMIT of its server process's environment (""
+// where it holds none), each nil where that answer did not read it. LostAt is when its node
+// answered no read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
 type NATSContainer struct {
 	ReadAt        *time.Time        `json:"read_at"`
 	MemoryCurrent *uint64           `json:"memory_current"`
 	MemoryMax     *string           `json:"memory_max"`
 	MemoryEvents  map[string]uint64 `json:"memory_events"`
+	CPUMax        *CPUMax           `json:"cpu_max"`
 	GoMemLimit    *string           `json:"gomemlimit"`
 	LostAt        *time.Time        `json:"lost_at"`
 }
 
 // state is the container's last read as a failure names it; ReadAt is set.
 func (c NATSContainer) state() string {
-	current, limit, events, goMemLimit := "not read", "not read", "not read", "not read"
-	if c.MemoryCurrent != nil {
-		current = strconv.FormatUint(*c.MemoryCurrent, 10)
-	}
-	if c.MemoryMax != nil {
-		limit = *c.MemoryMax
-	}
-	if c.MemoryEvents != nil {
-		var counts []string
-		for _, name := range slices.Sorted(maps.Keys(c.MemoryEvents)) {
-			counts = append(counts, fmt.Sprintf("%s=%d", name, c.MemoryEvents[name]))
-		}
-		events = strings.Join(counts, " ")
-	}
+	goMemLimit := "not read"
 	if c.GoMemLimit != nil {
 		goMemLimit = cmp.Or(*c.GoMemLimit, "unset")
 	}
-	return fmt.Sprintf("read at %s: memory.current %s, memory.max %s, memory.events %s, GOMEMLIMIT %s",
-		c.ReadAt.Format(time.RFC3339Nano), current, limit, events, goMemLimit)
+	return fmt.Sprintf("read at %s: %s, GOMEMLIMIT %s", c.ReadAt.Format(time.RFC3339Nano), memoryState(c.MemoryCurrent, c.MemoryMax, c.MemoryEvents), goMemLimit)
+}
+
+// memoryState is a container's memory.current, memory.max and memory.events as a failure names
+// them, each "not read" where its read gave none.
+func memoryState(current *uint64, limit *string, events map[string]uint64) string {
+	currentText, limitText, eventsText := "not read", "not read", "not read"
+	if current != nil {
+		currentText = strconv.FormatUint(*current, 10)
+	}
+	if limit != nil {
+		limitText = *limit
+	}
+	if events != nil {
+		var counts []string
+		for _, name := range slices.Sorted(maps.Keys(events)) {
+			counts = append(counts, fmt.Sprintf("%s=%d", name, events[name]))
+		}
+		eventsText = strings.Join(counts, " ")
+	}
+	return fmt.Sprintf("memory.current %s, memory.max %s, memory.events %s", currentText, limitText, eventsText)
+}
+
+// ReplicaContainer is a fan-out replica's container as its supervisor's last read-cgroup answer
+// read it (results-v1.schema.json, replica_container): its cgroup's memory.current, memory.max (max
+// for no limit), memory.events and cpu.max, each nil where that answer did not read it, and the
+// replica's windows, so far, of each step's samples. LostAt is when its supervisor answered no read
+// within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+type ReplicaContainer struct {
+	ReadAt        *time.Time        `json:"read_at"`
+	MemoryCurrent *uint64           `json:"memory_current"`
+	MemoryMax     *string           `json:"memory_max"`
+	MemoryEvents  map[string]uint64 `json:"memory_events"`
+	CPUMax        *CPUMax           `json:"cpu_max"`
+	LostAt        *time.Time        `json:"lost_at"`
+	Windows       []ReplicaWindow   `json:"windows"`
+}
+
+// state is the container's last read as a failure names it; ReadAt is set.
+func (c ReplicaContainer) state() string {
+	limit := "not read"
+	if c.CPUMax != nil {
+		quota := "max"
+		if c.CPUMax.QuotaUsec != nil {
+			quota = strconv.FormatUint(*c.CPUMax.QuotaUsec, 10)
+		}
+		limit = quota + "/" + strconv.FormatUint(c.CPUMax.PeriodUsec, 10)
+	}
+	return fmt.Sprintf("read at %s: %s, cpu.max %s", c.ReadAt.Format(time.RFC3339Nano), memoryState(c.MemoryCurrent, c.MemoryMax, c.MemoryEvents), limit)
+}
+
+// The kinds of a replica's window: a step's steady window, from its ramp's end to its end, and
+// the rest of a step from the moment the harness killed or paused a replica (Fault the event or
+// fault that did), over which the survivor serves alone.
+const (
+	replicaWindowSteady     = "steady"
+	replicaWindowAfterFault = "after_fault"
+)
+
+// ReplicaWindow is a fan-out replica's container over one window of a step (results-v1.schema.json,
+// replica_window), from its samples at or after From and at or before To: PeakMemoryBytes is the
+// most memory.current any of them read, PeakCPUCores the most CPU, in cores, between two of them
+// in turn, and MeanCPUCores the CPU from the first to the last; each nil where the samples give
+// none.
+type ReplicaWindow struct {
+	Phase           string    `json:"phase"`
+	Step            int       `json:"step"`
+	Kind            string    `json:"kind"`
+	Fault           *string   `json:"fault"`
+	From            time.Time `json:"from"`
+	To              time.Time `json:"to"`
+	Samples         int       `json:"samples"`
+	PeakMemoryBytes *uint64   `json:"peak_memory_bytes"`
+	PeakCPUCores    *float64  `json:"peak_cpu_cores"`
+	MeanCPUCores    *float64  `json:"mean_cpu_cores"`
 }
 
 // R3Summary is every count and time R3 asks of a load run, read from its end record: each phase's

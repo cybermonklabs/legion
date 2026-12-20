@@ -88,7 +88,7 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 			}
 			return rig.Connect(t, 2, sessions[sid], nats.CustomInboxPrefix(prefix)), nil
 		},
-		Stores: operators.Conn,
+		Stores:  operators.Conn,
 		Project: nativeTestProject,
 	})
 	if err != nil {

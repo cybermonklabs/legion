@@ -5,7 +5,7 @@ seed: 20905
 native:
   layout: scan
   partitions: 4
-  stopped_replicas: 1
+  stopped_replicas: 0
 builds:
   - program: fanoutproto
     commit: benchmark
