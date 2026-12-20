@@ -26,6 +26,7 @@ func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 // bound is shown cut, not whole. A source git's push matches no ref for, HEAD, moves when the check
 // makes a ref that git's push then matches it to, a weak one (refs/remotes/HEAD/HEAD) included.
 func TestPushRefMovedDuringSharedCheck(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		ref  string
@@ -97,6 +98,7 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 // (fixturegit.PackTwoWeakRefs). A git that does not read that file, as with the reftable ref
 // store, matches no ref to that name, and the cause tells that refusal from the ambiguity.
 func TestPushRereadsEachSourceShape(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
 	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
@@ -148,6 +150,7 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 }
 
 func TestPushAnnotatedTagRecheckedAsObject(t *testing.T) {
+	t.Parallel()
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
 			repo := t.TempDir()

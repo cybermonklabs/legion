@@ -79,7 +79,7 @@ export async function applyRebuildPatch(
  * pinned `gitEnvironment` by default. */
 type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
 
-export const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
+const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
 
 export async function fetchPublic(
   commits: readonly string[],
@@ -93,9 +93,16 @@ export async function fetchPublic(
   });
 }
 
-/** GitHub's repository activity of main, newest first, 100 pushes a page: a public read with no
- * token, as rebuild.ts githubRepositoryId's. */
+/** GitHub's repository activity of main, newest first, 100 pushes a page. */
 export const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=refs%2Fheads%2Fmain&per_page=100`;
+
+/** The GitHub token `env` sets for the reads of this tool, none where it sets none: `GH_TOKEN`,
+ * else `GITHUB_TOKEN`, an empty value passed over, as the gh commands of this repository take a
+ * caller's token (packages/daemon/cmd/legion/gh.go). GitHub answers 60 reads an hour from one
+ * address with no token and 5,000 an hour on one. */
+export function githubToken(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  return [env.GH_TOKEN, env.GITHUB_TOKEN].find((token) => token !== undefined && token !== "");
+}
 
 /** Why GitHub's record of the pushes to main cannot tell main's tip at a case's moment: the stage
  * records the reason in `rebuild.jsonl` and refuses the case (rebuild.ts). */
@@ -119,12 +126,16 @@ const MainPush = z
 type MainPush = z.infer<typeof MainPush>;
 
 /** The pushes to main, newest first, from MAIN_ACTIVITY and then each page its answer's `next`
- * link names. An answer that is not 2xx, or is not a list of pushes to main, stops the read,
- * naming it. */
-async function* mainPushes(read: Fetch): AsyncGenerator<MainPush> {
+ * link names, each read with `token` where one is given (githubToken). An answer that is not 2xx,
+ * or is not a list of pushes to main, stops the read, naming it. */
+async function* mainPushes(read: Fetch, token: string | undefined): AsyncGenerator<MainPush> {
+  const headers = {
+    accept: "application/vnd.github+json",
+    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+  };
   let url: string | undefined = MAIN_ACTIVITY;
   while (url !== undefined) {
-    const answer = await read(url, { headers: { accept: "application/vnd.github+json" } });
+    const answer = await read(url, { headers });
     if (!answer.ok) throw new Error(`GET ${url} answered ${answer.status}`);
     const page = z.array(MainPush).safeParse(await answer.json().catch(() => undefined));
     if (!page.success) {
@@ -150,13 +161,15 @@ const SECOND = 1_000_000_000n;
  * where it left main, so the record lacks a push between the two; or either of the two is recorded
  * within a second of `at`, since a push GitHub records at a second may have come at any instant
  * within a second of it. A break between two later pushes leaves main's tip at `at` known.
+ *
+ * Each page is read with `token` where one is given, the token the environment set (githubToken).
  */
-export function mainAtFrom(read: Fetch): (at: string) => Promise<string> {
+export function mainAtFrom(read: Fetch, token?: string): (at: string) => Promise<string> {
   return async (at) => {
     const moment = parseInstant(at);
     if (moment === undefined) throw new Error(`the moment ${at} is not an RFC 3339 time`);
     let later: MainPush | undefined;
-    for await (const push of mainPushes(read)) {
+    for await (const push of mainPushes(read, token)) {
       if (push.pushed > moment) {
         later = push;
         continue;
@@ -186,8 +199,9 @@ export function mainAtFrom(read: Fetch): (at: string) => Promise<string> {
   };
 }
 
-/** mainAtFrom, reading GitHub with the global fetch. */
-export const mainAt = mainAtFrom(fetch);
+/** mainAtFrom, reading GitHub with the global fetch, on the token `env` sets (githubToken). */
+export const mainAtWith = (env: Readonly<Record<string, string | undefined>>) =>
+  mainAtFrom(fetch, githubToken(env));
 
 export async function checkoutDetached(
   commit: string,

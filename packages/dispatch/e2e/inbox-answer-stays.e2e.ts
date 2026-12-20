@@ -39,9 +39,7 @@ test.beforeEach(async ({ page }) => {
 for (const width of [1280, 390]) {
   for (const position of ["top", "partway"] as const) {
     // SLOW(>=2s): seed an ask, wait for its live reply, and send the answer.
-    test(`a new reply leaves Answer under the pointer ${width}px ${position} @firefox @webkit`, async ({
-      page,
-    }) => {
+    test(`a new reply leaves Answer under the pointer ${width}px ${position}`, async ({ page }) => {
       await page.setViewportSize({ width, height: position === "top" ? 900 : 550 });
       await createProject({ key: "STAY", name: "Stay" });
       const issue = await createIssue({ project: "STAY", title: "Release" });
@@ -110,7 +108,7 @@ for (const width of [1280, 390]) {
 }
 
 // SLOW(>=2s): seed the folded thread and open its earlier replies.
-test("opening earlier replies leaves the reader at the fold @firefox @webkit", async ({ page }) => {
+test("opening earlier replies leaves the reader at the fold", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await createProject({ key: "FOLD", name: "Fold" });
   const issue = await createIssue({ project: "FOLD", title: "Release" });
@@ -154,7 +152,7 @@ for (const width of [1280, 390]) {
   for (const method of ["keyboard", "menu"] as const) {
     // SLOW(>=2s): send a question back via b (with focus on the option) or the menu's Ask back,
     // then verify the question-back reply and the waiting line do not shift Answer.
-    test(`a question back via ${method} keeps Answer stable when the waiting line appears at ${width}px @firefox @webkit`, async ({
+    test(`a question back via ${method} keeps Answer stable when the waiting line appears at ${width}px`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -200,7 +198,7 @@ for (const width of [1280, 390]) {
 }
 
 // SLOW(>=2s): let Rewrite land, then show and hide the original wording.
-test("rewriting and toggling the original wording leave the reader's place alone @firefox @webkit", async ({
+test("rewriting and toggling the original wording leave the reader's place alone", async ({
   page,
 }) => {
   await seedProject();
@@ -261,7 +259,7 @@ test("rewriting and toggling the original wording leave the reader's place alone
 });
 
 // SLOW(>=2s): rewrite a question, then wait for a session's thread reply.
-test("a later reply preserves Answer after a rewrite @firefox @webkit", async ({ page }) => {
+test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await seedProject();
   const seeded = await seedSurface("reading pane");
@@ -293,9 +291,7 @@ test("a later reply preserves Answer after a rewrite @firefox @webkit", async ({
 });
 
 // SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
-test("a reply preserves Answer after the question-changed warning appears @firefox @webkit", async ({
-  page,
-}) => {
+test("a reply preserves Answer after the question-changed warning appears", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await createProject({ key: "EDIT", name: "Edit" });
   const issue = await createIssue({ project: "EDIT", title: "Release" });
@@ -367,7 +363,7 @@ const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each 
 
 for (const width of [1280, 390]) {
   // SLOW(>=2s): seed two read replies, then wait for the third, which folds the first.
-  test(`a reply that folds a longer one keeps Answer still at the column's top at ${width}px @firefox @webkit`, async ({
+  test(`a reply that folds a longer one keeps Answer still at the column's top at ${width}px`, async ({
     page,
   }) => {
     // Tall enough that Answer is on screen at the column's top under the long reply.

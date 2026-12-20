@@ -190,8 +190,9 @@ func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testi
 }
 
 // A prompt Oh My Pi took and ran no turn for at all is the definitive form of what the wait for
-// the turn otherwise only times out on: the task goes back to waiting, keeping its read mark,
-// and the prompt is charged like any other that came to nothing.
+// the turn otherwise only times out on: the task goes back to waiting under its id, keeping its
+// read mark, and the prompt is charged like any other that came to nothing. The shim forgot the
+// delivery at that result, so the retry under the same id reaches Oh My Pi.
 func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -204,8 +205,8 @@ func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
 	p := h.pending()
-	if p.ID == first {
-		t.Fatal("the task kept the id of the prompt that ran no turn; a retry under it is an echo the shim answers")
+	if p.ID != first {
+		t.Fatalf("the task went back as %s, want its own id %s: one task keeps one delivery id", p.ID, first)
 	}
 	if p.DeliveredAt.IsZero() {
 		t.Error("the task lost its read mark: the agent took the prompt, so it may have read it")
@@ -299,7 +300,8 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *test
 // A turn whose work ended in a provider error is still that prompt's turn: Oh My Pi reports the
 // failure in the prompt_result (`status: "error"` and its error object, shimwire.PromptError).
 // The task is not retired on it (dispatch://INFRA-956 R2): the work the turn was given is still
-// owed, so the task goes back to waiting and the same session is prompted with it again. The
+// owed, so the task goes back to waiting under its id and the same session is prompted with it
+// again; the shim forgot the delivery at the error result, so that prompt reaches Oh My Pi. The
 // claim used to go idle holding nothing, and only an edit of the daemon's store gave the work
 // back. providererror_test.go holds the ladder, the decision and the notice at
 // providerErrorRunTold; this case holds the one line of promptResulted that stopped retiring.
@@ -328,8 +330,8 @@ func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
 		t.Fatalf("pending %+v, want the task the failed turn worked kept", kept)
 	case !kept.ConfirmedAt.IsZero():
 		t.Error("the kept task is still confirmed; its turn is over and the next prompt is a new one")
-	case kept.ID == failed.ID:
-		t.Error("the kept task kept the id of the prompt that failed; a retry under it is an echo the shim answers")
+	case kept.ID != failed.ID:
+		t.Errorf("the kept task went back as %s, want its own id %s: one task keeps one delivery id", kept.ID, failed.ID)
 	case kept.DeliveredAt.IsZero():
 		t.Error("the kept task lost its read mark: the turn ran, so the agent read it")
 	}

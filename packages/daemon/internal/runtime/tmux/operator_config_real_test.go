@@ -15,6 +15,7 @@ import (
 // command (a plugin manager; here a stand-in that marks that it ran) put that command's time inside
 // the first launch's new-session, and its options and commands on the daemon's server.
 func TestRealTmuxThePrivateServerReadsNoTmuxConfigOfTheOperators(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	// Spawn's one bound is the test binary's deadline less the 30 s that testwait.Receive leaves for
 	// the failure and the cleanups, so a Spawn that never returns ends there and fails the row by name.

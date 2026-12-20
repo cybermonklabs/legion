@@ -1229,12 +1229,12 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		if pair.now == everyClaimOfProject {
 			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
 			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-				mainSerial, err := mainMeter.MeasureWith(ctx, mainStore.pool.pool, mainSent[0], form, settings)
+				mainSerial, err := measureWithStore(ctx, mainMeter, mainStore.pool, mainSent[0], form, settings)
 				if err != nil {
 					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
 					continue
 				}
-				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, statement, form, settings)
+				nowSerial, err := measureWithStore(ctx, nowMeter, nowStore.pool, statement, form, settings)
 				if err != nil {
 					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
 					continue
@@ -1356,6 +1356,15 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}()
 
 	writeSpreadTable(t, &table, measureSpreadSeed(t))
+}
+
+func measureWithStore(ctx context.Context, meter *pgplan.Meter, pool *Pool, statement *pgplan.Statement, form pgplan.Form, settings map[string]string) (pgplan.Measurement, error) {
+	conn, unmark, err := pool.acquire(ctx)
+	if err != nil {
+		return pgplan.Measurement{}, err
+	}
+	defer func() { conn.Release(); unmark() }()
+	return meter.MeasureWithConn(ctx, conn, statement, form, settings)
 }
 
 const measuredProduction = `Production reference (pg_stat_statements, read 2026-12-04T06:51Z; cumulative totals, not one window):

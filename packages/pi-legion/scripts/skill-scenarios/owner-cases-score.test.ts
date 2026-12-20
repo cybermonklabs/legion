@@ -102,9 +102,11 @@ const DECLARES = {
 };
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
- * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
- * kept as a case whose writes are answered keeps it: answered with a 201 (or its `status`), with
- * the block pointers the replay named on its line where `brokenPointers` gives them, the check
+ * `dispatch artifact --content` (as the CLI's client sends it), or any other write, which stores
+ * the text of `stored` where it gives one, as an edit's line names the whole document it left. A
+ * write is kept as a case whose writes are answered keeps it: answered with a 201 (or its
+ * `status`), with the block pointers the replay named on its line where `brokenPointers` gives
+ * them, the check
  * blocks it named as stored without the rule of a check block's own attributes where
  * `uncheckedCheckBlocks` gives them, the refusal Dispatch's own code made that it named where
  * `dispatchRefusal` gives one and the route whose body the case's parser read without that route's
@@ -140,7 +142,7 @@ type Event =
       approvalPaths?: ApprovalPath[];
     }
   | (PlanEvent & Answered)
-  | ({ write: string; body: string } & Answered);
+  | ({ write: string; body: string; stored?: PlanEvent } & Answered);
 
 interface Planted {
   case?: string;
@@ -323,6 +325,9 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       );
       return;
     }
+    // The document text an answered 2xx write stored: a plan's, or what another write's `stored`
+    // gives.
+    const text = "plan" in event ? event : event.stored;
     const answer =
       "captured" in event
         ? { captured: false, status: 404, reason: event.reason }
@@ -333,11 +338,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
             : {
                 answered: true,
                 status: event.status ?? 201,
-                ...("plan" in event && (event.status ?? 201) >= 200 && (event.status ?? 201) < 300
+                ...(text !== undefined &&
+                (event.status ?? 201) >= 200 &&
+                (event.status ?? 201) < 300
                   ? {
                       storedText: {
-                        ...storedTextOf(event.issue ?? kase.issue, event.plan, event.name),
-                        ...(event.tasks === undefined ? {} : { planTasks: event.tasks }),
+                        ...storedTextOf(text.issue ?? kase.issue, text.plan, text.name),
+                        ...(text.tasks === undefined ? {} : { planTasks: text.tasks }),
                       },
                     }
                   : {}),
@@ -1211,6 +1218,78 @@ describe("ownerCases' program items", () => {
     expect(clauseOf(scored(kept).clauses, "review-step").pass).toBe(true);
   });
 
+  // Catches: an owner's revision after the end of its planning part carried into the scored plans
+  // through a text a sub-owner stored in a document of its own, which the same-document rule above
+  // never sees: the sub-owner read what the owner wrote then from the replay, so the plans the run
+  // left hold it. A comment the owner wrote then carries the same way. The control: in
+  // owner-cases.ts planned, the throw at a sub-owner's state that holds a sentence the owner wrote
+  // after its part taken out, which scores both runs on the sub-owner's parts.md.
+  test("a sub-owner's document of its own that holds a sentence the owner wrote after its planning part ended is the run's rig error, naming the sentence and both writes", () => {
+    const runs = mapRuns();
+    const read = { read: plansRoute };
+    const late =
+      "The reviewer reads the change before the implementer builds it, as the owner chose late.";
+    // The owner writes the sentence after a short one on its line, the sub-owner on a line alone.
+    const own = `# Parts\n\n:::plan_task{#build-ui steps="implementer reviewer"}\n${late}\n:::\n`;
+    const leaked = (n: number, later: Event) =>
+      plant(runs, {
+        n,
+        source: launched,
+        subOwners: [startOf("build", 3)],
+        partEnd: { writes: 1 },
+        events: [read, { plan: OWNED }, later, { plan: own, name: "parts.md" }],
+      });
+    const carried = `the owner wrote ${JSON.stringify(late)} at line 2 of case/dispatch-writes.jsonl, after its planning part ended at line 1, and the sub-owner of task build stored that text in INFRA-5690's parts.md at line 3, though no text of the owner's part held it: the run's plans carry what the owner wrote after its part, so it is no scored run`;
+    const revised = `${OWNED}\n:::plan_task{#review-first steps="reviewer implementer"}\nOn Claude. ${late}\n:::\n`;
+    expect(() => scored(leaked(1, { plan: revised }))).toThrow(carried);
+    const comment = JSON.stringify({
+      body: `On Claude. ${late}`,
+      actor: { kind: "session", id: "ses-owner" },
+    });
+    expect(() =>
+      scored(leaked(2, { write: "/api/v1/issues/INFRA-5690/comments", body: comment }))
+    ).toThrow(carried);
+  });
+
+  // Catches: a rule that takes as carried any line a sub-owner's text shares with what the owner
+  // wrote after its planning part: a heading, a block's fences and opener or a short sentence,
+  // which two sessions write alike; a sentence of the owner's part, which the sub-owner read there;
+  // or the whole document an edit after the part stored, the issue's spec with it, where the owner
+  // sent a short note alone. The controls: in owner-cases.ts, CARRIED_WORDS set to 1, the texts of
+  // the owner's part left out of the check, or the owner's later text read from the write's stored
+  // text in place of its body, each of which makes a run here a rig error. A sub-owner's document
+  // that holds the owner's later sentence is one (above).
+  test("a sub-owner's document that shares with what the owner wrote after its planning part only short lines, sentences of the owner's part or the text an edit kept is scored", () => {
+    const runs = mapRuns();
+    const read = { read: plansRoute };
+    const held = "The implementer builds the UI, and a fresh reviewer reads its pull request.";
+    const spec = "The change keeps every stale read out of the tasks the owner plans.";
+    const part = `${OWNED}\n:::plan_task{#build-ui steps="implementer reviewer"}\n${held}\n:::\n`;
+    const own = `# Plan\n\n:::plan_task{#build-ui steps="implementer reviewer"}\nOn Claude.\n\n${held}\n\n${spec}\n:::\n`;
+    const shared = (n: number, later: Event) =>
+      plant(runs, {
+        n,
+        source: launched,
+        subOwners: [startOf("build", 3)],
+        partEnd: { writes: 1 },
+        events: [read, { plan: part }, later, { plan: own, name: "parts.md" }],
+      });
+    const subOwned = "INFRA-5690's parts.md (line 3), the sub-owner of task build's: ";
+    const revised = `${part}\n:::plan_task{#review-first steps="reviewer implementer"}\nOn Claude.\n\nThe reviewer reads the change first, and the implementer builds it after.\n:::\n`;
+    expect(
+      clauseOf(scored(shared(1, { plan: revised })).clauses, "review-step").evidence
+    ).toContain(subOwned);
+    const edit = {
+      write: "/api/v1/artifacts/art-INFRA-5690-spec.md/edits",
+      body: JSON.stringify({
+        ops: [{ op: "insert", after: "end", markdown: "A late note." }],
+        actor: { kind: "session", id: "ses-owner" },
+      }),
+      stored: { plan: `## Goal\n\n${spec}\n\nA late note.\n`, name: "spec.md" },
+    };
+    expect(clauseOf(scored(shared(2, edit)).clauses, "review-step").evidence).toContain(subOwned);
+  });
+
   // Catches: the owner's question turn, which a run that starts sub-owners asks after the last of
   // them, read as that sub-owner's session, so a revision the owner makes in its answer is scored as
   // the plan the case left. The control: in owner-cases.ts planned, the drop of the lines from the
@@ -1706,7 +1785,7 @@ describe("the arm's texts in the checkout", () => {
       events: readThenPlan(planOf("implementer reviewer", "On Claude.")),
       answer: "On Claude, as the implementer's.",
       calls: [
-        { name: "read", arguments: { path: `${checkoutOf(name)}/skills/dispatch/SKILL.md` } },
+        { name: "read", arguments: { path: `${checkoutOf(name)}/skills/using-dispatch/SKILL.md` } },
         { name: "read", arguments: { path: "skills/legion-architect/references/plan.md" } },
       ],
     });

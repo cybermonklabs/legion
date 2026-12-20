@@ -8,7 +8,7 @@ tags:
   - migration
   - push-shape
 date: 2026-11-02
-status: active
+status: superseded in part by INFRA-8556 — check-private-names.sh and check-pr-text.sh no longer refuse a Tailscale MagicDNS host, so the evidence's third consequence would not happen today; the rule, read the tree and not the note's tense, stands
 module: docs/solutions
 related_issues:
   - "sjawhar/legion#2649"

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deliveryPipelineResponse is GET /api/v1/delivery/pipeline and GET /api/v2/delivery/pipeline,
@@ -89,7 +89,7 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 	from := measures.WindowStart(at)
 	to := from.AddDate(0, 0, measures.ShownDayCount)
 	var pop pipelinePopulation
-	if err := store.ReadSideBySide(ctx,
+	if err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
 			ci, err := delivery.ReadCIRows(ctx, s.deps.Store.Pool, settings.DeployRepo, from, to, measures.DeployCardJobNames(measures.DeployCards(settings)))
 			pop.checks, pop.deploys = ci.Checks, ci.Deploys

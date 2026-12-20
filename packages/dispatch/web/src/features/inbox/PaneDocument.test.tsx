@@ -14,8 +14,8 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
 /**

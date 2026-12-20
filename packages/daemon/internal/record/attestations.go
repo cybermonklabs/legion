@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -102,8 +103,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 }
 
 // CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read the input snapshot that started that work; a task that only
-// attests must instead read the latest passed implementation inputs.
+// repairs. Its active steps read its joined inputs: the snapshot that started that work, until
+// an ancestry read of its passed head replaces them with the inputs that head was found to
+// contain. A task that only attests must instead read the latest passed implementation inputs.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -116,7 +118,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 			inputs = map[string]string{}
 		}
 		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, "head:") {
+			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix) {
 				delete(inputs, key)
 			}
 		}
@@ -135,6 +137,54 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 		inputs[id] = input.PassedHead
 	}
 	return inputs, true
+}
+
+const (
+	headReadPrefix   = "head:"
+	readInputsPrefix = "read:"
+)
+
+// HeadReadKey is the key of a task's joined inputs whose value is the head an ancestry read of the
+// task's own head covered. Only that read writes it, so where it names the joined head, the joined
+// inputs are that read's answer.
+func HeadReadKey(task string) string { return headReadPrefix + task }
+
+// ReadInputsKey is the key of a task's joined inputs whose value names, as ReadInputsDigest, the
+// inputs that read compared. A read answers for those inputs alone: an input it never compared,
+// one a later pass or attestation added, is unanswered rather than missing.
+func ReadInputsKey(task string) string { return readInputsPrefix + task }
+
+// ReadInputsDigest names a read's compared inputs, the expected inputs of its task at its head, so
+// the engine that keeps the read's answer and the outbox that makes the read agree on whether a
+// standing read answers for the inputs the task needs now.
+func ReadInputsDigest(inputs map[string]string) string {
+	// A map of strings always encodes, with its keys sorted, so equal inputs give one digest.
+	encoded, _ := json.Marshal(inputs)
+	return fmt.Sprintf("%x", sha256.Sum256(encoded))
+}
+
+// ReadInputs is what an ancestry read of task's own head compares with it: the inputs its join
+// takes now and the heads at which its inputs were attested (NeededAttestationHeads). It is not
+// ready while an input is running.
+func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string]string, bool) {
+	inputs, ready := p.JoinInputs(task)
+	if !ready {
+		return nil, false
+	}
+	maps.Copy(inputs, p.NeededAttestationHeads(task, evidence))
+	return inputs, true
+}
+
+// ReadStands is whether an ancestry read of task's own current head stands for the inputs task
+// needs now: the read covered the joined head (HeadReadKey), and compared ReadInputs as they are
+// (ReadInputsKey). Only that read says which inputs the head contains: a pass carries its join's
+// inputs to its new head unread, and a merge at that head proves where the branch stood, not what
+// it holds. An input added after the read, by a later pass of an input or a later attestation, is
+// one it never compared.
+func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
+	inputs, ready := p.ReadInputs(task.Task, evidence)
+	return ready && task.JoinedHead != "" && task.JoinedInputs[HeadReadKey(task.Task)] == task.JoinedHead &&
+		task.JoinedInputs[ReadInputsKey(task.Task)] == ReadInputsDigest(inputs)
 }
 
 // Attestation is the independent evidence of one step about one implementation input. "read"

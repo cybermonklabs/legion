@@ -68,7 +68,7 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModeStage)
-	builder := &stagingBuilder{}
+	builder := &stagingBuilder{runs: &stagingPushRuns{}}
 	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
 	w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
 	w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The rows here drive the cause a catch-up carries (catchUpCause), for which the test hooks record
@@ -353,7 +354,7 @@ func TestACauseLeftToALoadThatFailsIsNotCreditedToTheNextLoad(t *testing.T) {
 // catch-up answers for the room where it finds the room at the head, and where it meets this
 // process's own write in flight and the locked read does not confirm the close (closeReplaced):
 // the catch-up asked again in its place carries the retry's cause on. The notified catch-up's read
-// fails as a pool refuses a second connection under a transaction (store.ErrNestedAcquire), and
+// fails as a pool refuses a second connection under a transaction (poolguard.ErrNestedAcquire), and
 // the catch-ups' clock stands still, so its retry never comes due.
 func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 	t.Parallel()
@@ -362,7 +363,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 		catchUps := service.catchUps
 		now := time.Now()
 		catchUps.now = func() time.Time { return now }
-		blind, release := store.HoldsConnection(context.Background())
+		blind, release := poolguard.HoldsConnection(context.Background())
 		defer release()
 		catchUps.catchUpFor(blind, artifactID, catchUpNotified)
 		if wake := catchUps.wakeIn(); wake <= 0 {

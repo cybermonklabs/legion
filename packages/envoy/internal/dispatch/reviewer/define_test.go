@@ -3,6 +3,7 @@ package reviewer
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,6 +56,25 @@ func TestDefineDefinesEachSelection(t *testing.T) {
 	// ask_parts is no rule of a definition.
 	if strings.Contains(request, `### Rule set "ask_parts"`) {
 		t.Error("a definition's request holds the ask_parts rule set")
+	}
+}
+
+// Define asks for each definition's words first, then its meaning, then its links, on each
+// protocol. A structured reply writes its fields in the order of its schema.
+func TestDefineAsksForTheWordsBeforeTheirMeaning(t *testing.T) {
+	for protocol, newModel := range map[string]func(url, id string) Model{modeltest.Chat: chatModel, modeltest.Anthropic: anthropicModel} {
+		t.Run(protocol, func(t *testing.T) {
+			stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{
+				Text: `{"definitions":[{"words":"store","meaning":"The database that keeps the rows.","links":[]}]}`,
+			}})
+			if _, err := Define(t.Context(), newModel(stand.URL, "definer"), DefaultRules, askRecord(), []string{"store"}, Answer{}); err != nil {
+				t.Fatal(err)
+			}
+			schema := sentSchema(t, stand.Requests()[0])
+			if got, want := propertyOrder(t, schema, "definitions", "items"), []string{"words", "meaning", "links"}; !slices.Equal(got, want) {
+				t.Errorf("the request asks for a definition's %v in that order, want %v: %s", got, want, schema)
+			}
+		})
 	}
 }
 
@@ -113,8 +133,13 @@ func TestDefineRejectsBlankDefinitions(t *testing.T) {
 					Usage: agentloop.Usage{Input: standInTokens(requests[0].Text), Output: standInTokens(blank), Metered: true},
 					Fault: agentloop.FaultMalformed,
 				}
-				if len(defined.Calls) != 1 || defined.Calls[0] != want {
-					t.Errorf("calls = %+v, want the retained blank reply's call %+v", defined.Calls, want)
+				if len(defined.Calls) != 1 {
+					t.Fatalf("calls = %+v, want the retained blank reply's call %+v", defined.Calls, want)
+				}
+				got := defined.Calls[0]
+				got.Elapsed = 0
+				if got != want {
+					t.Errorf("call = %+v, want the retained blank reply's call %+v", got, want)
 				}
 			})
 		}

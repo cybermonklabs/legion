@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -74,17 +75,22 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s's record: %v", sessionID, err)
 		}
-		revision, err := reg.watcher.KV().Put(sessionID, value)
-		if err != nil {
-			t.Fatalf("put %s's record: %v", sessionID, err)
-		}
-		return row, value, revision
+		return row, value, testnats.PutFixture(t, sessionID+"'s record", reg.watcher.KV().WatchHandle(), sessionID, value)
 	}
-	// claim claims role for sessionID and returns once every copy of the role claims holds the
-	// claim, so the reads after it, which any copy may answer, read it.
+	// claim claims role for sessionID, a claim a row lays down before the call it tests, and
+	// returns once every copy of the role claims holds it, so the reads after it, which any copy
+	// may answer, read it. It is sent as a fixture's write (testnats.AwaitWrite): its writes can
+	// draw no answer the way a fixture's put can, and a claim under a context with no deadline
+	// waits for its write's answer until the bus client's request wait, the test's give-up
+	// (claimTriesContext, bus.BoundedOn, bustest.AnsweredOnTheWallClock). A send again is a claim
+	// by the same session and process, which writes again over a claim of its own that landed.
 	claim := func(t *testing.T, sessionID, instance, role string) {
 		t.Helper()
-		if _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: role, ClientInstanceID: instance}); err != nil {
+		req := RoleClaimRequest{SessionID: sessionID, MachineID: "m1", Role: role, ClientInstanceID: instance}
+		if err := testnats.AwaitWrite(t, fmt.Sprintf("the claim of %s for %s", role, sessionID), func(ctx context.Context) error {
+			_, err := reg.SetRoleWithPrevious(ctx, req)
+			return err
+		}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 		}
 		cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
@@ -133,7 +139,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, reg)
 
-		renewed, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance)
+		renewed, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0)
 		if err != nil || renewed {
 			t.Fatalf("renewRoleClaim = %t, %v; want the renewal dropped and no error", renewed, err)
 		}
@@ -187,7 +193,12 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, reg)
 
-		claim(t, claimant, roleClaimSecondInstance, role)
+		// The claim this row tests, sent once and under no deadline, as on main: a send again would
+		// not be the claim whose lost race the row reads (race.Lost).
+		if _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance}); err != nil {
+			t.Fatalf("claim %s for %s: %v", role, claimant, err)
+		}
+		cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
 		if race.Lost() != 1 {
 			t.Fatalf("%d claims lost the race, want 1", race.Lost())
 		}
@@ -246,9 +257,7 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	if err != nil {
 		t.Fatalf("encode the claim an earlier listener stored: %v", err)
 	}
-	if _, err := reg.roleKV.Legacy().Put(role, claim); err != nil {
-		t.Fatalf("store the %d-byte role: %v", len(role), err)
-	}
+	testnats.PutFixture(t, fmt.Sprintf("the claim of the %d-byte role", len(role)), reg.roleKV.WatchHandle(), role, claim)
 	// The pass scans the bucket, which any copy may answer, so every copy holds the claim first.
 	cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
 	race := raceRoles(t, cluster, reg)

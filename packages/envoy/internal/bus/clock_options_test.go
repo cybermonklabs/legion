@@ -73,15 +73,17 @@ func TestWithClockSetsTheClockOfAClientsTimers(t *testing.T) {
 
 // natsGosDefaultTimeout is nats.go's own default timeout of a jetstream handle opened with no
 // option (jetstream.New's defaultAPITimeout, nats.go v1.55.0 jetstream.go:481), which nats.go
-// does not export: the bound it gives a request on the handle whose context names no deadline.
+// does not export: the bound it would give a request on the handle whose context names no
+// deadline, and which the bus replaces with the client's request wait (jetStreamOptions).
 const natsGosDefaultTimeout = 5 * time.Second
 
 // WithJetStreamDefaultTimeout sets the default timeout of the jetstream handle that a KV handle
 // opened on the client's connection goes through (wrapKeyValue): the bound nats.go gives a request
-// on it whose context names no deadline. A client built without it, or with zero or less, keeps
-// nats.go's own 5 s, as a connection no client owns does, and one built with a minute takes the
-// minute. The row reads the timeout off the handle's jetstream context (jetstream.JetStream's
-// Options), so it waits out no bound.
+// on it whose context names no deadline. A client built without it, or with zero or less, takes
+// its own request wait (jetStreamWait), and so does a connection no client owns, since the bus
+// opens every such handle with that wait in place of nats.go's own 5 s; one built with a minute
+// takes the minute. The row reads the timeout off the handle's jetstream context
+// (jetstream.JetStream's Options), so it waits out no bound.
 func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -90,19 +92,22 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 		// options are the client's; unowned opens the handle on a connection no client owns.
 		options []ConnectOption
 		unowned bool
-		want    time.Duration
+		// want is the bound expected, and zero where it is the client's own request wait, which
+		// answered sets to the time left to the test's give-up.
+		want time.Duration
 	}{
-		{name: "without the option", want: natsGosDefaultTimeout},
-		{name: "with zero", options: []ConnectOption{WithJetStreamDefaultTimeout(0)}, want: natsGosDefaultTimeout},
-		{name: "with less than zero", options: []ConnectOption{WithJetStreamDefaultTimeout(-time.Second)}, want: natsGosDefaultTimeout},
+		{name: "without the option"},
+		{name: "with zero", options: []ConnectOption{WithJetStreamDefaultTimeout(0)}},
+		{name: "with less than zero", options: []ConnectOption{WithJetStreamDefaultTimeout(-time.Second)}},
 		{name: "with a minute", options: []ConnectOption{WithJetStreamDefaultTimeout(time.Minute)}, want: time.Minute},
-		{name: "on a connection no client owns", unowned: true, want: natsGosDefaultTimeout},
+		{name: "on a connection no client owns", unowned: true, want: RequestTimeout},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var (
 				conn *nats.Conn
 				js   nats.JetStreamContext
+				want = row.want
 			)
 			if row.unowned {
 				conn = testnats.Connect(t, uri)
@@ -118,14 +123,20 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 				}
 				t.Cleanup(func() { closeClient(t, client) })
 				conn, js = client.Connection(), client.JS()
+				if want == 0 {
+					want = client.jetStreamWait()
+				}
 			}
 			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
 			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 			if err != nil {
 				t.Fatalf("open the bucket: %v", err)
 			}
-			if got := kv.Streams().Options().DefaultTimeout; got != row.want {
-				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, row.want)
+			if want == natsGosDefaultTimeout {
+				t.Fatalf("control: the row's expected bound is nats.go's own %s, which the bus no longer leaves on a handle", natsGosDefaultTimeout)
+			}
+			if got := kv.Streams().Options().DefaultTimeout; got != want {
+				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, want)
 			}
 		})
 	}

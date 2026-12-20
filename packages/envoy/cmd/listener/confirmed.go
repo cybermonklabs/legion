@@ -370,16 +370,19 @@ const (
 )
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
-// send asks to be kept, asks for no keep time, and its copy is bus.KeptCopyUnanswered, naming
-// no source session and delivering no Dispatch post. The walk that drops a copy at the end of
-// its keep window sends its dead letter to the copy's source session and to nobody else, and
-// tells Dispatch of a copy of its delivery of a post with an expiry notice (judgeKeptRoleCopy),
-// which Dispatch settles that delivery's attempt by. A copy kept for a time Dispatch chose is
-// owed a notice too, naming the original dedupe key and keep time. With the compatibility
-// setting off, a send that would tell nobody is refused rather than kept when its role has no
-// live holder and nothing is handed off (noHolder). Its sender learns at once that nothing waits
-// for the role. Dispatch's delivery of a post and a send that asks for a keep time can be kept
-// without a source session, since Dispatch hears of the copy's end.
+// send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session,
+// delivering no Dispatch post and asking for no keep time under Dispatch's source. The walk that
+// drops a copy at the end of its keep window sends its dead letter to the copy's source session and
+// to nobody else, and tells Dispatch of a copy of its delivery of a post with an expiry notice
+// (judgeKeptRoleCopy), which Dispatch settles that delivery's attempt by. A copy kept for a time
+// Dispatch chose is owed a notice too, naming the original dedupe key and keep time. A Legion
+// daemon's publish that asks for a keep time names its own session as its source, so its copy is
+// owed a dead letter to that session; one that names no source session tells nobody, and is
+// refused as any such send is. With the compatibility setting off, a send that would tell nobody is
+// refused rather than kept when its role has no live holder and nothing is handed off (noHolder).
+// Its sender learns at once that nothing waits for the role. Dispatch's delivery of a post and
+// Dispatch's send that asks for a keep time can be kept without a source session, since Dispatch
+// hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
 	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention.For) == bus.KeptCopyUnanswered
 }
@@ -504,15 +507,18 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 //
 // It is also the one place a message to a Legion role of a released issue pod that no daemon
 // answers for is seen at all, so once nothing was handed off, and no keep was refused before it,
-// it raises the wake report beside the answer, before either answer and waiting for neither
-// (reportRoleWake). Both answers need it: a kept copy waits within its keep window
-// until a live session holds the role again, and a publish with keep: false keeps
-// nothing and is still answered 404, so only the wake brings the released pod back to claim the
-// role, drain what was kept for it (drainKeptRole) and take the sender's next attempt. The report
-// names the role and nothing else; which daemon owns it, and whether any claim of that role is
-// released, is for the daemons to decide, and a daemon acts on it only for a released claim of its
-// own, so for a role whose newest agent is not released the wake raised after the hand-off rather
-// than before it changes nothing.
+// it raises the role's wake report (reportRoleWake), one for each send, waiting for neither
+// answer. A send that keeps nothing raises it before its 404; a send that keeps raises it once the
+// keep is decided, marked kept when the copy is stored, because a daemon starts a role that has no
+// claim only on a kept report, so that the role's first process finds the copy. Both answers need
+// the wake: a kept copy waits within its keep window until a live session holds the role again,
+// and a publish with keep: false keeps nothing and is still answered 404, so only the wake brings
+// the released pod back to claim the role, drain what was kept for it (drainKeptRole) and take
+// the sender's next attempt. The report names the role and whether its copy was kept, and nothing
+// else; which daemon owns it, and whether any claim of that role is released, is for the daemons
+// to decide, and a daemon acts on it only for a released claim of its own, or, for a kept report,
+// for an unclaimed role of its own issue's task, so for a role whose newest agent is not released
+// the wake raised after the hand-off rather than before it changes nothing.
 func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
@@ -539,24 +545,30 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		return
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
-	if keepable && !refuseNoSourceSession {
+	keeps := keepable && !refuseNoSourceSession
+	if keeps {
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
 			s.keepNotSent(refusal)
 			return
 		}
+	} else {
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 	}
-	reportRoleWake(s.d, s.d.delivery.logger, s.role)
 	// The wake is what this message costs its sender, whether it is kept or answered 404 below,
 	// but for a keep that the bus refused before it sent anything or that no JetStream answered.
 	s.record.charge.woke()
 	refuse := s.record.refuseRoleHolder
-	if keepable {
-		if refuseNoSourceSession {
-			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention); err == nil {
+	if refuseNoSourceSession {
+		refuse = s.record.refuseRoleNoSourceSession
+	}
+	if keeps {
+		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention)
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
+		if err == nil {
 			s.kept(result, kept)
 			return
-		} else if notSent(err) || keepUnanswered(err) {
+		}
+		if notSent(err) || keepUnanswered(err) {
 			// The keep stored nothing: it costs nothing, its wake included, unless an earlier
 			// forward may have stored the message (senderCharge.keepFailed).
 			s.record.charge.keepFailed(err)

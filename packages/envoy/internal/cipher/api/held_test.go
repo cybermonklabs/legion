@@ -393,6 +393,8 @@ func TestHeldLauncherRouteIsRefused(t *testing.T) {
 	if n := b.count(t, `select count(*) from enrollments where launcher_credential_id = $1`, adaCredential); n != 0 {
 		t.Errorf("ada's refused enrollment made %d enrollments, want none", n)
 	}
+	status, body = b.launcher(t, adaKey, adaCredential, http.MethodPut, "/v1/operator/containers/githubtoken.ada", map[string]string{"value": "token"})
+	expectRefused(t, "ada's container write while Dispatch holds her", heldAda, status, body)
 	status, body = enrol(bobCredential, bobKey)
 	expectServed(t, "bob's enrollment", status, body)
 

@@ -109,36 +109,44 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 
 // reconcileDeleted brings sessionID's cache entry in line with the bucket after a delete through
 // kv, a handle of epoch, that answered past revision, and that deleted the record when deleted:
-// it applies the key's latest history entry, which is the delete marker unless a write has landed
-// since, or, when the history cannot be read within ctx, evicts the entry behind a fence just past
-// revision. A latest entry at a revision the cache's fence already holds is no news - a delete
+// it applies the key's newest entry, which is the delete marker unless a write has landed since,
+// or, when that entry cannot be read within ctx, evicts the entry behind a fence just past
+// revision. A newest entry at a revision the cache's fence already holds is no news - a delete
 // that read nothing and so deleted nothing - and the cache is left as it is, its row and that row's
-// chunks named. A delete that deleted nothing leaves the cache as it is when the history cannot be
+// chunks named. A delete that deleted nothing leaves the cache as it is when the entry cannot be
 // read either: nothing it did changed the bucket, and evicting the row would leave the chunks of a
 // record that still stands to the collection. A manifest another listener stored since is evicted
 // behind that fence rather than applied: the copy joins a manifest only from the chunks its watcher
 // delivered, which may not have reached it yet, and the watcher delivers that manifest after its
 // chunks, past the fence.
+//
+// The newest entry is one stream message get from the bucket stream's leader
+// (bus.KeyValue.NewestFromLeader), which answers a marker as a marker at the sequence it is stored
+// at. It was a read of the key's whole history through a watch, which created a consumer on the
+// bucket's stream for every delete and deleted it again, to use the history's last entry alone:
+// two requests and a consumer where one request answers, and a consumer that closes while
+// another reader lists the stream's consumers is one that list can name twice (internal/bus's
+// consumer list, INFRA-7852).
 func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64, deleted bool) {
-	// A history that does not answer falls back to the fence below: the delete itself answered.
-	// ReadHistory ends with ctx; bus.RequestTimeout on the registry's timer clock bounds it for a
-	// caller that answers no request and so passes a context that never ends.
-	historyCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
-	entries, err := kv.ReadHistory(historyCtx, sessionID)
+	// A read that does not answer falls back to the fence below: the delete itself answered.
+	// bus.RequestTimeout on the registry's timer clock bounds the read for a caller that answers
+	// no request and so passes a context that never ends.
+	newestCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
+	newest, err := kv.NewestFromLeader(newestCtx, sessionID)
 	cancel()
 	if err != nil && !deleted {
 		return
 	}
 	r.mu.Lock()
 	var latest kvwatch.Entry
-	if err == nil && len(entries) > 0 {
-		latest = kvwatch.JetStreamEntry(entries[len(entries)-1])
+	if err == nil {
+		latest = kvwatch.LegacyEntry(newest)
 		if latest.Op == kvwatch.OpPut && latest.Revision <= r.cache.FenceFor(epoch, sessionID) {
 			r.mu.Unlock()
 			return
 		}
 	}
-	if err != nil || len(entries) == 0 || (latest.Op == kvwatch.OpPut && kvchunk.IsManifest(latest.Value)) {
+	if err != nil || (latest.Op == kvwatch.OpPut && kvchunk.IsManifest(latest.Value)) {
 		// KeyValue.Delete does not return its revision. A successful delete must
 		// still fence off any watcher update from the preceding revision while the
 		// delete marker remains pending.

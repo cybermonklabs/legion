@@ -22689,7 +22689,7 @@ test("dispatch read --history of a full page ends with the route that reads the 
 const OLDER_DISPATCH =
   "This Dispatch (http://dispatch.test) predates post corrections: it has no route by which an " +
   "agent edits or deletes a post or reads the bodies one replaced. Until it is deployed with " +
-  "this release's server, a correction is one more post saying what changed.";
+  "this release's server, leave the post as it is.";
 
 /** One call against a Dispatch older than the post corrections: the routes that build has answer
  *  through `answer`, and every other request gets its router's no-route 404. The client retries

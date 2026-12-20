@@ -11,7 +11,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -34,11 +34,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, InboxRow, MyReplyRow } from "../../api/types";
+import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
+import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -69,17 +70,20 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** A client holding everything the Inbox reads, with `asks` open and `rows` in the Inbox's own
- *  thread read (`seedInbox`). The refetch a landed press triggers is answered from the same
- *  rows. */
-function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
+/** A client holding everything the Inbox reads, with `asks` open and `rows` in its thread
+ *  read (`seedInbox`), and Done's answers read holding `answers`, none unless given. */
+function seeded(
+  rows: readonly MyReplyRow[],
+  asks: readonly InboxRow[] = [],
+  answers: MyAnswersResponse = answersPage([])
+): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  return seedInbox(client, rows, asks, restores);
+  return seedInbox(client, rows, asks, restores, answers);
 }
 
 function rowIds(): string[] {
@@ -733,16 +737,21 @@ test("Select all over the Inbox's own read names every row of the group by id an
   });
 });
 
-test("Select all in the paged Dismissed view sends the narrowing with that list's read mark", async () => {
+test("Select all in Done's paged list sends the narrowing with its Dismissed read's mark", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 2 });
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+      ]),
+    ],
   });
-  renderInbox(client, "/?show=dismissed");
+  renderInbox(client, "/?show=done");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -761,9 +770,126 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
   });
 });
 
-// Under a Type filter that narrows the threads the paged view's Select all goes to the route by
-// type, so a Move to Inbox of the Comment rows puts back no ask's thread.
-test("Select all in the paged Dismissed view under Comment sends the narrowing by type", async () => {
+/** Done over the answered question `ask-1`, which waits on bob now and whose thread the reader
+ * dismissed, and the dismissed Comment thread `c1`. The answer history says question even when
+ * the thread was started by a typed Decision block. */
+function seededDone(askType: "question" | "decision" | "approval" = "question"): QueryClient {
+  const client = seeded(
+    [],
+    [],
+    answersPage([answerEntry({ at: "2026-10-12T00:30:00Z", waiting_on_person: "bob" })])
+  );
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [
+      threadsRead([
+        dismissedAskThread("ask-1", "2026-10-12T01:00:00Z", { ask_type: askType }),
+        replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
+      ]),
+    ],
+  });
+  return client;
+}
+
+/** Select all over Done's list at `address`, which draws `listed`, then Move to Inbox: the
+ * one route and body the press sent. Counting both writers detects an unintended fallback too. */
+async function moveAllToInbox(
+  address: string,
+  listed: readonly string[],
+  askType: "question" | "decision" | "approval" = "question"
+): Promise<{ body: unknown; by: "kind" | "type" }> {
+  const user = userEvent.setup();
+  const byKind = answerInboxDismisses();
+  const byType = answerInboxDismissesByType();
+  byKind.mockResolvedValue({ dismissed: listed.length });
+  byType.mockResolvedValue({ dismissed: listed.length });
+  renderInbox(seededDone(askType), address);
+  await waitFor(() => expect(rowIds()).toEqual([...listed]));
+  const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
+  await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
+  await screen.findByText("1 selected");
+  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await screen.findByText("Every row selected");
+  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
+  const typed = byType.mock.calls[0];
+  return typed === undefined
+    ? { body: byKind.mock.calls[0]?.[0], by: "kind" }
+    : { body: typed[0], by: "type" };
+}
+
+// The by-type route can name exactly the Type-filtered threads, including an ask's thread.
+// The old Reply address is read as Comment and Message, never sent as a visible Reply type.
+test.each([
+  ["Type = Question", "/?show=done&type=question", ["reply:ask-1"], ["question"]],
+  ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment"]],
+  ["the legacy Reply address", "/?show=done&type=reply", ["reply:c1"], ["comment", "message"]],
+  [
+    "Type = Question and Comment",
+    "/?show=done&type=question,comment",
+    ["reply:c1", "reply:ask-1"],
+    ["question", "comment"],
+  ],
+  [
+    "the legacy Question and Reply address",
+    "/?show=done&type=question,reply",
+    ["reply:c1", "reply:ask-1"],
+    ["question", "comment", "message"],
+  ],
+] as const)(
+  "Select all in Done under %s moves only the drawn types back",
+  async (_case, address, listed, types) => {
+    expect(await moveAllToInbox(address, listed)).toEqual({
+      body: { dismiss_through: AS_OF, restore: true, type: [...types] },
+      by: "type",
+    });
+  }
+);
+
+test("Done keeps an answered Decision thread under Decision and restores only Decision threads", async () => {
+  expect(await moveAllToInbox("/?show=done&type=decision", ["reply:ask-1"], "decision")).toEqual({
+    body: { dismiss_through: AS_OF, restore: true, type: ["decision"] },
+    by: "type",
+  });
+});
+
+// The server narrowing carries no Assignee selection. A selection containing another person
+// therefore names the drawn ids rather than restoring hidden rows.
+test.each([
+  ["another person only", "/?show=done&assignee=bob", ["reply:ask-1"]],
+  [
+    "the reader and another person",
+    "/?show=done&assignee=alice&assignee=bob",
+    ["reply:c1", "reply:ask-1"],
+  ],
+] as const)(
+  "Select all in Done with Assignee = %s moves the selected rows back by id",
+  async (_case, address, listed) => {
+    expect(await moveAllToInbox(address, listed)).toEqual({
+      body: { restore: true, threads: [...listed] },
+      by: "kind",
+    });
+  }
+);
+
+// With no Type value and an Assignee selection of the reader alone or of everyone, the narrowing
+// names exactly the dismissed threads the list holds, the ones behind Show more included.
+test.each([
+  ["the reader", "/?show=done&assignee=alice"],
+  ["everyone", "/?show=done&assignee=everyone"],
+] as const)(
+  "Select all in Done with no Type and Assignee = %s sends the narrowing",
+  async (_case, address) => {
+    expect(await moveAllToInbox(address, ["reply:c1", "reply:ask-1"])).toEqual({
+      body: { dismiss_through: AS_OF, kind: ["reply", "agent"], restore: true },
+      by: "kind",
+    });
+  }
+);
+
+// Under a Type filter the paged view's Select all goes to the route by type, so moving Comment
+// rows to the Inbox puts back no ask's thread.
+test("Select all in Done under Comment sends the narrowing by type", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
@@ -773,13 +899,13 @@ test("Select all in the paged Dismissed view under Comment sends the narrowing b
     pageParams: [undefined],
     pages: [
       threadsRead([
-        replyRow("c1"),
-        replyRow("q1", { ask_type: "question", kind: "ask" }),
-        replyRow("c9"),
+        replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
+        replyRow("q1", { ask_type: "question", dismissed_at: "2026-10-12T01:15:00Z", kind: "ask" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T01:00:00Z" }),
       ]),
     ],
   });
-  renderInbox(client, "/?show=dismissed&type=comment");
+  renderInbox(client, "/?show=done&type=comment");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -796,9 +922,8 @@ test("Select all in the paged Dismissed view under Comment sends the narrowing b
   expect(byKind).not.toHaveBeenCalled();
 });
 
-// A server that serves no route by type answers 404, and the press is refused: the rows it took
-// are back where they stood and the page says what did not happen. It is never sent to the route
-// by kind, which would put back every thread of the kind.
+// A server that serves no route by type refuses the press. The rows return with the refusal;
+// the request never falls back to the broader route by kind.
 test("an old server's 404 refuses the Move to Inbox by type and puts the rows back", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
@@ -812,9 +937,14 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:30:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T01:00:00Z" }),
+      ]),
+    ],
   });
-  renderInbox(client, "/?show=dismissed&type=comment");
+  renderInbox(client, "/?show=done&type=comment");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -830,7 +960,6 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
   expect(byKind).not.toHaveBeenCalled();
 });
-
 /** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
  *  short rows beside a reading column, below it cards. */
 const testWindow = window as unknown as {
@@ -922,7 +1051,7 @@ test("a dismissal the reader stopped says it may have been made, not that it was
 });
 
 // A move back to the Inbox the reader stopped may have been made as well: the rows come back to
-// the Dismissed view, and the page says so in the words of the move, not of a dismissal.
+// Done, and the page says so in the words of the move, not of a dismissal.
 test("a move back to the Inbox the reader stopped says it may have been made", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -933,9 +1062,14 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   const client = seeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
+    pages: [
+      threadsRead([
+        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" }),
+        replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" }),
+      ]),
+    ],
   });
-  renderInbox(client, "/?show=dismissed");
+  renderInbox(client, "/?show=done");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);

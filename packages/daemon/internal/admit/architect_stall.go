@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -326,7 +327,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 			Role: claim.RoleArchitect, Reason: reason}, stall.at); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: the controller was told a root's architect has stalled",
 				"issue", stall.root.Key, "arm", string(stall.arm), "phase", stall.root.Phase,
 				"generation", stall.root.TreeRun(), "reason", reason)
@@ -438,8 +439,8 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // A task a let-go took back from a turn (supervise.Delivery.Interrupted) is one a turn of the
 // architect did confirm. Every relaunch takes the claim's task back so (supervise's
 // Machine.interrupted): a death, an out-of-memory kill, the stale-plugin relaunch, a repoint, the
-// stall backstop and a held suspension's deadline. The take-back copies the task under a new id,
-// keeps its QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
+// stall backstop and a held suspension's deadline. The take-back keeps the task's id and its
+// QueuedAt, clears its confirmation and marks it, and the task waits for the relaunch to
 // send it again, whose ready counts it again. The mark is never cleared, so a task a later refusal
 // takes back again is still counted from that ready, which is then the later moment anyway. In
 // suspended, failed and retired such a task counts nothing: a suspended claim has no process, and

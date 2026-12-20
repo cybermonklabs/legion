@@ -54,7 +54,7 @@ func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 func githubFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) {
 	return func(id string, fact intake.Fact) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s (%T): %v", id, fact, err)
 		}
 	}
@@ -201,7 +201,7 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			seedLateIssue(t, pool, phase.Merging, "retro", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)),
 				record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head-c"})
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil))
+			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil, testCore))
 			apply("merged-read", lateMerged)
 			assertPhase(t, pool, phase.Verifying)
 			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {
@@ -237,7 +237,7 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
 	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	read := webhook
 	read.HeadSHA = ""
 	for _, tc := range []struct {
@@ -256,7 +256,7 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
 			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("rename the widget", headOne)})
+				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
 		})
 	}
 }
@@ -264,25 +264,25 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 // A deciding review submitted before the entry the reviewer's run stands at was raised, the start
 // of that run (record.Run.StartedAt), is a review of an earlier round, and decides nothing of the round
 // that stands, however late it is applied - a webhook redelivered late, or a message the intake
-// gave up on and replayed: a person's by that time alone, and the review App's when its footer also
-// names an entry other than the run's (intake.PullRequestReview.LegionEntry). It is dropped before
-// anything is written, so the round records no refusal of it either, even where its footer names
+// gave up on and replayed: a person's by that time alone, and the review App's when its record also
+// names an entry other than the run's (record.SubmittedReview.Entry). It is dropped before
+// anything is written, so the round records no refusal of it either, even where its record names
 // a head that is no longer the pull request's. Here round 1 (entry 1) ended undecided at the head
 // it reviewed and round 2 (entry 2) stands at that same head, raised at raised.
 //
 // What the rule leaves deciding: the review App's review of the earlier entry whose submission
 // time is after the raise, which is the reviewer's review of the round that stands after a carried
 // hand-over's promotion raised its entry in the middle of that round, and is also a late review
-// whose GitHub time runs ahead of the daemon's clock (decided only when its footer names the
-// current head, refusesRound); a footer that names no entry; a person's review with no submission
+// whose GitHub time runs ahead of the daemon's clock (decided only when its record names the
+// current head, refusesRound); a record that names no entry; a person's review with no submission
 // time; and any review submitted after the raise.
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
 	before, after := raised.Add(-time.Hour), raised.Add(time.Hour)
-	app := func(state, body string, at time.Time) intake.PullRequestReview {
+	app := func(state, body string, submitted *record.SubmittedReview, at time.Time) intake.PullRequestReview {
 		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: at, State: state, CommitID: headOne,
-			HeadSHA: headOne, Author: testReviewApp, Body: body}
+			HeadSHA: headOne, Author: testReviewApp, Body: body, Submitted: submitted}
 	}
 	person := func(at time.Time) intake.PullRequestReview {
 		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: at, State: "changes_requested", CommitID: headOne,
@@ -294,15 +294,15 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		// decides is the state the review decides round 2 with, "" for none.
 		decides string
 	}{
-		{name: "a review-App approval whose footer names the earlier entry",
-			review: app("approved", reviewBodyOfEntry("ship it", "ses-reviewer", headOne, 1), before)},
+		{name: "a review-App approval whose record names the earlier entry",
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
 		{name: "a person's changes request submitted before the entry was raised", review: person(before)},
-		{name: "a review-App changes request of the earlier entry whose footer names another head",
-			review: app("changes_requested", reviewBodyOfEntry("rename the widget", "ses-reviewer", headTwo, 1), before)},
+		{name: "a review-App changes request of the earlier entry whose record names another head",
+			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", reviewBodyOfEntry("ship it", "ses-reviewer", headOne, 1), after), decides: "approved"},
-		{name: "a review-App approval whose footer names no entry",
-			review: app("approved", reviewBody("ship it", headOne), before), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
+		{name: "a review-App approval whose record names no entry",
+			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
 		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
 		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
 	} {

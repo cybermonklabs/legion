@@ -4,18 +4,16 @@ import (
 	"go/importer"
 	"go/token"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
 func TestTheBoundaryInventoryNamesCopiedCodesAndPassedProcRoots(t *testing.T) {
 	t.Parallel()
-	lookup, err := testtypes.CompiledDependencies("../../...")
+	inventory, err := daemonInventoryOnce()
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	imports := importer.ForCompiler(fset, "gc", lookup)
+	imports := importer.ForCompiler(fset, "gc", inventory.lookup)
 	t.Run("planted copied codes", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_copied_codes.go", `package supervise
 import (

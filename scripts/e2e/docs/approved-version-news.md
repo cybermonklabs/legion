@@ -124,7 +124,7 @@ and every check that nothing arrives watches a window, from the act it is about 
 
 What part one stands in for lies outside the approval path:
 the broker is a native `nats-server`;
-GitHub is a REST stand-in of the driver's own, `versionNewsGitHub` (each repository with default branch `main`, as the package's `repositoriesGitHub` answers it; the pull request of each member seeded in `testing` or `reviewing` open at its head, a full commit ID, on a base tip of its own, which the launch of a reviewer reads its base from; every other request answered 404);
+GitHub is a REST stand-in of the driver's own, `versionNewsGitHub` (each repository with default branch `main`, as the package's `repositoriesGitHub` answers it; the ref of `main`, which each launch of a role reads before its repository role file; the pull request of each member seeded in `testing` or `reviewing` open at its head, a full commit ID, on a base tip of its own, which the launch of a reviewer reads its base from; every other request answered 404);
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions its own workspace.
 
@@ -178,7 +178,7 @@ The reason is that the listener is built and tested against the checkout's nats-
 The lib's broker still starts, and part two leaves it idle.
 Dispatch is the real server, on that broker, with the person `smoke`.
 Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own.
-Its `review_round_cap` is the loader's own default, 3, which `testConfig` (`internal/daemon/daemon_test.go`) gives every daemon it builds, so the state a pane's `legion` tool reads is one the daemon API contract describes.
+It runs on the loader's own defaults, which `testConfig` (`internal/daemon/daemon_test.go`) gives every daemon it builds, so the state a pane's `legion` tool reads is one the daemon API contract describes.
 The daemon's own notices go to the package's `noticeListener`, so a session hears the daemon only as a task on its worker stream, and what it hears over Envoy is another session's message.
 The runtime starts only the claims a run seeds, so a phase the daemon starts after a step's act, such as the implementer a stale reviewer's move back starts, runs no session.
 

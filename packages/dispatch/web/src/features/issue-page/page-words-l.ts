@@ -332,7 +332,11 @@ export const BOX_PICKER_NAMES = freeze({
  * (`instruction`), that no row matches (`empty`), that an opened row holds no parts
  * (`parts_none`), where the agent list behind the agent and role rows stands (`agents`), said of
  * the list and of no part of the system behind it, and what a role's row says of a role no
- * running session holds (`stopped_role`). The list's loading line and its failed read are the
+ * running session holds: while the box writes a comment of the issue, which keeps its mention for
+ * that role's next session within the hour, `stopped_role_kept`, the words
+ * `REF_PICKER_COMMENT_STOPPED_ROLE` says in an issue's other composer; while it replies to a
+ * message, asks a question or edits a comment, which tell the role nothing, `stopped_role`
+ * (`pickerWordsFor`). The list's loading line and its failed read are the
  * page's own `ANSWER_LINES.references_loading` and `references_unreadable`, which
  * `IssueComposer.tsx` hands the picker beside these.
  */
@@ -346,6 +350,7 @@ export const BOX_PICKER_LINES = freeze({
   instruction: "Type to search.",
   parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
   stopped_role: "not running, so not told",
+  stopped_role_kept: "not running: a mention waits an hour for it",
 } as const);
 
 export default {
@@ -403,13 +408,6 @@ export default {
       composer_form: "Draft",
       composer_edit: "Edit comment",
       composer_mentioned: "Mentioned",
-      /** The field's description, which a screen reader reads beside its name for a reader who
-       *  cannot see the chips: what the line's keys do, on the write line and on the line that
-       *  edits a comment. */
-      composer_keys:
-        "Enter sends and Shift+Enter starts a new line; @ links an agent, a role or a person, # an issue, and [[ anything else",
-      composer_keys_edit:
-        "Enter saves and Shift+Enter starts a new line; @ links an agent, a role or a person, # an issue, and [[ anything else",
       /** The words of the state mark before an agent: its accessible name (`AgentName`'s
        *  `stateWords`), which a screen reader reads on the box's target line, and which the agent
        *  rows of the box's picker carry in their marks too, though no screen reader reads it
@@ -433,15 +431,15 @@ export default {
       /** What the box at the foot of the outline says while it is empty and writes a comment or
        *  a question on the issue itself: where the words go, as the reply's and the statement's
        *  placeholders say where theirs go. */
-      issue_placeholder: "Write on the issue…  (Enter sends)",
-      /** Each placeholder of that box in the shorter words it says at 760 px and below, where
-       *  its line is about 240 px wide and a placeholder is one line, cut by the line's edge:
-       *  each fits that width whole. */
+      issue_placeholder: "Write on the issue…",
+      /** Each placeholder of that box in the words it says at 760 px and below, where its line
+       *  is about 240 px wide and a placeholder is one line, cut by the line's edge: each fits
+       *  that width whole. */
       issue_placeholder_phone: "Write on the issue…",
       reply_placeholder_phone: "Your reply, under the row…",
       edit_placeholder_phone: "Your comment, rewritten…",
       /** What the box says while it is empty and writes a comment on a statement. */
-      statement_placeholder: "Your comment on the statement…  (Enter sends)",
+      statement_placeholder: "Your comment on the statement…",
       /** The same in the shorter words the box says at 760 px and below, which fit its line
        *  whole. */
       statement_placeholder_phone: "Comment on the statement…",

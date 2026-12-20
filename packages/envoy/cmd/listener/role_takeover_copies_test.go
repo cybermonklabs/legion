@@ -118,7 +118,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	}
 	t.Cleanup(client.Close)
 	sessionClock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, sessionClock.Now, session.WithSessionTTL(2*session.GoneHorizon))
 	listenerClock := &copiesClock{}
 	// The routes read the deps they were built over at each request, so the clocks and the
 	// publish route's confirmation record set here are the ones they use. Their bounds hold on a

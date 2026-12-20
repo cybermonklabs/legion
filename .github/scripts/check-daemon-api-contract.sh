@@ -46,7 +46,7 @@
 #
 # The base is the commit the change is compared with. For a merge group it is main's commit under
 # the group, which ci.yaml's targets job finds with .github/scripts/edited-migrations-base.sh and
-# .github/scripts/with-legion-base.sh fetches and hands this check as DAEMON_API_CONTRACT_BASE:
+# .github/scripts/with-legion-base.sh hands this check as DAEMON_API_CONTRACT_BASE:
 # the queue builds each group on the head of the group ahead of it (the payload's
 # merge_group.base_sha), and against that commit a group would check its own entry alone, while
 # from main it checks every entry ahead of it too, so a group that passes has checked every entry
@@ -64,14 +64,17 @@
 # which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
 # them and 1 where it does not.
 #
-# Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
-# commit is absent the check fetches it from origin, one commit deep and without blobs
-# (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
-# needs no blob, and a base file's blob is fetched only where its rule reads it (version.go when
-# the change edits it, a frozen file or an entry file when the change edits a fixture or a
-# record). A read that fails refuses the change and names itself: a check that passes when it
-# cannot read proves nothing. So L is read from released-contracts.json at the head, and a head
-# without it, or whose file is not a non-empty JSON array of integers, is refused by name.
+# Every read is of git objects, and the checkout holds the history they need: the job runs
+# .github/scripts/fetch-main-history.sh after actions/checkout, which leaves HEAD's whole history
+# in it without the files (a partial clone of origin, `--filter=blob:none`). So the base commit
+# and its trees are there, and the diff of the two trees needs no blob; a base file's blob git
+# fetches from origin as the rule that reads it reads it (version.go when the change edits it, a
+# frozen file or an entry file when the change edits a fixture or a record). A base commit the
+# checkout does not hold is refused by name, naming that step, rather than fetched: this check
+# makes no fetch of its own. A read that fails refuses the change and names itself: a check that
+# passes when it cannot read proves nothing. So L is read from released-contracts.json at the
+# head, and a head without it, or whose file is not a non-empty JSON array of integers, is
+# refused by name.
 #
 # What it does not check: whether a change owes an entry (the shape gate and the review say so),
 # and whether a row of a frozen table names an entry (`TestNoFrozenRowNamesAnEntry` refuses that).
@@ -158,8 +161,9 @@ def refuse(path: str, message: str) -> None:
 
 
 def git(args: list[str], what: str, where: str, ok: tuple[int, ...] = (0,)) -> bytes:
-    """git's output, or a refusal naming what could not be read. GIT_TERMINAL_PROMPT=0, so a fetch
-    that needs credentials fails by name rather than waiting on a prompt no one answers."""
+    """git's output, or a refusal naming what could not be read. GIT_TERMINAL_PROMPT=0, so a read
+    whose missing blob git fetches from origin fails by name where the fetch needs credentials,
+    rather than waiting on a prompt no one answers."""
     try:
         done = subprocess.run(
             ["git", *args], capture_output=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}
@@ -194,10 +198,10 @@ def json_at(rev: str, path: str, what: str) -> object:
 def merge_ref_parent() -> str:
     """The commit GitHub built this pull request's merge ref on: HEAD's first parent.
 
-    The checkout is one commit deep, which grafts HEAD's parents away: `git rev-parse HEAD^1`
-    answers as if the merge ref had none. The commit object keeps them, and `git cat-file commit
-    HEAD` prints it as it stands, header lines first. A merge ref is a merge commit, so a HEAD
-    with fewer than two parents is no merge ref, and its first parent says nothing of a base."""
+    The parents are read off the commit object, which `git cat-file commit HEAD` prints as it
+    stands, header lines first, so they are the merge ref's own however the checkout's refs stand.
+    A merge ref is a merge commit, so a HEAD with fewer than two parents is no merge ref, and its
+    first parent says nothing of a base."""
     what = "the commit GitHub built this pull request's merge ref on"
     parents = [
         line.removeprefix("parent ").strip()
@@ -216,28 +220,25 @@ def merge_ref_parent() -> str:
     return parents[0]
 
 
-def present(rev: str) -> bool:
+def in_checkout(sha: str, base_is: str) -> str:
+    """The base commit, which the checkout holds: the job's step that runs
+    .github/scripts/fetch-main-history.sh leaves HEAD's whole history in the checkout, and the
+    merge ref's first parent is one of its commits. The look runs with lazy fetching off, so a
+    partial clone answers with the commits it holds rather than fetching this one from origin."""
     try:
-        return subprocess.run(
-            ["git", "cat-file", "-e", f"{rev}^{{commit}}"], capture_output=True
-        ).returncode == 0
+        done = subprocess.run(
+            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
     except OSError as error:
         fatal(WORKFLOW, f"could not read the base: git could not be run ({one_line(error)})")
-
-
-def fetched(sha: str, base_is: str) -> str:
-    """The base commit, fetched from origin where this checkout lacks it: one commit deep in a
-    shallow checkout, and in any case without blobs, so it carries the base's trees."""
-    if not present(sha):
-        shallow = git(["rev-parse", "--is-shallow-repository"], "whether this checkout is shallow", WORKFLOW)
-        depth = ["--depth=1"] if shallow.strip() == b"true" else []
-        git(
-            ["fetch", "--no-tags", "--filter=blob:none", *depth, "origin", sha],
-            f"the base, {base_is}",
+    if done.returncode != 0:
+        fatal(
             WORKFLOW,
+            f"could not read the base, {base_is}: this checkout holds no such commit, so the step "
+            f"that fetches the history, .github/scripts/fetch-main-history.sh, did not run in it",
         )
-        if not present(sha):
-            fatal(WORKFLOW, f"could not read the base, {base_is}: origin's fetch did not bring the commit")
     return sha
 
 
@@ -288,7 +289,7 @@ else:
         )
     sha = merge_ref_parent()
     base_is = f"the commit GitHub built this pull request's merge ref on ({sha})"
-    base = fetched(sha, base_is)
+    base = in_checkout(sha, base_is)
 head = git(["rev-parse", "--verify", "HEAD^{commit}"], "HEAD", SCRIPT).decode().strip()
 
 # What the change does, path by path: the two trees' diff, with no rename read (a rename is a

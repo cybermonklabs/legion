@@ -53,13 +53,20 @@ type Servers struct {
 	Hooks *testnats.Hooks
 }
 
-// Start starts topo's servers, with the hooks armed.
+// Start starts topo's servers, with the hooks armed. On a server whose new cluster's first meta
+// leader needs every member's vote (electsOnEveryVote), a cluster's members keep their stores in
+// memory (testnats.StartClusterOnMemoryFilesystem), so a node's slow disk cannot split that
+// election past the rows' deadline. A lone server, and a cluster of any other version, keeps its
+// stores on disk.
 func Start(t *testing.T, topo Topology) *Servers {
 	t.Helper()
 	s := &Servers{Topology: topo}
 	if topo.Members == 1 {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
+	} else if electsOnEveryVote[natsserver.VERSION] {
+		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
+		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	} else {
 		s.Cluster = testnats.StartCluster(t, topo.Members)
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
@@ -68,12 +75,18 @@ func Start(t *testing.T, topo Topology) *Servers {
 	return s
 }
 
+// electsOnEveryVote are the hooked nats-server versions whose new cluster's JetStream meta group
+// elects its first leader only on every member's vote in one term: v2.15.4, which starts that group
+// as a recovering one (testnats.StartClusterOnMemoryFilesystem says why that waits on the disk).
+// v2.10.29 elects on a quorum's votes (server/raft.go:3038-3045).
+var electsOnEveryVote = map[string]bool{"2.15.4": true}
+
 // clampsStartToReplicaLast are the hooked nats-server versions whose replicas clamp a consumer's
 // start sequence past their own last stream sequence to that sequence plus one: v2.10.29's
 // selectStartingSeqNo (server/consumer.go:4929-4935), which every replica runs when it creates a
 // consumer with no stored state (:962-970) and whose start it writes as the consumer's state
-// (:4945-4947). v2.15.1 clamps only a consumer with no start sequence (consumer.go:6463), and on a
-// cluster proposes the start when a replica becomes the consumer's leader (:6480-6488).
+// (:4945-4947). v2.15.4 clamps only a consumer with no start sequence (consumer.go:6652), and on a
+// cluster proposes the start when a replica becomes the consumer's leader (:6669-6677).
 var clampsStartToReplicaLast = map[string]bool{"2.10.29": true}
 
 // ClampsStartToReplicaLast reports whether the linked nats-server's replicas clamp a consumer's
@@ -82,11 +95,11 @@ func ClampsStartToReplicaLast() bool { return clampsStartToReplicaLast[natsserve
 
 // findsNoUnappliedConsumer are the hooked nats-server versions whose JetStream API answers a
 // consumer's info "consumer not found" while the meta layer has assigned the consumer and no
-// member has applied that assignment: v2.15.3's jsConsumerInfoRequest, where a member that has
-// not created the consumer's Raft node answers not found (server/jetstream_api.go:5715-5719).
-// v2.15.1 answers it with the assignment's config and no cluster information
-// (jetstream_api.go:5686-5701), and so does v2.10.29 (:4375-4387).
-var findsNoUnappliedConsumer = map[string]bool{"2.15.3": true}
+// member has applied that assignment: v2.15.4's jsConsumerInfoRequest, where a member that has
+// not applied the assignment and has not created the consumer's Raft node answers not found
+// (server/jetstream_api.go:5620, 5716-5722). v2.10.29 answers it with the assignment's config and
+// no cluster information (:4375-4387).
+var findsNoUnappliedConsumer = map[string]bool{"2.15.4": true}
 
 // InfoFindsAnUnappliedConsumer reports whether the linked nats-server answers the info of a
 // consumer whose assignment no member has applied (findsNoUnappliedConsumer). It switches a row
@@ -104,7 +117,7 @@ func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[nats
 // it leads the consumer delivers from there: messages before the start again, never fewer, which a
 // row's exact assertion reads as a failure (nats-server's, not the protocol's). It waits for
 // nothing on one copy, and nothing on a server that takes the start as the create gives it
-// (v2.15.1), whose rows keep creating while a replica lags.
+// (v2.15.4), whose rows keep creating while a replica lags.
 func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
 	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
@@ -171,7 +184,7 @@ func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, nam
 
 // HoldTheMetaLeaderBeforeTheRemoval forces, on an R1 cluster, the order a removal from outside
 // meets before RemoveFromOutside waits: the delete of consumer is answered by the member that stores
-// it once that member has applied the removal (nats-server v2.15.1 processClusterDeleteConsumer),
+// it once that member has applied the removal (nats-server v2.15.4 processClusterDeleteConsumer),
 // and the meta leader, another member, applies it later. Until it does, no member answers a read of
 // the consumer (jsConsumerInfoRequest: the storing member holds no assignment of it any more, and
 // the meta leader holds the assignment of a group it is no member of), so a read the code sends once
