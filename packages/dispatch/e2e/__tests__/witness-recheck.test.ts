@@ -407,9 +407,10 @@ test("a process of this run's own build that serves no re-check counts fails the
 
 /** One re-check pass on page A's writer: it closes the writer's connection with `closeCode`, 4412
  *  where it names none, at the settle's `closeAt`-th store read after another build's window, or as
- *  that window starts where `closeAt` is 0; the page opens its next connection at read `reopenAt`,
- *  which the server admits and sends the room's state at read `answerAt`, or, with `refusedWith`,
- *  refuses there with that close. */
+ *  that window starts where `closeAt` is 0, which only the first pass may name, since reads count
+ *  from 1; the page opens its next connection at read `reopenAt`, which the server admits and
+ *  sends the room's state at read `answerAt`, or, with `refusedWith`, refuses there with that
+ *  close. */
 interface Pass {
   readonly answerAt: number;
   readonly closeAt: number;

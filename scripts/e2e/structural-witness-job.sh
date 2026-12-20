@@ -2006,8 +2006,8 @@ for side in head base; do
     # and the shards' rows add up to the rows it lists. A skipped row is in that sum: each Job's
     # verdict judges its skips. Where the only shards short of a listing or of collected records
     # reached no verdict, and no fault tested before them holds, the rows are unproved for want of
-    # time. The sum is compared as text, so that a count of null, where no listing was read, never
-    # matches it.
+    # time. The sum is compared as text, so that a count that is not a number fails the comparison
+    # rather than the test command.
     exhaustive=false
     coverage_reason=""
     if [ "$other_short" -eq 1 ]; then any_cannot=1; coverage_reason="a shard left no listing or no collected records"

@@ -67,7 +67,11 @@ function holdConnections(writers: readonly DocWire[]): HeldConnections {
 }
 
 /** Whether a re-check pass ended `wire`'s `connection` since `at`. */
-function endedSince(wire: DocWire, at: number, connection: string | undefined): boolean {
+function endedSince(
+  wire: DocWire,
+  at: number,
+  connection: string | undefined
+): connection is string {
   return (
     connection !== undefined &&
     revokedSince(wire.closes, at).some((close) => close.connection === connection)
@@ -78,9 +82,7 @@ function endedSince(wire: DocWire, at: number, connection: string | undefined): 
  *  `held.at`: the page opens a replacement for it. */
 function revokedHeld(held: HeldConnections): [DocWire, string][] {
   return [...held.connections].flatMap(([wire, connection]) =>
-    connection !== undefined && endedSince(wire, held.at, connection)
-      ? [[wire, connection] as [DocWire, string]]
-      : []
+    endedSince(wire, held.at, connection) ? [[wire, connection] as [DocWire, string]] : []
   );
 }
 

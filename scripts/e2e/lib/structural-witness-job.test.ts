@@ -723,6 +723,12 @@ const groupedRun = (
   },
 ];
 
+/** `shards` with the third one-process shard's rows past their time budget (`Shard.late`). */
+const withLateThird = (shards: readonly Shard[]): Shard[] =>
+  shards.map((shard) =>
+    shard.processes === 1 && shard.shard === 3 ? { ...shard, late: true } : shard
+  );
+
 test("shards that ran the rows Playwright's listing of each gave it pass, though groups unbalance them", () => {
   const result = judge(scratch("shares-grouped"), groupedRun(grouped), {});
   expect(result.out).toContain(
@@ -734,9 +740,7 @@ test("shards that ran the rows Playwright's listing of each gave it pass, though
 });
 
 test("shards that ran the rows Playwright's listing of each gave them reach no verdict beside a late shard", () => {
-  const shards = groupedRun(grouped).map((shard) =>
-    shard.processes === 1 && shard.shard === 3 ? { ...shard, late: true } : shard
-  );
+  const shards = withLateThird(groupedRun(grouped));
   const result = judge(scratch("shares-grouped-late"), shards, {});
   expect(result.out).toContain("head-1-3 (structural-witness-head-1-3): no verdict:");
   expect(result.code).toBe(3);
@@ -793,9 +797,7 @@ test("shards that each ran their listing could not run where the listings leave 
 });
 
 test("listings that leave out a row the file lists could not run beside a late shard that left both", () => {
-  const shards = groupedRun(leavingOutARow, leavingOutARow).map((shard) =>
-    shard.processes === 1 && shard.shard === 3 ? { ...shard, late: true } : shard
-  );
+  const shards = withLateThird(groupedRun(leavingOutARow, leavingOutARow));
   const result = judge(scratch("shares-unlisted-late"), shards, {});
   expect(result.out).toContain("head-1-3 (structural-witness-head-1-3): no verdict:");
   expect(result.code).toBe(2);
