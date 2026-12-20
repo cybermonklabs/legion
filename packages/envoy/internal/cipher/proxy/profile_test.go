@@ -356,9 +356,19 @@ func TestTheProxyMintsTheProfilesScopeForTheTargetSlot(t *testing.T) {
 					t.Errorf("a mint asked %+v; want ada's installation, the target's repository and the profile's permissions, %+v", got, want)
 				}
 			}
-			for _, outside := range []string{"/repos/ada/widgets", "/repos/acme/proofs"} {
-				if answer, body := pr.get(client, "https://"+boundHost+outside, "Authorization", "Bearer "+placeholder); answer.StatusCode != http.StatusNotFound {
-					t.Errorf("GET %s through the proxy = %d %s; want 404, a repository the target's token does not reach", outside, answer.StatusCode, body)
+			// The installations form holds ada's slot alone, so the chooser serves ada's account
+			// and refuses another one by name before anything is sent (chooseGitHubAccount); the
+			// token form sends acme's repository on, and the stand-in answers it 404.
+			acme := http.StatusNotFound
+			if c.value == "" {
+				acme = http.StatusForbidden
+			}
+			for _, outside := range []struct {
+				path   string
+				status int
+			}{{"/repos/ada/widgets", http.StatusNotFound}, {"/repos/acme/proofs", acme}} {
+				if answer, body := pr.get(client, "https://"+boundHost+outside.path, "Authorization", "Bearer "+placeholder); answer.StatusCode != outside.status {
+					t.Errorf("GET %s through the proxy = %d %s; want %d, a repository the target's token does not reach", outside.path, answer.StatusCode, body, outside.status)
 				}
 			}
 			if again := pr.mintsAsked(t)[before:]; len(again) != c.mints {

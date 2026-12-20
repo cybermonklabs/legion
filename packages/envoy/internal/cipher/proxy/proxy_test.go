@@ -1615,11 +1615,12 @@ func TestKeepValuesHoldsAValueAcrossAReread(t *testing.T) {
 	}
 }
 
-// TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder: a github-app name holds
-// one token per installation and no value slot, so what a request is handled for is the (name,
-// slot) pair whose placeholder it carries - the owner the command asked for - and the value
-// swapped in is that installation's own token.
-func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testing.T) {
+// TestAGitHubAppInstallationsTokenIsTheAccountsTheRequestNames: a github-app name holds one token
+// per installation and no value slot, and the token swapped in is the installation's of the
+// account the request names (chooseGitHubAccount), whichever of the name's placeholders it
+// carries: never the carried placeholder's account by default. A request carrying one that names
+// no account is refused, and none of the name's tokens is sent.
+func TestAGitHubAppInstallationsTokenIsTheAccountsTheRequestNames(t *testing.T) {
 	const (
 		appName    = "GITHUB_APP_KEY"
 		acmeSlot   = requests.SlotGitHubPrefix + "acme"
@@ -1649,19 +1650,19 @@ func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testi
 	})
 	client := r.client(acmeHolder)
 
-	// zed's placeholder: zed's token, and the line names the slot so an operator reads which
-	// installation the call used.
-	r.get(client, "https://"+boundHost+"/v1/repos", "Authorization", "Bearer "+zedHolder)
+	// zed's placeholder on a call naming acme/widget: acme's token, and the line names the slot so
+	// an operator reads which installation the call used.
+	r.get(client, "https://"+boundHost+"/v1/repos", "Authorization", "Bearer "+zedHolder, "Cipher-Repository", "acme/widget")
 	seen := r.requests()
 	if len(seen) != 1 {
 		t.Fatalf("the service saw %d requests; want one", len(seen))
 	}
-	if got, want := seen[0].Header.Get("Authorization"), "Bearer "+zedToken; got != want {
-		t.Fatalf("the service saw Authorization %q; want %q: the request carried zed's placeholder", got, want)
+	if got, want := seen[0].Header.Get("Authorization"), "Bearer "+acmeToken; got != want {
+		t.Fatalf("the service saw Authorization %q; want %q: the request named acme/widget", got, want)
 	}
 	line := r.logs.callsAtLeast(t, 1)[0]
-	if line.fields["secret"] != appName || line.fields["slot"] != zedSlot {
-		t.Fatalf("the call logged %v; want secret %s and slot %s", line.fields, appName, zedSlot)
+	if line.fields["secret"] != appName || line.fields["slot"] != acmeSlot {
+		t.Fatalf("the call logged %v; want secret %s and slot %s", line.fields, appName, acmeSlot)
 	}
 	for _, never := range []string{acmeToken, zedToken, acmeHolder, zedHolder} {
 		if strings.Contains(fmt.Sprint(line.fields), never) {
@@ -1669,14 +1670,20 @@ func TestAGitHubAppInstallationsTokenIsSwappedForItsOwnSlotsPlaceholder(t *testi
 		}
 	}
 
-	// acme's placeholder on the same connection: acme's token, for the same reason.
-	r.get(client, "https://"+boundHost+"/v1/issues", "Authorization", "Bearer "+acmeHolder)
+	// acme's placeholder on the same connection naming zed/widget: zed's token, for the same
+	// reason.
+	r.get(client, "https://"+boundHost+"/v1/issues", "Authorization", "Bearer "+acmeHolder, "Cipher-Repository", "zed/widget")
 	seen = r.requests()
-	if got, want := seen[1].Header.Get("Authorization"), "Bearer "+acmeToken; got != want {
-		t.Fatalf("the service saw Authorization %q; want %q: the request carried acme's placeholder", got, want)
+	if got, want := seen[1].Header.Get("Authorization"), "Bearer "+zedToken; got != want {
+		t.Fatalf("the service saw Authorization %q; want %q: the request named zed/widget", got, want)
 	}
-	if slot := r.logs.callsAtLeast(t, 2)[1].fields["slot"]; slot != acmeSlot {
-		t.Fatalf("the call logged the slot %v; want %s", slot, acmeSlot)
+	if slot := r.logs.callsAtLeast(t, 2)[1].fields["slot"]; slot != zedSlot {
+		t.Fatalf("the call logged the slot %v; want %s", slot, zedSlot)
+	}
+
+	// zed's placeholder on a call naming no account: refused before anything is sent.
+	if answer, body := r.get(client, "https://"+boundHost+"/v1/repos", "Authorization", "Bearer "+zedHolder); answer.StatusCode != http.StatusBadRequest || len(r.requests()) != 2 {
+		t.Fatalf("a call naming no account answered %d %q and reached the service %d time(s); want 400 GITHUB_ACCOUNT_UNNAMED and nothing sent", answer.StatusCode, body, len(r.requests())-2)
 	}
 
 	// A request that carries no placeholder of the grant is still decided, for the first

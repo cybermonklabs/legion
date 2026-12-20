@@ -71,7 +71,9 @@ func TestTheCallLineNamesTheWay(t *testing.T) {
 			rules.Names[0].Way = proxyrules.WayMint
 			r := newRuledRig(t, rules, Options{})
 			r.useGitHubAppGrant()
-			if answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder); answer.StatusCode != http.StatusOK {
+			// A github-app name's call names the repository it is for, whose account the chooser
+			// reads (chooseGitHubAccount): /v1/things names none.
+			if answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder, "Cipher-Repository", "acme/widget"); answer.StatusCode != http.StatusOK {
 				t.Fatalf("the minted call answered %d %q; want 200", answer.StatusCode, body)
 			}
 			if got := r.requests()[0].Header.Get("Authorization"); got != "Bearer "+githubAcmeToken {
