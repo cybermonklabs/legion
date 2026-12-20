@@ -300,7 +300,9 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
         (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
       rw [ht]; unfold putTask; rw [hi]; exact h2 j
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre) fun j hj => by
-      rw [ht] at hj; unfold putTask at hj; rw [hi] at hj; exact holds_set (fun h => h) j hj
+      rw [ht] at hj; unfold putTask at hj; rw [hi] at hj
+      exact holds_set (l := y.tasks) (k := ti) (T := { y.tasks.getD ti default with state := TaskVerifying })
+        (fun h => h) j hj
 
 /-- **What an act inside the close keeps**: a run's end or start, a `SettleStart` (`endOverRuns`: open runs, owes and
 the effect counter alone), the snapshot and the move time write no task; the start of a task that has not started puts
