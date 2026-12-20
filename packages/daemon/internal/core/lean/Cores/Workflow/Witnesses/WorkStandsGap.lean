@@ -30,12 +30,12 @@ def noRow : Stepping := { soloCase with s.rows := [] }
 with no `end_step`. -/
 theorem old_guard_settles_uncompleted :
     WorkStands uncompleted.s (uncompleted.s.tasks.getD 0 default) ∧
-    ¬ WorkStandsDoc uncompleted.s (uncompleted.s.tasks.getD 0 default) ∧
+    ¬ WorkStandsDoc uncompleted.s (settleAt uncompleted 0).s (uncompleted.s.tasks.getD 0 default) ∧
     (stepRow uncompleted.s (uncompleted.s.tasks.getD 0 default)).claim = "c" ∧
     (settleAttestations uncompleted).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "x") = false ∧
     ((settleAttestations uncompleted).s.tasks.getD 0 default).wait = WaitAttestation ∧
     WorkStands noRow.s (noRow.s.tasks.getD 0 default) ∧
-    ¬ WorkStandsDoc noRow.s (noRow.s.tasks.getD 0 default) ∧
+    ¬ WorkStandsDoc noRow.s (settleAt noRow 0).s (noRow.s.tasks.getD 0 default) ∧
     (settleAttestations noRow).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "x") = false := by
   decide +kernel
 

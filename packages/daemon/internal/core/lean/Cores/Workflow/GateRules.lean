@@ -245,10 +245,11 @@ def WorkStands (s : State) (t : Task) : Prop :=
 own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. A step
 GitHub does not decide (`githubDecides` false: its own work, or every input it attests, on main) stands only on its
 completed report: no approval on GitHub passes it, since the report of its agent alone decides it (INFRA-3570 spec v135,
-"A review round"). -/
-def WorkStandsDoc (s : State) (t : Task) : Prop :=
+"A review round"). As the Go's settle reads it, whether GitHub decides is read on the settle's stepping `x`, which
+holds the inputs as the settle's earlier passes left them. -/
+def WorkStandsDoc (s x : State) (t : Task) : Prop :=
   (stepRow s t).completed ≠ 0 ∨
-    githubDecides s t (attestedInputs s t t.«at») = true ∧ (stepRow s t).decision.state = DecisionApproved ∧
+    githubDecides x t (attestedInputs x t t.«at») = true ∧ (stepRow s t).decision.state = DecisionApproved ∧
       (stepRow s t).decision.person = false
 
 /-- INFRA-3570 spec v129 R7: the step's current failure, recorded as defects of work on main, is held by the row's mark
@@ -313,8 +314,8 @@ def RejoinsIdle (s : State) (t : Task) : Prop :=
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
 stands, its join ready. -/
-def WaitsSettled (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
+def WaitsSettled (s x : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s x t
 
 /-- doc.go lines 725-729: such a task that implements nothing, its join no longer current, or its work failed or requested
 changes, or its row holding only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19
@@ -324,27 +325,27 @@ pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin 
 here too; `MergedNeverBack.lean`). The row's failure or unreported completion drives the rejoin only where the row
 holds no recorded failure of work on main (`MayRejoin`, R7); a join no longer current always does. -/
 def RejoinsWaiting (s x : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧
+  implements t = false ∧ WaitsSettled s x t ∧
     (joinedCurrent s.tasks t = false ∨ MayRejoin x t ∧ (WorkRejected s x t ∨ WorkUnreported s t))
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main or its failure stood as defects of work on main. -/
 def MovesOn (s x : State) (t : Task) : Prop :=
-  WaitsSettled s t ∧
+  WaitsSettled s x t ∧
     ¬ (implements t = false ∧
       (joinedCurrent s.tasks t = false ∨ MayRejoin x t ∧ (WorkRejected s x t ∨ WorkUnreported s t))) ∧
     ReviewLets s x t
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
-instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
+instance (s x : State) (t : Task) : Decidable (WorkStandsDoc s x t) := by unfold WorkStandsDoc; infer_instance
 instance (s x : State) (t : Task) : Decidable (MergedRow s x t) := by unfold MergedRow; infer_instance
 instance (x : State) (t : Task) : Decidable (MayRejoin x t) := by unfold MayRejoin; infer_instance
 instance (s x : State) (t : Task) : Decidable (WorkRejected s x t) := by unfold WorkRejected; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkUnreported s t) := by unfold WorkUnreported; infer_instance
 instance (s x : State) (t : Task) : Decidable (ReviewLets s x t) := by unfold ReviewLets; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold RejoinsIdle; infer_instance
-instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold WaitsSettled; infer_instance
+instance (s x : State) (t : Task) : Decidable (WaitsSettled s x t) := by unfold WaitsSettled; infer_instance
 instance (s x : State) (t : Task) : Decidable (RejoinsWaiting s x t) := by unfold RejoinsWaiting; infer_instance
 instance (s x : State) (t : Task) : Decidable (MovesOn s x t) := by unfold MovesOn; infer_instance
 

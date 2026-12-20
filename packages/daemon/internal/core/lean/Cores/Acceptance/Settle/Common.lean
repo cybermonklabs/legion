@@ -105,11 +105,26 @@ instance (s x : State) (T : Task) (m : List Effect) : Decidable (EndsStep s x T 
 
 instance (s x : State) (t : Task) : Decidable (WorkRejected s x t) := by unfold WorkRejected; infer_instance
 
-/-- The parts of `RejoinsWaiting` that do not read the settle's stepping: its rejection read without the stepping's
-verdict and request reads (`rowRejects_parts`: a rejection failed or requested changes) and without R7's `MergedRow`, and
-its failure or unreported row without R7's `MayRejoin`. -/
+/-- The parts of `WaitsSettled` that do not read the settle's stepping: whether GitHub decides the step, which
+`WorkStandsDoc` reads on the stepping, read as far as `t`'s own work (`githubDecides` reads it first: a task whose own
+work is on main is decided by no GitHub approval on any stepping). -/
+def SettledParts (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧
+    ((stepRow s t).completed ≠ 0 ∨
+      onMain t = false ∧ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false)
+
+/-- A task `WaitsSettled` on any stepping holds its `SettledParts`. -/
+theorem settledParts_of {s x : State} {t : Task} (h : WaitsSettled s x t) : SettledParts s t := by
+  obtain ⟨a, b, c, d, e⟩ := h
+  refine ⟨a, b, c, d, e.imp_right fun ⟨g, h1, h2⟩ => ⟨?_, h1, h2⟩⟩
+  simp only [githubDecides, Bool.and_eq_true, Bool.not_eq_true'] at g
+  exact g.1
+
+/-- The parts of `RejoinsWaiting` that do not read the settle's stepping: its work standing as far as `SettledParts`
+reads it, its rejection read without the stepping's verdict and request reads (`rowRejects_parts`: a rejection failed
+or requested changes) and without R7's `MergedRow`, and its failure or unreported row without R7's `MayRejoin`. -/
 def WaitingParts (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧
+  implements t = false ∧ SettledParts s t ∧
     (joinedCurrent s.tasks t = false ∨
       ((stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested) ∨
       WorkUnreported s t)
@@ -126,8 +141,9 @@ def ReviewRefuses (s : State) (t : Task) : Prop :=
 
 /-- A task the settle's rule neither rejoins nor moves on, read without the settle's stepping. -/
 def LeftByRule (s : State) (t : Task) : Prop :=
-  ¬ RejoinsIdle s t ∧ ¬ WaitingParts s t ∧ (¬ WaitsSettled s t ∨ ReviewRefuses s t)
+  ¬ RejoinsIdle s t ∧ ¬ WaitingParts s t ∧ (¬ SettledParts s t ∨ ReviewRefuses s t)
 
+instance (s : State) (t : Task) : Decidable (SettledParts s t) := by unfold SettledParts; infer_instance
 instance (s : State) (t : Task) : Decidable (WaitingParts s t) := by unfold WaitingParts; infer_instance
 instance (s : State) (t : Task) : Decidable (ReviewRefuses s t) := by unfold ReviewRefuses; infer_instance
 instance (s : State) (t : Task) : Decidable (LeftByRule s t) := by unfold LeftByRule; infer_instance
@@ -154,10 +170,10 @@ theorem left_by_rule {s : State} {t : Task} (h : LeftByRule s t) (x : State) :
   refine ⟨?_, ?_⟩
   · rintro (c | ⟨a, b, c⟩)
     · exact hi c
-    · exact hw ⟨a, b, c.imp_right fun ⟨_, r⟩ => r.imp_left fun w => rowRejects_parts w.1⟩
+    · exact hw ⟨a, settledParts_of b, c.imp_right fun ⟨_, r⟩ => r.imp_left fun w => rowRejects_parts w.1⟩
   · rintro ⟨w, -, l⟩
     rcases hm with hm | ⟨p, na, o, f, n⟩
-    · exact hm w
+    · exact hm (settledParts_of w)
     · refine n (l p ?_ (not_mergedRow f))
       rw [attestedInputs_noAttest na]
       simp [githubDecides, onMainFailure, o]

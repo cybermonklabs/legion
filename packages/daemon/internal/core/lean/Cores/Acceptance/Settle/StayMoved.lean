@@ -61,7 +61,7 @@ def reviewOut : Stepping :=
     effects := [endOf "r" 2 Reviewer] }
 
 theorem review_facts :
-    WaitsSettled reviewCase.s (reviewCase.s.tasks.getD 0 default) ∧
+    WaitsSettled reviewCase.s (settleAt reviewCase 0).s (reviewCase.s.tasks.getD 0 default) ∧
     ¬ ReviewLets reviewCase.s (settleAt reviewCase 0).s (reviewCase.s.tasks.getD 0 default) ∧
     (settleAttestations reviewCase).s.tasks = reviewCase.s.tasks ∧
     (settleAttestations reviewCase).effects = [] := by
