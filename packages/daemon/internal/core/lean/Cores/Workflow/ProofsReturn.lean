@@ -193,8 +193,9 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first
-    | exact absurd ha (by simp)
+    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
     | exact implementationInputs_mem s.tasks t x ha
+    | exact absurd ha (by simp)
 
 /-! ## What `enter` writes -/
 
@@ -779,10 +780,11 @@ def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
     (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))
 
-/-- The failed input `id` moved back to its last implementing place. -/
+/-- The failed input `id` moved back to its last implementing place, its carried mark ended. -/
 def returnedInput (s : State) (id : String) : Task :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
-  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  { input with «at» := lastImplementation input, state := TaskRunning, wait := "", pass := input.pass + 1,
+               endedUnmerged := false }
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
   { task := t.id, place := t.«at», input := id,

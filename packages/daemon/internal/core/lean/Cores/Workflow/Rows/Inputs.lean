@@ -44,7 +44,8 @@ tail. -/
 theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     returnInput st id place why carried =
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-      inputTail (leftFrom st X place) id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+      inputTail (leftFrom st X place) id
+        { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, endedUnmerged := false }
         why carried := by
   unfold returnInput inputTail
   simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks]
@@ -185,7 +186,8 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   intro out X
   have heq := returnInput_eq st id place why carried
   rw [hkk] at heq
-  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1,
+                            endedUnmerged := false }
   have hout : out = inputTail (leftFrom st X place) id X1 why carried := heq
   have hLt : (leftFrom st X place).s.tasks = st.s.tasks := leftFrom_tasks st X place
   have hLs : ∀ i, count (isStart i) (leftFrom st X place) = count (isStart i) st := fun i =>
@@ -204,7 +206,7 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
     simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
   · rw [hkey]
     rfl
-  · exact hent
+  · exact ⟨hent.1, hent.2.1, hent.2.2.1⟩
 
 /-! ## Every input of a list -/
 
