@@ -214,9 +214,8 @@ function IssueScope(): null {
 }
 
 /** The new issue page's header over `shown`, as that page's root mounts it (`HeaderSlot`), with
- *  the reads it makes answered: the issue and the reader's state of it, the comments,
- *  decisions, coverage and projects that its count of what waits and its approval read, and
- *  who follows the issue, which the card's "Reaches N" counts. */
+ *  the reads it makes answered: the issue and the reader's state of it, and the comments,
+ *  decisions, coverage and projects that its count of what waits and its approval read. */
 function renderOutlineHeader(shown: IssueDetails) {
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(shown),
@@ -235,7 +234,6 @@ function renderOutlineHeader(shown: IssueDetails) {
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v1/issues/:key/subscribers", () => Response.json([])),
     ...decisionsAndReadMarkHandlers()
   );
   const path = `/issues/${shown.key}`;
@@ -395,12 +393,13 @@ describe("every status writer of the page asks", () => {
     try {
       // An open issue's Status offers no Done, so the move is to Backlog, which a parent with a
       // child in work cannot take either. The Status is the shared single pick (INFRA-3135's R3),
-      // whose trigger shows the status the question is checking.
+      // whose trigger shows the status the question is checking: the head draws it as its icon
+      // with no word, and the icon names it, so the trigger's name holds it ("Status Backlog").
       await screen.findByRole("button", { name: pickNamed("Status") });
       await pick(user, "Status", "Backlog");
       await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(screen.getByRole("button", { name: pickNamed("Status") }).textContent).toContain(
-        "Backlog"
+      expect(screen.getByRole("button", { name: pickNamed("Status") })).toHaveAccessibleName(
+        "Status Backlog"
       );
     } finally {
       cleanup();
@@ -479,21 +478,14 @@ describe("every status writer of the page asks", () => {
     }
   });
 
-  test("the new issue page's status pick", async () => {
+  test("the new issue page's status select", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
-    // The control carries no tooltip - no element of that page does - so its name holds the
-    // status's own word beside the field's: "Status Backlog" (the design's 11.1 row 3,
-    // `IssuePropertiesRow.tsx`). The name therefore moves with the value the row sets. The
-    // status is the shared list's single pick (#3729), so the row opens the list and presses
-    // the status's row in it.
-    const statusTrigger = () => screen.getByRole("button", { name: pickNamed("Status") });
     try {
-      await screen.findByRole("button", { name: pickNamed("Status") });
-      await pick(user, "Status", "Backlog");
+      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
       await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(statusTrigger()).toHaveAccessibleName("Status Backlog");
+      expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("backlog");
     } finally {
       cleanup();
     }

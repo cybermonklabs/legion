@@ -48,7 +48,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { BlockedByControl, IssueKeyList } from "./BlockedByControl";
@@ -1099,6 +1099,7 @@ export function IssueSidebarGroups({
             disabled={isClosed || saving}
             inRow
             issueKey={issue.key}
+            parentKey={issue.parent ?? undefined}
             project={issue.project}
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}

@@ -52,6 +52,7 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import { openAsksQuery } from "../dashboard/useWaitingItems";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -512,36 +513,34 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
 const repositoryTrigger = (details: HTMLElement) => () =>
   within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
 
-// A refusal a sidebar row holds stays with the row when the sidebar folds away, and the header
-// says it, named by its row, until the sidebar opens again: a write refused out of sight is
-// never lost (the design's Part 2, 11.6).
-test("IssuePage says a refused sidebar write under the header while the sidebar is folded, and keeps it in its row", async () => {
+// A write Dispatch refuses while the sidebar is folded away (761 to 1279 px) opens the fold to the
+// row that holds the refusal, so a write refused out of sight is never lost (the plan's Review
+// Focus 2; the design's Part 2, 11.6). The header holds no list of refusals of its own.
+test("IssuePage opens the folded sidebar to the row whose write Dispatch refused while it was folded", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
-  );
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
     await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
-    const row = sidebarRow(details, "Repository");
-    expect(await within(row).findByRole("alert")).toHaveTextContent(
-      "repo zed/elsewhere is not allowed"
-    );
-    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
 
     const fold = issueSidebarFold();
     await user.click(fold);
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
-    expect(await screen.findByTestId("issue-sidebar-refusals")).toHaveTextContent(
-      "Repository: repo zed/elsewhere is not allowed"
-    );
 
-    await user.click(fold);
+    await act(async () =>
+      save.reject(
+        new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
+      )
+    );
+    await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+    expect(details).toBeVisible();
+    const row = sidebarRow(details, "Repository");
     expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
-    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
     expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -552,8 +551,8 @@ test("IssuePage says a refused sidebar write under the header while the sidebar 
 
 // A name that is no `owner/name` is refused in the open Repository list, under its options, and
 // writes nothing. Folding the sidebar is a press outside the list, which closes it with the
-// typed text given up, so the folded header has no refusal to say.
-test("IssuePage's folded sidebar says nothing of a name the open Repository list refused, which wrote nothing", async () => {
+// typed text given up; that refusal is no write Dispatch refused, so the fold stays closed.
+test("IssuePage's folded sidebar stays folded over a name the open Repository list refused, which wrote nothing", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockResolvedValue(issue);
@@ -567,7 +566,6 @@ test("IssuePage's folded sidebar says nothing of a name the open Repository list
     await user.paste("not a repository");
     await user.keyboard("{Enter}");
     expect(panel.getByText("Write the repository as owner/name.")).toBeVisible();
-    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
 
     const fold = issueSidebarFold();
     await user.click(fold);
@@ -576,7 +574,8 @@ test("IssuePage's folded sidebar says nothing of a name the open Repository list
     expect(
       screen.queryByRole("listbox", { name: `Repository of ${issue.key} options` })
     ).toBeNull();
-    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -585,10 +584,10 @@ test("IssuePage's folded sidebar says nothing of a name the open Repository list
   }
 });
 
-// A repository write Dispatch refuses shows its words and a Retry in its row. With the sidebar
-// folded the header says the words alone, named by the row: no Retry, which nothing there can
-// press.
-test("IssuePage says a repository write Dispatch refused under the folded sidebar by its words alone, with no Retry", async () => {
+// A repository write Dispatch refuses shows its words and a Retry in its row. A refusal the reader
+// has seen there does not open the fold again once they fold the sidebar over it, and it waits in
+// its row, with its Retry, for the fold to open.
+test("IssuePage keeps a refused repository write's words and Retry in its row while the reader folds the sidebar over it", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -605,9 +604,14 @@ test("IssuePage says a repository write Dispatch refused under the folded sideba
     expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
 
     await closeIssueDetails(user);
-    const refusals = await screen.findByTestId("issue-sidebar-refusals");
-    expect(refusals.textContent).toBe("Repository: repo zed/elsewhere is not allowed");
-    expect(within(refusals).queryByRole("button")).toBeNull();
+    await afterFrameAndTasks();
+    expect(issueSidebarFold()).toHaveAttribute("aria-expanded", "false");
+    expect(details).not.toBeVisible();
+
+    await user.click(issueSidebarFold());
+    expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -616,8 +620,8 @@ test("IssuePage says a repository write Dispatch refused under the folded sideba
 });
 
 // A failed read is no refusal: the priorities that could not be read say so in their row, and
-// the folded sidebar's header says nothing of it.
-test("IssuePage keeps a failed read of the priorities in its sidebar row, not under the folded sidebar", async () => {
+// the sidebar folded over it stays folded.
+test("IssuePage keeps a failed read of the priorities in its sidebar row, and the folded sidebar stays folded", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({
     ...issue,
@@ -633,7 +637,8 @@ test("IssuePage keeps a failed read of the priorities in its sidebar row, not un
     expect(await within(row).findByText("Could not load the priorities.")).toBeDefined();
     await closeIssueDetails(user);
     expect(details).not.toBeVisible();
-    expect(screen.queryByTestId("issue-sidebar-refusals")).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(issueSidebarFold()).toHaveAttribute("aria-expanded", "false");
   } finally {
     view.unmount();
     priorities.mockRestore();
@@ -1196,6 +1201,33 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
     view.unmount();
     patchIssue.mockRestore();
     listIssues.mockRestore();
+    restore();
+  }
+});
+
+// The labels stand in the sidebar, which this width folds under the header (761 to 1279 px). A
+// folded row's trigger is in a `hidden` box, where a press of it would open a list nobody sees,
+// so `l` is offered only once the fold is open.
+test("IssuePage offers no `l` while the sidebar is folded, and offers it once the fold opens", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, labels: ["bug"] });
+  const view = renderIssuePage();
+  const labelsKey = () =>
+    appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "labels");
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(document.querySelector("[data-issue-sidebar]")).not.toBeNull());
+    expect(issueSidebarFold()).toHaveAttribute("aria-expanded", "false");
+    expect(labelsKey()?.enabled).toBe(false);
+    await user.keyboard("l");
+    expect(screen.queryByRole("combobox", { name: "Search or create label" })).toBeNull();
+
+    await openIssueDetails(user);
+    await screen.findByRole("button", { name: "Edit labels" });
+    expect(labelsKey()?.enabled).toBe(true);
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -3262,8 +3294,8 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
     expect([...waiting.classList]).toContain("text-page-waiting-text");
     act(() => {
       // The reader answered: the ask waits on the agent now, in the issue read the header's
-      // "Waiting on agents" counts and in the asks read its "Waiting on you" counts, as one
-      // answer leaves both.
+      // "Waiting on agents" counts and in the open asks read its "Waiting on you" counts
+      // (`openAsksQuery`), as one answer leaves both; the page's whole asks read moves with them.
       const answered = {
         ...openIssueAsk,
         last_reply: {
@@ -3277,6 +3309,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
         open_asks: [answered],
       });
       queryClient.setQueryData(["asks", "CORE-1"], [answered]);
+      queryClient.setQueryData(openAsksQuery("CORE-1").queryKey, [answered]);
     });
     expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {
@@ -3408,6 +3441,49 @@ test("IssuePage draws a gated root issue's steps where the Review group's one ch
   } finally {
     view.unmount();
     listProjects.mockRestore();
+    restore();
+  }
+});
+
+// The Review group names every gated document, and under a step whose approval the tree's gate
+// waits on - the gate holds the tree there and the document is not approved - it says so (the
+// design's 11.2, Review; step 9's review, fix 13). An approved step says nothing of it.
+test("IssuePage's Review group says the tree waits on a held step's approval", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
+  const verification = {
+    ...issue.artifacts[0],
+    approval: { carries_version: 1, latest_version: 1, state: "approved" },
+    id: "artifact-verification",
+    kind: "verification",
+    name: "verification.md",
+  };
+  const restore = stubIssuePage({
+    ...issue,
+    approval_gate: [
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
+      { approval: verification.approval, artifact_id: verification.id, step: "criteria" },
+    ],
+    artifacts: [spec, verification],
+    design_gates: [
+      { artifact_id: spec.id, holds: true, step: "spec" },
+      { artifact_id: verification.id, holds: true, step: "criteria" },
+    ],
+  } as IssueDetails);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
+    await within(review).findByTestId("issue-approval-steps");
+    const waits = Array.from(review.querySelectorAll("[data-approval-step-waits]"));
+    expect(waits.map((line) => line.getAttribute("data-approval-step-waits"))).toEqual(["spec"]);
+    expect(waits[0]).toHaveTextContent("The tree waits on its approval.");
+    expect(waits[0]).toBeVisible();
+  } finally {
+    view.unmount();
     restore();
   }
 });

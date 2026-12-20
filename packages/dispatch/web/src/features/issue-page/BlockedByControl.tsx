@@ -5,7 +5,7 @@ import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { useBlockedByEditor } from "../issue/BlockedByControl";
+import { useBlockedByEditor } from "../issue/blocked-by-editor";
 import type { BlockedByWrite } from "../issue/useIssueBlockedBy";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";

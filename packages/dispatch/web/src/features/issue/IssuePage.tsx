@@ -57,7 +57,7 @@ import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueReferencedBy } from "./IssueReferencedBy";
-import { SidebarFold } from "./IssueSidebar";
+import { ISSUE_SIDEBAR_SELECTOR, SidebarFold } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -141,14 +141,18 @@ const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
 const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
 const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 
-/** The header control `selector` names, or `null` when it is absent or refuses input: disabled,
- *  or held with `aria-disabled` (the status's and the priority's triggers on a closed issue or
- *  while a save is in flight, the labels' trigger while their save is out, `IssueLabels`). It is
- *  the one fact both the key's `run` and the `when` that offers it read, so a shortcut is listed
- *  exactly while its control would take a click. */
+/** The header's or the sidebar's control `selector` names, or `null` when it is absent, stands
+ *  in a folded box (the sidebar's fold, closed, where a press would open a list nobody sees), or
+ *  refuses input: disabled, or held with `aria-disabled` (the status's and the priority's
+ *  triggers on a closed issue or while a save is in flight, the labels' trigger while their
+ *  save is out, `IssueLabels`). The labels stand in the sidebar (the design's 11.2), so `l`
+ *  reaches them there. It is the one fact both the key's `run` and the `when` that offers it
+ *  read, so a shortcut is listed exactly while its control would take a click. */
 function usableControl(selector: string): HTMLElement | null {
-  const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null) {
+  const node =
+    document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ??
+    document.querySelector(ISSUE_SIDEBAR_SELECTOR)?.querySelector<HTMLElement>(selector);
+  if (node == null || node.closest("[hidden]") !== null) {
     return null;
   }
   const refused =

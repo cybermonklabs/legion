@@ -40,6 +40,7 @@ import {
 } from "./badge-select";
 import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
+import { SHARED_CONTROL_LABELS } from "./shared-page-words";
 import { useIssueRepo } from "./useIssueRepo";
 
 /** The option of the shared list that clears the issue's own repository, so it resolves to its
@@ -171,6 +172,19 @@ export type RepoControlFailure = {
   readonly stopped: boolean;
 };
 
+/** Where an issue's inherited repository comes from, in the words the design gives: the
+ *  project's default, or the issue above it by its key (11.2, Code; step 9's review, fix 29).
+ *  The line said "inherited or the project's default", which names neither. */
+function repositoryOrigin(
+  defaultRepo: string | undefined,
+  resolvedRepo: string | null,
+  parentKey: string | undefined
+): string {
+  return (defaultRepo !== undefined && resolvedRepo === defaultRepo) || parentKey === undefined
+    ? SHARED_CONTROL_LABELS.repository_inherited
+    : `${SHARED_CONTROL_LABELS.repository_from} ${parentKey}`;
+}
+
 /**
  * The issue's repository. It has two shapes, one per surface: the shared list
  * (`RepositoryList`) on every page today, and `main`'s box (`RepositoryBox`) inside `NoTooltips`,
@@ -183,6 +197,7 @@ export function RepoControl({
   disabled = false,
   inRow = false,
   issueKey,
+  parentKey,
   project,
   projectsFreshness,
   repo,
@@ -194,6 +209,10 @@ export function RepoControl({
    *  `NoTooltips` alone. */
   inRow?: boolean;
   issueKey: string;
+  /** The key of the issue above it, where it has one: the issue an inherited repository comes
+   *  from when it is not the project's default (the design's 11.2, Code). Without it the line
+   *  says the project gives it. Today's sidebar reads it; the new page's box does not. */
+  parentKey?: string;
   project: string;
   /** The options of the read of the project list, in place of the app's defaults
    *  (`RepositoryBox`). It acts inside `NoTooltips` alone. */
@@ -206,7 +225,7 @@ export function RepoControl({
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
   return useTooltips() ? (
-    <RepositoryList {...shared} />
+    <RepositoryList {...shared} parentKey={parentKey} />
   ) : (
     <RepositoryBox
       {...shared}
@@ -226,12 +245,12 @@ export function RepoControl({
  * `AssigneeControl`'s is, and ends in the shared chevron, since the control it replaced was a
  * visible text box. Its name is `Repository of <KEY>` followed by the badge's text. The
  * accessible description says what the box used to describe: the resolved repository (with
- * `, inherited or the project's default` when it is not the issue's own), or `No repository`.
+ * `, from the project` or `, from KEY` when it is not the issue's own), or `No repository`.
  *
  * The line is the box's in that row (`REPO_LAYOUTS.today`): as wide as the row, and it wraps, so
  * a refusal moves whole onto the next line under the badge rather than squeezing it. The badge
  * narrows to the row and ends a name longer than the row in an ellipsis; its title gives back
- * the whole name with what it means (`, inherited or the project's default` where it is not the
+ * the whole name with what it means (`, from the project` or `, from KEY` where it is not the
  * issue's own). For an inherited name the trigger's own title says only what it means, so the
  * badge's title is the one place a cut name can be read back; for the issue's own repository the
  * trigger's title is the whole name too. A write Dispatch refused is said to the sidebar's row as
@@ -264,12 +283,14 @@ export function RepoControl({
 function RepositoryList({
   disabled,
   issueKey,
+  parentKey,
   project,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   disabled: boolean;
   issueKey: string;
+  parentKey: string | undefined;
   project: string;
   repo: string | null;
   resolvedRepo: string | null;
@@ -294,9 +315,12 @@ function RepositoryList({
       ? hostResolvedRepo
       : (pickLook({ field: "repo", issueKey, value: repo }).fields.resolved_repo ??
         hostResolvedRepo);
+  // The list reads the project's default once the reader reaches for it, and at once where the
+  // issue resolves to none, or inherits one that may come from an issue above it: whether the
+  // inherited repository is the project's default decides the words that say where it comes from.
   const projects = useQuery({
     ...projectsQuery(),
-    enabled: wanted || resolvedRepo === null,
+    enabled: wanted || resolvedRepo === null || (repo === null && parentKey !== undefined),
     select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repo,
   });
   const defaultRepo = projects.data;
@@ -313,13 +337,12 @@ function RepositoryList({
   const value = repo ?? INHERIT;
   const tone = repo === null ? badgeLow : badgePrimary;
   const shown = resolvedRepo ?? "No repository";
-  const description =
-    resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
+  const inheritedFrom = repositoryOrigin(defaultRepo, resolvedRepo, parentKey);
+  const description = resolvedRepo !== null && repo === null ? `${shown}, ${inheritedFrom}` : shown;
   // The badge's tooltip says what the badge means, which the picked row's text does not: an
   // issue with no repository of its own has Inherit picked. "No repository" says all there is,
   // so it shows none.
-  const title =
-    repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
+  const title = repo !== null ? repo : resolvedRepo !== null ? inheritedFrom : "";
   // A typed value the server would refuse is refused here, by the server's own rule
   // (`parseGitHubRepository`), which reads the name as the server stores it, with one `.git`
   // trimmed, so a clone URL's name is not longer to the list than to the server. The list offers
@@ -381,6 +404,18 @@ function RepositoryList({
           {description}
         </span>
       </span>
+      {/* Where the repository shown comes from when it is not the issue's own, in words beside
+          the badge, as the design writes them (11.2, Code; step 9's review, fix 29). Hidden
+          from assistive technology because the trigger's description says the same thing. */}
+      {resolvedRepo === null || repo !== null ? null : (
+        <span
+          aria-hidden="true"
+          className={`text-xs ${textSecondaryOnSurface}`}
+          data-repo-inherited=""
+        >
+          {inheritedFrom}
+        </span>
+      )}
       {failure === null ? null : (
         <QueryError
           message={failure}
