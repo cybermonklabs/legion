@@ -258,8 +258,9 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried
-      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations (KeepsPast.refl _ hN))))))
+    exact pastOut_keeps (KeepsPast.endOverRuns (KeepsPast.releaseBlockingAttesters (KeepsPast.returnLacking
+      (KeepsPast.joinCarried (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns
+        (KeepsPast.settleAttestations (KeepsPast.refl _ hN))))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

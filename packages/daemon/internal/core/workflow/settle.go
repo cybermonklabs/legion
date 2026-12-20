@@ -54,9 +54,11 @@ func settle(s State, at core.Time) (State, []Effect) {
 // Each attester of that input holding that agent in an open run (rejoinBlockingAttesters) reads a
 // head the input no longer stands at, and the input cannot pass while that run holds its agent: the
 // attester is rejoined, so its join waits for the input's next pass, and the run end after this pass
-// ends its run. The pass runs after every other pass of the settle, so it reads every return the
-// settle's own passes made (returnLacking's among them). A settle after it releases nothing more: a
-// released attester waits for its join, and its run is ended.
+// ends its run. Its step then waits for its join, so the record's running steps, which each load
+// reads again (RunningAgents), hold it no more and the agent is free to the input's start. The pass
+// runs after every other pass of the settle, so it reads every return the settle's own passes made
+// (returnLacking's among them). A settle after it releases nothing more: a released attester waits
+// for its join, and its run is ended.
 //
 // Obligations (C5): those of each rejoin: the attester's owed tasks are withdrawn as entry
 // superseded; it opens and closes none.
@@ -83,23 +85,23 @@ func (st *stepping) releaseBlockingAttesters() {
 
 // rejoinBlockingAttesters rejoins each attester of the task input that holds the agent identity in
 // an open run: a task other than input that runs at a step waiting for nothing, held by none of the
-// issue's children, that implements nothing, whose step there holds an agent (no owner's step, no
-// merge) and attests input (attestedInputs), whose agent there (startIdentity) matches identity, and
-// that has an open run of the issue's generation at that place and role. Its occupancy of the agent
-// is forgotten (forgetRunningAgent) and it is rejoined (rejoinAttester). An attester of another
-// input, or on another agent, keeps its run.
+// issue's children, that implements nothing, whose work is not on main (work on main counts no new
+// pass, R7, outside the attestation settle's own rejoin, LEGION 2026-12-18 20:16Z), whose step there
+// holds an agent (no owner's step, no merge) and attests input (attestedInputs), whose agent there
+// (startIdentity) matches identity, and that has an open run of the issue's generation at that place
+// and role. It is rejoined (rejoinAttester), as the attestation settle rejoins a task. An attester of
+// another input, or on another agent, keeps its run.
 func (st *stepping) rejoinBlockingAttesters(input string, identity agentIdentity) {
 	for i, t := range st.s.Tasks {
 		step, ok := stepAt(t, t.At)
 		if !ok || t.ID == input || t.State != TaskRunning || t.Wait != "" || t.AgentHeldByChildren || implements(t) ||
-			step.Owner || step.Phase == Merging || !slices.Contains(attestedInputs(st.s, t, t.At), input) ||
+			onMain(t) || step.Owner || step.Phase == Merging || !slices.Contains(attestedInputs(st.s, t, t.At), input) ||
 			!agentsMatch(identity, startIdentity(st.s, t, step, claimOf(st.s, t, t.At))) ||
 			!slices.ContainsFunc(st.s.OpenRuns, func(r OpenRun) bool {
 				return r.Generation == st.s.Generation && r.Task == t.ID && r.Place == t.At && r.Role == step.Role
 			}) {
 			continue
 		}
-		st.forgetRunningAgent(t.ID)
 		st.rejoinAttester(i)
 	}
 }

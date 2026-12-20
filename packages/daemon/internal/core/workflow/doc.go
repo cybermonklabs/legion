@@ -821,12 +821,14 @@
 //     task runs at its last implementation step, not AgentHeldByChildren, frees that agent from the
 //     task's stale attesters (INFRA-6532; LEGION's ruling (ii), by R24 on stale passes): each other
 //     task, in the state's order, that runs at a step of its line with Wait "", not
-//     AgentHeldByChildren, implements nothing, whose step there is no owner's and no merge and
+//     AgentHeldByChildren, implements nothing, whose work is not on main, whose step there is no
+//     owner's and no merge and
 //     attests the waiting task, that runs as the agent the waiting start runs under (either name
 //     matching, as the agent wait reads it), and of which OpenRuns holds a run of Generation at its
-//     At and that step's Role, leaves that agent's running steps and is rejoined as the attestation
-//     settle rejoins a task. Its join waits for the waiting task's next pass. An attester of another
-//     task, or on another agent, keeps its run.
+//     At and that step's Role, is rejoined as the attestation settle rejoins a task: its step waits
+//     for its join, so the record's running steps, which the next event's load reads, hold it no
+//     more. Its join waits for the waiting task's next pass. An attester of another task, or on
+//     another agent, keeps its run.
 //   - Each run of OpenRuns that is over ends, as the second pass ends one: an attester the release
 //     rejoined stands in no step, so its run is over and ends here.
 //

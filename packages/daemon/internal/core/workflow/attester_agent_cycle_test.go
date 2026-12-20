@@ -4,39 +4,105 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// A returned input waits for its agent while the agent's open attester run still reads that input.
+// The agent/input cycle (INFRA-6532): task u went back to its implementation step and its start
+// waits for agent k (a wait the core owns, episode 7); task w tests u on agent k and holds k in an
+// open run of generation 3, so w cannot report while u runs and u cannot start while w runs.
 func attesterAgentCycle() State {
 	return State{
-		Issue: "L-7", Generation: 3, Attests: true, RunningAgentsKnown: true,
+		Issue: "L-7", Generation: 3, Owner: "L-1/architect", Attests: true, RunningAgentsKnown: true, LastEffect: 9,
 		Tasks: []Task{
-			{ID: "u", State: TaskRunning, At: 1, Wait: WaitAgent, PassedHead: "u0",
+			{ID: "u", State: TaskRunning, At: 1, Wait: WaitAgent, Pass: 1, PassedHead: "u0",
 				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "cu", Agent: "k", Implements: true}}},
 			{ID: "w", State: TaskRunning, At: 1, Needs: []string{"u"}, JoinAttempt: 1,
 				JoinedHead: "w0", JoinedInputs: []Input{{Key: "u", Head: "u0"}},
 				Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "cw", Agent: "k", Attests: true}}},
 		},
+		AgentWaiters:  []AgentWaiter{uWaiter(7)},
 		RunningAgents: []AgentOccupant{{Task: "w", Place: 1, Agent: "k", ClaimAgent: "cw"}},
 		OpenRuns:      []OpenRun{{Generation: 3, Task: "w", Place: 1, Role: Tester, Claim: "cw", Entry: 2}},
+		Owed:          []Owed{{Effect: 5, Claim: "cw", Task: "w", Place: 1, Role: Tester, Entry: 2}},
 	}
 }
 
-func TestSettleRejoinsOnlyTheBlockingAttester(t *testing.T) {
+// uWaiter is u's start waiting for agent k, as the core's waitAgent holds it.
+func uWaiter(episode core.EffectID) AgentWaiter {
+	return AgentWaiter{Generation: 3, Task: "u", Place: 1, Role: Implementer, Claim: "cu", Agent: "k", ClaimAgent: "cu",
+		Since: 100, Episode: episode,
+		Start: Owe{Claim: "cu", Role: Implementer, Task: "u", Place: 1, Phase: Implementing}}
+}
+
+// countOf is how many effects match.
+func countOf(effects []Effect, match func(Effect) bool) int {
+	n := 0
+	for _, e := range effects {
+		if match(e) {
+			n++
+		}
+	}
+	return n
+}
+
+func joinOf(task string) func(Effect) bool {
+	return func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == task }
+}
+
+func endOf(task string) func(Effect) bool {
+	return func(e Effect) bool {
+		return e.Kind == EffectEndStep && e.Step.Task == task && e.Step.Result == ResultStopped
+	}
+}
+
+func oweOf(task string) func(Effect) bool {
+	return func(e Effect) bool { return e.Kind == EffectOweTask && e.Owe.Task == task }
+}
+
+// reloaded is s as the next event's load reads it: the record's running steps (RunningAgents) are
+// read again for every event (corerun/workflowcore/load.go, store.RunningSteps), and hold only a
+// task that stands in its step (stepStanding).
+func reloaded(s State) State {
+	var running []AgentOccupant
+	for _, o := range s.RunningAgents {
+		if i, ok := taskIndex(s.Tasks, o.Task); ok {
+			if _, stands := stepStanding(s.Tasks[i]); stands {
+				running = append(running, o)
+			}
+		}
+	}
+	s.RunningAgents = running
+	return s
+}
+
+// The settle ends the open run of the attester that holds the agent its returned input waits for,
+// and only that run: an attester on another agent, an attester of another input, an attester with
+// no open run, and an input whose wait the core does not own (or no longer holds) end nothing. A
+// second settle releases nothing more, and the agents' release on the next load then starts the
+// input at most once: once where nothing holds its agent any more (starts), never while w holds k.
+func TestSettleReleasesOnlyTheBlockingAttester(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		edit        func(*State)
 		wantRelease bool
+		starts      int
 	}{
-		{name: "shared agent", wantRelease: true},
-		{name: "separate agent", edit: func(s *State) { s.Tasks[0].Line[0].Agent = "other" }},
+		{name: "shared agent", wantRelease: true, starts: 1},
+		{name: "separate agent", edit: func(s *State) {
+			s.Tasks[0].Line[0].Agent = "other"
+			s.AgentWaiters[0].Agent = "other"
+		}, starts: 1},
 		{name: "another input", edit: func(s *State) {
 			s.Tasks[1].Needs = []string{"v"}
 			s.Tasks[1].JoinedInputs = []Input{{Key: "v", Head: "v0"}}
-			s.Tasks = append(s.Tasks, Task{ID: "v", State: TaskPassed, At: 1, PassedHead: "v0",
-				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "cv", Agent: "v", Implements: true}}})
+			s.Tasks = append(s.Tasks, Task{ID: "v", State: TaskPassed, At: 1, Pass: 1, PassedHead: "v0",
+				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "cv", Agent: "kv", Implements: true}}})
 		}},
 		{name: "no open run", edit: func(s *State) { s.OpenRuns = nil }},
+		{name: "a wait the core does not own", edit: func(s *State) { s.AgentWaiters[0].Episode = 0 }},
+		{name: "a wait of another generation", edit: func(s *State) { s.AgentWaiters[0].Generation = 2 }},
+		{name: "a wait the issue's children hold", edit: func(s *State) { s.AgentWaiters[0].ChildrenHeld = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := attesterAgentCycle()
@@ -50,23 +116,51 @@ func TestSettleRejoinsOnlyTheBlockingAttester(t *testing.T) {
 				want.Wait, want.Pass, want.JoinAttempt = WaitJoin, before.Pass+1, before.JoinAttempt+1
 			}
 			if !reflect.DeepEqual(got.Tasks[1], want) {
-				t.Fatalf("attester after settle = %+v, want %+v", got.Tasks[1], want)
+				t.Fatalf("w after the settle = %+v, want %+v", got.Tasks[1], want)
 			}
-			joined := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "w" })
-			ended := slices.ContainsFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectEndStep && e.Step.Task == "w" && e.Step.Result == ResultStopped
-			})
-			if joined != tc.wantRelease || ended != tc.wantRelease {
-				t.Fatalf("join=%t end=%t, want both %t; effects=%+v", joined, ended, tc.wantRelease, effects)
-			}
+			joins, ends := countOf(effects, joinOf("w")), countOf(effects, endOf("w"))
+			heldW := slices.ContainsFunc(reloaded(got).RunningAgents, func(o AgentOccupant) bool { return o.Task == "w" })
+			runW := slices.ContainsFunc(got.OpenRuns, func(r OpenRun) bool { return r.Task == "w" })
 			if tc.wantRelease {
-				again, repeated := Step(got, NewSettle(300))
-				if !reflect.DeepEqual(again.Tasks[1], want) || slices.ContainsFunc(repeated, func(e Effect) bool {
-					return e.Kind == EffectJoin && e.Join.Task == "w" || e.Kind == EffectEndStep && e.Step.Task == "w"
-				}) {
-					t.Fatalf("second settle rejoined or ended w again: task=%+v effects=%+v", again.Tasks[1], repeated)
+				if joins != 1 || ends != 1 || heldW || runW || len(got.Owed) != 0 {
+					t.Fatalf("w's release: joins=%d ends=%d holds k=%t open run=%t owed=%+v, want one join, one end, k and "+
+						"its run let go and its owed task withdrawn; effects=%+v", joins, ends, heldW, runW, got.Owed, effects)
 				}
+			} else if joins != 0 || ends != 0 || !heldW || !runW || !reflect.DeepEqual(got.Owed, s.Owed) {
+				t.Fatalf("w kept: joins=%d ends=%d holds k=%t open run=%t owed=%+v, want w's run, its hold of k and its "+
+					"owed task untouched; effects=%+v", joins, ends, heldW, runW, got.Owed, effects)
+			}
+			again, repeated := Step(got, NewSettle(300))
+			if !reflect.DeepEqual(again.Tasks[1], got.Tasks[1]) || countOf(repeated, joinOf("w")) != 0 || countOf(repeated, endOf("w")) != 0 {
+				t.Fatalf("a second settle moved w again: w=%+v effects=%+v", again.Tasks[1], repeated)
+			}
+			freed, starts := Step(reloaded(again), NewAgentAvailable(400, 3))
+			if n := countOf(starts, oweOf("u")); n != tc.starts {
+				t.Fatalf("u's starts at the agents' release = %d, want %d; effects=%+v", n, tc.starts, starts)
+			}
+			if _, more := Step(freed, NewAgentAvailable(500, 3)); countOf(more, oweOf("u")) != 0 {
+				t.Fatalf("a second release of the agents started u again: %+v", more)
 			}
 		})
+	}
+}
+
+// A return the settle itself makes waits for the agent an attester of the returned task holds, and
+// the same settle releases that attester (the return pass runs before the release): u passed at
+// u0, and no run of it stands at its place in generation 3, so the return pass sends it back to its
+// implementation step, where w holds its agent k in an open run testing u0.
+func TestASettlesOwnReturnReleasesItsBlockingAttester(t *testing.T) {
+	s := attesterAgentCycle()
+	s.Tasks[0].State, s.Tasks[0].Wait = TaskPassed, ""
+	s.AgentWaiters = nil
+	got, effects := Step(s, NewSettle(200))
+	if u := got.Tasks[0]; u.State != TaskRunning || u.Wait != WaitAgent || u.Pass != 2 {
+		t.Fatalf("u after the settle = %+v, want it returned to its implementation, waiting for k", u)
+	}
+	if w := got.Tasks[1]; w.Wait != WaitJoin || w.JoinAttempt != 2 || countOf(effects, joinOf("w")) != 1 || countOf(effects, endOf("w")) != 1 {
+		t.Fatalf("w after the settle = %+v, want it rejoined and its run ended in the same settle; effects=%+v", w, effects)
+	}
+	if _, starts := Step(reloaded(got), NewAgentAvailable(300, 3)); countOf(starts, oweOf("u")) != 1 {
+		t.Fatalf("u's starts at the agent's release = %+v, want one", starts)
 	}
 }

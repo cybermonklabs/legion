@@ -399,13 +399,56 @@ theorem returnLacking_keeps_of
         · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
       · exact hb
 
+/-- **The release of the agents returned inputs wait for keeps the invariant** (INFRA-6532), given what a rejoin
+(`rejoinAttester`) keeps: it only rejoins attesters. -/
+theorem releaseBlockingAttesters_keeps_of
+    (hRJ : ∀ (Q : List (String × Int64)) (st : Stepping) (ti : Nat), ProgressEntry.Keeps Q st →
+      ti < st.s.tasks.length → ProgressEntry.Keeps Q (rejoinAttester st ti))
+    {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) :
+    ProgressEntry.Keeps P (releaseBlockingAttesters st) := by
+  have hrb : ∀ (b : Stepping) (input : String) (identity : AgentIdentity), ProgressEntry.Keeps P b →
+      ProgressEntry.Keeps P (rejoinBlockingAttesters b input identity) := by
+    intro b input identity hb
+    unfold rejoinBlockingAttesters
+    dsimp only [Id.run, pure, bind]
+    refine forIn_range_inv (fun q : Stepping => ProgressEntry.Keeps P q) hb fun ti q hq => ?_
+    dsimp only [Id.run, pure, bind]
+    generalize stepAt (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at» = r
+    obtain ⟨step, ok⟩ := r
+    dsimp only
+    split
+    · exact hq
+    · by_cases hl : ti < q.s.tasks.length
+      · exact hRJ P q ti hq hl
+      · rw [rejoinAttester_past q ti (Nat.le_of_not_lt hl)]; exact hq
+  unfold releaseBlockingAttesters
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · refine forIn_holds (fun b : Stepping => ProgressEntry.Keeps P b) h fun w _ b hb => ?_
+    dsimp only [Id.run, pure, bind]
+    split
+    · exact hb
+    · generalize taskIndex b.s.tasks w.task = r
+      obtain ⟨ui, ok⟩ := r
+      dsimp only
+      split
+      · exact hb
+      · generalize stepAt (b.s.tasks.getD ui default) (b.s.tasks.getD ui default).«at» = r
+        obtain ⟨step, ok'⟩ := r
+        dsimp only
+        split
+        · exact hb
+        · exact hrb _ _ _ hb
+
 /-! ## `Settle` -/
 
 theorem step_settle {s : State} {e : Event} (hk : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle]
 
 /-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, an entry's effects, a
-return and a rejoin keep. -/
+return and a rejoin keep: the release of the agents returned inputs wait for only rejoins, and the run end after it
+ends runs. -/
 theorem eventKeeps_settle_of
     (hSA : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
       ProgressEntry.Keeps Q (settleAttestations st))
@@ -425,7 +468,9 @@ theorem eventKeeps_settle_of
   unfold settle at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
-  exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
+  have h2 := releaseBlockingAttesters_keeps_of hRJ
+    (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1)))
+  exact (endOverRuns_keeps (starting := none) h2 (fun x hx => hx) (fun p hp => by cases hp)).invAt hid
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settleStart

@@ -1085,22 +1085,23 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
 
 /-- Go's `rejoinBlockingAttesters` (`settle.go`): each attester of the task `input` that holds the agent `identity` in
 an open run is rejoined. It is a task other than `input` that runs at a step of its line waiting for nothing, held by
-none of the issue's children, that implements nothing, whose step there is no owner's and no merge and attests `input`
-(`attestedInputs`), whose agent there (`startIdentity`) matches `identity`, and of which `openRuns` holds a run of the
-issue's generation at its place and that step's role. Its occupancy of the agent is forgotten (`forgetRunningAgent`)
-and it is rejoined (`rejoinAttester`). An attester of another input, or on another agent, keeps its run. -/
+none of the issue's children, that implements nothing, whose work is not on main (`onMain`: work on main counts no new
+pass, R7, outside the attestation settle's own rejoin, LEGION 2026-12-18 20:16Z), whose step there is no owner's and no
+merge and attests `input` (`attestedInputs`), whose agent there (`startIdentity`) matches `identity`, and of which
+`openRuns` holds a run of the issue's generation at its place and that step's role. It is rejoined (`rejoinAttester`),
+as the attestation settle rejoins a task; its step then waits for its join, so the record's running steps, which each
+load reads again, hold it no more. An attester of another input, or on another agent, keeps its run. -/
 def rejoinBlockingAttesters (st : Stepping) (input : String) (identity : AgentIdentity) : Stepping := Id.run do
   let mut st := st
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
     let (step, ok) := stepAt t t.«at»
     if !ok || t.id == input || t.state != TaskRunning || t.wait != "" || t.agentHeldByChildren || implements t ||
-        step.owner || step.phase == Merging || !(attestedInputs st.s t t.«at»).contains input ||
+        onMain t || step.owner || step.phase == Merging || !(attestedInputs st.s t t.«at»).contains input ||
         !agentsMatch identity (startIdentity st.s t step (claimOf st.s t t.«at»)) ||
         !(st.s.openRuns.any fun r => r.generation == st.s.generation && r.task == t.id && r.place == t.«at» &&
           r.role == step.role) then
       continue
-    st := forgetRunningAgent st t.id
     st := rejoinAttester st ti
   return st
 
