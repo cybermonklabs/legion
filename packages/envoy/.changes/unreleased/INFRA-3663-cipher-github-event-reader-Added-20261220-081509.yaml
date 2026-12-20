@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  `BROKER_NATS_SERVICES` takes the kind `cipher`, the secrets broker's own NATS client, written
+  `cipher/-/*=<account>`, one entry for each broker identity: no machine id, and `-` refuses the
+  start. The auth service answers it with `natsgrant.Cipher`, which subscribes GitHub's CI events
+  alone (`notifications.ci.*.*.workflow_run`, `notifications.ci.*.*.workflow_job`,
+  `notifications.github.*.*.ci.workflow_run.>`, `notifications.github.*.*.ci.workflow_job.completed`
+  and `notifications.github.*.*.ci.status.>`), publishes only `_INBOX_envoy._cipher.>`, which no
+  client subscribes, holds no JetStream call, and denies the three lanes.
+  With `BROKER_CIPHER_NATS_TOKEN_FILE`, the broker's projected token for that entry, the broker
+  starts its GitHub event reader on the hub `BROKER_NATS_URLS` names (the file without the URLs
+  refuses the start). The reader keeps a generation for each run and commit the events name, the
+  last event of each kind from each repository, completion marks for runs' attempts and for jobs
+  (two hours), the messages nats.go dropped and a connection epoch, and serves
+  `broker_github_event_lag_seconds{kind}`, `broker_github_events_total{kind,form}`,
+  `broker_github_reader_epoch`, `broker_github_reader_dropped_total` and
+  `broker_github_reader_pending_bytes`. `BROKER_GITHUB_FRESH_LIMIT`, a duration from 0 to 10
+  minutes, unset 0, is how long an answer the events keep fresh may be served; nothing serves one
+  yet, so the reader only measures. The boot logs `broker: the GitHub event reader` with its state
+  and limit.
+time: 2026-12-20T08:15:09Z
+custom:
+    Issue: INFRA-3663
