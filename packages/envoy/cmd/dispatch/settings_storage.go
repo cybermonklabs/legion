@@ -10,7 +10,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 10,
 	Settings: []setting{
 		{Name: "DATABASE_URL", Required: "yes",
-			Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `keyword-versions-restore`, `stored-order`, `delivery-audit`, `project-owner` and `merge-window-tail` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
+			Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `stored-order`, `delivery-audit`, `project-owner`, `issue-records` and `merge-window-tail` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
 				" Dispatch fixes the shared pool size in code. See the operating limits at " +
 				"https://cybermonklabs.github.io/legion/dispatch/reference/limits/."},
 		{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
@@ -45,5 +45,10 @@ var _ = declareSettingGroup(settingGroup{
 				"healthy. A missing bucket or denied permission fails the probe. The file store does not decide " +
 				"overall health. Use `envoy-dispatch backfill-files` to move earlier uploads to the bucket. Use " +
 				"`--restore` to put their bytes back in PostgreSQL."},
+		{Name: largeFileStorageVariable, Required: "no",
+			Description: "Where the deployment keeps a file larger than an upload may be (25 MiB): a place and, if the deployment wants, the command that puts a file there. " +
+				"The refusal of such an upload, `413 CAP_EXCEEDED` on /api/v1 and `413 REQUEST_TOO_LARGE` on /api/v2, ends `put a larger file in <this value>, and link it from the issue`. " +
+				fmt.Sprintf("At most %d bytes of UTF-8 text with no control character, so the refusal stays one line; a longer value, one that is not UTF-8, or one with a control character (a line break, a terminal escape) refuses the boot. ", largeFileStorageMaxBytes) +
+				"Unset, the refusal tells the agent to split the file into parts of at most 25 MiB, or to keep it outside Dispatch and link it from the issue."},
 	},
 })

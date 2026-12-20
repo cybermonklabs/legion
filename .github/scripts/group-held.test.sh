@@ -207,7 +207,7 @@ run_held workflow_dispatch "refs/heads/$train"
 check "it exits 1" "$(is "$status" 1)"
 check "the error names the train's branch" "$(contains "$out" "^::error::the merge queue no longer holds this run's group: $train was absent")"
 
-echo "case: the merge bot's dispatch on a queue branch whose group is gone: gone"
+echo "case: a dispatch on a queue branch whose group is gone (a named replacement dispatch): gone"
 fresh
 run_held workflow_dispatch "refs/heads/$queue"
 check "it exits 1" "$(is "$status" 1)"

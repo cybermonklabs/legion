@@ -1,11 +1,17 @@
 -- 20261101182419_ask_followers_session.up.sql
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:ac9f6eb860ddc29ade47e07f9318b8d4d0908d1372c873eaa318e4bc099d88f4
 -- The followed_by arm of graph_edges reads ask_followers by session_id, and refs.BacklinkCounts
 -- now reads that arm directly rather than the whole view, so the arm needs an index of its own:
 -- the table's primary key is (ask_id, session_id), whose leading column cannot serve a session_id
 -- predicate, and its only other index, ask_followers_ask_id_text (0032), is on the ask. Without
 -- this index every count of a session's backlinks scans ask_followers.
--- A plain `create index`, as every migration's is (the runner applies each inside one
--- transaction, where `concurrently` cannot run): the build holds `SHARE` on ask_followers, so it
--- waits out a write of a follower already open and holds off a new one for the moment it reads
--- the table; reads are not held.
+-- A plain `create index`: this file carries no `pgmigrate:non-transactional` marker, so the runner
+-- applies it inside one transaction, where `concurrently` cannot run, and the build holds `SHARE`
+-- on ask_followers, so it waits out a write of a follower already open and holds off a new one for
+-- the moment it reads the table; reads are not held.
+--
+-- This creates `ask_followers_session_id` on `ask_followers (session_id)`. The build scans the
+-- small table. An index on an existing column refuses and rewrites no stored row.
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:a627c56ffb2e108c22485d004348bf379ab5364e03a7341859fb9b0ff1a8ec3b
+-- replaces: 20261101182419_ask_followers_session.up.sql sha256:ba1022d4dcd4bddfdf769f44947c65bc4876234813ecd6c4f2133456144a3cdb
 create index ask_followers_session_id on ask_followers (session_id);

@@ -9,6 +9,7 @@ paths:
   - packages/envoy/internal/dispatch/workflowstore
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
   - packages/envoy/internal/dispatch/decisionread
+  - packages/envoy/internal/dispatch/model/graph_model.go
   - packages/envoy/dispatchwire/graph
   - packages/envoy/dispatchwire/events/graph.go
 ---

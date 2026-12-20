@@ -42,7 +42,10 @@ go_binary(
 
 go_test(
     name = "refillrig_test",
-    srcs = ["fixture_test.go"],
+    srcs = [
+        "fixture_test.go",
+        "register_test.go",
+    ],
     embed = [":refillrig_lib"],
     deps = [
         "//packages/envoy/internal/bus",

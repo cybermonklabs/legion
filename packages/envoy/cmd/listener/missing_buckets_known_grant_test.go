@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,9 +298,26 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	// The sweep's start pass collects chunks once the bucket opens, and that reads the bucket's
 	// stream state outside the watcher (kvchunk.CollectionReady), so EndWatch below does not wait
 	// for it. A Ready that answers only when the store stops keeps that read from crossing the
-	// revoke.
+	// revoke. The store's open and serve waits run to the give-up: the bucket's open after the grant
+	// creates its watcher on a three-member cluster, which a loaded machine can take past the
+	// store's own 10 s serve wait, and the retry after a failed create waits on the fake clock this
+	// row moves no further. For the same reason the store's repair attempts after the grant are
+	// reported to the row (granted, attempts): one that fails logs nothing, and its retry waits on
+	// that clock too.
+	var granted atomic.Bool
+	attempts := make(chan error, 16)
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
 		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake),
+		session.WithKnownSessionOpenWait(untilGiveUp(t)), session.WithKnownSessionServeWait(untilGiveUp(t)),
+		session.WithKnownSessionRepairs(func(err error) {
+			if !granted.Load() {
+				return
+			}
+			select {
+			case attempts <- err:
+			default:
+			}
+		}),
 		session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {
 			<-ctx.Done()
 			return ctx.Err()
@@ -410,9 +428,28 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err := cluster.ReloadMember(t, 0, config(after)); err != nil {
 		t.Fatalf("grant the known-session bucket: %v", err)
 	}
+	granted.Store(true)
 	advance(25*time.Minute+tick, 30*time.Minute)
-	fake.AwaitArmedAt(t, "store's retry after opening the bucket", start.Add(30*time.Minute+time.Second))
+	retry := start.Add(30*time.Minute + time.Second)
+	testwait.Until(t, "store's retry after opening the bucket, armed for "+retry.String(), func() ([]time.Time, bool) {
+		// An attempt that failed arms its retry later on the fake clock, which this row moves no
+		// further, so the retry after an open can no longer come.
+		select {
+		case err := <-attempts:
+			if err != nil {
+				t.Fatalf("the store's attempt to open the granted bucket failed, and its retry waits on a clock this row no longer moves: %v", err)
+			}
+		default:
+		}
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, retry.Equal)
+	})
 	testwait.Next(t, "the store to open the bucket after the grant", lines, func(line string) bool {
+		// A failed watch create is retried on the fake clock, which this row moves no further, so
+		// the open can no longer come.
+		if strings.Contains(line, "known session store watch failed") {
+			t.Fatalf("the store's watch of the granted bucket failed, and its retry waits on a clock this row no longer moves: %s", line)
+		}
 		return strings.Contains(line, "the known-session bucket is open;")
 	})
 	if !known.Opened() || bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket) != 0 {

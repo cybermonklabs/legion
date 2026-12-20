@@ -158,7 +158,7 @@ class OutcomeTest(unittest.TestCase):
         bearer.write_text("stand-in-token\n", encoding="utf-8")
         events = []
 
-        def run_mode(_path, _url, _bearer, mode, _pace, label, path):
+        def run_mode(_path, _url, _bearer, mode, _pace, label, path, *, set_issue):
             events.append(("search", mode))
             if mode == "keywords_only":
                 raise RunRefused("query A052: last try HTTPError 429")

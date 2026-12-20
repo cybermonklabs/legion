@@ -72,7 +72,8 @@ func showField(field string) string {
 
 // Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
 // consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
-// Dispatch is the creator of every consumer the table declares.
+// Such a consumer is one the table marks topology.Consumer.FreshlyNamed, and Dispatch is the
+// creator of every one the table declares.
 type Owed struct {
 	// Stream is the stream's name.
 	Stream string
@@ -99,18 +100,20 @@ func (o Owed) String() string {
 // read.
 //
 // In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
-// its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
-// also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
-// under a fresh name, and not as a difference. In the fixed mode (FixedNames) nothing is owed.
+// its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks
+// that the table marks FreshlyNamed, also where it lacks the consumer's stream, as Owed to its
+// fresh-mode creator, which makes it under a fresh name, and not as a difference. Every other
+// declared consumer keeps its declared name in either mode, so the hub's lack of it is a
+// difference. In the fixed mode (FixedNames) nothing is owed.
 func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
 	var owed []Owed
-	lacks := func(stream, consumer string) {
-		if names == FreshNames {
-			owed = append(owed, Owed{Stream: stream, Consumer: consumer})
+	lacks := func(stream string, consumer topology.Consumer) {
+		if names == FreshNames && consumer.FreshlyNamed {
+			owed = append(owed, Owed{Stream: stream, Consumer: consumer.Config.Durable})
 			return
 		}
-		differences = append(differences, Difference{Stream: stream, Consumer: consumer})
+		differences = append(differences, Difference{Stream: stream, Consumer: consumer.Config.Durable})
 	}
 	for _, store := range stores {
 		name := store.Name()
@@ -121,7 +124,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 		if !found {
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				lacks(name, consumer.Config.Durable)
+				lacks(name, consumer)
 			}
 			continue
 		}
@@ -137,7 +140,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, names C
 				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			if !found {
-				lacks(name, durable)
+				lacks(name, consumer)
 				continue
 			}
 			compared, err := compareConsumer(consumer, held, stream.deployed.Replicas)
@@ -271,6 +274,7 @@ const (
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
 	changedConsumerStorage = "nats-server changes no consumer's storage in place"
+	loweredAckPending      = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
 )
 
 // streamFields are the declared fields in which deployed, a stream's configuration on the hub,
@@ -418,11 +422,12 @@ func metadataFields[C any](f *fields[C], declared, deployed map[string]string, m
 
 // consumerFields are the declared fields in which deployed, a consumer's configuration on the hub,
 // differs from declared, its row's, in this order: durable name,
-// deliver subject (a pull consumer has none), ack policy, filter subjects, ack wait, redelivery
-// limit, replicas, storage and each metadata key the row declares. Every other key, and every
-// metadata key the row does not declare, is the rule table's (consumerRules, keyDifferences).
-// declared is first given the server's defaults (withConsumerDefaults), and a replica count of 0 on
-// either side is the stream's, streamReplicas, which such a consumer follows.
+// deliver subject (a pull consumer has none), ack policy, filter subjects, ack wait, limit of
+// deliveries not yet acknowledged, redelivery limit, replicas, storage and each metadata key the
+// row declares. Every other key, and every metadata key the row does not declare, is the rule
+// table's (consumerRules, keyDifferences). declared is first given the server's defaults
+// (withConsumerDefaults), and a replica count of 0 on either side is the stream's, streamReplicas,
+// which such a consumer follows.
 func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) fields[nats.ConsumerConfig] {
 	declared = withConsumerDefaults(declared)
 	var f fields[nats.ConsumerConfig]
@@ -443,6 +448,7 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 	if declared.AckWait != deployed.AckWait {
 		f.add("ack_wait", declared.AckWait, deployed.AckWait, "", func(c *nats.ConsumerConfig) { c.AckWait = declared.AckWait })
 	}
+	limit(&f, "max_ack_pending", declared.MaxAckPending, deployed.MaxAckPending, loweredAckPending, func(c *nats.ConsumerConfig) { c.MaxAckPending = declared.MaxAckPending })
 	if !sameLimit(declared.MaxDeliver, deployed.MaxDeliver) {
 		f.add("max_deliver", declared.MaxDeliver, deployed.MaxDeliver, "", func(c *nats.ConsumerConfig) { c.MaxDeliver = declared.MaxDeliver })
 	}
@@ -458,17 +464,28 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 // sets none (JsAckWaitDefault, server/consumer.go).
 const jsAckWaitDefault = 30 * time.Second
 
+// jsMaxAckPendingDefault is nats-server's limit of deliveries not yet acknowledged for a consumer
+// of explicit or all acknowledgement that sets none, where no JetStream limit is lower
+// (JsDefaultMaxAckPending, server/consumer.go:697-706).
+const jsMaxAckPendingDefault = 1000
+
 // withConsumerDefaults is config with each declared field the server fills in on a create, where
 // config leaves it at Go's zero value, at the value it fills in, as nats-server v2.15.1's
 // setConsumerConfigDefaults does (server/consumer.go:611): -1, no limit, for the redelivery limit,
-// and the default ack wait for explicit or all acknowledgement. The server's MaxAckPending and
-// MaxWaiting, which it fills in too, are keys no row declares, whose defaults consumerRules holds.
+// and the default ack wait and limit of deliveries not yet acknowledged for explicit or all
+// acknowledgement. The server's MaxWaiting, which it fills in too, is a key no row declares, whose
+// default consumerRules holds.
 func withConsumerDefaults(config nats.ConsumerConfig) nats.ConsumerConfig {
 	if config.MaxDeliver <= 0 {
 		config.MaxDeliver = -1
 	}
-	if config.AckWait == 0 && (config.AckPolicy == nats.AckExplicitPolicy || config.AckPolicy == nats.AckAllPolicy) {
-		config.AckWait = jsAckWaitDefault
+	if config.AckPolicy == nats.AckExplicitPolicy || config.AckPolicy == nats.AckAllPolicy {
+		if config.AckWait == 0 {
+			config.AckWait = jsAckWaitDefault
+		}
+		if config.MaxAckPending == 0 {
+			config.MaxAckPending = jsMaxAckPendingDefault
+		}
 	}
 	return config
 }
@@ -535,8 +552,8 @@ type Rule struct {
 	// row's configuration that omits the key, or nil where the server omits the key itself.
 	Default json.RawMessage
 	// refused is why Apply leaves held, the hub's value of a RuleServerDefault key, rather than set
-	// the key back to Default: nats-server refuses that change in place, or Default is a lower
-	// limit. It is "" where Apply sets the key back, and nil for a key Apply always sets back.
+	// the key back to Default: nats-server refuses that change in place. It is "" where Apply sets
+	// the key back, and nil for a key Apply always sets back.
 	refused func(held json.RawMessage) string
 }
 
@@ -573,23 +590,6 @@ func (rule Rule) refusedAlways(refusal string) Rule {
 	return rule
 }
 
-// refusedLower is rule for a limit whose default is lower than the hub's value, where a value of 0
-// or less, or none, is no limit, the highest: Apply refuses to lower it, for the reason lowered.
-func (rule Rule) refusedLower(lowered string) Rule {
-	var limit int64
-	if json.Unmarshal(rule.Default, &limit) != nil {
-		panic("the default of a limit is no integer: " + string(rule.Default))
-	}
-	rule.refused = func(held json.RawMessage) string {
-		var deployed int64
-		if held != nil && json.Unmarshal(held, &deployed) != nil {
-			return lowered
-		}
-		return refusedIf(lowers(limit, deployed), lowered)
-	}
-	return rule
-}
-
 // serverRefuses is the reason Apply gives for a change nats-server refuses in place, with the
 // server's refusal quoted.
 func serverRefuses(refusal string) string {
@@ -598,9 +598,8 @@ func serverRefuses(refusal string) string {
 
 // The reasons Apply gives for a key no row declares that it leaves as the hub holds it.
 const (
-	loweredAckPending = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
-	noRule            = "no rule"
-	refusedNoRule     = "Check holds no rule for this key, so Apply leaves it as the hub holds it"
+	noRule        = "no rule"
+	refusedNoRule = "Check holds no rule for this key, so Apply leaves it as the hub holds it"
 )
 
 // streamRules is the rule of each JSON key of a stream's configuration as nats-server v2.15.1
@@ -656,9 +655,8 @@ var streamRules = map[string]Rule{
 // returns it (server.ConsumerConfig, server/consumer.go:89-142). A default is the value
 // setConsumerConfigDefaults (server/consumer.go:611) gives a create of the declared pull durable of
 // explicit acknowledgement that omits the key: a pull consumer waits for 512 requests at most
-// (:670-672, JSWaitQueueDefaultMax), and holds 1,000 deliveries unacknowledged at most where no
-// JetStream limit is lower (:697-706, JsDefaultMaxAckPending); and otherwise the zero value, which
-// the server reports where the key's field is not omitempty. A refusal quotes checkNewConsumerConfig
+// (:670-672, JSWaitQueueDefaultMax); and otherwise the zero value, which the server reports where
+// the key's field is not omitempty. A refusal quotes checkNewConsumerConfig
 // (server/consumer.go:2537), which refuses a change of the deliver policy (:2542-2544), direct
 // (:2550-2552) or sourcing (:2553-2555), the start sequence (:2556-2558) or time (:2559-2567), the
 // replay policy (:2571-2573), heartbeats (:2574-2576), flow control (:2577-2579) or the waiting
@@ -680,7 +678,7 @@ var consumerRules = map[string]Rule{
 	"rate_limit_bps":     serverDefault(""),
 	"sample_freq":        serverDefault(""),
 	"max_waiting":        serverDefault(`512`).refusedAlways("max waiting can not be updated"),
-	"max_ack_pending":    serverDefault(`1000`).refusedLower(loweredAckPending),
+	"max_ack_pending":    declaredKey,
 	"flow_control":       serverDefault("").refusedAlways("flow control can not be updated"),
 	"headers_only":       serverDefault(""),
 	"max_batch":          serverDefault(""),

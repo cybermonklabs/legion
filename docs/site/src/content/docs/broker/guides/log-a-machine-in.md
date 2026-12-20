@@ -130,8 +130,10 @@ which no person approves ([Concepts](/legion/broker/concepts/#machine-login)), s
 waits on this page. A pending login that names a service is one a broker opened before services
 logged in with their tokens; the page says no one can approve it, and you may deny it or let it
 expire. A pod acts for no person unless the broker's `BROKER_POD_OPERATORS` maps its account to a
-person, so a Legion worker pod's requests for your secrets come to you for approval. A pod whose
-account the setting maps to you acts as you, on the terms of your dev box
+person, or it runs as the `agent-session` account, which no setting names, of a role namespace that
+`BROKER_PERSON_ROSTER_GROUPS` names, with an owner label naming a person that namespace's roster
+group lists. So a Legion worker pod's requests for your secrets come to you for approval. A pod
+that acts for you acts as you, on the terms of your dev box
 ([Concepts](/legion/broker/concepts/#a-persons-pod)). When the broker binds `legion-daemon` to the
 service accounts its pods run as (`BROKER_SERVICES`), each of its pods running as one of those
 accounts gets every secret `legion-daemon` owns at once, with no further approval
