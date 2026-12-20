@@ -232,6 +232,7 @@ var checkKinds = map[string]checkClass{
 	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
 	"ci_check_map_heads.ci_check_map_heads_retired_together":                          rowInvariant,
 	"ci_check_maps.ci_check_maps_status_creator_together":                             rowInvariant,
+	"ci_commit_statuses.ci_commit_statuses_held_status":                               rowInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,

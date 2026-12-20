@@ -41,11 +41,16 @@ const (
 	// GapSuiteShort: a suite whose current completion counts more runs of its newest attempt than
 	// the record holds (ShortOf).
 	GapSuiteShort = "suite_short"
+	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
+	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
+	// newer status of it may have been lost in the gap (INFRA-6722's ruling 3).
+	GapStatusBeforeLaneGap = "status_before_lane_gap"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
-// SuiteID is the check suite it is of (0 where unknown); Name the check-run name it touches, ""
-// where its names are not known; Reason one of the Gap reasons.
+// SuiteID is the check suite it is of (0 where unknown or for a status context); Name the check-run
+// name or status context it touches, "" where its names are not known; Reason one of the Gap
+// reasons.
 type Gap struct {
 	SuiteID int64
 	Name    string
@@ -56,17 +61,22 @@ type Gap struct {
 // ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
 // its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
-// Facts, the record's further facts of each of its runs by check-run id; Known, whether the record
+// Facts, the record's further facts of each of its runs by check-run id; Statuses, the newest
+// status of each context the record holds a status of, in any state, with its creator, by context;
+// StatusesByCreator, the newest status of each known creator of each context, by context and then
+// creator id, which INFRA-4843's verification repair reads (plan D17); Known, whether the record
 // holds any row of the head; Missing, its gaps; and Generation, the stream sequence of the newest
 // stream position among its rows, epoch first.
 type Head struct {
-	Runs       []cievidence.CheckRun
-	Facts      map[int64]RunFacts
-	Suites     []Suite
-	Placed     map[int64]int
-	Known      bool
-	Missing    []Gap
-	Generation uint64
+	Runs              []cievidence.CheckRun
+	Facts             map[int64]RunFacts
+	Suites            []Suite
+	Placed            map[int64]int
+	Statuses          []cievidence.Status
+	StatusesByCreator []cievidence.Status
+	Known             bool
+	Missing           []Gap
+	Generation        uint64
 }
 
 // RunFacts are a run's facts the record keeps beside its cievidence state: GitHub's external_id
@@ -112,9 +122,10 @@ type Attempt struct {
 // Whole reports whether no gap touches any name of the head.
 func (h Head) Whole() bool { return len(h.Missing) == 0 }
 
-// Touched is the first gap that touches the check-run name name, and whether one does. A gap of a
-// name touches that name; a gap whose names are not known touches every name of its suite and
-// every name the record does not hold at the head, or every name where its suite is unknown.
+// Touched is the first gap that touches the check-run name or status context name, and whether one
+// does. A gap of a name touches that name; a gap whose names are not known touches every name of its
+// suite and every name the record does not hold at the head, or every name where its suite is
+// unknown.
 func (h Head) Touched(name string) (Gap, bool) {
 	for _, gap := range h.Missing {
 		switch {
@@ -129,8 +140,12 @@ func (h Head) Touched(name string) (Gap, bool) {
 	return Gap{}, false
 }
 
-// holds reports whether the head holds a run named name, of suite suiteID (any suite for 0).
+// holds reports whether the head holds a run named name of suite suiteID, or, for suiteID 0, a run
+// of any suite or a status of that context.
 func (h Head) holds(name string, suiteID int64) bool {
+	if suiteID == 0 && slices.ContainsFunc(h.Statuses, func(status cievidence.Status) bool { return status.Context == name }) {
+		return true
+	}
 	return slices.ContainsFunc(h.Runs, func(run cievidence.CheckRun) bool {
 		return run.Name == name && (suiteID == 0 || run.CheckSuiteID == suiteID)
 	})
@@ -240,9 +255,13 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //     without a hole (the run keeps its newest 100, so a suite holding 100 counts from its oldest);
 //   - a suite held but not completed by its newest attempt (GapSuiteRunning: CurrentCompletion);
 //   - a suite completed by its newest attempt and short of its runs (ShortOf);
-//   - a suite stored from a marker with no read since, or gone.
+//   - a suite stored from a marker with no read since, or gone;
+//   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
+//   - at an open pull request's current head or a merge-group head, a status context last stored
+//     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap).
 //
-// A suite's gap touches its suite's names and every name the record does not hold at the head.
+// A suite's gap touches its suite's names and every name the record does not hold at the head; a
+// status context's gap touches that context.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
@@ -289,6 +308,9 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	named = slices.Compact(named)
 	if err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the suites of %s@%s: %w", repo, sha, err)
+	}
+	if err := head.readStatuses(ctx, q, repo, sha, &newest); err != nil {
+		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
 	}
 	head.Generation = uint64(newest.seq)
 	return head, nil
@@ -502,12 +524,12 @@ func (h Head) goneGaps(r runRow) []Gap {
 // counts as a read for the repair's wait (plan D6, D7): the object's read_at (the answer's read
 // time, or publishedAt where it names none), read_status 0 and read_phase, where the record holds
 // the object: a check run or a check suite by its id, a workflow run's attempt by the run's id and
-// the answer's attempt (the newest attempt held where the answer names none). A newer read already
-// recorded stays. It writes nothing for a replay, which reads nothing, for a kind with no table in
-// this build, or for an object the record does not hold (a stub row records such a read from W2-E4
-// on).
+// the answer's attempt (the newest attempt held where the answer names none), a status context by
+// its repository, commit and context. A newer read already recorded stays. It writes nothing for a
+// replay, which reads nothing, for a kind with no table in this build, or for an object the record
+// does not hold (a stub row records such a read from W2-E4 on).
 func RecordParkedRead(ctx context.Context, tx pgx.Tx, r *contracts.CIRepair, publishedAt time.Time) error {
-	if r == nil || !r.IsRead() || r.ObjectID <= 0 {
+	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) {
 		return nil
 	}
 	readAt := r.ReadAt
@@ -529,6 +551,10 @@ func RecordParkedRead(ctx context.Context, tx pgx.Tx, r *contracts.CIRepair, pub
 				(select max(run_attempt) from ci_workflow_runs where run_id = $1))
 			and (read_at is null or read_at <= $2)`
 		args = append(args, r.Attempt)
+	case contracts.GithubStatusKind:
+		statement = `update ci_commit_statuses set read_at = $1, read_status = 0, read_phase = $2
+			where lower(repo) = lower($3) and head_sha = $4 and context = $5 and (read_at is null or read_at <= $1)`
+		args = []any{readAt, nullText(clean(r.Phase)), clean(r.Repo), clean(r.HeadSHA), clean(r.ObjectName)}
 	default:
 		return nil
 	}
