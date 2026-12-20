@@ -162,7 +162,7 @@ daemon_go_snapshot() { git -C "$root" rev-list --objects --no-walk "$1" | git -C
 # What this machine's own module cache lacks comes through this machine's GOPROXY.
 daemon_go_modules() {
   local tree=$work/modules proxy dir
-  mkdir -p "$tree" "$work/gomod"
+  mkdir -p "$tree" "$work/gomod/cache/download"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}"
   proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
   for dir in "${module_dirs[@]}"; do
@@ -201,7 +201,7 @@ if [ "$dry" = false ]; then
     nats_digest=$(awk '$1 == "-" && $2 == "name:" { row = $3 } row == "nats-server" && $1 == "digest:" { print $2; exit }' "$root/.github/ci-tools.yaml")
     [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
