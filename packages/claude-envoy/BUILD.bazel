@@ -84,24 +84,21 @@ tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same
 # false`, no `extends`); unnamed, Biome would check the copy under the root biome.json, whose
 # formatting differs (the root's `"semicolons": "always"`, this file's `"asNeeded"`): named, it is
 # the one configuration Biome reads, so the root biome.json and .gitignore are no input of this
-# target. An override of it names the sleep rule's plugin (.github/biome/no-test-sleep.grit), which
-# Biome must read to run under it, so the plugin is.
+# target.
 bun_script_test(
     name = "lint",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_sleep_plugin"],
+    data = _PACKAGE,
     tools = ["node"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 91.3 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -114,7 +111,6 @@ bun_script_test(
 # $TEST_TMPDIR/claude-envoy-built.tar.
 bun_script_test(
     name = "verify_build",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
@@ -141,10 +137,6 @@ _ALONE = [
     "tests/codex-real.test.ts",
 ]
 
-# The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
-# (--path-ignore-patterns in its bun_args).
-_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
-
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
 # the NATS image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the target
@@ -152,31 +144,28 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 # tests/send-arguments.test.ts runs a row under the runner's zsh, which .github/actions/install-zsh
 # installs in /usr/bin before setup-bazel keys it (LEGION_PLATFORM), refusing on GitHub Actions
 # without it.
-# This command excludes the files of _ALONE, which bun_test_alone runs, and _BUILD_INPUTS_TEST,
-# which bun_test_build_inputs runs. They stay in this copy because tests/transpiler-cache.test.ts
-# scans every .ts file under tests/ for the Bun processes it starts and expects
-# open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4), so Bazel runs
-# neither beside another test on a leg's four-CPU runner.
+# This command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy
+# because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it
+# starts and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4),
+# so Bazel runs neither beside another test on a leg's four-CPU runner.
 # The build it reads (_BUILT) and the packed-plugin rows (tests/codex-packed.test.ts,
 # tests/codex-packed-terminal.test.ts and tests/packed-skills.test.ts) run the declared tar, and
 # tests/session-title.test.ts's real-server rows the declared tmux (tools), since a cacheable
 # test's PATH refuses the runner's own (.github/scripts/undeclared-tools.txt).
+# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 408.8 s
+    timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ALONE + [_BUILD_INPUTS_TEST],
+        exclude = _ALONE,
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    bun_args = [
-        "--path-ignore-patterns",
-        _BUILD_INPUTS_TEST,
-    ],
-    data = _TEST_DATA + _ALONE + _PACKS + [_BUILD_INPUTS_TEST],
+    data = _TEST_DATA + _ALONE + _PACKS,
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
@@ -196,8 +185,8 @@ bun_test(
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
-# after another in one process, each beside no other test file and with no bound changed, as the
-# package's `"//"` note sets out. None reads the package's dist/ or legion/, so no build runs first.
+# after another in one process, after the build (_BUILT), each beside no other test file and with
+# no bound changed, as the package's `"//"` note sets out.
 # tests/open-asks-hook.test.ts: the hook's Dispatch read ends at 3 s (OPEN_ASKS_TIMEOUT_MS), a
 # production bound; above the file's calibrated rung a starved host may not finish the credential
 # trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
@@ -208,17 +197,17 @@ bun_test(
 # LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
 # no leg installs either. codex-real.test.ts's real-references row hung beside other files in
 # bun_test in CI (job 150545040111) and passed in runs of the files one after another.
-# answers-claude.test.ts, legion-phase-hook-claude.test.ts, stop-open-asks-claude.test.ts and
-# codex-real.test.ts each build the plugin they run (scripts/build.ts) into a temporary directory
-# outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
-# a NATS server of their own, the NATS image (packages/envoy-client/test/nats-server.ts) from
-# //bazel/images, which the target loads and starts by the tag in LEGION_TEST_NATS_IMAGE
-# (requires-docker), so the result is cached. None of the five reads LEGION_E2E.
+# stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
+# dist/ the build gives; the other three build the plugin they run themselves. The reference rows
+# of answers-claude.test.ts and codex-real.test.ts relay over a NATS server of their own, the NATS
+# image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the target loads and
+# starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is cached. None of
+# the five reads LEGION_E2E. Their build (_BUILT) runs the declared tar.
 bun_test(
     name = "bun_test_alone",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 279.7 s
+    timeout = "long",
     srcs = _ALONE,
-    before = _SAME_TEST_SCRIPT,
+    before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA,
     env = {"LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"]},
     images = ["//bazel/images:ci_nats_2_10"],
@@ -244,9 +233,8 @@ bun_test(
 # refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 116.9 s
-    srcs = [_BUILD_INPUTS_TEST],
-    bun_args = [_BUILD_INPUTS_TEST],
+    srcs = ["tests/build-inputs.test.ts"],
+    bun_args = ["tests/build-inputs.test.ts"],
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
@@ -259,7 +247,6 @@ bun_test(
 # (.github/scripts/leg-evidence.sh).
 bun_script_test(
     name = "pack",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     before = _BUILT,
     command = [
         "bash",
@@ -288,7 +275,6 @@ bun_script_test(
 # (packages/envoy/internal/testport) its own stack alone uses.
 bun_test(
     name = "bun_test_stall",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,
