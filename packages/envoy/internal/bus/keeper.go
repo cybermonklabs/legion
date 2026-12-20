@@ -365,10 +365,9 @@ func (c *Client) awaitKeeper() {
 // again is kept from the read before it, and none is sent when that read finds the stream a newer
 // build's, carrying the role lanes, or one that runs interest retention at a lower generation
 // before this client confirmed its retention durable (leftToTheRetentionDurable), the three streams
-// a first read leaves alone; the fields it
-// returns are those of the last update against the read it was made from, so a field another
-// writer set between two sends is not reported as one this pass restored. The lines of its reads
-// sent again go to logger.
+// a first read leaves alone; the fields it returns are those of the last update against the read it
+// was made from, so a field another writer set between two sends is not reported as one this pass
+// restored. The lines of its reads sent again go to logger.
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {

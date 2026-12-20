@@ -124,14 +124,11 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 	return filters
 }
 
-// retireOlderRetentionDurables deletes each lower generation's retention durable whose every filter
-// lies inside one of this build's filters (SubjectContains). It runs only after this build's durable
-// exists: that durable then wants every message the older one does, so under interest retention the
-// delete removes no message. An older durable that keeps a subject this build's does not is left in
-// place and logged at WARN; removing it is an operator's step. It reads one name per earlier
-// generation, generation 1 on, and runs at a start, not at each keeper pass.
-func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext) error {
-	own := compiledRetentionFilters
+// olderRetentionDurables reads each lower generation's retention durable still on the stream, one
+// name per earlier generation, generation 1 on. A start's retire and the switch's coverage check
+// both take this one list, so they judge the same durables.
+func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
+	var older []*nats.ConsumerInfo
 	for generation := 1; generation < streamConfigGeneration; generation++ {
 		name := retentionDurableName(generation)
 		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
@@ -139,8 +136,22 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("read the older retention durable %s: %w", name, err)
+			return nil, fmt.Errorf("read the older retention durable %s: %w", name, err)
 		}
+		older = append(older, info)
+	}
+	return older, nil
+}
+
+// retireOlderRetentionDurables deletes each of older whose every filter lies inside one of this
+// build's filters (SubjectContains). It runs only after this build's durable exists: that durable
+// then wants every message the older one does, so under interest retention the delete removes no
+// message. An older durable that keeps a subject this build's does not is left in place and logged
+// at WARN; removing it is an operator's step. It runs at a start, not at each keeper pass.
+func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, older []*nats.ConsumerInfo) error {
+	own := compiledRetentionFilters
+	for _, info := range older {
+		name := info.Name
 		outside := slices.DeleteFunc(consumerFilters(info.Config), func(filter string) bool {
 			return slices.ContainsFunc(own, func(pattern string) bool { return SubjectContains(pattern, filter) })
 		})
@@ -159,22 +170,14 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 }
 
 // coveringFilters are the filters each subject of the stream must lie inside before the switch to
-// interest retention: this build's retention filters and those of each lower generation's
-// retention durable still on the stream.
-func coveringFilters(ctx context.Context, js nats.JetStreamContext) ([]string, error) {
+// interest retention: this build's retention filters and those of each of older. A durable of older
+// that retire deleted adds nothing, since its filters all lie inside this build's.
+func coveringFilters(older []*nats.ConsumerInfo) []string {
 	filters := slices.Clone(compiledRetentionFilters)
-	for generation := 1; generation < streamConfigGeneration; generation++ {
-		name := retentionDurableName(generation)
-		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
-		if errors.Is(err, nats.ErrConsumerNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the older retention durable %s: %w", name, err)
-		}
+	for _, info := range older {
 		filters = append(filters, consumerFilters(info.Config)...)
 	}
-	return filters, nil
+	return filters
 }
 
 // uncoveredSubjects are the stream's subjects, notifications.github.> taken as its kinds but ci
@@ -295,18 +298,23 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if ours, err := c.ensureRetentionDurableLogged(ctx, js, info); !ours || err != nil {
 		return err
 	}
-	if retire {
-		if err := retireOlderRetentionDurables(ctx, logger, js); err != nil {
-			return err
-		}
-	}
-	if !c.retention.interest || info.Config.Retention == nats.InterestPolicy {
+	switching := c.retention.interest && info.Config.Retention != nats.InterestPolicy
+	if !retire && !switching {
 		return nil
 	}
-	covering, err := coveringFilters(ctx, js)
+	older, err := olderRetentionDurables(ctx, js)
 	if err != nil {
 		return err
 	}
+	if retire {
+		if err := retireOlderRetentionDurables(ctx, logger, js, older); err != nil {
+			return err
+		}
+	}
+	if !switching {
+		return nil
+	}
+	covering := coveringFilters(older)
 	if uncovered := uncoveredSubjects(info.Config.Subjects, covering); len(uncovered) > 0 {
 		if !c.retention.uncoveredLogged.Swap(true) {
 			logger.Warn("envoy nats stream retention not switched: no retention durable covers these subjects of the stream",
@@ -338,16 +346,15 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	return nil
 }
 
-// HoldRetention makes the client's retention steps from now on (retentionHold.enabled) and makes
-// them once at once, as a start makes them (ensureStreamReported at atStart): this generation's
-// retention durable, then the stream's full ensure, which a start left at a lower generation if it
-// runs interest retention (leftToTheRetentionDurable) and which may replace or remove subjects
-// where a keeper pass only adds, then the lower durables' delete and the switch to interest
-// retention when the client was configured for it (WithInterestRetention). envoy-listener calls it
-// once its user is known, or could not be read, to hold the session consumers' calls, as it creates
-// ClickHouse's durable; Dispatch's and a host's listener, whose users hold none, never do. A
-// failure is logged at WARN: the keeper's passes make the steps again, and a reconnect's ensure
-// makes the full one. A client that owns no stream makes none.
+// HoldRetention turns the client's retention steps on (retentionHold.enabled) and makes them now,
+// as a start makes them (ensureStreamReported at atStart): this generation's retention durable,
+// then the stream's full ensure, which a start left at a lower generation if it runs interest
+// retention (leftToTheRetentionDurable) and which may replace or remove subjects where a keeper
+// pass only adds, then the lower durables' delete and the switch to interest retention when the
+// client was configured for it (WithInterestRetention). The caller is the one client whose user
+// holds the session consumers' calls (retentionHold). A failure is logged at WARN: the keeper's
+// passes make the steps again, and a reconnect's ensure makes the full one. A client that owns no
+// stream makes none.
 func (c *Client) HoldRetention() {
 	if c.streamConfig == nil {
 		return

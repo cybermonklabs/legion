@@ -7,9 +7,12 @@
 // With -servers it measures the running cluster those client URLs name, such as a cluster of the
 // server build under test, and -monitors names the same servers' monitoring URLs; without, it runs
 // three servers of the nats-server module it is built with, in a cluster in this process. Before it
-// measures, it prints each server's name, version and git commit from its /varz: the git commit
-// identifies the build, since a fork's release can keep upstream's version string. It
-// keeps three copies of the stream as production does, fills it with -stored messages of -payload
+// measures, it names the build: for a running cluster, each server's name, version and git commit
+// from its /varz, since the git commit identifies a build whose fork keeps upstream's version
+// string; for the servers in this process, the nats-server module and version it is built with
+// (their /varz would give this program's own git commit, which nats-server takes from the binary's
+// build information). It keeps three copies of the stream as production does, fills it with
+// -stored messages of -payload
 // bytes, and makes -consumers session-like consumers, each over one subject of its own. Each
 // session consumer's ack floor lies -lag messages behind the stream's last message, drawn
 // log-uniformly between 100 and -stored (so about 0.68 of them lie within the 100,000 messages a
@@ -36,6 +39,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,7 +93,6 @@ func main() {
 		}
 	}
 	urls := strings.Split(servers, ",")
-	monitorURLs := strings.Split(monitors, ",")
 	if servers == "" {
 		root, err := os.MkdirTemp("", "interest-load-")
 		if err != nil {
@@ -97,17 +100,20 @@ func main() {
 		}
 		defer os.RemoveAll(root)
 		var started []*natsserver.Server
-		started, urls, monitorURLs = startCluster(3, root)
+		started, urls = startCluster(3, root)
 		defer func() {
 			for _, server := range started {
 				server.Shutdown()
 			}
 		}()
-	} else if monitors == "" {
-		fail("-servers needs -monitors: the git commit in each server's /varz is what identifies the build measured")
-	}
-	for _, monitor := range monitorURLs {
-		printBuild(monitor)
+		printModule()
+	} else {
+		if monitors == "" {
+			fail("-servers needs -monitors: the git commit in each server's /varz is what identifies the build measured")
+		}
+		for _, monitor := range strings.Split(monitors, ",") {
+			printBuild(monitor)
+		}
 	}
 	nc, err := nats.Connect(strings.Join(urls, ","), nats.MaxReconnects(-1))
 	if err != nil {
@@ -311,8 +317,8 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 }
 
 // startCluster starts n servers of one cluster in this process, each with its JetStream store
-// under root, and returns them with their client URLs and monitoring URLs once the cluster answers.
-func startCluster(n int, root string) ([]*natsserver.Server, []string, []string) {
+// under root, and returns them with their client URLs once the cluster answers.
+func startCluster(n int, root string) ([]*natsserver.Server, []string) {
 	ports := make([]int, n)
 	var holds []net.Listener
 	for i := range n {
@@ -331,11 +337,10 @@ func startCluster(n int, root string) ([]*natsserver.Server, []string, []string)
 		_ = l.Close()
 	}
 	var servers []*natsserver.Server
-	var urls, monitorURLs []string
+	var urls []string
 	for i := range n {
 		opts := &natsserver.Options{
 			ServerName: "load-" + strconv.Itoa(i), Host: "127.0.0.1", Port: natsserver.RANDOM_PORT,
-			HTTPHost: "127.0.0.1", HTTPPort: natsserver.RANDOM_PORT,
 			JetStream: true, StoreDir: filepath.Join(root, strconv.Itoa(i)),
 			JetStreamMaxMemory: 1 << 30, JetStreamMaxStore: 64 << 30,
 			Cluster: natsserver.ClusterOpts{Name: "load", Host: "127.0.0.1", Port: ports[i]},
@@ -353,9 +358,29 @@ func startCluster(n int, root string) ([]*natsserver.Server, []string, []string)
 			fail("server %d is not ready", i)
 		}
 		urls = append(urls, server.ClientURL())
-		monitorURLs = append(monitorURLs, "http://"+server.MonitorAddr().String())
 	}
-	return servers, urls, monitorURLs
+	return servers, urls
+}
+
+// printModule prints the nats-server module, and any replacement of it, that this program's
+// in-process servers run.
+func printModule() {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		fail("this program has no build information to name its nats-server module")
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != "github.com/nats-io/nats-server/v2" {
+			continue
+		}
+		module := dep.Path + " " + dep.Version
+		if dep.Replace != nil {
+			module += " => " + dep.Replace.Path + " " + dep.Replace.Version
+		}
+		fmt.Printf("servers in this process: %s, nats-server %s\n", module, natsserver.VERSION)
+		return
+	}
+	fail("this program's build information names no github.com/nats-io/nats-server/v2 module")
 }
 
 // printBuild prints the server name, version and git commit that monitor's /varz reports. A build
