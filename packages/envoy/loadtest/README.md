@@ -1005,14 +1005,15 @@ The processes:
 - **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1.
   `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
   `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
-  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, `track_wal_io_timing = on`, for the WAL fsync time in `pg_stat_io`,
-  `unix_socket_directories = ''`, for TCP only, and `log_parameter_max_length = 0`, so a logged statement carries no parameter values: a backend writes them before it goes on, and the roster store's one parameter is the whole roster, 11 MB at ten times, which production's Cloud SQL, logging no slow statements, never writes.
-  Its logs are in `$LOADTEST_ROOT/pg/log`.
-  Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
+  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, `track_wal_io_timing = on`, for the WAL fsync time in `pg_stat_io`, and
+  `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
+  Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c log_parameter_max_length=0`, independent of the installation's sample config.
   The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
-  A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
+  A statement that `log_min_duration_statement` logs carries no parameter values: a backend writes them to the log before it goes on, and the roster store's sessions parameter, the whole roster, is 11 MB at ten times.
+  Production's Cloud SQL logs no slow statements, so it never writes such a line.
+  A running server must include `pg_textsearch` in its preload list, and run with `pg_textsearch.compress_segments` off and `log_parameter_max_length` 0.
   Other libraries in that list do not cause a refusal.
-  If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.
+  If the library is absent or either setting differs, run `stack.sh stop` and `stack.sh start`.
   This is the load test's own durable server and superuser, not `legion-testpg` or a supplied DSN.
   `psql`, shared `sql_dispatch`, replay's `pg_dump` and replay's `pg_restore` use only this installation's PostgreSQL 18 clients.
   A missing or wrong-major client is an error, never a reason to use a system wrapper.

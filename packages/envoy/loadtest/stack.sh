@@ -616,13 +616,16 @@ ports_of() {
 
 start_postgres() {
   if running postgres; then
-    local preloads compression
+    local preloads compression parameters
     preloads=$(sql postgres 'show shared_preload_libraries') || return 1
     [[ $preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
       die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
     compression=$(sql postgres 'show pg_textsearch.compress_segments') || return 1
     [[ $compression == off ]] ||
       die "the running Postgres runs with pg_textsearch.compress_segments '$compression', not off. Run stack.sh stop, then stack.sh start."
+    parameters=$(sql postgres 'show log_parameter_max_length') || return 1
+    [[ $parameters == 0 ]] ||
+      die "the running Postgres runs with log_parameter_max_length '$parameters', not 0. Run stack.sh stop, then stack.sh start."
     return 0
   fi
   check_port postgres postgres
@@ -631,9 +634,13 @@ start_postgres() {
   # Set the preload here for every owned start, regardless of the installation's sample config, and
   # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
   # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
-  # 1.6.0), and an index holding one refuses every read until REINDEX.
+  # 1.6.0), and an index holding one refuses every read until REINDEX. A statement that
+  # log_min_duration_statement logs carries no parameter values: a backend writes them to the log
+  # before it goes on, and the roster store's sessions parameter, the whole roster, is 11 MB at ten
+  # times. Production's Cloud SQL logs no slow statements, so it never writes such a line.
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
+    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off \
+    -c log_parameter_max_length=0
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -983,10 +990,8 @@ cmd_setup() {
     cat >>"$PGDATA/postgresql.conf" <<EOF
 
 # stack.sh: the root report's settings, plus commit timestamps for delivery from commit, WAL I/O
-# timing for pg_stat_io's WAL rows (job/lists-run.sh reads their fsync time), TCP only (no
-# socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit), and no
-# parameter values beside a logged statement: a backend writes them to the log before it goes on,
-# and the roster store's one parameter, the whole roster, is 11 MB at ten times.
+# timing for pg_stat_io's WAL rows (job/lists-run.sh reads their fsync time), and TCP only (no
+# socket path, so a long LOADTEST_ROOT never meets the 107-byte socket path limit).
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''
 max_connections = 800
@@ -1000,7 +1005,6 @@ logging_collector = on
 log_directory = '$PGDIR/log'
 log_filename = 'postgresql-%Y%m%d-%H%M.log'
 log_min_duration_statement = 50ms
-log_parameter_max_length = 0
 log_lock_waits = on
 log_line_prefix = '%m [%p] %a '
 EOF
