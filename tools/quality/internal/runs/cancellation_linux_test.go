@@ -21,7 +21,6 @@ func TestRunsCancellationHelper(t *testing.T) {
 }
 
 func TestCallCancellationPreservesItsCauseAndStopsItsSession(t *testing.T) {
-	t.Setenv("QUALITY_FAKE_GH", "")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

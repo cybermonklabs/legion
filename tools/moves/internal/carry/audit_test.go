@@ -153,8 +153,9 @@ func movedByMap(key string, m manifest.Manifest) bool {
 	return false
 }
 
-// The declaration audit finds every declaration the move leaves unchanged in
-// type and body at its original or destination file on T(B) and T(H).
+// The declaration audit finds every declaration the move leaves unchanged in type and body at
+// its own file, and every one it moves, a method the branch added included, unchanged in the
+// destination, on T(B) and on T(H).
 func TestTransformedBaseCarryDeclarationAudit(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()

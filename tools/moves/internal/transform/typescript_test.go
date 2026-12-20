@@ -417,6 +417,8 @@ func tsQuotes() []tsRow {
 	}
 }
 
+// An importer of each suffix that reads selects beside .ts, which the forms rows read, is read
+// and rewritten; a .css and a .md file holding the same text are not read.
 func tsSuffixes() []tsRow {
 	var rows []tsRow
 	for _, suffix := range []string{".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
