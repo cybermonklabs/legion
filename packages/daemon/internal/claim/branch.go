@@ -34,21 +34,18 @@ func BranchIssue(branch string) (string, bool) {
 // one: the issue's own branch and each task's branch (BranchIssue), and the join branch of any of
 // them (JoinedBranch), which the task_branch row creates on GitHub (record.PlanTask.JoinBranchOf)
 // though no pull request Legion records is on it. It is the reading of a merge's base as another
-// issue's branch by its name (workflow's Engine.OtherIssueBase, stackedBaseRow); BranchIssue stays
-// the reading of a pull request's head.
+// issue's branch by its name (workflow's Engine.OtherIssueBase); BranchIssue stays the reading of a
+// pull request's head.
 func MadeBranchIssue(branch string) (string, bool) {
 	return BranchIssue(JoinedBranch(branch))
 }
 
-// JoinedBranch is the branch a join branch is merged into: for the join branch of an issue's or a
-// task's branch (JoinBranchSuffix), that branch, into which the task_branch row merges the join
-// (daemon's joinBranchAt). Any other branch is itself. A change merged into the join reaches that
-// branch only at a fold that comes after it, and the order is not guaranteed: the row makes the
-// join and folds it in one run (internal/daemon/outbox_task_branch.go:273-276 names it, :281
-// creates it, :306-310 folds it), so a pull request's merge into the join comes after that fold,
-// and reaches the branch only if the task joins again (the same row run again: CreateAt keeps the
-// join as it stands, internal/ghbranch/ghbranch.go:66-70, and :306-310 folds it once more). No
-// pull request targets a join branch in practice.
+// JoinedBranch is the branch a join branch was made of: for the join branch of an issue's or a
+// task's branch (JoinBranchSuffix), that branch, which the task_branch row merges the join into
+// (daemon's joinBranchAt). Any other branch is itself. The row makes the join and merges it in one
+// run (internal/daemon/outbox_task_branch.go:273-276 names it, :281 creates it, :306-310 merges
+// it), and only a later join of the task runs the row again (workflow's waitForJoin), so a change
+// merged into a join branch stays there (workflow's stackedMergePath).
 func JoinedBranch(branch string) string {
 	if joined, ok := strings.CutSuffix(branch, JoinBranchSuffix); ok {
 		if _, named := BranchIssue(joined); named {

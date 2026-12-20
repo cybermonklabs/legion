@@ -752,11 +752,21 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production.
+// where the project checks production. A path a merge into another issue's join branch strands
+// (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
+// branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
+// change went on through, is told now (strandedNotice).
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
 		switch {
+		case path.stranded != nil:
+			if path.stranded.Repo == pr.Repo && path.stranded.Number == pr.Number {
+				continue
+			}
+			if err := e.strandedNotice(ctx, tx, issue, pr.Branch, path.stranded); err != nil {
+				return err
+			}
 		case path.waitFor != "" && e.checkRole() != "":
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)

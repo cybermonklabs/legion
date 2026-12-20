@@ -255,7 +255,11 @@ webhook or a separate read:
   branch that the daemon records as the head of another Legion issue's pull request in the same
   project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
   task's branch of it, or the join branch of either), whether or not that issue has a pull
-  request yet, and whether or not this daemon's project holds that issue. A merge into
+  request yet, and whether or not this daemon's project holds that issue. A change merged into
+  another issue's join branch, directly or through another base, stays there: the daemon merges a
+  join branch into its task's branch only when that task joins its needs, before anything merges
+  into it, so no production check opens or waits for that change, and `pr-merged-into-base` says
+  so, naming the pull request that merged into the join branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
