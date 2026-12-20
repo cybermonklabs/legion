@@ -231,7 +231,7 @@ func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentl
 			}
 		}
 	}
-	head, err := m.w.head(ctx)
+	head, err := m.w.head(m.w.ctx)
 	if err != nil {
 		m.t.Errorf("read the log's head for a model request: %v", err)
 	}
@@ -421,7 +421,7 @@ func (e driverExec) Run(ctx context.Context, r executor.Run) error {
 		return err
 	}
 	return e.s.w.m.serve(func(ex *executor.Executor) error {
-		e.s.w.sentRun(ctx, r.Epoch, r.Call)
+		e.s.w.sentRun(r.Epoch, r.Call)
 		return ex.Run(ctx, r)
 	})
 }
@@ -441,7 +441,7 @@ func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (execut
 	err := e.s.w.m.serve(func(ex *executor.Executor) error {
 		var err error
 		if rec, err = ex.Reconcile(ctx, r); err == nil {
-			e.s.w.reconciled(ctx, r.Epoch, r.Calls)
+			e.s.w.reconciled(r.Epoch, r.Calls)
 		}
 		return err
 	})
@@ -530,8 +530,10 @@ func (w *simWorld) loadedAt(epoch int64, started []string) {
 }
 
 // sentRun keeps each Run a driver sends, and whether the log held the call's tool_started then.
-func (w *simWorld) sentRun(ctx context.Context, epoch int64, call string) {
-	evs, err := w.db.events(ctx, w.sid)
+// The observations read the log under the test's context: a killed driver's context ends while
+// its command's answer is still being observed.
+func (w *simWorld) sentRun(epoch int64, call string) {
+	evs, err := w.db.events(w.ctx, w.sid)
 	if err != nil {
 		w.t.Errorf("read the log at a Run of %s: %v", call, err)
 	}
@@ -573,8 +575,8 @@ func (w *simWorld) holder(alive []*simDriver) *simDriver {
 
 // reconciled keeps a Reconcile's answer: its calls, and the log's head when it answered, before
 // the driver that sent it can write again.
-func (w *simWorld) reconciled(ctx context.Context, epoch int64, calls []string) {
-	head, err := w.head(ctx)
+func (w *simWorld) reconciled(epoch int64, calls []string) {
+	head, err := w.head(w.ctx)
 	if err != nil {
 		w.t.Errorf("read the log's head at a Reconcile's answer: %v", err)
 	}
