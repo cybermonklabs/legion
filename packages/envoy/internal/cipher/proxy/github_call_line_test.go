@@ -41,7 +41,7 @@ func callLineRules() proxyrules.Rules {
 // revert: proxy-call-line-session-from-grant.
 func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
-	const session, machine, invocation = "01a27705-325e-7510-9ec9-632176d63b37", "sami-devbox", "0123456789abcdef"
+	const session, machine, invocation = "00000000-0000-4000-8000-000000000001", "devbox-1", "0123456789abcdef"
 	client := rr.clientAs(rr.addr, cipheraddr.AirlockProxyUserFor(session, machine, invocation), rr.password)
 	answer, body := rr.do(client, http.MethodGet, "https://"+boundHost+"/repos/acme/a?per_page=100&page=2", "", "Authorization", "token "+rr.holder(routedApp, "beta"))
 	if answer.StatusCode != http.StatusOK {
