@@ -85,8 +85,8 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # DISPATCH_E2E_APP_PEM_FILE names a nonempty readable regular file. The script refuses other
 # paths, empty content and read failures; the server validates PEM at boot. Generating the key
 # is the largest step of a run whose server is already built, so a caller that starts this script
-# many times without a real server (e2e/__tests__/run-server-spec-roots.test.ts) makes one key
-# for all of its runs.
+# many times without a real server (e2e/__tests__/run-server-spec-roots.test.ts) can make one key
+# and hand it to its runs.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -611,8 +611,8 @@ for name in "${inherited[@]}"; do
 done
 
 # Architecture-source access checks run against the fake GitHub listener with
-# throwaway App credentials: a fresh RSA key per run, or the one DISPATCH_E2E_APP_PEM_FILE
-# names (nothing secret to commit), beside a fake client id. Identity is the production cookie:
+# throwaway App credentials: a fresh RSA key per run (nothing secret to commit), or the one
+# DISPATCH_E2E_APP_PEM_FILE names, beside a fake client id. Identity is the production cookie:
 # the server mints it for the email a test names at its dev sign-in route
 # (DISPATCH_DEV_SIGNIN=1) with a signing key it generates for this process
 # alone, or in two-process mode derives from the shared key above, so no
