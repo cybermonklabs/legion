@@ -23,6 +23,8 @@ const (
 	SourceEnvoy    Source = "envoy"
 	SourceDispatch Source = "dispatch"
 	SourceChildEnd Source = "child_end"
+	// SourceParent is the task a parent's driver gives its child.
+	SourceParent Source = "parent"
 )
 
 // TurnStarted is the body of KindTurnStarted.

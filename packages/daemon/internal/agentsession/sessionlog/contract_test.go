@@ -461,3 +461,30 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 			answered, asked, failed, unfinished(t, l, closing))
 	}
 }
+
+// The driver starts the calls it places, writing their tool_started fenced by its epoch, and the
+// executor starts the calls placed on it; neither starts the other's.
+func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	plan := func(call string, placement event.Placement) event.Event {
+		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: call, Name: "task", Placement: placement})
+	}
+	start := func(call string, author event.Author) event.Event {
+		return mustEvent(t, event.KindToolStarted, author, event.ToolStarted{CallID: call})
+	}
+	mustWrite(t, l, sid, epoch, plan("in-driver", event.PlacementDriver), plan("in-executor", event.PlacementExecutor))
+	if _, err := l.Write(ctx, sid, epoch, start("in-executor", event.AuthorDriver)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("the driver starting an executor's call: %v, want ErrWriter", err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, start("in-driver", event.AuthorExecutor)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("the executor starting a driver's call: %v, want ErrWriter", err)
+	}
+	mustWrite(t, l, sid, epoch, start("in-driver", event.AuthorDriver), start("in-executor", event.AuthorExecutor))
+	if _, err := l.Write(ctx, sid, epoch-1, start("in-driver", event.AuthorDriver)); !errors.Is(err, ErrFenced) {
+		t.Fatalf("a driver start at a stale epoch: %v, want ErrFenced", err)
+	}
+}

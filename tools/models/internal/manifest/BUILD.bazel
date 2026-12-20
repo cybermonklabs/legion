@@ -42,6 +42,9 @@ go_test(
         # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
         "//:go_work",  # keep
         "//:.github/ci-tools.yaml",  # keep
+        "//packages/daemon/internal/agentsession/executor:all_files",  # keep
+        "//packages/daemon/internal/agentsession/sessionlog:all_files",  # keep
+        "//packages/daemon/internal/core/agentsession:all_files",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
