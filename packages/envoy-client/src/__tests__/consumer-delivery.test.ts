@@ -361,11 +361,10 @@ describe("replies", () => {
     ]);
   });
 
-  // JetStream's `delivered` counts every delivery of the frame, and most of them are no failure
-  // of this host at all: a claim the session released, a frame that arrived while the host was
-  // switching, every restart of the relay at the ack floor, and each nak a give-up itself
-  // answers. A session that comes back to a frame delivered many times before must still get its
-  // three attempts, or its first stumble is its last.
+  // The consumer's `delivered` rises with deliveries that are no failure of this host at all: a
+  // claim the session released, a frame that arrived while the host was switching, and each nak a
+  // give-up itself answers. A session that comes back to a frame delivered many times before must
+  // still get its three attempts, or its first stumble is its last.
   test("counts this host's own failures, not the deliveries the server has made", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -1544,6 +1543,40 @@ describe("late frames", () => {
       [5, false],
     ]);
   });
+
+  // The relay's restart at the ack floor deletes the session's consumer and creates it again, and
+  // the new consumer counts its deliveries from 1: a frame the host refused comes back with
+  // `Envoy-Delivered: 1`. The client still holds it unwritten, so it is late whatever its count
+  // says (dispatch://INFRA-9279).
+  test("a refused frame that comes back counted 1 again, after an ack-floor restart, is late", () => {
+    const { delivery, handed } = setup();
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.first" }));
+    handed[0]?.nak("busy");
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.restarted" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+
+    expect(handed.map((frame) => [frame.streamSeq, frame.delivered, frame.late])).toEqual([
+      [1, 1, false],
+      [1, 1, true],
+      [2, 1, false],
+    ]);
+  });
+
+  // A stream's sequences can go back while it keeps its identity (the listener's
+  // `RestartAtFloor`: "the messages now at the sequences up to it are ones the consumer was never
+  // handed"). A new message at a sequence the client still holds for an older, refused one is a
+  // first delivery: only a copy of the same stored message is late.
+  test("a new message at a held sequence, after the stream's sequences went back, is not late", () => {
+    const { delivery, handed } = setup();
+    delivery.receive(relay({ seq: 5, eventID: "old-5", storedAt: T0 + MINUTE }));
+    handed[0]?.nak("busy");
+    delivery.receive(relay({ seq: 5, eventID: "new-5", storedAt: T0 + 30 * MINUTE }));
+
+    expect(handed.map((frame) => [frame.streamSeq, frame.delivered, frame.late])).toEqual([
+      [5, 1, false],
+      [5, 1, false],
+    ]);
+  });
 });
 
 describe("resume point", () => {
@@ -1564,6 +1597,23 @@ describe("resume point", () => {
     delivery.receive(relay({ seq: 9 }));
     handed[2]?.nak();
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 8 });
+  });
+
+  // A refused frame whose next copy is already written (the ledger holds its event) is answered
+  // `done` as it arrives. It is no longer held, so the point passes it.
+  test("a held frame answered done as already written no longer holds the point below it", () => {
+    const written = new Set<string>();
+    const { delivery, handed } = setup({
+      ledger: { delivered: (identity) => written.has(identity.event_id ?? "") },
+    });
+    delivery.receive(relay({ seq: 1 }));
+    handed[0]?.nak("busy");
+    written.add("evt-1");
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.again" }));
+    delivery.receive(relay({ seq: 2 }));
+    handed[1]?.done();
+
+    expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 2 });
   });
 
   test("a snapshot restores the point, and the registration carries it with the epoch", () => {

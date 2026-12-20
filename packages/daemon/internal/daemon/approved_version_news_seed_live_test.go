@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // awaitStartTaken waits until the task c's start queued has reached c and its turn has taken it:
@@ -165,7 +166,7 @@ func (r *versionNewsLive) seed() {
 	}
 	// The engine the booted daemon runs, built from the same configuration (engineConfig), so
 	// each start written through it is the row the daemon's own admission writes.
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	names := slices.Sorted(maps.Keys(r.trees))
 	var differences []string
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

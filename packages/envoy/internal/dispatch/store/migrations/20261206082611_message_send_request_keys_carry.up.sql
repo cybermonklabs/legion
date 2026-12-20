@@ -21,20 +21,13 @@
 -- messages m (never executed)"; with the column and 50 of the 200 rows keyed, "Tuples Inserted:
 -- 50".
 --
--- The gate names no relation of pg_catalog, as a read of pg_attribute would. After a statement
--- that names one, the pre-deploy census can no longer see whether the release creates an event
--- trigger, so it takes every table-size exemption, a concurrent index build's among them, from
--- every later pending migration of the release (pgmigrate's takesLaterExemptions): a later
--- concurrent index build on a table above the limit would be refused, and the deploy would stop
--- on it.
---
 -- The statement reads messages with a reader's ACCESS SHARE only, which waits on no read or write
 -- of the release that still serves, and writes only the new table; a row the table already holds
--- is kept (`on conflict do nothing`). It is no `do` block because the pre-deploy census refuses
--- one: it cannot read which relations a `do` block locks.
+-- is kept (`on conflict do nothing`).
 --
 -- The old column stays: no build of this release reads or writes it, and dropping it would take
 -- ACCESS EXCLUSIVE on messages.
+-- replaces: 20261206082611_message_send_request_keys_carry.up.sql sha256:3a9401481671ff4d981b69cfee384cc7339cd4a76e13bf86c48f573cb550d7e5
 create table if not exists message_send_request_keys (
   message_id uuid primary key,
   send_request_key text not null

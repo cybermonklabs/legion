@@ -438,12 +438,14 @@ test("the state lists the world's issues with their tree", async () => {
   );
 });
 
-// Catches: a record or a state that holds the claim's issue at generation 1 where the command line
-// names another: an owner's catch-up states the generation the owner's issue stands at, and the
-// owner's read_record would answer it otherwise; any other issue moved off generation 1, where the
-// label's world records it (rig_world_test.go generationOfSubject); or the registration's
-// generation, the launch's, which the catch-up states as its launch 1, moved with it.
-test("the record and the state hold the claim's issue at the generation --generation names, and every other issue at 1", async () => {
+// Catches: a record or a state that holds the issue `--generation` names at generation 1 where the
+// command line names another: an owner's catch-up states the generation the owner's issue stands
+// at, the owner's read_record would answer it otherwise, and a sub-owner's stand-in, whose claim is
+// of another issue, holds the owner's issue at it (`--generation <n> <owner>`); any other issue
+// moved off generation 1, where the label's world records it (rig_world_test.go
+// generationOfSubject); or the registration's generation, the launch's, which the catch-up states
+// as its launch 1, moved with it.
+test("the record and the state hold the issue --generation names, the claim's without a key, at that generation, and every other issue at 1", async () => {
   const dir = freshDir();
   const issuesFile = path.join(dir, "issues.json");
   writeFileSync(
@@ -453,9 +455,59 @@ test("the record and the state hold the claim's issue at the generation --genera
       { key: worldIssueKey(2), tree: worldIssueKey(1), phase: "planning", status: "in_progress" },
     ])
   );
-  await withStandin(
-    dir,
-    [
+  const held = async (standin: Standin) => {
+    const recorded = async (key: string) => {
+      const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+      return LegionIssueRecordResponse.parse(await answered.json()).generation;
+    };
+    const state = LegionStateResponse.parse(
+      await (await fetch(`${standin.url}/legion/v1/state`)).json()
+    );
+    return {
+      registration: (await register(standin)).generation,
+      record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
+      state: [
+        state.issues[worldIssueKey(2)]?.generation,
+        state.issues[worldIssueKey(1)]?.generation,
+      ],
+    };
+  };
+  const claim = [
+    PROJECT,
+    worldIssueKey(2),
+    "architect",
+    ...REPO,
+    "planning",
+    "--tree",
+    worldIssueKey(1),
+    "--issues",
+    issuesFile,
+  ];
+  // The claim's issue, number 2, without a key; then the tree root, number 1, which a sub-owner's
+  // stand-in names where its claim is of another issue.
+  await withStandin(dir, [...claim, "--generation", "3"], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
+  });
+  await withStandin(dir, [...claim, "--generation", "3", worldIssueKey(1)], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [1, 3], state: [1, 3] });
+  });
+});
+
+// Catches: a `--generation` whose key names an issue the stand-in records nothing of, served as a
+// stand-in that states that generation nowhere: the rig would read the owner's issue at 1 and see
+// no refusal.
+test("a --generation that names an issue the stand-in records nothing of is refused, naming it", () => {
+  const dir = freshDir();
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: worldIssueKey(1), tree: worldIssueKey(1), phase: "implementing", status: "todo" },
+      { key: worldIssueKey(3), tree: worldIssueKey(1), phase: null, status: "backlog" },
+    ])
+  );
+  for (const key of [worldIssueKey(3), worldIssueKey(9)]) {
+    const result = refused(dir, [
       PROJECT,
       worldIssueKey(2),
       "architect",
@@ -467,25 +519,13 @@ test("the record and the state hold the claim's issue at the generation --genera
       issuesFile,
       "--generation",
       "3",
-    ],
-    async (standin) => {
-      const recorded = async (key: string) => {
-        const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
-        return LegionIssueRecordResponse.parse(await answered.json()).generation;
-      };
-      const state = LegionStateResponse.parse(
-        await (await fetch(`${standin.url}/legion/v1/state`)).json()
-      );
-      expect({
-        registration: (await register(standin)).generation,
-        record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
-        state: [
-          state.issues[worldIssueKey(2)]?.generation,
-          state.issues[worldIssueKey(1)]?.generation,
-        ],
-      }).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
-    }
-  );
+      key,
+    ]);
+    expect({ key, code: result.code }).toEqual({ key, code: 2 });
+    expect(result.stderr).toContain(
+      `--generation 3 ${key}: this stand-in records nothing of ${key}, so no record of it states that generation`
+    );
+  }
 });
 
 // Catches: a generation that is no positive whole number served as the claim's issue's, which no
@@ -691,7 +731,7 @@ test.skipIf(skipGo)(
           },
         };
         expect((await post(standin, "/legion/v1/claims/activity", report)).status).toBe(204);
-        // A completion that names no test record is refused, so the phase stays open.
+        // A completion that carries no test handoff report is refused, so the phase stays open.
         const completion = await post(standin, "/legion/v1/handoff/complete", {
           grantId: await grant(standin, claim),
           summary: "the tests pass",
@@ -699,7 +739,7 @@ test.skipIf(skipGo)(
         });
         expect(completion.status).toBe(400);
         expect(LegionErrorResponse.parse(await completion.json()).code).toBe(
-          "HANDOFF_RECORD_REQUIRED"
+          "HANDOFF_REPORT_REQUIRED"
         );
         expect(await phaseNow()).toBe("testing");
       }

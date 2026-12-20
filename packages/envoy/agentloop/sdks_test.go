@@ -65,3 +65,27 @@ func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 		}
 	})
 }
+
+// The models that answer a forced tool choice with a 400 are those Anthropic's tool docs name,
+// each as a whole version of the model id: Fable and Mythos 5.1 and 5.2, not 5 or 5.10.
+func TestTheModelsThatRefuseAForcedToolChoiceAreAnthropicsList(t *testing.T) {
+	t.Parallel()
+	for id, refuses := range map[string]bool{
+		"claude-opus-5-5":          true,
+		"claude-opus-5-5-20261101": true,
+		"claude-sonnet-5-5":        true,
+		"claude-fable-5-1":         true,
+		"claude-mythos-5-2":        true,
+		"claude-fable-5":           false,
+		"claude-fable-5-10":        false,
+		"claude-mythos-5":          false,
+		"claude-opus-4-8":          false,
+	} {
+		if got := refusesForcedToolUse(AnthropicMessages, id); got != refuses {
+			t.Errorf("refusesForcedToolUse(%q) = %t, want %t", id, got, refuses)
+		}
+	}
+	if refusesForcedToolUse(OpenAIChat, "claude-opus-5-5") {
+		t.Error("a model on openai-chat is held to Anthropic's list")
+	}
+}

@@ -55,6 +55,9 @@ type CIObservation struct {
 	Conclusion              string
 	// ObservedAt is completed_at, else started_at for runs, or updated_at for suites, unmodified.
 	ObservedAt string
+	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
+	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
+	StartedAt string
 }
 
 // GithubApp is the signed App identity, not the delivery target header.
@@ -112,7 +115,7 @@ func GithubCIObservation(run GithubCheckRun, owner, repo, number string) (CIObse
 	}
 	return NormalizeCIObservation(CIObservation{Owner: owner, Repo: repo, Number: number, SHA: run.HeadSHA, AppID: run.App.ID.Text(),
 		Status: run.Status, Conclusion: run.Conclusion, CheckName: run.Name, CheckRunID: id, URL: run.HTMLURL,
-		ObservedAt: cmp.Or(run.CompletedAt, run.StartedAt)}, true)
+		ObservedAt: cmp.Or(run.CompletedAt, run.StartedAt), StartedAt: run.StartedAt}, true)
 }
 
 // GithubSuiteObservation maps one webhook suite under the caller's pull request number.
@@ -133,6 +136,7 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	obs.Conclusion = ciText(obs.Conclusion)
 	obs.URL = ciText(obs.URL)
 	obs.ObservedAt = ciText(obs.ObservedAt)
+	obs.StartedAt = ciText(obs.StartedAt)
 	return obs, true
 }
 func ciText(text string) string { return truncateWithEllipsis(text, maxEnvelopeTextRunes) }
@@ -234,6 +238,20 @@ const LegionVerdictCheck = "legion-verdict"
 // verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
 // window's own run, posted by the window's App, from the CI runs of the head.
 const MergeWindowCheck = "merge-window"
+
+// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
+// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
+// the CI runs of the head.
+const MergeBotCheck = "merge-bot"
+
+// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
+// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
+// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// only after the head's group passed, and a group takes only approved heads, so a reviewer who
+// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
+func SelfDependentCheck(name string) bool {
+	return name == MergeBotCheck || name == MergeWindowCheck
+}
 
 type ReviewerVerdict int
 

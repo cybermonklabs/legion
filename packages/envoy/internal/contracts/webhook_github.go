@@ -18,13 +18,15 @@ type GithubEventFields struct {
 
 func (e *GithubEventFields) githubFields() *GithubEventFields { return e }
 
-// GithubRepository is the repository identity and default branch a mapper reads.
+// GithubRepository is the repository identity and default branch a mapper reads, and the time of
+// the push a push event names (PushedAt).
 type GithubRepository struct {
 	ID            GithubNumber `json:"id"`
 	Name          string       `json:"name"`
 	FullName      string       `json:"full_name"`
 	Owner         GithubUser   `json:"owner"`
 	DefaultBranch string       `json:"default_branch"`
+	PushedAt      GithubTime   `json:"pushed_at"`
 }
 
 // GithubUser is an account as a mapper reads it.

@@ -62,5 +62,10 @@ A test that ends what runs on the connection closes the client (`bustest.Close`)
 The client dials another connection in place of one closed under it.
 A connection closed before its first use, or one that only nats.go's own calls use, needs no owner.
 
+A server the test freezes (`testnats.Server.Freeze`, `FreezeReplies`) keeps each client connected only until the client's keepalive finds it stale.
+nats.go pings every 2 minutes by default and drops the connection once a third ping would go out with 2 unanswered, 4 to 6 minutes after the freeze; a client with `bus.WithSilentCutDetection` drops it 2 to 3 seconds after.
+A publish or request made while the client reconnects sends nothing: it waits for the connection, or the client refuses it (`bus.ErrReconnecting`).
+So a test makes the send it waits for soon after its freeze, in the same test body, not in a parallel subtest that go test may start minutes later, and a wait for that send fails at once when the client has left the connection (`bus.Client.Connected`), as `cmd/listener`'s `sentOnFrozenConnection` does.
+
 The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
 That connection needs no bus client, but one that can dial a socket or leave the bubble still does.

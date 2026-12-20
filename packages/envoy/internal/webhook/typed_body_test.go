@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
 // These requests use the authoritative bodies without rewriting them and real HMAC signatures.
@@ -26,7 +28,7 @@ func TestTypedRecordedBodiesThroughSignedHandlers(t *testing.T) {
 				t.Fatal(err)
 			}
 			pub, recorder := &mockPublisher{}, &mockRecorder{}
-			handler := GitHubHandler("signed-smoke", "@legion", "", pub, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("signed-smoke", "@legion", "", pub, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			request := httptest.NewRequest("POST", "/webhook/github", bytes.NewReader(raw))
 			request.Header.Set("X-GitHub-Event", fixture.event)
 			request.Header.Set("X-GitHub-Delivery", "smoke-"+fixture.name)
@@ -69,7 +71,7 @@ func TestTypedRecordedBodiesThroughSignedHandlers(t *testing.T) {
 				t.Fatal(err)
 			}
 			pub := &mockPublisher{}
-			handler := SlackHandler("slack-smoke", pub, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := SlackHandler("slack-smoke", pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			request := httptest.NewRequest("POST", "/webhook/slack", bytes.NewReader(raw))
 			timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 			request.Header.Set("X-Slack-Request-Timestamp", timestamp)

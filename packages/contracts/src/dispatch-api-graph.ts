@@ -46,10 +46,10 @@ export type GraphEdgeKind =
   | "authored_by"
   | (string & {});
 
-/** `GET /api/v1/issues/{key}/references` as either build of Dispatch answers it ("Two builds at
- *  once", `packages/envoy/cmd/dispatch/README.md`). A build from before the one-hop read answers
- *  `members` and `truncated` alone, so a missing `links` is that build's answer; a `null` list,
- *  which no build writes, holds no row. */
+/** `GET /api/v1/issues/{key}/references` as either build of Dispatch answers it (the response
+ *  members rule in `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once").
+ *  A build from before the one-hop read answers `members` and `truncated` alone, so a missing
+ *  `links` is that build's answer; a `null` list, which no build writes, holds no row. */
 export type IssueReferencesAnswer = Omit<IssueReferences, "links" | "linked_from"> &
   Partial<Pick<IssueReferences, "links" | "linked_from">>;
 

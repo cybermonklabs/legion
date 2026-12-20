@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The Legion facts consumer keeps each issue's inputs in its own memory between its passes, and a
+  pass reads only what moved: the observations written since its last computation, by id, and the
+  status marks, ask turns, role events, handoffs, plans, runs, merge times and phase work of the
+  issues its feeds named. A pass read the whole history of every issue of each tree it computed
+  before, which made the read of the observations, the counted read of the runs and the read of the
+  plans the database's largest statements. An issue's facts and filings are the ones a computation
+  of the whole project writes. The consumer reads an issue's whole history again when it does not
+  hold it: after the process starts, after another process's pass (a lease move), after a reset of
+  the logs, after it read the project whole, and after it forgot the issue to stay within its
+  budget of 4,000,000 kept rows, those used longest ago first. A workflow write whose notification
+  no listener heard makes the next pass read every issue's plans and runs again.
+time: 2026-12-18T04:59:52Z
+custom:
+    Issue: INFRA-4847
