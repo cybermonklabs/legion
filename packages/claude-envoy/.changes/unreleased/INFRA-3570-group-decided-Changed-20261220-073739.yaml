@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `legion` tool's text names the refusal `HANDOFF_GROUP_DECIDED`: the worker's step runs
+  together with other steps, their join already decided on reports of a round the completion is not
+  of, nothing is recorded, and the worker ends its turn without completing, the same words the
+  daemon's refusal ends with.
+time: 2026-12-20T07:37:39Z
+custom:
+    Issue: INFRA-3570

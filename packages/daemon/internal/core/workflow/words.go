@@ -16,6 +16,10 @@ const StaleEntryInstruction = "End this turn without completing. The daemon has 
 // clause that names the entries: the one text the plugins' RUN_SUPERSEDED_INSTRUCTION holds.
 const RunSupersededInstruction = "end this turn without completing and tell the architect"
 
+// GroupDecidedInstruction is what a HANDOFF_GROUP_DECIDED refusal tells the worker after the clause
+// that names the step and its join: the one text the plugins' GROUP_DECIDED_INSTRUCTION holds.
+const GroupDecidedInstruction = "end this turn without completing"
+
 func staleGenerationWords(issue string, generation, reported int64) string {
 	return fmt.Sprintf("%s is on generation %d and this completion is generation %d's; the run it reports is over", issue, generation, reported)
 }
@@ -115,8 +119,8 @@ func reportRequiredWords(role string, reported Phase, issue, word string) string
 // joined steps whose decision already holds the task: the group moves once, on its members' reports
 // of one round, and this one comes after that round decided.
 func groupDecidedWords(role string, place int64, task, issue string) string {
-	return fmt.Sprintf("the %s's report of step %d of task %s of %s comes after the steps it runs together with decided: their move waits for attestation, and this report is of no round that is still open; nothing was recorded",
-		role, place, task, issue)
+	return fmt.Sprintf("the %s's report of step %d of task %s of %s comes after the steps it runs together with decided: their move waits for attestation, and this report is of no round that is still open; nothing was recorded; ",
+		role, place, task, issue) + GroupDecidedInstruction
 }
 
 func reportUnexpectedWords(role string, reported Phase, issue string) string {
