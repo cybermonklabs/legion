@@ -1743,7 +1743,8 @@ step_test(
 # (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
 # added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
 # .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone.
+# published for linux/amd64 alone. Its data are the migrations it can lint (:squawk_migration_files)
+# and its own files, so an edit to any other file of the module leaves it unselected.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -1753,7 +1754,7 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        ":squawk_migration_files",
         "//:.github/ci-images.yaml",
         "//:.squawk.toml",
         "//.github/scripts:squawk-migrations.sh",
@@ -1766,6 +1767,15 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+)
+
+# The files squawk-migrations.sh can lint: each `*.up.sql` of the module, a superset of the
+# `packages/envoy/**/migrations/*.up.sql` files its git diff lists (bazel/tree_files.bzl).
+# keep
+tree_files(
+    name = "squawk_migration_files",
+    srcs = [":tree"],
+    name_suffixes = [".up.sql"],
 )
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
