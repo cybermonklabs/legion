@@ -414,3 +414,7 @@ func TestBackfillReadsTheSeanceSourceOfASessionsHeader(t *testing.T) {
 		t.Errorf("seanceSource of a reader that fails = %q, %v; want %v", got, err, failed)
 	}
 }
+
+// A planted comment for #10768's acceptance, never merged: this change reaches only
+// agenthistory_test, whose deadline of 900 s gives it timeout long, so a pull request's run
+// leaves it to the merge group.
