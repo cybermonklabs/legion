@@ -96,17 +96,28 @@ def InputsHeaded (s : State) (t : Task) : Prop :=
   ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
     (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
 
-/-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20", the done-attester rerun).** An open
-attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or standing as on
+/-- **The residue of the done-attester rerun** (row "Stale-evidence rerun, its two guards, rules 16 and 20"). An open
+attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or passed and on
 main), does not cover its inputs at their passed heads, and whose every input other than itself passed its steps:
-`taskAttested` stays false, so the task is never made done. #10082's settle rejoins a passed or waiting attester only,
-and no step moves a finished one: the copy has no rerun of the done attesters. Where an input of the attester has not
-passed its steps, the task waits for that input (`WaitsFor.throughFinished`), so this names only the rest.
-After-cutover PR: stale evidence, its done-attester rerun incl. on main (`infra-6532/reach-rules` 383d1656). -/
+`taskAttested` stays false, so the task is never made done, and no case of `NextMove` reads that attester. The copy's
+rerun of a done attester (`rerunsDone`) and its rejoin of a passed one (`RejoinsIdle`) take such an attester where it
+implements nothing, its own evidence is stale and its join is ready; outside the window where a task verifies
+(`VerifyingGuardIdle`) the close's result holds none of those. What they do not take is this predicate, one case
+each, each a static counterexample under `Inv` and `Kept`:
+(i) it implements: no rerun takes an attester that implements, and its own coverage failing is the GAP `SelfCovered`
+(the row of `OwnAttestationStale` and `FailedAtHead`);
+(ii) its own evidence is not stale: then, as every pass records a read head (`PassReadHead`), its check fails only on an
+input that passed at no head, the row of `HeadsRecorded` (which reads the inputs of open attesting tasks only, not
+those of a finished attester);
+(iii) its join is not ready: the attester waits for a need of its own, and `WaitsFor` has no edge from the task through
+a finished attester to that need, a change of `NextMove`'s statement;
+(iv) it verifies: no rerun or rejoin takes a verifying task. -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
-    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true)
+    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧
+    (implements u = true ∨ ownEvidenceStale s u = false ∨ (joinInputs s.tasks u).2 = false ∨
+      u.state = TaskVerifying)
 
 /-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean`): true
 where it fails. -/
@@ -135,17 +146,6 @@ there reads (`attestedInputs`): the pairs `attesterCovered` checks. -/
 def AtAttestedInput (s : State) (t : Task) (R : Int64 → String → Prop) : Prop :=
   ∃ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true ∧
     ∃ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), R (Int64.ofNat (k + 1)) id
-
-/-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20").** An open attesting task that
-implements nothing and is not on main, each input its attestation reads passed at a recorded head (`InputsHeaded`),
-whose own evidence for one of them is stale (`EvidenceStale`) or a verdict other than a pass at the input's current
-head (`FailAtHead`). Its coverage needs a current pass, which only its attesting step run again writes. #10082's settle
-rejoins such an attester only where its join is stale, its work failed or its row requested changes, never for its own
-stale evidence, so the finish and the gate wait for its coverage. After-cutover PR: stale evidence
-(`infra-6532/stale-evidence`). -/
-def StaleOwnEvidence (s : State) : Prop :=
-  ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = false ∧ onMain t = false ∧
-    AtAttestedInput s t (fun p id => EvidenceStale s t p id ∨ FailAtHead s t p id)
 
 /-- **GAP: `SelfCovered` (an attestation that went stale in a task that implements).** An open attesting task that
 implements, each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of
@@ -245,20 +245,11 @@ def HeadsRecorded (s : State) : Prop :=
     (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
 
-/-- **SHARED stall (row "mainGate stall and the close over an unmerged head").** An open task whose own work is on main
-waits for its attestation at its merge's gate, its own attestation not covering its inputs, while another task is not
-done: #10082's gate (`mergeAttested`, `GateOpen`) waits for every other task to be done even for a task on main, and
-the attesters reading it wait for it to pass. After-cutover PR: mainGate's workflow half (`infra-6532/main-gate`). -/
-def MainGateWaits (s : State) : Prop :=
-  ∃ t ∈ s.tasks, Finished t = false ∧ onMain t = true ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
-    merges t = true ∧ attesterCovered s t = false ∧ ∃ u ∈ s.tasks, u.id ≠ t.id ∧ inputDone u = false
-
 /-- None of the stalls the reading of the close's result needs absent holds of it: the conjunction of their negations.
 `ProgressCloseWhole.closeProgress_step` splits on each. -/
 structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
   reviewRoundOpen : NoReviewRoundOpen s
-  staleOwnEvidence : ¬ StaleOwnEvidence s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   pullMovedAfterPass : ¬ PullMovedAfterPass s
   approvalNotAtHead : ¬ ApprovalNotAtHead s
@@ -266,7 +257,6 @@ structure Excluded (s : State) : Prop where
   mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
-  mainGateWaits : ¬ MainGateWaits s
   ownAttestationStale : ¬ OwnAttestationStale s
   failedAtHead : ¬ FailedAtHead s
 

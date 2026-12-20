@@ -1,0 +1,358 @@
+import Cores.Workflow.ProgressCloseCx3
+
+/-!
+# What the close leaves of a finished attester no rerun takes, and the window where a task verifies (INFRA-6532)
+
+The close's guarantee (`ProgressCloseWhole.closeProgress_step`) splits on `FinishedAttesterUncovered`
+(`ProgressClose.lean`): an open attesting task's attestation reaches a finished attester that does not cover its inputs,
+whose every other input passed, and that the copy's rerun (`rerunsDone`) and rejoin (`SettleAttest.RejoinsIdle`) do not
+take. Each of the four cases of its last conjunct is a counterexample to the close here (`Cx.CloseCx`): a state that
+keeps `Inv` and `Kept`, that the close at time 300 with no engine acts leaves as it is (`Cx.closeCx_static`), and whose
+open task `t` has no next move. Every state is decided by the kernel (`decide +kernel`); each theorem also decides
+which of the four disjuncts hold of its attester `u`.
+
+* `cx_implements` (i): `u` implements and tests its own work at a head older than its pass. No rerun or rejoin takes a
+  task that implements.
+* `cx_noHead` (ii): `u`'s own evidence is current, each pass with a read head (`PassReadHead`), and its check fails only
+  on an input that passed at no head. `u`'s join reads that input too, so it is not ready either. `HeadsRecorded`
+  holds: no open attesting task reads that input.
+* `cx_joinOpen` (iii): `u`'s evidence is stale and its join waits on a need of its own that is open. That need waits for
+  its join (M5), and no case of `WaitsFor` leads from `t` through the finished `u` to it.
+* `cx_verifying` (iv): `u` is the merge task and verifies. No rerun or rejoin takes anything while a task verifies.
+
+`Kept`'s part `VerifyingGuardIdle` excludes the states where a rejoin rule the verifying guard skips would hold. Its
+planted faults: `w1_staleJoin` (a passed reviewer whose join is stale, `SettleAttest.RejoinsIdle`) and `w2_unread` (one
+whose head no read can reach, `rejoinsUnread`), each while the merge task verifies: the close leaves the state as it is
+and the reviewer has no next move. `w_control` is `w1_staleJoin` with the merge task done: `VerifyingGuardIdle` holds,
+the close rejoins the reviewer, and every open task of the result has a next move.
+-/
+
+namespace Workflow
+namespace Progress
+namespace Close
+namespace Residue
+
+open Stalls Cx
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 4000000
+
+/-! ## The open task whose attestation reaches the finished attester -/
+
+/-- Task `t` implements and passed at `h1`, the read of its own head standing (it compared no input: `t` needs
+nothing); its run stands. -/
+def passedInput : Task :=
+  { (default : Task) with
+    id := "t", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
+    joinedInputs := [{ key := "head:t", head := "h1" }], readComparedKnown := true }
+
+/-! ## (i) The finished attester implements -/
+
+/-- Task `u` implements at place 1 and tests its own work at place 2; it is done, its implementation passed at `hu`. -/
+def selfTester : Task :=
+  { (default : Task) with
+    id := "u", line := [implStep, testStep], «at» := 2, state := TaskDone, passedHead := "hu", joinedHead := "hu",
+    joinedInputs := [{ key := "head:u", head := "hu" }] }
+
+/-- Task `v` tests `t` and `u`, implements nothing, and is done, joined at their passed heads. -/
+def bothTester : Task :=
+  { (default : Task) with
+    id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["t", "u"], passedHead := "hv",
+    joinedHead := "hv", joinedInputs := [{ key := "t", head := "h1" }, { key := "u", head := "hu" }] }
+
+/-- `v`'s evidence passes `t` at `h1` and `u` at `hu`; `u`'s own test passes `u` at `hu0`, older than its passed
+head. -/
+def selfDone : State :=
+  { (default : State) with
+    attests := true, tasks := [passedInput, selfTester, bothTester], runningAgentsKnown := true,
+    runs := [ran "t" Implementer "i" 1 1],
+    evidence := [
+      { (default : Attestation) with
+        task := "t", attester := "v", position := 1, sourceHead := "h1", readHead := "rv", verdict := VerdictPass },
+      { (default : Attestation) with
+        task := "u", attester := "u", position := 2, sourceHead := "hu0", readHead := "ru", verdict := VerdictPass },
+      { (default : Attestation) with
+        task := "u", attester := "v", position := 1, sourceHead := "hu", readHead := "rv", verdict := VerdictPass }] }
+
+/-- `v` needs `t` and `u`. -/
+def selfRank (x : String) : Nat := if x = "v" then 1 else 0
+
+/-- **Case (i) of `FinishedAttesterUncovered`: the finished attester implements.** Task `u` implements, tests its own
+work and is done; its own test passes it at `hu0`, not at its passed head `hu`, so `u` does not cover itself. The tester
+`v` covers `t` and `u`, so `t`'s attestation reaches `u` (`AttestReach.via`). The close changes nothing:
+`finishAttested` skips `t` (`taskAttested` reaches `u`), `rerunsDone` and `rejoinAttester` take no task that
+implements, and `returnLacking` does not return `t` (its read stands and lacks nothing). `u` and `v` are done and `t`'s
+read stands, so no task has a next move (`no_move_all`). Of the four disjuncts only (i) holds of `u`: its evidence is
+stale, its join ready, and it is done. -/
+theorem cx_implements :
+    CloseCx selfDone 300 FinishedAttesterUncovered ∧ implements selfTester = true ∧
+      ownEvidenceStale selfDone selfTester = true ∧ (joinInputs selfDone.tasks selfTester).2 = true ∧
+      selfTester.state = TaskDone := by
+  have hc : closeFact step selfDone 300 [] [] = selfDone := by decide +kernel
+  refine ⟨closeCx_static hc (by inv_dec selfRank) (by decide +kernel) (by decide +kernel)
+      ⟨by decide +kernel, by decide +kernel⟩
+      ⟨passedInput, selfTester, "u", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        AttestReach.via (v := bothTester) (y := "t") (by decide +kernel) (by decide +kernel) (by decide +kernel)
+          AttestReach.self (by decide +kernel) (by decide +kernel),
+        by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩ ?_,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-! ## (ii) The finished attester's own evidence is current -/
+
+/-- Task `w` implements and is done; its implementation passed at no commit and with no pull request, so its passed
+head is empty. -/
+def headlessW : Task := { (default : Task) with id := "w", line := [implStep], «at» := 1, state := TaskDone }
+
+/-- Task `u` tests `w` and `t`, implements nothing, and is done. -/
+def headTester : Task :=
+  { (default : Task) with
+    id := "u", line := [testStep], «at» := 1, state := TaskDone, needs := ["w", "t"], passedHead := "hu",
+    joinedHead := "hu", joinedInputs := [{ key := "t", head := "h1" }] }
+
+/-- `u`'s evidence passes `t` at `h1` and `w` at `w`'s empty passed head, each with a read head. -/
+def noHeadDone : State :=
+  { (default : State) with
+    attests := true, tasks := [headlessW, passedInput, headTester], runningAgentsKnown := true,
+    runs := [ran "t" Implementer "i" 1 1],
+    evidence := [
+      { (default : Attestation) with
+        task := "t", attester := "u", position := 1, sourceHead := "h1", readHead := "ru", verdict := VerdictPass },
+      { (default : Attestation) with
+        task := "w", attester := "u", position := 1, sourceHead := "", readHead := "ru", verdict := VerdictPass }] }
+
+/-- `u` needs `w` and `t`. -/
+def noHeadRank (x : String) : Nat := if x = "u" then 1 else 0
+
+/-- **Case (ii) of `FinishedAttesterUncovered`: the finished attester's own evidence is current.** Task `u` implements
+nothing and is done; its evidence passes `t` at `h1` and `w` at `w`'s passed head, which is empty, each pass with a read
+head, so `ownEvidenceStale` is false and `attesterCovered` fails only on `w`'s empty head. The close changes nothing:
+`finishAttested` skips `t` (`taskAttested` reaches `u`), `rerunsDone` needs `u`'s evidence stale and its join ready, and
+`returnLacking` does not return `t`. `HeadsRecorded` holds: the one open attesting task, `t`, reads only itself. `u`'s
+join reads `w` too, so it is not ready either: disjuncts (ii) and (iii) hold of `u`, (i) and (iv) do not. -/
+theorem cx_noHead :
+    CloseCx noHeadDone 300 FinishedAttesterUncovered ∧ implements headTester = false ∧
+      ownEvidenceStale noHeadDone headTester = false ∧ (joinInputs noHeadDone.tasks headTester).2 = false ∧
+      headTester.state = TaskDone ∧ HeadsRecorded noHeadDone := by
+  have hc : closeFact step noHeadDone 300 [] [] = noHeadDone := by decide +kernel
+  refine ⟨closeCx_static hc (by inv_dec noHeadRank) (by decide +kernel) (by decide +kernel)
+      ⟨by decide +kernel, by decide +kernel⟩
+      ⟨passedInput, headTester, "t", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        by decide +kernel⟩ ?_,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-! ## (iii) The finished attester's join is not ready -/
+
+/-- Task `n` reviews `t`, attests and implements nothing, and waits for its join at its first step, place 1, as the
+engine's start of a ready task leaves it. -/
+def joinWaiter : Task :=
+  { (default : Task) with
+    id := "n", line := [reviewPlain], «at» := 1, state := TaskRunning, wait := WaitJoin, needs := ["t"] }
+
+/-- Task `u` tests `t` and needs `n`; it implements nothing and is done, joined at `t`'s old head `h0`. -/
+def joinTester : Task :=
+  { (default : Task) with
+    id := "u", line := [testStep], «at» := 1, state := TaskDone, needs := ["t", "n"], passedHead := "hu",
+    joinedHead := "hu", joinedInputs := [{ key := "t", head := "h0" }] }
+
+/-- `u`'s evidence passes `t` at `h0`, older than `t`'s passed head `h1`. -/
+def needOpen : State :=
+  { (default : State) with
+    attests := true, tasks := [passedInput, joinWaiter, joinTester], runningAgentsKnown := true,
+    runs := [ran "t" Implementer "i" 1 1],
+    evidence := [{ (default : Attestation) with
+      task := "t", attester := "u", position := 1, sourceHead := "h0", readHead := "ru", verdict := VerdictPass }] }
+
+/-- `n` needs `t`; `u` needs `t` and `n`. -/
+def needOpenRank (x : String) : Nat := if x = "u" then 2 else if x = "n" then 1 else 0
+
+/-- **Case (iii) of `FinishedAttesterUncovered`: the finished attester's join is not ready.** Task `u` implements
+nothing and is done, and its evidence passes `t` at `h0`, not at `t`'s passed head `h1`; it needs `n`, which waits for
+its join, so `u`'s join is not ready and `rerunsDone` skips it. The close changes nothing: `finishAttested` skips `t`,
+the settle's rejoin reads no done task, and `returnLacking` reads neither `n`, which waits for its join, nor `t`, whose
+read stands and lacks nothing. `n` has a next move (M5), but `t` has none (`stuck_of`): `WaitsFor.attester` needs the
+attester open, `WaitsFor.throughFinished` an input of it that has not passed, and `n` attests nothing and is no input
+of `u`'s attestation (it implements nothing). Of the four disjuncts only (iii) holds of `u`. -/
+theorem cx_joinOpen :
+    CloseCx needOpen 300 FinishedAttesterUncovered ∧ implements joinTester = false ∧
+      ownEvidenceStale needOpen joinTester = true ∧ (joinInputs needOpen.tasks joinTester).2 = false ∧
+      joinTester.state = TaskDone ∧ ∀ reaches, NextMove reaches needOpen joinWaiter := by
+  have hc : closeFact step needOpen 300 [] [] = needOpen := by decide +kernel
+  refine ⟨closeCx_static hc (by inv_dec needOpenRank) (by decide +kernel) (by decide +kernel)
+      ⟨by decide +kernel, by decide +kernel⟩
+      ⟨passedInput, joinTester, "t", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        by decide +kernel⟩ ?_,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    fun _ => NextMove.join (by decide +kernel) (by decide +kernel)⟩
+  exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (stuck_of (s := needOpen) (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) _)
+
+/-! ## (iv) The finished attester verifies -/
+
+/-- The merge task `u` tests `t` at place 1 and merges at place 2; it took its merge and verifies, joined at `t`'s old
+head `h0`. -/
+def verMerge : Task :=
+  { (default : Task) with
+    id := "u", line := [testStep, mergeStep], «at» := 2, state := TaskVerifying, needs := ["t"], passedHead := "hu",
+    joinedHead := "hu", joinedInputs := [{ key := "head:u", head := "hu" }, { key := "t", head := "h0" }] }
+
+/-- `u`'s evidence passes `t` at `h0`, older than `t`'s passed head `h1`. -/
+def verifyingStale : State :=
+  { (default : State) with
+    attests := true, tasks := [passedInput, verMerge], runningAgentsKnown := true,
+    runs := [ran "t" Implementer "i" 1 1],
+    evidence := [{ (default : Attestation) with
+      task := "t", attester := "u", position := 1, sourceHead := "h0", readHead := "ru", verdict := VerdictPass }] }
+
+/-- `u` needs `t`. -/
+def verRank (x : String) : Nat := if x = "u" then 1 else 0
+
+/-- **Case (iv) of `FinishedAttesterUncovered`: the finished attester verifies.** The merge task `u` implements
+nothing, its evidence of `t` is at `h0`, not at `t`'s passed head `h1`, and its join is ready, but it verifies:
+`rerunsDone` and `rejoinAttester` take nothing while a task verifies, and the settle's rejoins read only a passed, idle
+or waiting attester. The close changes nothing, and `t` and `u` have no next move. `VerifyingGuardIdle` holds: `t`
+implements, so no rejoin or rerun rule reads it, and none reads a verifying task. Of the four disjuncts only (iv)
+holds of `u`. -/
+theorem cx_verifying :
+    CloseCx verifyingStale 300 FinishedAttesterUncovered ∧ implements verMerge = false ∧
+      ownEvidenceStale verifyingStale verMerge = true ∧ (joinInputs verifyingStale.tasks verMerge).2 = true ∧
+      verMerge.state = TaskVerifying := by
+  have hc : closeFact step verifyingStale 300 [] [] = verifyingStale := by decide +kernel
+  refine ⟨closeCx_static hc (by inv_dec verRank) (by decide +kernel) (by decide +kernel)
+      ⟨by decide +kernel, by decide +kernel⟩
+      ⟨passedInput, verMerge, "t", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+        by decide +kernel⟩ ?_,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  exact not_progressing_of (t := passedInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-! ## The planted faults of `VerifyingGuardIdle` -/
+
+/-- Task `i` implements and is done at `i2`. -/
+def doneI : Task :=
+  { (default : Task) with
+    id := "i", line := [implStep], «at» := 1, state := TaskDone, passedHead := "i2", joinedHead := "i2",
+    joinedInputs := [{ key := "head:i", head := "i2" }] }
+
+/-- Reviewer `a` reviews `i`, implements nothing, and passed at `ha`; it joined `i` at `i1`, older than `i`'s passed
+head, and the read of its own head stands, having compared `i` at `i2`. -/
+def staleReviewer : Task :=
+  { (default : Task) with
+    id := "a", line := [reviewStep], «at» := 1, state := TaskPassed, needs := ["i"], passedHead := "ha",
+    joinedHead := "ha", joinedInputs := [{ key := "head:a", head := "ha" }, { key := "i", head := "i1" }],
+    readCompared := [{ key := "i", head := "i2" }], readComparedKnown := true }
+
+/-- The merge task `m` took its merge and verifies. -/
+def verifyingM : Task :=
+  { (default : Task) with
+    id := "m", line := [mergeStep], «at» := 1, state := TaskVerifying, passedHead := "hm", joinedHead := "hm" }
+
+/-- `a`'s evidence passes `i` at `i2`, `i`'s passed head, with a read head; no run of the generation stands. -/
+def staleJoinVerifying : State :=
+  { (default : State) with
+    attests := true, tasks := [doneI, staleReviewer, verifyingM], runningAgentsKnown := true,
+    evidence := [{ (default : Attestation) with
+      task := "i", attester := "a", position := 1, sourceHead := "i2", readHead := "ra", verdict := VerdictPass }] }
+
+/-- `a` needs `i`. -/
+def guardRank (x : String) : Nat := if x = "a" then 1 else 0
+
+/-- **Planted fault of `VerifyingGuardIdle`: a stale join while the merge task verifies.** Reviewer `a` implements
+nothing and passed; it joined `i` at `i1`, not at `i`'s passed head `i2`, while its own evidence of `i` is a current
+pass and the read of its own head stands: `SettleAttest.RejoinsIdle` holds of it, and `rejoinsUnread` does not. The
+merge task `m` verifies, so the settle's `rejoinAttester` does nothing and the close leaves the state as it is; the
+finish skips `a` on `joinedCurrent`. No task has a next move: `a`'s read stands, `i` is done and `m` verifies. -/
+theorem w1_staleJoin :
+    Inv staleJoinVerifying ∧ PassReadHead staleJoinVerifying ∧ ¬ VerifyingGuardIdle staleJoinVerifying ∧
+      CloseOK step 300 [] [] staleJoinVerifying ∧
+      closeFact step staleJoinVerifying 300 [] [] = staleJoinVerifying ∧
+      ¬ Progressing (fun _ => True) staleJoinVerifying ∧ SettleAttest.RejoinsIdle staleJoinVerifying staleReviewer ∧
+      rejoinsUnread staleJoinVerifying staleReviewer = false ∧
+      joinedCurrent staleJoinVerifying.tasks staleReviewer = false := by
+  refine ⟨by inv_dec guardRank, by decide +kernel, by decide +kernel,
+    closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel, ?_, by decide +kernel, by decide +kernel,
+    by decide +kernel⟩
+  exact not_progressing_of (t := staleReviewer) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-- `a` joined `i` at `i2`, `i`'s passed head; no read of its own head stands. -/
+def unreadReviewer : Task :=
+  { staleReviewer with
+    joinedInputs := [{ key := "head:a", head := "ha" }, { key := "i", head := "i2" }], readCompared := [],
+    readComparedKnown := false }
+
+/-- `staleJoinVerifying` with `a`'s join current and no read of its head standing. -/
+def unreadJoin : State := { staleJoinVerifying with tasks := [doneI, unreadReviewer, verifyingM] }
+
+/-- **Planted fault of `VerifyingGuardIdle`: an attester no read can reach while the merge task verifies.** As
+`w1_staleJoin`, but `a` joined `i` at `i2` and no read of its own head stands, while no run of the generation stands at
+its place: `rejoinsUnread` holds of `a` and `SettleAttest.RejoinsIdle` does not. `returnLacking`'s rejoin does nothing
+while `m` verifies, so the close leaves the state as it is. No read of `a` is due (`ReadDue` needs a run at its place),
+so no task has a next move. -/
+theorem w2_unread :
+    Inv unreadJoin ∧ PassReadHead unreadJoin ∧ ¬ VerifyingGuardIdle unreadJoin ∧ CloseOK step 300 [] [] unreadJoin ∧
+      closeFact step unreadJoin 300 [] [] = unreadJoin ∧ ¬ Progressing (fun _ => True) unreadJoin ∧
+      rejoinsUnread unreadJoin unreadReviewer = true ∧ ¬ SettleAttest.RejoinsIdle unreadJoin unreadReviewer ∧
+      ¬ ReadDue unreadJoin unreadReviewer := by
+  refine ⟨by inv_dec guardRank, by decide +kernel, by decide +kernel,
+    closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel, ?_, by decide +kernel, by decide +kernel,
+    by decide +kernel⟩
+  exact not_progressing_of (t := unreadReviewer) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+
+/-- The merge task `m` done. -/
+def doneM : Task := { verifyingM with state := TaskDone }
+
+/-- `staleJoinVerifying` with `m` done. -/
+def staleJoinControl : State := { staleJoinVerifying with tasks := [doneI, staleReviewer, doneM] }
+
+/-- `a` after the settle rejoined it: it waits for its join at its review, its pass and join attempt raised. -/
+def rejoinedReviewer : Task :=
+  { staleReviewer with state := TaskRunning, wait := WaitJoin, pass := 1, joinAttempt := 1 }
+
+/-- **The control of the verifying guard.** As `w1_staleJoin` with `m` done: no task verifies, so
+`VerifyingGuardIdle` holds, while `SettleAttest.RejoinsIdle` still holds of `a`. The settle rejoins `a`
+(`rejoinAttester`), so it waits for its join (M5), and `i` and `m` are done: every open task of the result has a next
+move. -/
+theorem w_control :
+    Inv staleJoinControl ∧ PassReadHead staleJoinControl ∧ VerifyingGuardIdle staleJoinControl ∧
+      CloseOK step 300 [] [] staleJoinControl ∧ SettleAttest.RejoinsIdle staleJoinControl staleReviewer ∧
+      (closeFact step staleJoinControl 300 [] []).tasks = [doneI, rejoinedReviewer, doneM] ∧
+      ∀ reaches, Progressing reaches (closeFact step staleJoinControl 300 [] []) := by
+  have hl : (closeFact step staleJoinControl 300 [] []).tasks = [doneI, rejoinedReviewer, doneM] := by
+    decide +kernel
+  refine ⟨by inv_dec guardRank, by decide +kernel, by decide +kernel,
+    closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel, hl, fun reaches => ?_⟩
+  intro _ x ⟨hx, hF⟩
+  rw [hl, List.mem_cons, List.mem_cons, List.mem_singleton] at hx
+  rcases hx with rfl | rfl | rfl
+  · exact absurd hF (by decide +kernel)
+  · exact NextMove.join (by decide +kernel) (by decide +kernel)
+  · exact absurd hF (by decide +kernel)
+
+/-- info: 'Workflow.Progress.Close.Residue.cx_implements' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_implements
+/-- info: 'Workflow.Progress.Close.Residue.cx_noHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_noHead
+/-- info: 'Workflow.Progress.Close.Residue.cx_joinOpen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_joinOpen
+/-- info: 'Workflow.Progress.Close.Residue.cx_verifying' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cx_verifying
+/-- info: 'Workflow.Progress.Close.Residue.w1_staleJoin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w1_staleJoin
+/-- info: 'Workflow.Progress.Close.Residue.w2_unread' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w2_unread
+/-- info: 'Workflow.Progress.Close.Residue.w_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms w_control
+
+end Residue
+end Close
+end Progress
+end Workflow
