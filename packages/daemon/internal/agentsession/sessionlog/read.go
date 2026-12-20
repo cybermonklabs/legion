@@ -137,13 +137,13 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 		expires   *time.Time
 		state     string
 	)
-	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, depth, detached, agent, agent_digest, workspace,
-			tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq, state, open_turn,
-			pending_inputs, open_calls, child_end_published, created_at
+	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
+			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
+			state, open_turn, pending_inputs, open_calls, child_end_published, created_at
 		from sessions where id = $1`, sid)).Scan(
-		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent, &h.Spec.AgentDigest,
-		&workspace, &h.Spec.Tools, &env, &owner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq, &state,
-		&h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CreatedAt)
+		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
+		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &owner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
+		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
@@ -151,7 +151,7 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 		return Head{}, err
 	}
 	if workspace != nil {
-		h.Spec.Workspace = &WorkspaceRef{}
+		h.Spec.Workspace = &event.WorkspaceRef{}
 		if err := json.Unmarshal(workspace, h.Spec.Workspace); err != nil {
 			return Head{}, fmt.Errorf("workspace: %w", err)
 		}
