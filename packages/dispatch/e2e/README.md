@@ -980,6 +980,8 @@ A process of this run's own build has the hook, so a 404 or 405 from it fails th
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
+No socket receives an edit the store lacks (INFRA-9179's R4), so while the lock holds storage no observer shows a room's own edit; the room's append waiting on the lock shows that the room took it (`roomAppendsWaiting`).
+A row lets the lock go within the hold's 10 s limit, past which the room fails and closes its sockets with `4412`.
 
 A later check uses it in one of three ways:
 
@@ -1059,7 +1061,7 @@ DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2
 
 Do not collect witnesses if either control fails.
 The observer control proves each raw observer receives new editor words while sending only authentication and SyncStep1, never content.
-The store-gate control proves each local room edit arrives while storage stays at the seed, and that the held API edit completes after release with every word in storage and fresh pages.
+The store-gate control proves each page's edit reaches its process's room, whose append then waits on the lock, while no observer receives the edit and storage stays at the seed, and that the held API edit and every word reach storage, every observer and fresh pages once the lock goes.
 Both use the default settlement delay.
 After those controls pass, collect every case without stopping at the first preservation assertion:
 

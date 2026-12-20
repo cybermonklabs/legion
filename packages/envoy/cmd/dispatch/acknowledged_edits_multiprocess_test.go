@@ -13,7 +13,9 @@
 //
 // Two more tests read the answer itself: a browser's edit is answered 1 only once a committed
 // transaction holds what the room integrated of it, whichever writer's commit that is, and an edit
-// the server drops is never answered 1. The bytes a frame parks are outside that answer: such a
+// the server drops is never answered 1. Neither the answer nor the edit reaches a socket before
+// Postgres stores the edit (INFRA-9179's R4): another editor of the room receives nothing of a
+// held or dropped edit. The bytes a frame parks are outside that answer: such a
 // frame is answered 0 (ygo's AnswerParkedNotApplied), and its page's rows go on the 1
 // to its state once those bytes land. The browser of every test here is a
 // statusPeer, which reads the room's SyncStatus frames (Hocuspocus message type 8) that
@@ -23,6 +25,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -362,14 +365,14 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 // A browser's edit is answered 1 only once a committed transaction holds what the room integrated
 // of it. A statusPeer P and another editor Q are on A, P's handshake answered first. A test
 // transaction takes doc_updates in share mode, and P sends H: the room's append of H waits on the
-// lock, Q receives H as the room applies it, the store holds no H, and once P's barrier has read
-// every answer the room sent as it applied H, P holds no status for H. P's reader stamps each
-// frame as it reads it, and from just before the lock's transaction commits, which is no later
-// than the append's commit, P reads one status for H, a 1, within a second, and the store then
-// holds H. With no lock, another writer's commit leaves the answers at 1: an agent's write through
-// A, which A publishes into its room, and one through B, which A's catch-up lands in its room (Q
-// receives each), each followed by an edit of P's that reads 1; and P's handshake once it
-// reconnects, whose SyncStep2 carries nothing new, reads 1 too.
+// lock, the store holds no H, Q receives nothing of H (requireUnrelayed), and once P's barrier
+// has read every answer the room sent as it applied H, P holds no status for H. P's reader stamps
+// each frame as it reads it, and from just before the lock's transaction commits, which is no
+// later than the append's commit, P reads one status for H, a 1, within a second, the store then
+// holds H, and Q receives it. With no lock, another writer's commit leaves the answers at 1: an
+// agent's write through A, which A publishes into its room, and one through B, which A's catch-up
+// lands in its room (Q receives each), each followed by an edit of P's that reads 1; and P's
+// handshake once it reconnects, whose SyncStep2 carries nothing new, reads 1 too.
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -385,7 +388,7 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
 	roomAppendsWaitingOnTheLock(t, pair)
-	awaitReceived(t, other, held.marker)
+	requireUnrelayed(t, browser, other, held)
 	requireHeldEditUnstored(t, pair, artifactID, held)
 	browser.barrier(t)
 	if state := browser.state(t, held); state != editPending {
@@ -412,6 +415,7 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	if stored := countMarkers(storedText(t, pair, artifactID))[held.marker]; stored != 1 {
 		t.Errorf("the stored text holds the browser's edit %s %d times once it was answered 1, want once", held.marker, stored)
 	}
+	awaitReceived(t, other, held.marker)
 
 	for _, write := range []struct {
 		through *dispatchProcess
@@ -441,11 +445,11 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 // its room fails, its issue's close refuses its run whole, or the close cuts it from the run that
 // stores the edit before it. Each drop closes the room, which ends P's socket, and the reader reads
 // it to the end: D read no 1 before then, each status P read for it is 0, P still holds it as an
-// edit with no 1, the store holds no D, and A's room counters show the drop - a room failure in the
-// two failure rows, and in the two closed-issue rows a room close with no notification of the
-// issue's close applied, since the row closes the issue with that notification off. In the two
-// failure rows P then reconnects to the room loaded again and sends D again: D reads 1 and is
-// stored once.
+// edit with no 1, the store holds no D, Q never received D, and A's room counters show the drop - a
+// room failure in the two failure rows, and in the two closed-issue rows a room close with no
+// notification of the issue's close applied, since the row closes the issue with that notification
+// off. In the two failure rows P then reconnects to the room loaded again and sends D again: D
+// reads 1 and is stored once.
 func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -456,9 +460,10 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 		drop   func(t *testing.T, r *droppedEditRoom) droppedEdit
 	}{
 		{name: "append-failed", failed: true, drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
-			// The commit of the room's append of D fails, which fails the room (failRoom).
+			// The commit of the room's append of D fails, which fails the room (failRoom) and ends
+			// Q's socket too, so no barrier of P's need reach Q first: the failure is D's own.
 			undo := failDocumentUpdateCommits(t, r.pair, r.artifactID, true)
-			return droppedEdit{dropped: r.sendAndRelay(t), undo: undo}
+			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter)), undo: undo}
 		}},
 		{name: "room-failed", failed: true, drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
 			// D's append waits in the hold while another writer's commit fails the room: the
@@ -467,7 +472,7 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			// and stores nothing.
 			held := time.Now()
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
-			dropped := r.sendAndRelay(t)
+			dropped := r.sendApplied(t)
 			undo := failDocumentUpdateCommits(t, r.pair, r.artifactID, false)
 			marker := r.ledger.marker(agentWriter)
 			if answer := r.pair.a.send(t, http.MethodPost, editPath(r.artifactID), agentEdit(marker), asAgent()); answer.status/100 == 2 {
@@ -484,19 +489,20 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 		}},
 		{name: "issue-closed-refuses-the-run-whole", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
 			// P was admitted while the issue was open. The issue closed closedLongAgo before D, and
-			// no room heard of it, so the append gate refuses D's run whole (ErrIssueClosed).
+			// no room heard of it, so the append gate refuses D's run whole (ErrIssueClosed), and
+			// the room's close ends Q's socket too, so no barrier of P's need reach Q first.
 			closeIssueUnheard(t, r.pair, r.issue, closedLongAgo)
-			return droppedEdit{dropped: r.sendAndRelay(t)}
+			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter))}
 		}},
 		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
 			// D1, taken while the issue is open, waits in the hold; the issue closes unheard, and
 			// D2 is taken past the margin. Once the hold ends, D1's append stores its run's prefix,
 			// D1, and cuts D2, whose own append the gate then refuses.
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
-			inTime := r.sendAndRelay(t)
+			inTime := r.sendApplied(t)
 			closeIssueUnheard(t, r.pair, r.issue, 0)
 			waitPastTheClose(t, r.pair, r.issue, pastCloseMargin)
-			return droppedEdit{dropped: r.sendAndRelay(t), stored: []*keptEdit{inTime}}
+			return droppedEdit{dropped: r.sendApplied(t), stored: []*keptEdit{inTime}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -522,6 +528,11 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			stored := countMarkers(storedText(t, r.pair, r.artifactID))
 			if stored[dropped.marker] != 0 {
 				t.Errorf("the stored text holds the dropped edit %s %d times, want none", dropped.marker, stored[dropped.marker])
+			}
+			// The room's close ends Q's socket too; once its reader has stopped, Q's copy is final.
+			testwait.Receive(t, "Q's socket to end with the room's close", r.other.Ended)
+			if text := markdown(r.other); strings.Contains(text, dropped.marker) {
+				t.Errorf("Q received the dropped edit %s, which the store never held: its copy reads %q", dropped.marker, text)
 			}
 			for _, edit := range drop.stored {
 				if stored[edit.marker] != 1 {
@@ -559,7 +570,7 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 
 // droppedEditRoom is one row's document of TestADroppedBrowserEditIsNeverAnsweredAsStored: the
 // pair, the document's issue and the document, created on A, the row's ledger, P, a statusPeer on
-// A, Q, another editor of the room on A, which receives each of P's edits as the room applies it,
+// A, Q, another editor of the room on A, which receives each of P's edits once the store holds it,
 // and A's room counters of the document as the row begins.
 type droppedEditRoom struct {
 	pair              *dispatchPair
@@ -597,12 +608,12 @@ func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	return r
 }
 
-// sendAndRelay has P send an edit, and returns it once Q has received it, so the room on A has
-// applied it.
-func (r *droppedEditRoom) sendAndRelay(t *testing.T) *keptEdit {
+// sendApplied has P send an edit, and returns it once the room on A has applied it while Q
+// received nothing of it (requireUnrelayed). The row's hold keeps the store from it meanwhile.
+func (r *droppedEditRoom) sendApplied(t *testing.T) *keptEdit {
 	t.Helper()
 	edit := r.browser.send(t, r.ledger.marker(browserWriter))
-	awaitReceived(t, r.other, edit.marker)
+	requireUnrelayed(t, r.browser, r.other, edit)
 	return edit
 }
 
@@ -621,14 +632,20 @@ type statusPeer struct {
 	login      string
 	artifactID string
 	doc        *crdt.Doc
-	// mu guards socket, edits, each edit's carried and resent, and each socket's fields below its
-	// writes.
+	// mu guards socket, edits, each edit's carried and resent, barriers, and each socket's fields
+	// below its writes.
 	mu sync.Mutex
 	// socket is the socket open now, or the last one once it has ended.
 	socket *statusSocket
 	// edits is every edit the peer sent, in the order sent.
 	edits []*keptEdit
+	// barriers counts the barriers the peer announced (announceBarrier), each one's awareness
+	// clock.
+	barriers uint64
 }
+
+// statusPeerAwarenessClient is the awareness client a statusPeer announces its barriers as.
+const statusPeerAwarenessClient uint64 = 4004
 
 // keptEdit is one edit a statusPeer sent: its marker, the update its transaction made, and each
 // frame that carried that update to a room, in the order sent.
@@ -949,6 +966,53 @@ func (p *statusPeer) barrier(t *testing.T) {
 	})
 	if !answered {
 		t.Fatalf("the browser's socket ended before the room answered its QueryAwareness: %v", p.ending(s))
+	}
+}
+
+// announceBarrier sends the room an awareness update of the peer's client whose state is
+// {"barrier": n}, the peer's nth, as y-protocols encodes one (docspeer.SetAwareness), and returns
+// that client and state. The room reads it after every frame the peer sent before it, and relays
+// it to its other peers at once: it holds a document's messages for a store, never its awareness
+// (INFRA-9179's R4, docs/send_hold.go). So a peer that holds the state has read every relay of
+// those frames that the room did not hold back.
+func (p *statusPeer) announceBarrier(t *testing.T) (uint64, map[string]any) {
+	t.Helper()
+	p.mu.Lock()
+	p.barriers++
+	clock := p.barriers
+	socket := p.socket
+	p.mu.Unlock()
+	state := map[string]any{"barrier": clock}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("encode the browser's barrier: %v", err)
+	}
+	update := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarUint(1)
+		encoder.WriteVarUint(statusPeerAwarenessClient)
+		encoder.WriteVarUint(clock)
+		encoder.WriteVarString(string(encoded))
+	})
+	body := encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarBytes(update) })
+	if _, err := p.write(socket, p.frame(roomMessageAwareness, body), nil); err != nil {
+		t.Fatalf("send the browser's barrier: %v", err)
+	}
+	return statusPeerAwarenessClient, state
+}
+
+// requireUnrelayed fails the test unless the room browser is on applied edit, which the store
+// does not hold yet, and other, another editor of that room, received nothing of it: the browser
+// announces a barrier after edit (announceBarrier), and once other holds it, other's copy must not
+// hold edit's marker. Where the room relayed edit before its store, other reads that relay before
+// the barrier, which the room's one writer to other sends after it.
+func requireUnrelayed(t *testing.T, browser *statusPeer, other *docstest.Peer, edit *keptEdit) {
+	t.Helper()
+	client, state := browser.announceBarrier(t)
+	if err := other.AwaitAwareness(t, holdsState(client, state)); err != nil {
+		t.Fatalf("the other editor never received the barrier the browser announced after its edit %s: %v", edit.marker, err)
+	}
+	if text := markdown(other); strings.Contains(text, edit.marker) {
+		t.Fatalf("the other editor received the browser's edit %s while the store did not hold it: its copy reads %q", edit.marker, text)
 	}
 }
 

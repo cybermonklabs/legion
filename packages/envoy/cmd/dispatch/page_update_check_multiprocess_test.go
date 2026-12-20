@@ -3,11 +3,11 @@
 // A page's update that puts into a document what the Proof schema never admits has no effect, on
 // two real envoy-dispatch processes of this tree over one database and one NATS: refused at its
 // own apply with the refusal message, SyncStatus 0 and the 4413 close, or, for a part that parks
-// on a predecessor the room lacks, refused when the predecessor arrives, whichever page, process
-// or restart supplies it, with no page closed. Every case reads the room on each process through
-// a page opened after it, the real stored load, the stored rows, the frames of the other pages and
-// the API. Ordinary edits that break a count rule when they merge, and attributes the read
-// carries, apply without refusal. The comparisons against an earlier build live in
+// on a predecessor the room lacks, answered 0 and refused when the predecessor arrives, whichever
+// page, process or restart supplies it, with no page closed. Every case reads the room on each
+// process through a page opened after it, the real stored load, the stored rows, the frames of the
+// other pages and the API. Ordinary edits that break a count rule when they merge, and attributes
+// the read carries, apply without refusal. The comparisons against an earlier build live in
 // twobuild_page_update_check_test.go. Each page is a statusPeer
 // (acknowledged_edits_multiprocess_test.go), which reads SyncStatus, stateless and close frames.
 
@@ -201,6 +201,27 @@ func checkedPageUpdatesRead(p *statusPeer) int {
 	return count
 }
 
+// checkedPageTraceLength is how many frames p's open socket has sent and read.
+func checkedPageTraceLength(p *statusPeer) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.socket.trace)
+}
+
+// checkedPageSyncStep1sRead is how many SyncStep1 frames p's open socket read from the room past
+// its first from frames: the room's asks for p's state (Server.ResyncPeer) after them.
+func checkedPageSyncStep1sRead(p *statusPeer, from int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	count := 0
+	for _, message := range p.socket.trace[from:] {
+		if !message.sent && message.frame.kind == roomMessageSync && message.frame.syncKind == ygsync.MsgSyncStep1 {
+			count++
+		}
+	}
+	return count
+}
+
 // requireCheckedPageRefusal requires the room's refusal of edit, which p sent: the refusal
 // message naming client and clock alone, then SyncStatus 0, then the close with code 4413 and
 // reason DOC_UPDATE_REFUSED. A build that applies the update answers it 1 instead, which fails here
@@ -367,8 +388,8 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 // around a scalar, which ygo's decoder fails on, is answered as every such update is: SyncStatus
 // 0, no refusal message, no close, no refusal log, socket still writable. An update at each of
 // the read's bounds applies and is stored. A list in a requirement that parks on a predecessor
-// the room lacks, alone or beside a valid edit in one frame, is refused when the predecessor
-// lands (checkParkedPage).
+// the room lacks, alone or beside a valid edit in one frame, is answered 0 and refused when the
+// predecessor lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	// Each subtest runs on a stack of its own, whose processes it starts and stops.
@@ -494,11 +515,15 @@ func (m checkedPageParkMode) restartsBeforeP() bool {
 }
 
 // checkParkedPage runs one parked case: the sender on A sends the list, or the mixed frame, which
-// parks on P. The update is answered 1, closes nothing and is stored, and the rooms, the stored load
-// and the API hold only its valid part. P then arrives from a page that stays open, the list is
-// refused when it would land: no room, page or stored load holds it, no stored row holds a struct
-// of its client, one line names the room, its client and the cause, and the page that sent P keeps
-// writing. After a restart of both processes every read is the same.
+// parks on P. The update is answered 0, since its parked part waits unjudged (ygo's
+// AnswerParkedNotApplied, docs/parked_resync.go), closes nothing and is stored, and the rooms, the
+// stored load and the API hold only its valid part. P then arrives from a page that stays open, the
+// list is refused when it would land: no room, page or stored load holds it, no stored row holds a
+// struct of its client, one line names the room, its client and the cause, and the page that sent P
+// keeps writing. A sender still on the socket the room answered 0 is asked for its state again once
+// the landing refused the part (refusedSuffix): it reads the room's SyncStep1, and its SyncStep2,
+// which lacks the refused struct, closes nothing. After a restart of both processes every read is
+// the same.
 func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode) {
 	t.Helper()
 	id, _ := s.document(t, checkedPageSeed)
@@ -512,10 +537,14 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	if mode.mixed() {
 		update = parking.mixed
 	}
-	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editAcknowledged {
-		t.Fatalf("the room answered an update that parks %s, want acknowledged, as the room answers every update that parks", answer)
+	parkedAt := checkedPageTraceLength(sender)
+	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editNotStored {
+		t.Fatalf("the room answered an update that parks %s, want not-stored: its parked part waits unjudged", answer)
 	}
 	requireCheckedPageOpen(t, sender, "the sender")
+	if asked := checkedPageSyncStep1sRead(sender, parkedAt); asked != 0 {
+		t.Fatalf("the room asked the sender for its state %d times before the parked part was judged, want none", asked)
+	}
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	if mode.mixed() {
 		checkedPageApply(t, want, parking.valid)
@@ -558,6 +587,14 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	for _, page := range []*statusPeer{onA, onB} {
 		awaitCheckedPageDoc(t, page.doc, want, page.login+"'s document, open since before the predecessor")
 		requireCheckedPageOpen(t, page, page.login)
+	}
+	if mode != mixedSenderGone && !mode.restartsBeforeP() {
+		// The socket the room answered 0 is still open on the room that parked its frame: the
+		// landing's refusal asks it for its state again.
+		testwait.Until(t, "the room to ask the sender it answered 0 for its state again", func() (int, bool) {
+			asked := checkedPageSyncStep1sRead(sender, parkedAt)
+			return asked, asked > 0
+		})
 	}
 	if mode != mixedSenderGone {
 		requireCheckedPageOpen(t, sender, "the sender")

@@ -8,6 +8,13 @@
  *  the gate is held. `TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost`
  *  (`docs/append_round_trips_test.go`) waits on the same lock.
  *
+ *  No socket receives what a room ran ahead with: Dispatch sends a document's edits to its
+ *  sockets only once Postgres stores them (INFRA-9179's R4, `docs/send_hold.go`). So no raw
+ *  observer shows that a room took an edit while the gate holds its store. The room's append
+ *  does: it waits on the gate's lock (`roomAppendsWaiting`). The hold fails the room instance,
+ *  closing its sockets with 4412, once a store waits past its 10 s limit (`failDelivery`), so a
+ *  row holds the gate across a room's edit for less than that.
+ *
  *  The session is a psql of its own (`spawnPsql`, `e2e/psql.ts`), started with `ON_ERROR_STOP`,
  *  so an SQL error ends it rather than reading as an acquisition: the gate counts the lock taken
  *  only once psql echoes an acknowledgement no other output can hold, which it reaches only after
@@ -18,8 +25,33 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
-import { spawnPsql } from "../psql";
+import { spawnPsql, sql } from "../psql";
 import { artifactLiteral } from "./shadow";
+
+/** How long a row watches a socket for an edit the store does not hold yet. A room relays an edit
+ *  within milliseconds of applying it where nothing holds the relay, so two seconds would show
+ *  one; it is well inside the hold's 10 s limit. */
+export const UNSTORED_WATCH_MS = 2_000;
+
+/** How many appends of `artifactId`'s rooms wait on the document's advisory lock now: backends of
+ *  Dispatch's room-appends pool, which name themselves `dispatch-room-appends` in every process
+ *  (`store/pool.go`), whose lock of the key `lockDocumentRoom` takes is not granted. A room
+ *  appends only what it applied, and each room appends one batch at a time, so with the store
+ *  held this counts the rooms that took an edit the store does not hold. The key is the
+ *  `bigint` of `hashtext`, which `pg_locks` splits into its high and low 32 bits. */
+export async function roomAppendsWaiting(artifactId: string): Promise<number> {
+  const waiting = await sql(
+    `select count(distinct l.pid) from pg_locks l
+       join pg_stat_activity a on a.pid = l.pid
+       cross join (select hashtext(${artifactLiteral(artifactId)})::bigint as key) k
+     where l.locktype = 'advisory' and not l.granted and l.objsubid = 1
+       and l.database = (select oid from pg_database where datname = current_database())
+       and l.classid::bigint = (k.key >> 32) & 4294967295
+       and l.objid::bigint = k.key & 4294967295
+       and a.application_name = 'dispatch-room-appends'`
+  );
+  return Number(waiting);
+}
 
 /** What the gate did, with when, for the record's order. */
 export interface GateEvent {

@@ -12,9 +12,9 @@ export const orderHow: Readonly<Record<OrderId, string>> = {
     "the page's frames held both ways, the API write applied on its process, then the page's frames released",
   "b-first": "release B's held frames, wait for B's process's append, then release A's",
   "both-local":
-    "take the document's advisory lock on a dedicated database session, release both outgoing frame queues, observe each room's own update and absence of the other's update, assert the stored head is unchanged, then commit the lock-holder transaction and release incoming frames",
+    "take the document's advisory lock on a dedicated database session, release both outgoing frame queues, observe each process's room append waiting on the lock and no observer receiving either writer's update, assert the stored head is unchanged, then commit the lock-holder transaction, wait for both appends and release incoming frames",
   "page-before-api":
-    "arm the API process's after-first-append pause, start the API write and await its parked state, release the page's outgoing frames and observe its room update, then release the pause and the incoming frames",
+    "arm the API process's after-first-append pause, start the API write and await its parked state, release the page's outgoing frames, observe its room's append waiting on the write's lock and no observer receiving the page's updates, then release the pause, wait for the page's append and release the incoming frames",
 };
 
 /** Where a writer's step runs: the document, the writer's process, and a page step's page. */
