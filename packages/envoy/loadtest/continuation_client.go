@@ -84,6 +84,13 @@ func (p continuationPage) answer() string {
 // the server unchanged, as form. No error it answers names target, whose page_token is the
 // caller's to keep: it names the form.
 func (c *continuationClient) get(ctx context.Context, target, form string) (continuationPage, error) {
+	if pageDiag != nil {
+		return pageDiag.around(ctx, form, func() (continuationPage, error) { return c.send(ctx, target, form) })
+	}
+	return c.send(ctx, target, form)
+}
+
+func (c *continuationClient) send(ctx context.Context, target, form string) (continuationPage, error) {
 	var page continuationPage
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+target, nil)
 	if err != nil {

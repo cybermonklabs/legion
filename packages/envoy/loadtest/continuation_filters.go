@@ -77,16 +77,20 @@ const filterStatsStatement = `select json_build_object(
 	'io_client', (select json_build_object('reads', sum(reads), 'writes', sum(writes), 'writebacks', sum(writebacks),
 		'extends', sum(extends), 'evictions', sum(evictions), 'fsyncs', sum(fsyncs))
 		from pg_stat_io where backend_type = 'client backend'),
+	'walio', (select json_build_object('writes', coalesce(sum(writes), 0), 'write_ms', coalesce(sum(write_time), 0),
+		'fsyncs', coalesce(sum(fsyncs), 0), 'fsync_ms', coalesce(sum(fsync_time), 0))
+		from pg_stat_io where object = 'wal'),
 	'key', (select json_build_object('calls', coalesce(sum(calls), 0), 'shared_blks_hit', coalesce(sum(shared_blks_hit), 0),
 		'shared_blks_read', coalesce(sum(shared_blks_read), 0), 'shared_blks_dirtied', coalesce(sum(shared_blks_dirtied), 0),
 		'shared_blks_written', coalesce(sum(shared_blks_written), 0), 'wal_records', coalesce(sum(wal_records), 0),
 		'wal_fpi', coalesce(sum(wal_fpi), 0), 'wal_bytes', coalesce(sum(wal_bytes), 0), 'exec_ms', coalesce(sum(total_exec_time), 0))
-		from pg_stat_statements where query like '%insert into issue_continuation_keys%' and query like '%listed as materialized%'))::text`
+		from pg_stat_statements where query like '%insert into issue_continuation_keys%'))::text`
 
 // filterKeyDelta is the key statements' pg_stat_statements delta between two readings.
 func filterKeyDelta(before, after json.RawMessage) (json.RawMessage, error) {
 	var b, a struct {
-		Key map[string]float64 `json:"key"`
+		Key   map[string]float64 `json:"key"`
+		WalIO map[string]float64 `json:"walio"`
 	}
 	if err := json.Unmarshal(before, &b); err != nil {
 		return nil, err
@@ -97,6 +101,9 @@ func filterKeyDelta(before, after json.RawMessage) (json.RawMessage, error) {
 	delta := map[string]float64{}
 	for k, v := range a.Key {
 		delta[k] = v - b.Key[k]
+	}
+	for k, v := range a.WalIO {
+		delta["walio_"+k] = v - b.WalIO[k]
 	}
 	return json.Marshal(delta)
 }

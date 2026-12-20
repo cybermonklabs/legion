@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -80,10 +81,53 @@ type filterWaits struct {
 	Others  map[string]int `json:"others"`
 }
 
+// The key statement is the one statement that writes issue_continuation_keys; the stack starts
+// Postgres with track_activity_query_size 16kB, so pg_stat_activity holds its whole text.
 const filterWaitsStatement = `select backend_type, coalesce(wait_event_type, ''), coalesce(wait_event, ''),
-	coalesce(state = 'active' and query like '%issue_continuation_keys%' and query like '%listed as materialized%', false)
+	coalesce(state = 'active' and query like '%insert into issue_continuation_keys%', false)
 	from pg_stat_activity
 	where pid <> pg_backend_pid() and (state = 'active' or backend_type <> 'client backend')`
+
+// pageDiag, where loadgen continuation-cost's -diag-out sets it, records each request
+// continuationClient.get sends as one JSON line: its form, status and client time, the
+// container's CPU counters across it and the waits sampled while it ran.
+var pageDiag *pageDiagRecorder
+
+type pageDiagRecorder struct {
+	conn *pgx.Conn
+	out  *os.File
+}
+
+type pageDiagLine struct {
+	Form     string       `json:"form"`
+	At       time.Time    `json:"at"`
+	Status   int          `json:"status"`
+	ClientMs float64      `json:"client_ms"`
+	CPU      *filterCPU   `json:"cpu,omitempty"`
+	Waits    *filterWaits `json:"waits"`
+}
+
+func (d *pageDiagRecorder) around(ctx context.Context, form string, get func() (continuationPage, error)) (continuationPage, error) {
+	cpuBefore, cpuErr := readFilterCPU()
+	stop, waits := make(chan struct{}), make(chan filterWaits, 1)
+	go sampleWaits(ctx, d.conn, stop, waits)
+	started := time.Now()
+	page, err := get()
+	clientMs := float64(time.Since(started).Microseconds()) / 1000
+	close(stop)
+	w := <-waits
+	line := pageDiagLine{Form: form, At: started.UTC(), Status: page.Status, ClientMs: clientMs, Waits: &w}
+	if cpuErr == nil {
+		if cpuAfter, afterErr := readFilterCPU(); afterErr == nil {
+			cpu := cpuAfter.minus(cpuBefore)
+			line.CPU = &cpu
+		}
+	}
+	if b, marshalErr := json.Marshal(line); marshalErr == nil {
+		_, _ = d.out.Write(append(b, '\n'))
+	}
+	return page, err
+}
 
 // sampleWaits reads pg_stat_activity on conn every 10 ms until stop is closed, then answers the
 // counts on done.

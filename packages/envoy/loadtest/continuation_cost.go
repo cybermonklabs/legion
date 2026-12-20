@@ -760,6 +760,7 @@ func runContinuationCost(args []string) error {
 	node := fs.String("node", "", "the node the run's pod runs on (the Job's spec.nodeName), which summary.json and report.md name")
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
 	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
+	diagOut := fs.String("diag-out", "", "with a path, each request's form, status, client time, container CPU counters and sampled waits as one JSON line there")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -801,6 +802,19 @@ func runContinuationCost(args []string) error {
 		return errors.New("connect to the Postgres -pg-file names: the URL or the server refused it")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	if *diagOut != "" {
+		sampler, err := pgx.Connect(ctx, pg)
+		if err != nil {
+			return errors.New("connect the wait sampler to the Postgres -pg-file names: the URL or the server refused it")
+		}
+		defer func() { _ = sampler.Close(context.Background()) }()
+		file, err := os.Create(*diagOut)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		pageDiag = &pageDiagRecorder{conn: sampler, out: file}
+	}
 	db := continuationDB{conn: conn}
 	cost := &continuationCost{
 		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, project: *project,
