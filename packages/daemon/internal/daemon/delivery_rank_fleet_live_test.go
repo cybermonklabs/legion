@@ -40,15 +40,22 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // rankEarlierDispatchDefault selects the earlier Dispatch release when
 // DELIVERY_RANK_EARLIER_DISPATCH_COMMIT is unset. The selected commit must be an ancestor of HEAD
 // and carry the reader's per-project rank route, project_rank_orders and the merge window's
-// stand-down on an unreadable setting. Each migration file it holds must be HEAD's file of that
-// version, byte-for-byte, since a release refuses a database whose migration it holds in another
-// text (cmd/dispatch/README.md, "The limit"). A migration HEAD adds after it, this change's own and
-// main's later ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier
-// release does not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
+// stand-down on an unreadable setting. For each migration file it holds, the text HEAD's runner
+// records as applied for that version must be that file's text or one its replaces lines name,
+// since a release refuses a database that records, for a version, a text the release neither holds
+// nor names; HEAD's runner records, for a file edited after it shipped, an earlier text of the
+// version with the same statements (pgmigrate.Migration.AppliedChecksum), so a comment edit keeps
+// this true. HEAD's file of the version must also accept that file's text, its own or one a
+// replaces line names, for the steps whose earlier release migrates the database first
+// (internal/pgmigrate/doc.go, "Recording versions and identities" and "Limits of identity checking
+// and the versions command"). A migration HEAD adds after it, this change's own and main's later
+// ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does
+// not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
 // build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is
-// c508a7cd, a main this branch merged: main edited 20261105121325_text_trees after 2a5eadb3, so
-// that earlier default no longer holds HEAD's text and refuses the branch's database.
-const rankEarlierDispatchDefault = "c508a7cd4444f8ebd6a666c30af3f7dc941b4723"
+// 18d52322, a main this branch merged before the one board order: main edited
+// 20261125125702_after_merge_states after c508a7cd, the default before, which refused the branch's
+// database while HEAD's runner recorded each file's own text as applied.
+const rankEarlierDispatchDefault = "18d523222b3c71b95ad8f762eb41b08d54f19fa0"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
@@ -56,7 +63,7 @@ const rankFloorTag = "legion-envoy-v30.11.0"
 // rankSigningKey is the one DISPATCH_SIGNING_KEY every Dispatch process of a c-no-setting step
 // carries, as the earlier release does wherever it serves (earlierServer), c-scope-expiry
 // included: two processes of one database refuse each other's registration unless their keys are
-// shared (cmd/dispatch/README.md, "Running more than one process").
+// shared (docs/site/src/content/docs/dispatch/server/processes.md).
 const rankSigningKey = "DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key"
 
 // rankBuilds holds the builds of the c-no-setting steps, the earlier Dispatch release among them,
