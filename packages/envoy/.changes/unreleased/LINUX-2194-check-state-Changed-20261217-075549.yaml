@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch appends `check.state_changed` again: the check states settler appends one event on the
+  check's issue for each change of a `before_merge` check's state at a head, and the set form for a
+  head whose set of checks moved with none, raises the issue's serial (`check_state_serials`) for
+  each, and stores each event's seq in `check_states.event_seq` and `check_state_sets.event_seq`.
+  This release's rollback target is `legion-envoy-v40.3.0` or later, whose pages know the type. A
+  row with `event_seq` 0 holds a state that a release that withheld the event stored, before this
+  release first runs, beside it during a rolling deploy, or after a rollback to it: a pass of the
+  settler settles each issue that holds such a row with no mark needed, and appends the event for
+  each such row with the state it computes then. The rows such a release left before a process's
+  settler started are its backlog: the event of a backlog row whose state is still the one stored
+  carries `quiet: true`, so the outbox publishes it with `quiet: true` and no follower of the issue
+  is shown it as a card, and while a live process serves another build, a pass leaves the issues
+  the backlog holds. Migrations `20261217070053_check_states_unpublished` and
+  `20261217070054_check_state_sets_unpublished` add the partial indexes
+  `check_states_unpublished` and `check_state_sets_unpublished` that the pass finds those rows by,
+  one table each, so neither holds one table's lock while it waits for the other beside a settle. A
+  `test` handoff still waits for no check state and stores no `check_states_serial`.
+time: 2026-12-17T07:55:49.163615539Z
+custom:
+    Issue: LINUX-2194

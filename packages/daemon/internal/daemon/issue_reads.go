@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -82,8 +81,9 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 // readRecordedPullRequest reads pr, an open pull request the record holds, from GitHub in its own
 // repository and applies what it shows, as the webhook would have: a merge at GitHub's actual
 // head ends the read; otherwise the open head (followHead, and the pushes that reached it),
-// whether it can merge into its base (applyMergeabilityAnswer), and an unrecorded deciding review
-// (readReviews), in that order.
+// whether it can merge into its base (applyMergeabilityAnswer), in that order. It reads no review:
+// the reviews that decide a round are a person's, delivered by webhook, and the reviewer's own,
+// which the review submission route applies itself (api's submitReview).
 //
 // Every fact it applies goes through intake.ApplyFact under an event id of its own, and the
 // workflow's own fences decide each against the record: a second read of a pull request nothing
@@ -92,15 +92,12 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 // has read for a day.
 //
 // It answers what it found (pullRequestRead): pr as the read started from it; GitHub's updated_at;
-// each fact GitHub answered that pr did not hold (recoveredFacts, and a deciding review readReviews
-// found unrecorded), which the start read logs and a handoff's read does not; and whether GitHub
-// is still computing the merge of the pull request's head: its read found the pull request open
-// with `mergeable` null, or an answer the readers read again (answerIncomplete: `unknown`, or
-// `blocked` missing part of what the round decides it on). The start read queues a ladder of reads
-// for such a pull request unless its issue stands in merging (readIssuesAtStart, ladderAtStart),
-// which a handoff's read does not.
-// A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
-// would meet as well - answers that GitHub is not computing it.
+// each fact GitHub answered that pr did not hold (recoveredFacts), which the start read logs and a
+// handoff's read does not; and whether GitHub is still computing the merge of the pull request's
+// head: its read found the pull request open with `mergeable` null, or an answer the readers read
+// again (answerIncomplete: `unknown`, or `blocked` missing part of what the round decides it on).
+// The start read queues a ladder of reads for such a pull request unless its issue stands in
+// merging (readIssuesAtStart, ladderAtStart), which a handoff's read does not.
 func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (pullRequestRead, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(read, pr)
@@ -134,25 +131,6 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
-	}
-	// A merge-state apply can wait on the fact lock too. Give the review GET its own bound
-	// only after that apply returns.
-	prCtx, cancelReads := context.WithTimeout(ctx, issueRead)
-	defer cancelReads()
-	review, unread, stop := w.readReviews(ctx, prCtx, github, pr)
-	answer.reviewsUnread = unread
-	if review != 0 {
-		seen := ""
-		if answer.held.ReviewSeen.ID != 0 {
-			seen = strconv.FormatInt(answer.held.ReviewSeen.ID, 10)
-		}
-		answer.recovered = append(answer.recovered, recoveredFact{field: "review", recorded: seen, read: strconv.FormatInt(review, 10)})
-	}
-	if stop {
-		if ctx.Err() != nil {
-			return pullRequestRead{}, nil
-		}
-		return answer, nil
 	}
 	answer.computing = pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact))
 	return answer, nil
@@ -207,8 +185,8 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	slices.SortFunc(pulls, func(a, b githubrest.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	for _, pull := range pulls {
 		// The opened this read applies carries GitHub's updated_at and nothing of when the head
-		// arrived: a listed review names the head it read in its own Legion footer
-		// (intake.PullRequestReview), so no clock of this read is weighed against a review's.
+		// arrived: the reviewer's review is held to the head the daemon posted it at
+		// (record.SubmittedReview.Head), so no clock of this read is weighed against a review's.
 		w.log.Warn("workflow: GitHub holds an open pull request for an issue the daemon records none for; applying the opened its webhook would",
 			"repo", repo, "pullRequest", pull.Number, "issue", key, "branch", branch, "head", pull.Head.SHA, "updated_at", pull.UpdatedAt)
 		// The base the list answer names goes with it (intake.OpenedOn), so a record found this way

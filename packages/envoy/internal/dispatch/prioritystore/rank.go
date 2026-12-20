@@ -94,7 +94,7 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 	return key, nil
 }
 
-// lockRankAllocation serialises the whole order, as lockProjectRankAllocation serialises one
+// lockRankAllocation serialises the whole order, as boardrank.Lock serialises one
 // project's board. There is one lock and not one per project, because a priority is in no
 // project: every move reads the same neighbourhood.
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {

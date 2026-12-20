@@ -16,7 +16,7 @@ inputs:
     description: "`job.check_run_id` of ci-ok, left out of the run's jobs it reads."
     required: true
   staging:
-    description: "`inputs.merge-bot-staging`: true on the merge bot's staging dispatch."
+    description: "`github.event_name == 'push'`: true on the merge bot's staging push."
     required: false
     default: ""
   cache-r2-endpoint:

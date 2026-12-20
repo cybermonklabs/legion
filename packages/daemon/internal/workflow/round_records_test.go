@@ -7,20 +7,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // taskRecordsAt keeps the round tests' report snapshots, but obtains every run identity from a
-// real insert. Their phase-row entries describe the run to seed, not a second worker resolver.
+// real insert. Their phase-row entries describe the run to seed, not a second worker resolver. Its
+// transaction stands in for a fact's, so it is on a connection counted in facts (countedFixturePool,
+// pg.ClassFacts): a start the tests drive settles through the workflow core's runner, which takes
+// the fact lock on it.
 func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) taskRecords {
 	t.Helper()
 	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, func(a, b record.PhaseRow) int { return cmp.Compare(a.Entry, b.Entry) })
 	pool := migratedPool(t)
-	tx, err := pool.Begin(t.Context())
+	tx, err := countedFixturePool(pool).BeginTx(pg.InClass(t.Context(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
