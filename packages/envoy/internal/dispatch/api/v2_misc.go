@@ -251,7 +251,11 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
-	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
+	"first. A longer q names each issue whose key one of its plain words holds in the hyphen form, in any case, "+
+	"inside punctuation or inside a link (infra-1042 rollout, dispatch://INFRA-1042/spec), and puts those issues "+
+	"first, at the present in the order q writes their keys: a -word or -\"phrase\" names none, beside other "+
+	"words neither INFRA 1042, the number alone, a key numbered 0 nor a version (zlib-1.3.1) names an issue, and "+
+	"a q that writes an operator holds a named issue to what it matches, as every other hit. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
 	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
