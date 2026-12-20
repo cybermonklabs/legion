@@ -234,7 +234,7 @@ theorem unreported_rejoins : UnreportedRejoins settleAttestations := by
   have h := hr j hj
   unfold AttestRule at h
   dsimp only at h
-  exact (h.2.1 (Or.inr ⟨hi, hw, hm.imp_right fun hm => ⟨hm, Or.inr hu⟩⟩) hok).1
+  exact (h.2.1 (Or.inr ⟨hi, hw, hm.imp_right fun hm => ⟨hm, Or.inr (Or.inl hu)⟩⟩) hok).1
 
 /-! ## The statement -/
 

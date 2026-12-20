@@ -8550,9 +8550,9 @@
       "test": "TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_naming_without_verdict_taken"
     },
     {
-      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_attester_passes_at_pull_head",
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_attester_passes_at_head_review_read",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
-      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_attester_passes_at_pull_head"
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_attester_passes_at_head_review_read"
     },
     {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.control_attester_round_waits_off_main",
@@ -8578,6 +8578,26 @@
       "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_pass_naming_beside_request_refused_on_main",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_pass_naming_beside_request_refused_on_main"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_push_after_approval_holds_github_decided",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_push_after_approval_holds_github_decided"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_no_push_moves_github_decided",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_no_push_moves_github_decided"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_push_after_report_sends_back_to_review",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_push_after_report_sends_back_to_review"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_no_push_keeps_report_decided_at_gate",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_no_push_keeps_report_decided_at_gate"
     },
     {
       "name": "Workflow.Faults.ReviewerVerdictRead.needRejection_names",

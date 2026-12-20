@@ -637,23 +637,25 @@ theorem not_workStands_of {s : State} {Zs X : State} {v : Task} (h : SettleAttes
 /-- **A task whose own work is on main moves on at the settle, whatever GitHub decided** (INFRA-3570 spec v135, "A
 review round": no request for changes on GitHub decides a round of work on main). Waiting for its attestation where its
 work stands (on main, only on a completed report), its join current, its row's verdict no fail and not the completion a
-rejoin kept alone, and its row no request for changes that already failed an input of this attempt before that input
-reached main (`hreq`, the late path, which rejoins it, e14d3d09), the settle neither rejoins it (`rowRejects` reads no
-other request on main, and on main a fail verdict is read as reported, and this row holds none) nor holds it for its
-review (`ReviewLets` reads only steps GitHub decides): it moves it on (`moveOn`). A request for changes on its own pull
-request is no stall. -/
+rejoin kept alone, its row no request for changes that already failed an input of this attempt before that input
+reached main (`hreq`, the late path, which rejoins it, e14d3d09), and its review not left behind by its own pull request
+(`hleft`: the report decides only for the head the review read, so the settle joins it again where that pull request
+moved past it, c7b5f919), the settle neither rejoins it (`rowRejects` reads no other request on main, and on main a
+fail verdict is read as reported, and this row holds none) nor holds it for its review (`ReviewLets` reads only steps
+GitHub decides): it moves it on (`moveOn`). A request for changes on its own pull request is no stall. -/
 theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled s x t) (hon : onMain t = true)
     (hv : (SettleAttest.stepRow s t).verdict ≠ VerdictFail) (hu : unreported (SettleAttest.stepRow s t) = false)
     (hj : joinedCurrent s.tasks t = true)
     (hreq : (SettleAttest.stepRow s t).decision.state ≠ DecisionChangesRequested ∨
-      failedInputs x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry = []) :
+      failedInputs x t t.«at» (entryRun x.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry = [])
+    (hleft : ¬ SettleAttest.ReviewLeft x t) :
     SettleAttest.MovesOn s x t := by
   have hg : githubDecides x t (attestedInputs x t t.«at») = false := by simp [githubDecides, hon]
   refine ⟨hws, ?_, ?_⟩
   · rintro ⟨-, h⟩
     rcases h with h | ⟨-, hwr⟩
     · rw [hj] at h; exact absurd h (by decide)
-    · rcases hwr with hwr | hwr
+    · rcases hwr with hwr | hwr | hwr
       · unfold SettleAttest.WorkRejected at hwr
         have e := hwr.1
         simp only [rowRejects, verdictOf, hg, Bool.and_false, Bool.false_or] at e
@@ -662,6 +664,7 @@ theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled
         · simp [hf, hv] at e
       · unfold SettleAttest.WorkUnreported at hwr
         rw [hu] at hwr; exact absurd hwr (by decide)
+      · exact hleft hwr
   · intro _ h _
     rw [hg] at h; exact absurd h (by decide)
 
@@ -926,7 +929,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       rw [hrole, SettleAttest.rowAt_of hxr]
       simpa using hnm
     have hnr : ¬ (implements t = false ∧ (joinedCurrent Z.s.tasks t = false ∨ SettleAttest.MayRejoin x t ∧
-        (SettleAttest.WorkRejected Z.s x t ∨ SettleAttest.WorkUnreported Z.s t))) :=
+        (SettleAttest.WorkRejected Z.s x t ∨ SettleAttest.WorkUnreported Z.s t ∨ SettleAttest.ReviewLeft x t))) :=
       fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
     refine ⟨hws, hws, hnr, fun hph hon hnm => Classical.byContradiction fun hno => hX.approvalNotAtHead
       ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, by rw [← hgdS]; exact hon,
@@ -936,7 +939,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [hrowZ, hJCZ']
     rcases h2 with h | h | h
     · exact Or.inr ⟨hMR hnm, Or.inl ⟨by rw [rowRejects_of_decides hon honS]; exact h, hnm⟩⟩
-    · exact Or.inr ⟨hMR hnm, Or.inr h⟩
+    · exact Or.inr ⟨hMR hnm, Or.inr (Or.inl h)⟩
     · exact Or.inl h
   -- a task that waits for its attestation and does not merge: its join is ready, or it waits for an input that has not
   -- passed
