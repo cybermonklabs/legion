@@ -56,7 +56,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
 - A block holding a content shape the page may not create is read wherever a document is read and created nowhere; while creation is off, the editor declines an edit that removes such a block whole.
-  Restoring unsent edits parks an edit after which the document would lack such a block.
+  No write of this page, from the editor, Undo or Redo, a restore or a recovery, leaves the document with fewer such blocks, and the page sends no frame that would leave the document as it last had it from the server with fewer.
 
 ## Build and deploy
 

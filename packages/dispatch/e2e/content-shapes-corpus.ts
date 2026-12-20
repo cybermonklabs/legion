@@ -5,7 +5,7 @@
  *  every spec module, and its Bazel data holds no file of pmdoc's corpus. The web suites'
  *  `web/src/__tests__/content-shapes.ts` cannot be imported here, since it imports the web build's
  *  JSON schema, which Playwright's loader takes only with an import attribute. */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { answerAsk, editArtifact, getIssue } from "./api";
 import { expect } from "./test";
 
@@ -21,6 +21,20 @@ export function corpusMarkdown(type: string, shape: string): string {
     new URL(`content-versions-${type}-${shape}.md`, CONTENT_SHAPES_CORPUS),
     "utf8"
   );
+}
+
+/** The corpus file holding the most bytes, by its name, and its text: the largest document of the
+ *  corpus, for a row that records what a page holding it costs. */
+export function largestCorpusFile(): { readonly name: string; readonly markdown: string } {
+  const [largest] = readdirSync(CONTENT_SHAPES_CORPUS)
+    .filter((name) => name.startsWith("content-versions-") && name.endsWith(".md"))
+    .map((name) => ({ name, size: statSync(new URL(name, CONTENT_SHAPES_CORPUS)).size }))
+    .sort((a, b) => b.size - a.size || a.name.localeCompare(b.name));
+  if (largest === undefined) throw new Error("the corpus holds no content-versions file");
+  return {
+    markdown: readFileSync(new URL(largest.name, CONTENT_SHAPES_CORPUS), "utf8"),
+    name: largest.name,
+  };
 }
 
 /** A reading that stands in an ask, and the block id of that ask. */

@@ -326,10 +326,11 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
  * the state's document does not change, the DOM observer's flush redraws those nodes from the
  * kept state (`view.updateState(view.state)` when `docView.dirty`), writing nothing to Yjs.
  *
- * The shared document's own changes (y-prosemirror's sync, undo and redo among them),
- * prosemirror-history's undo and redo, which revert or redo the person's own edit wherever the
- * caret now is, and a document load are not read. For the ask, only transactions every step of
- * which replaces a range inside one such ask's content are read: edits elsewhere and
+ * The shared document's own changes (y-prosemirror's sync, undo and redo among them) and a
+ * document load are not read. prosemirror-history's undo and redo are read for a held block, since
+ * the step they take back may now cover another writer's content, and not for the ask, since they
+ * revert or redo the person's own edit wherever the caret now is. For the ask, only transactions
+ * every step of which replaces a range inside one such ask's content are read: edits elsewhere and
  * whole-document replacements are not. Whether a block is kept is read from the transaction's
  * steps, not from the text it leaves, so a block whose text another block also holds is still
  * seen as dropped. An edit that deletes none of an unselected block's leaves (typing, inserting
@@ -343,10 +344,11 @@ export const keepHeldAndAskBlocks = $prose((ctx) => {
   }));
   return new Plugin({
     filterTransaction(tr, state) {
-      if (!tr.docChanged || isHistoryTransaction(tr)) return true;
+      if (!tr.docChanged) return true;
       if (tr.getMeta(ySyncPluginKey)?.isChangeOrigin) return true;
       if (isADocumentLoad(tr)) return true;
       if (declinesWidenedBlockEdit(tr, state) !== undefined) return false;
+      if (isHistoryTransaction(tr)) return true;
       let refused = false;
       state.doc.descendants((node, pos) => {
         if (refused) return false;

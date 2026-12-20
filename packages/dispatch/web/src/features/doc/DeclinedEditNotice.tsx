@@ -5,21 +5,33 @@ import {
   calloutWarningBorder,
   calloutWarningText,
 } from "../../theme/shell-classes";
-import { useDeclinedEdit } from "./declined-edit";
-import type { EditDeclined } from "./editor";
+import { type DeclinedNotice, useDeclinedEdit } from "./declined-edit";
 
-/** Why the editor declined `edit`, naming the block's type. */
-export function declinedEditWords({ kind, node }: EditDeclined): string {
-  const block = node.replaceAll("_", " ");
-  return kind === "deletion"
-    ? `This ${block} has a list or other content that this version of Dispatch can show but not create. A deletion here could not be undone. To delete it, use the API or replace the document's Markdown.`
-    : `This section holds a ${block} with a list or other content that this version of Dispatch can show but not create, so this version cannot move the section. To move it, use the API or replace the document's Markdown.`;
+const HELD = "a list or other content that this version of Dispatch can show but not create";
+
+/** What the status corner says for `notice`: why the editor declined an edit, naming the block's
+ *  type, or that the page's edits were not sent. */
+export function declinedEditWords(notice: DeclinedNotice): string {
+  if (notice.kind === "unsent") {
+    return `Your last edits were not sent: they would delete a block with ${HELD}.`;
+  }
+  const block = notice.node.replaceAll("_", " ");
+  switch (notice.kind) {
+    case "deletion":
+      return `This ${block} has ${HELD}. A deletion here could not be undone. To delete it, use the API or replace the document's Markdown.`;
+    case "move":
+      return `This section holds a ${block} with ${HELD}, so this version cannot move the section. To move it, use the API or replace the document's Markdown.`;
+    case "undo":
+      return `This ${block} has ${HELD}, and Undo would delete it, so nothing was undone.`;
+    case "redo":
+      return `This ${block} has ${HELD}, and Redo would delete it, so nothing was redone.`;
+  }
 }
 
-/** The shell's word on an edit the document editor declined (`./declined-edit.ts`), in its status
- *  corner, which stays in view wherever the person has scrolled. Always mounted, and empty while
- *  there is nothing to say, so a screen reader hears the reason as it appears; empty, it takes no
- *  room. */
+/** The shell's word on an edit the document editor declined, or on edits a document's
+ *  connection did not send (`./declined-edit.ts`), in its status corner, which stays in view
+ *  wherever the person has scrolled. Always mounted, and empty while there is nothing to say, so a
+ *  screen reader hears the reason as it appears; empty, it takes no room. */
 export function DeclinedEditNotice(): ReactNode {
   const edit = useDeclinedEdit();
   return (

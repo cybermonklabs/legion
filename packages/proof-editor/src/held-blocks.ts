@@ -11,7 +11,7 @@ import { heldContentShape } from "./content-shape-entries";
 
 /** The attribute y-prosemirror writes a block's id into: the editor's `BLOCK_ID_ATTR`, whose
  *  module loads Milkdown. */
-const BLOCK_ID = "blockId";
+export const BLOCK_ID = "blockId";
 
 /**
  * The ids of the blocks, at any depth of `doc`'s "prosemirror" fragment, that hold a content
@@ -34,4 +34,18 @@ export function heldBlockIds(blockSchema: BlockSchema, doc: Y.Doc): ReadonlySet<
   };
   visit(doc.getXmlFragment("prosemirror"));
   return ids;
+}
+
+/**
+ * Whether a write that leaves the document holding `after` loses a block of `before`, the held
+ * blocks it held before the write: one of their ids is missing after it. A page creates no held
+ * block, so a document that held none can lose none. Every hook that judges a local write asks
+ * this, and nothing else decides a loss (`./live-writes.ts`).
+ */
+export function losesHeldBlock(before: ReadonlySet<string>, after: ReadonlySet<string>): boolean {
+  if (before.size === 0) return false;
+  for (const id of before) {
+    if (!after.has(id)) return true;
+  }
+  return false;
 }

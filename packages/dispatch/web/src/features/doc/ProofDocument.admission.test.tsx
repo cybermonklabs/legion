@@ -36,6 +36,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
+import { DeclinedEditNotice, declinedEditWords } from "./DeclinedEditNotice";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
@@ -798,6 +799,50 @@ test("an update refusal keeps the old editor frozen across an access refresh and
   } finally {
     dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
     view.unmount();
+  }
+});
+
+// The connection's backstop kept a frame of the page's from the server, since it would delete a
+// block holding content this page may not create from what the room last had, and stopped its
+// provider. The page settles the trip as it settles a refused update: the editor takes no edit,
+// the status corner says the page's edits were not sent, and the page reads the document again
+// into a new connection, at once, whose restore judges every kept edit. The notice outlives the
+// teardown, and goes at the person's next edit in the new editor.
+test("a backstop trip makes the editor read-only, says in the status corner that the edits were not sent, and reads the document again", async () => {
+  const { callbacks, connections, editors, sync, view } = renderProofDocument();
+  const corner = render(<DeclinedEditNotice />);
+  const getArtifactText = spyOn(api, "getArtifactText");
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("edit");
+    expect(screen.getByTestId("declined-edit").textContent).toBe("");
+    const readsBefore = getArtifactText.mock.calls.length;
+
+    act(() => callbacks[0]?.onBackstopTripped?.());
+
+    expect(editors[0]?.access).toBe("read");
+    expect(screen.getByTestId("declined-edit").textContent).toBe(
+      declinedEditWords({ kind: "unsent" })
+    );
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    await act(async () => {
+      callbacks[1]?.onSynced();
+    });
+    await waitFor(() => expect(editors).toHaveLength(2));
+    expect(editors[1]?.access).toBe("edit");
+    expect(screen.getByTestId("declined-edit").textContent).toBe(
+      declinedEditWords({ kind: "unsent" })
+    );
+    act(() => editors[1]?.options.onLocalEdit?.());
+    expect(screen.getByTestId("declined-edit").textContent).toBe("");
+  } finally {
+    getArtifactText.mockRestore();
+    view.unmount();
+    corner.unmount();
   }
 });
 

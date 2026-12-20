@@ -10,10 +10,13 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // Hocuspocus - only through `@legion/proof-editor`, and `bun run lint` in packages/dispatch holds
 // it to that: Biome's `noRestrictedImports` (the root `biome.json`) in every override under
 // web/src, which features/doc/editor.ts, the editor widget module, alone is allowed past, and
-// `web/scripts/check-editor-imports.ts` for the forms Biome does not read. Each row plants files
-// in a tree of its own that holds what the lint reads - the root's biome.json, the sleep rule's
-// plugin an override of it names, this package's package.json and the check, and its
-// node_modules - and runs the lint's own commands there.
+// `web/scripts/check-editor-imports.ts` for the forms Biome does not read. The check also refuses,
+// in every file under web/src that is not a test, the widget module included, the writes it can
+// tell by name that would reach a live document past the editor's judge: `.transact(`,
+// `applyUpdate(` and a constructed `UndoManager`. Each row plants files in a tree of its own that
+// holds what the lint reads - the root's biome.json, the sleep rule's plugin an override of it
+// names, this package's package.json and the check, and its node_modules - and runs the lint's
+// own commands there.
 
 const dispatch = fileURLToPath(new URL("../../", import.meta.url));
 /** The configuration the package's Biome reads: the repository root's. */
@@ -187,7 +190,9 @@ test(
     });
     const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
     expect({ output, status }).toMatchObject({ status: 0 });
-    expect(output).toContain("editor-import-rule: read 1 files under web/src, 0 forbidden imports");
+    expect(output).toContain(
+      "editor-import-rule: read 2 files under web/src, 0 forbidden imports, 0 forbidden writes"
+    );
   },
   rowLimit("short")
 );
@@ -211,6 +216,64 @@ for (const [path, text] of [
     rowLimit("short")
   );
 }
+
+/** One site of each write form the check refuses, each a file of its own that Biome passes, with
+ *  the line and column of the name the check reports. */
+const WRITES = [
+  [
+    ".transact(",
+    "export function write(doc: { transact(change: () => void): void }): void {\n  doc.transact(() => undefined);\n}\n",
+    "2:7",
+  ],
+  [
+    "applyUpdate(",
+    "export function write(\n  Y: { applyUpdate(doc: object, update: Uint8Array): void },\n  doc: object,\n  update: Uint8Array\n): void {\n  Y.applyUpdate(doc, update);\n}\n",
+    "6:5",
+  ],
+  [
+    "new UndoManager",
+    "export function track(Y: { UndoManager: new (scope: object) => object }, doc: object): object {\n  return new Y.UndoManager(doc);\n}\n",
+    "2:16",
+  ],
+] as const;
+
+for (const [form, text, at] of WRITES) {
+  test(
+    `bun run lint refuses a live-document write by ${form}, in the widget module as everywhere else`,
+    async () => {
+      const tree = lintTree({ "features/doc/x.ts": text, "features/doc/editor.ts": text });
+      const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+      expect(status).not.toBe(0);
+      for (const path of ["features/doc/x.ts", "features/doc/editor.ts"]) {
+        expect(output).toContain(
+          `web/src/${path}:${at} editor-import-rule: forbidden write "${form}"`
+        );
+      }
+      expect(output).toContain(
+        "editor-import-rule: read 2 files under web/src, 0 forbidden imports, 2 forbidden writes"
+      );
+    },
+    rowLimit("short")
+  );
+}
+
+// Tests write their own servers through `@legion/proof-editor/testing`, so a test file, and a
+// helper under `__tests__/`, may hold every write form.
+test(
+  "bun run lint passes a test file and a __tests__ helper that hold every write form",
+  async () => {
+    const text = WRITES.map(([, write], index) =>
+      write.replace(/^export function (\w+)\(/, `export function $1${index}(`)
+    ).join("\n");
+    const tree = lintTree({ "features/doc/x.test.ts": text, "__tests__/x.ts": text });
+    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+    expect({ output, status }).toMatchObject({ status: 0 });
+    expect(output).toContain(
+      "editor-import-rule: read 2 files under web/src, 0 forbidden imports, 0 forbidden writes"
+    );
+  },
+  rowLimit("short")
+);
 
 // `bun run lint` names each file it refuses. Biome prints 20 diagnostics unless it is told
 // otherwise, and in the real tree its warnings fill that budget before an error is printed: the

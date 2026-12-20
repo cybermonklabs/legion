@@ -21,6 +21,7 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
+import { contentShapes, shapeCreatable } from "./content-shape-entries";
 import { heldBlockIds } from "./held-blocks";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
@@ -99,6 +100,14 @@ export interface ConnectionCallbacks {
    * and whether the store changed at all; the host then reads the document again.
    */
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
+  /**
+   * Fires when the backstop keeps a frame off the socket because the room would lose by it a
+   * block holding a content shape this page may not create (`PendingSync.filterOutgoing`). The
+   * connection has stopped reconnecting, and the edits that carry the deletion park; the host stops
+   * its editor taking edits and reads the document again, as after a refused update. Optional: a
+   * manifest whose every content shape the page may create gets no backstop.
+   */
+  onBackstopTripped?(): void;
   /**
    * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
    * deleted after this connection's read of it, or the socket joined a room that did not hold the
@@ -226,14 +235,21 @@ export function createDocumentConnection({
         super.send(data);
         return;
       }
-      // The pending sync keeps the editor's repair off the socket while an edit is unanswered
-      // (`PendingSync.filterOutgoing`); a frame it drops is never written, and never answered.
+      // The pending sync keeps the editor's repair off the socket while an edit is unanswered,
+      // and its backstop holds a frame or keeps one off (`PendingSync.filterOutgoing`); a frame it
+      // drops is never written, and never answered.
       const outgoing = sync === undefined ? data : sync.filterOutgoing(data);
       if (outgoing === undefined) {
         return;
       }
       super.send(outgoing);
       sync?.frameWritten(outgoing);
+    }
+
+    /** Writes a frame the pending sync's backstop held, past `filterOutgoing` and uncounted: the
+     *  sync counts its release itself. */
+    writeHeld(frame: Uint8Array): void {
+      super.send(frame);
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
@@ -390,6 +406,26 @@ export function createDocumentConnection({
     // A row whose restore would erase a block holding a content shape this page may not create
     // parks (`heldBlockIds` of the manifest the page was built with).
     heldBlocks: (restoring) => heldBlockIds(callbacks.blockSchema, restoring),
+    // The backstop keeps off the socket a frame that would lose such a block on the server,
+    // which takes every deletion: only while the manifest has a shape the page may not create.
+    ...([...contentShapes(callbacks.blockSchema).values()].some((shapes) =>
+      shapes.some((shape) => !shapeCreatable(callbacks.blockSchema.version, shape))
+    )
+      ? {
+          backstop: {
+            writeHeld: (frame: Uint8Array) => {
+              const socket = websocket.webSocket;
+              if (socket instanceof WebSocketPolyfill) {
+                socket.writeHeld(frame);
+              }
+            },
+            tripped: () => {
+              provider.disconnect();
+              callbacks.onBackstopTripped?.();
+            },
+          },
+        }
+      : {}),
   });
   void websocket.connect();
   return {

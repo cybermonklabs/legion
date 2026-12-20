@@ -49,6 +49,9 @@ Each concern goes through one module (paths under `web/src/`):
 - Do not import the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) outside `features/doc/editor.ts`; this package declares none of it.
   It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
 
+- Do not write to a shared document from this package: no `.transact(`, `applyUpdate(` or `UndoManager` on it, in any file that is not a test, `features/doc/editor.ts` included.
+  Every local write goes through the editor's one judge in `packages/proof-editor`, which keeps a page from erasing a block that holds a content shape it may not create.
+
 - Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
 
 ## Build and deploy

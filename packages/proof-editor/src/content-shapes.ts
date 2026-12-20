@@ -35,6 +35,12 @@ function descriptorOf(schema: Schema): Descriptor | undefined {
   return schema.cached[DESCRIPTOR] as Descriptor | undefined;
 }
 
+/** The block schema `schema`'s editor was built from (`relaxContentChecks`), or undefined for an
+ *  editor of none. */
+export function blockSchemaOf(schema: Schema): BlockSchema | undefined {
+  return descriptorOf(schema)?.blockSchema;
+}
+
 /** Whether `node`'s content breaks its type's own content rule, which every command, input rule,
  *  paste and Markdown build of the editor holds to (`contentMatch`). */
 export function breaksBaseRule(node: ProseMirrorNode): boolean {
@@ -157,7 +163,7 @@ function childNames(node: ProseMirrorNode): string[] {
 /** The content shape `node` holds that its schema reads and does not create at its block
  *  schema's version (`heldContentShape`). Undefined for every other node. */
 export function heldShape(node: ProseMirrorNode): ContentShape | undefined {
-  const blockSchema = descriptorOf(node.type.schema)?.blockSchema;
+  const blockSchema = blockSchemaOf(node.type.schema);
   return blockSchema === undefined
     ? undefined
     : heldContentShape(blockSchema, node.type.name, () => childNames(node));

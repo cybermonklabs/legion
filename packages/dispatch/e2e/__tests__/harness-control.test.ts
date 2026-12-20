@@ -78,6 +78,7 @@ const port = Number(process.env.DISPATCH_PORT);
 const name = process.env.STANDIN_NAME ?? "unknown";
 const webDist = process.env.DISPATCH_E2E_SERVER_WEB_DIST ?? null;
 const settleDelay = process.env.DISPATCH_TEST_SETTLE_DELAY ?? null;
+const createStaged = process.env.DISPATCH_TEST_CREATE_STAGED ?? null;
 const healthGate = process.env.STANDIN_HEALTH_GATE ?? "";
 const healthChecked = process.env.STANDIN_HEALTH_CHECKED ?? "";
 const termSeen = process.env.STANDIN_TERM_SEEN ?? "";
@@ -104,7 +105,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ name, pid: process.pid, port, settleDelay, webDist }));
+  res.end(JSON.stringify({ createStaged, name, pid: process.pid, port, settleDelay, webDist }));
 });
 
 let stopping = false;
@@ -163,6 +164,8 @@ interface StandInInfo {
   readonly webDist: string | null;
   /** The `DISPATCH_TEST_SETTLE_DELAY` the stand-in was started with, as run-server.sh reads it. */
   readonly settleDelay: string | null;
+  /** The `DISPATCH_TEST_CREATE_STAGED` the stand-in was started with, as run-server.sh reads it. */
+  readonly createStaged: string | null;
 }
 
 async function infoFrom(proxyPort: string, target: DispatchProcess): Promise<StandInInfo> {
@@ -500,6 +503,34 @@ test(
 );
 
 test(
+  "start runs a process that creates what its schema stages, and restore puts back the run's",
+  async () => {
+    const stack = await bootControlStack();
+    const proxyPort = stack.env.DISPATCH_E2E_PORT;
+    const initialA = await infoFrom(proxyPort, "a");
+    const initialB = await infoFrom(proxyPort, "b");
+    expect(initialA.createStaged).toBeNull();
+
+    await startProcess("a", { createStaged: true });
+    const overriddenA = await infoFrom(proxyPort, "a");
+    expect(overriddenA.pid).not.toBe(initialA.pid);
+    expect(overriddenA.createStaged).toBe("1");
+    expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
+
+    // The same start again finds A already creating what its schema stages and leaves it running.
+    await startProcess("a", { createStaged: true });
+    expect((await infoFrom(proxyPort, "a")).pid).toBe(overriddenA.pid);
+
+    await restoreProcesses();
+    const restoredA = await infoFrom(proxyPort, "a");
+    expect(restoredA.pid).not.toBe(overriddenA.pid);
+    expect(restoredA.createStaged).toBeNull();
+    expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
+  },
+  rowLimit("short")
+);
+
+test(
   "the run's teardown stops a process started again",
   async () => {
     const stack = await bootControlStack();
@@ -578,6 +609,18 @@ test(
       expect(badSettleDelay.status).toBe(400);
       expect(await badSettleDelay.text()).toBe(
         `POST /start/a field settleDelayMs must be a whole number of milliseconds from 1 to 9223372036854, not ${JSON.stringify(settleDelayMs)}.`
+      );
+    }
+
+    for (const createStaged of ["1", 1, null]) {
+      const badCreateStaged = await fetch(`${controlUrl}/start/a`, {
+        body: JSON.stringify({ createStaged }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      expect(badCreateStaged.status).toBe(400);
+      expect(await badCreateStaged.text()).toBe(
+        `POST /start/a field createStaged must be true or false, not ${JSON.stringify(createStaged)}.`
       );
     }
 

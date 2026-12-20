@@ -17,6 +17,7 @@ import type { DirectEditorProps, EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import { heldShape } from "./content-shapes";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { losesHeldBlock } from "./held-blocks";
 import { isADocumentLoad } from "./table-editing";
 
 /** Why a local transaction is declined: it removes a held block whole (`node` is the type of the
@@ -26,9 +27,10 @@ export type DeclinedEdit =
   | { readonly kind: "structure" };
 
 /** A declined edit the host is told of, which names the type of the block it would have lost:
- *  a deletion, or a move whose cut would have deleted it. */
+ *  a deletion, a move whose cut would have deleted it, or an Undo or Redo that would have
+ *  removed it. */
 export interface EditDeclined {
-  readonly kind: "deletion" | "move";
+  readonly kind: "deletion" | "move" | "undo" | "redo";
   readonly node: string;
 }
 
@@ -123,14 +125,15 @@ const answers = new WeakMap<Transaction, DeclinedEdit>();
  * `setNodeMarkup` that keeps the node's type apply; every other step whose range lies inside it
  * (Enter that lifts out of a list, Backspace that joins out, Tab and Shift-Tab, a delete, cut or
  * drop across its edge, a native edit read back from the DOM) is declined as `structure`. A
- * transaction after which the document holds fewer held blocks, by block id, than before is
- * declined as a `deletion` of the first lost: a selected block's delete or cut, select-all and
- * Delete, typing over a selection that holds one, the cut half of a move. A drop of the whole
- * block keeps its id, so it applies.
+ * transaction that loses a held block (`losesHeldBlock`) is declined as a `deletion` of the first
+ * lost, in document order: a selected block's delete or cut, select-all and Delete, typing over a
+ * selection that holds one, the cut half of a move, an Undo of prosemirror-history that would
+ * take back an insertion another writer has since put a list in. A drop of the whole block keeps
+ * its id, so it applies.
  *
- * The caller passes history, ySync and document-load transactions first. The answer is kept for
- * `tr` (`declinedEditOf`), since ProseMirror filters a transaction that nobody dispatches too (a
- * trial apply), and only the place that declines what a person asked for reports it.
+ * The caller passes ySync and document-load transactions first. The answer is kept for `tr`
+ * (`declinedEditOf`), since ProseMirror filters a transaction that nobody dispatches too (a trial
+ * apply), and only the place that declines what a person asked for reports it.
  */
 export function declinesWidenedBlockEdit(
   tr: Transaction,
@@ -145,7 +148,7 @@ export function declinesWidenedBlockEdit(
 function decline(tr: Transaction, state: EditorState): DeclinedEdit | undefined {
   const held = heldBlocks(state.doc);
   if (held.length === 0 || !tr.docChanged) return undefined;
-  let covered = false;
+  const covered = new Set<HeldBlock>();
   for (let index = 0; index < tr.steps.length; index++) {
     const step = tr.steps[index];
     const doc = tr.docs[index];
@@ -156,16 +159,37 @@ function decline(tr: Transaction, state: EditorState): DeclinedEdit | undefined 
       if (end <= start) continue;
       let inside = false;
       step.getMap().forEach((from, to) => {
-        if (from <= start && to >= end) covered = true;
+        if (from <= start && to >= end) covered.add(block);
         else if (from < end && to > start) inside = true;
       });
       if (inside && !keepsStructure(step, doc)) return { kind: "structure" };
     }
   }
-  if (!covered) return undefined;
-  const kept = new Set(heldBlocks(tr.doc).map((block) => block.id));
-  const lost = held.find((block) => block.id === null || !kept.has(block.id));
-  return lost === undefined ? undefined : { kind: "deletion", node: lost.node.type.name };
+  const after = new Set<string>();
+  for (const block of heldBlocks(tr.doc)) if (block.id !== null) after.add(block.id);
+  // A held block with no id is lost once a step covers it: it gets a key no block of `after`
+  // holds. One that no step covers gets none, so typing beside it applies.
+  const keys = new Map<HeldBlock, string>();
+  for (const block of held) {
+    if (block.id !== null) keys.set(block, block.id);
+    else if (covered.has(block)) keys.set(block, unheldKey(after, keys.size));
+  }
+  if (!losesHeldBlock(new Set(keys.values()), after)) return undefined;
+  // The judge alone decides. The block named is the first, in document order, whose key `after`
+  // lacks, or the first held block where it lacks none.
+  const lost =
+    held.find((block) => {
+      const key = keys.get(block);
+      return key !== undefined && !after.has(key);
+    }) ?? held[0];
+  return { kind: "deletion", node: lost.node.type.name };
+}
+
+/** A key that no id of `after` is, from `seed` on. */
+function unheldKey(after: ReadonlySet<string>, seed: number): string {
+  let key = seed;
+  while (after.has(`\u0000${key}`)) key += 1;
+  return `\u0000${key}`;
 }
 
 /** The answer `declinesWidenedBlockEdit` gave for `tr`, or undefined where it declined nothing. */

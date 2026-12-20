@@ -23,7 +23,7 @@
  */
 import { readFileSync } from "node:fs";
 
-import type { BlockSchema } from "@legion/contracts";
+import type { BlockContentVersions, BlockSchema } from "@legion/contracts";
 
 import { baseUrl } from "./api";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -251,6 +251,24 @@ async function writeContentCapability(version: number | null): Promise<void> {
   );
 }
 
+/** The list-bearing content shape's entry of `schema`, read on requirement: the four types' entries
+ *  move together (`writeContentCapability`), so one is read for them all. Undefined where the
+ *  schema declares no such entry. */
+function contentShapeOf(schema: BlockSchema): BlockContentVersions | undefined {
+  return schema.types.find((type) => type.name === "requirement")?.content_versions?.["block+"];
+}
+
+/** The list-bearing content shape as blocks.json ships it, which the migration that ships
+ *  blocks.json writes onto the four types' nodes: the version that reads it and the one that
+ *  creates it, null where none does. It is what a page of this build is built with. */
+export function shippedContentShape(): BlockContentVersions {
+  const shape = contentShapeOf(shippedSchema);
+  if (shape === undefined) {
+    throw new Error("blocks.json declares no list-bearing content shape for requirement");
+  }
+  return shape;
+}
+
 /** Has the store create the four types' list-bearing shape from this build's own version, where
  *  it ships read and never created: the test-only way to seed a widened block into a stack whose
  *  served creation is off. A caller then waits for the server to serve it so, writes the blocks,
@@ -259,23 +277,21 @@ export async function makeContentCapabilityCreatable(): Promise<void> {
   await writeContentCapability(builtSchemaVersion);
 }
 
-/** Puts the four types' list-bearing shape back to null, never created, as the store ships it. A
- *  caller then waits for the server to serve it so. */
+/** Puts the four types' list-bearing shape back to the creatable_since blocks.json ships it with
+ *  (`shippedContentShape`), null at this build's head. A build whose blocks.json creates the shape
+ *  keeps it created: its pages present a creatable version that a store left at null would hold
+ *  read-only. A caller then waits for the server to serve it so. */
 export async function restoreContentCapability(): Promise<void> {
-  await writeContentCapability(null);
+  await writeContentCapability(shippedContentShape().creatable_since);
 }
 
 /** The creatable_since of requirement's `block+` content shape in the schema one process serves
  *  now: null while no version creates it, and undefined where the schema declares no such entry.
- *  The four types' entries move together (`writeContentCapability`), so one is read for them all.
  *  With `process` the read is pinned to that process of the two-process lane. */
 export async function servedContentCapability(
   process?: DispatchProcess
 ): Promise<number | null | undefined> {
-  const requirement = (await installedSchema(process)).types.find(
-    (type) => type.name === "requirement"
-  );
-  return requirement?.content_versions?.["block+"]?.creatable_since;
+  return contentShapeOf(await installedSchema(process))?.creatable_since;
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,

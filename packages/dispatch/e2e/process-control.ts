@@ -38,6 +38,13 @@ export interface StartProcessOptions {
    *  back: how long its rooms wait after a live change before they settle, which stores every
    *  update a room holds. */
   readonly settleDelayMs?: number;
+  /** Whether the process creates every element its block schema stages for the next version, a
+   *  content shape this build reads and never creates among them (run-server.sh's
+   *  `DISPATCH_TEST_CREATE_STAGED`, `pmdoc.CreateStagedForTest`), until `restoreProcesses` (or
+   *  another `startProcess`) puts it back. It changes what that process's writes may create and
+   *  nothing a reader is told: the schema both processes serve and every page's admission stay as
+   *  they are. */
+  readonly createStaged?: boolean;
 }
 
 /** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
@@ -140,8 +147,8 @@ function registeredInstance(target: DispatchProcess): string {
 }
 
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an
- *  optional web dist, binary or settle delay override, and resolves once `/healthz` answers 200
- *  and the proxy routes to it again. */
+ *  optional web dist, binary, settle delay or staged-creation override, and resolves once
+ *  `/healthz` answers 200 and the proxy routes to it again. */
 export async function startProcess(
   target: DispatchProcess,
   options?: StartProcessOptions
@@ -150,6 +157,7 @@ export async function startProcess(
     ...(options?.webDist === undefined ? {} : { webDist: options.webDist }),
     ...(options?.binary === undefined ? {} : { binary: options.binary }),
     ...(options?.settleDelayMs === undefined ? {} : { settleDelayMs: options.settleDelayMs }),
+    ...(options?.createStaged === true ? { createStaged: true } : {}),
   };
   await postControl(`/start/${target}`, Object.keys(body).length === 0 ? undefined : body);
 }

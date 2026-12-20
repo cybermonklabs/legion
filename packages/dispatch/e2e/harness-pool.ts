@@ -257,12 +257,12 @@ function sendControl(res: ServerResponse, status: number, message?: string): voi
 const maxSettleDelayMs = 9_223_372_036_854;
 
 /** The fields a `POST /start/{a|b}` body may name, each a `StartProcessOptions` field. */
-const startBodyFields = ["webDist", "binary", "settleDelayMs"];
+const startBodyFields = ["webDist", "binary", "settleDelayMs", "createStaged"];
 
 /** Parses the optional JSON body of `POST /start/{a|b}`: either empty or an object of
- *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>}`, each field optional, the
- *  settle delay a whole number of milliseconds from 1 to `maxSettleDelayMs`. Returns the refusal
- *  sentence on invalid input. */
+ *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>, "createStaged": <boolean>}`,
+ *  each field optional, the settle delay a whole number of milliseconds from 1 to
+ *  `maxSettleDelayMs`. Returns the refusal sentence on invalid input. */
 function parseStartBody(
   pathname: string,
   raw: string
@@ -284,7 +284,7 @@ function parseStartBody(
       refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,
     };
   }
-  const { binary, settleDelayMs, webDist } = record;
+  const { binary, createStaged, settleDelayMs, webDist } = record;
   if (webDist !== undefined && (typeof webDist !== "string" || !isAbsolute(webDist))) {
     return {
       refusal: `POST ${pathname} field webDist must be an absolute path, not ${JSON.stringify(webDist)}.`,
@@ -308,7 +308,12 @@ function parseStartBody(
       refusal: `POST ${pathname} field settleDelayMs must be a whole number of milliseconds from 1 to ${maxSettleDelayMs}, not ${JSON.stringify(settleDelayMs)}.`,
     };
   }
-  return { binary, settleDelayMs, webDist };
+  if (createStaged !== undefined && typeof createStaged !== "boolean") {
+    return {
+      refusal: `POST ${pathname} field createStaged must be true or false, not ${JSON.stringify(createStaged)}.`,
+    };
+  }
+  return { binary, settleDelayMs, webDist, ...(createStaged === true ? { createStaged } : {}) };
 }
 
 /** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,

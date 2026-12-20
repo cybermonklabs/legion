@@ -20,8 +20,15 @@ import {
   yUndoPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import { declinedEditOf, HISTORY_REPLAY_META, reportDeclinedEdit } from "./declined-edits";
-import { blockIdOf } from "./editor/schema/block-ids";
+import { blockSchemaOf } from "./content-shapes";
+import {
+  declinedEditOf,
+  type EditDeclined,
+  HISTORY_REPLAY_META,
+  reportDeclinedEdit,
+} from "./declined-edits";
+import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { heldBlockIds, losesHeldBlock } from "./held-blocks";
 import { captureFolds, restoreFolds } from "./outliner-folds";
 import {
   moveOutlineRange,
@@ -371,10 +378,43 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
   destroy(this: Y.UndoManager): void;
 };
 
+/** The type of the block of `parent`, at any depth, whose id is `id`. */
+function blockTypeOf(parent: Y.XmlFragment | Y.XmlElement, id: string): string | undefined {
+  for (const child of parent.toArray()) {
+    if (!(child instanceof Y.XmlElement)) continue;
+    if (child.getAttribute(BLOCK_ID_ATTR) === id) return child.nodeName;
+    const found = blockTypeOf(child, id);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Puts on `copy`, which holds `live`'s state, every `redone` link of `live`'s items, which no
+ * update carries: an Undo or Redo follows the link from an item its step inserted to the one an
+ * earlier Undo or Redo made again (`popStackItem`), and from an item it brings back, that item's
+ * parent and its neighbours (`redoItem`). A copy item that merged neighbours the live store keeps
+ * apart is split at the live item's edges first, so the link covers what it covers live.
+ */
+function carryRedoneLinks(live: Y.Doc, copy: Y.Doc): void {
+  copy.transact((transaction) => {
+    for (const [client, structs] of live.store.clients) {
+      const end = Y.getState(copy.store, client);
+      for (const struct of structs) {
+        if (!(struct instanceof Y.Item) || struct.redone === null) continue;
+        const item = Y.getItemCleanStart(transaction, struct.id);
+        const next = struct.id.clock + struct.length;
+        if (next < end) Y.getItemCleanStart(transaction, Y.createID(client, next));
+        item.redone = struct.redone;
+      }
+    }
+  });
+}
+
 export class EditorUndoManager extends Y.UndoManager {
   constructor(
     private readonly view: EditorView,
-    fragment: Y.XmlFragment
+    private readonly fragment: Y.XmlFragment
   ) {
     super(fragment, {
       trackedOrigins: new Set([ySyncPluginKey]),
@@ -415,6 +455,11 @@ export class EditorUndoManager extends Y.UndoManager {
       const item = stack[stack.length - 1];
       const moves = item.meta.get(moveHistory) as readonly MoveBack[] | undefined;
       if (!moves) {
+        const declined = this.heldTrial(item, action);
+        if (declined !== undefined) {
+          reportDeclinedEdit(this.view, declined);
+          break;
+        }
         // Native UndoManager skips empty entries internally. Isolate one entry so an earlier
         // text edit invalidated by a cut cannot also skip our next operational move entry.
         stack.pop();
@@ -454,9 +499,16 @@ export class EditorUndoManager extends Y.UndoManager {
       this.redoing = action === "redo";
       try {
         const moved = dispatchMove(this.view, tr, false, true);
-        // A host's filter refused the replay. That is the host's policy, not a stale entry:
-        // the entry stays on its stack, and this Undo or Redo does nothing.
-        if ("refused" in moved) break;
+        // A host's filter, or the editor's own, refused the replay. That is the host's policy or
+        // a held block's cut, not a stale entry: the entry stays on its stack, and this Undo or
+        // Redo does nothing.
+        if ("refused" in moved) {
+          const declined = declinedEditOf(moved.refused);
+          if (declined?.kind === "deletion") {
+            reportDeclinedEdit(this.view, { kind: action, node: declined.node });
+          }
+          break;
+        }
         stack.pop();
         const stackItem = moveItem(moved.inverse);
         opposite.push(stackItem);
@@ -487,6 +539,61 @@ export class EditorUndoManager extends Y.UndoManager {
     }
     publishStacks(this.view);
     return null;
+  }
+
+  /**
+   * The Undo or Redo (`action`) of `item` declined, tried on a copy of the document first: the
+   * removal of a block holding a content shape the page may not create (`losesHeldBlock`). Yjs
+   * deletes every child of an element it deletes, another writer's list in a block the page made
+   * among them, and no deletion can be taken back once the room has it. Undefined where the item
+   * loses no such block, or the document holds none.
+   *
+   * The trial runs Yjs's own Undo over the copy, so it removes what the live one would: the copy
+   * collects nothing, as the live manager keeps what its stacks name, and holds the live
+   * `redone` links (`carryRedoneLinks`). Its own stack holds the item alone, as `pop` isolates it,
+   * and its other stack a copy of the live one, which `redoItem` reads; its push reaches neither
+   * live stack, and nothing is written to the live document.
+   */
+  private heldTrial(item: UndoItem, action: "undo" | "redo"): EditDeclined | undefined {
+    const blockSchema = blockSchemaOf(this.view.state.schema);
+    if (blockSchema === undefined) return undefined;
+    const before = heldBlockIds(blockSchema, this.doc);
+    if (before.size === 0) return undefined;
+    const copy = new Y.Doc({ gc: false });
+    try {
+      Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.doc));
+      carryRedoneLinks(this.doc, copy);
+      const trial = new Y.UndoManager(copy.getXmlFragment(Y.findRootTypeKey(this.fragment)), {
+        deleteFilter: this.deleteFilter,
+        trackedOrigins: new Set(),
+      });
+      const tried: UndoItem = {
+        deletions: item.deletions,
+        insertions: item.insertions,
+        meta: new Map(),
+      };
+      if (action === "undo") {
+        trial.undoStack = [tried];
+        trial.redoStack = [...this.redoStack];
+        trial.undo();
+      } else {
+        trial.redoStack = [tried];
+        trial.undoStack = [...this.undoStack];
+        trial.redo();
+      }
+      trial.destroy();
+      const after = heldBlockIds(blockSchema, copy);
+      if (!losesHeldBlock(before, after)) return undefined;
+      // The judge alone decides. The block named is the first, in document order, that `after`
+      // lacks, or the first held block where it lacks none.
+      const ids = [...before];
+      const lost = ids.find((id) => !after.has(id)) ?? ids[0];
+      const node = blockTypeOf(this.fragment, lost);
+      if (node === undefined) throw new Error(`the shared document holds no block ${lost}`);
+      return { kind: action, node };
+    } finally {
+      copy.destroy();
+    }
   }
 
   override undo(): UndoItem | null {

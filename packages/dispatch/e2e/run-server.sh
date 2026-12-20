@@ -502,6 +502,17 @@ if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
+# Whether the server creates every element its block schema stages for the next version, read
+# before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1
+# (pmdoc.CreateStagedForTest). Unset is the server's own off, which every run keeps; the harness
+# sets it for one process a row starts with `createStaged` (e2e/process-control.ts), the
+# test-only writer of a content shape this build reads and never creates, which leaves the schema
+# both processes serve as it is.
+create_staged_env=()
+if [ -n "${DISPATCH_TEST_CREATE_STAGED:-}" ]; then
+  create_staged_env=(DISPATCH_TEST_CREATE_STAGED="$DISPATCH_TEST_CREATE_STAGED")
+fi
+
 # Whether the server keeps a parent's status in line with its children's
 # (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
 # every e2e run keeps, since none sets it. A caller that sets it
@@ -693,6 +704,7 @@ exec "${listen[@]}" env \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
+  "${create_staged_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \

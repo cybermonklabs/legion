@@ -194,6 +194,8 @@ interface ProviderHarness {
   pending: PendingState[];
   /** What the host was handed each time the server refused an update, in order. */
   refused: Promise<RefusalOutcome>[];
+  /** How many times the host was told the backstop kept a frame off the socket. */
+  tripped(): number;
   /** How many times the host was told the server refused the document's socket. */
   outsideSchema(): number;
   /** Runs `action` inside the host's `onOutsideSchema`, as a page that tears down there does. */
@@ -216,14 +218,15 @@ interface ProviderHarness {
  * destroys the connection and puts the browser's WebSocket and `Math.random` back. Each socket
  * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise, so the
  * reconnect after a dropped socket opens at once. `deleteCount` is the count of deletes the read
- * that opened the connection answered.
+ * that opened the connection answered, and `blockSchema` the page's manifest.
  */
 async function withProvider(
   artifact: string,
   body: (harness: ProviderHarness) => Promise<void>,
   share = 0,
   socketClass: typeof OpenSocket = OpenSocket,
-  deleteCount: number | undefined = undefined
+  deleteCount: number | undefined = undefined,
+  blockSchema: BlockSchema = { types: [], version: 1 }
 ): Promise<void> {
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = socketClass as unknown as typeof WebSocket;
@@ -236,6 +239,7 @@ async function withProvider(
     let outsideSchema = 0;
     let outsideSchemaAction: (() => void) | undefined;
     let deleted = 0;
+    let tripped = 0;
     const admissions: boolean[] = [];
     const pending: PendingState[] = [];
     const refused: Promise<RefusalOutcome>[] = [];
@@ -256,8 +260,11 @@ async function withProvider(
         synced = true;
       },
       onUpdateRefused: (dropped) => refused.push(dropped),
+      onBackstopTripped: () => {
+        tripped += 1;
+      },
       schemaCreatable: 1,
-      blockSchema: { types: [], version: 1 },
+      blockSchema,
       writer: { document: undefined, login: "alice" },
     });
     await body({
@@ -268,6 +275,7 @@ async function withProvider(
       outsideSchema: () => outsideSchema,
       pending,
       refused,
+      tripped: () => tripped,
       async socket(index) {
         await waitFor(() => expect(OpenSocket.opened[index]?.sent.length).toBeGreaterThan(0));
         return OpenSocket.opened[index] as OpenSocket;
@@ -1748,6 +1756,104 @@ test("the editor keeps a list-bearing requirement the server sent and writes no 
       await unmount();
     }
   });
+});
+
+// The backstop: the page judges each frame it sends against a copy of the document as the room
+// last had it, and on a reconnect holds its Updates and SyncStep2 until the room's SyncStep2 has
+// reached that copy. A page's manifest that reads a requirement's list-bearing shape and may not
+// create it holds such a requirement, and a deletion of it the page made offline, after which the
+// list reached the server, would delete the list for everyone.
+
+test("a backstop trip on a reconnect stops the provider, tells the host, and writes nothing of the deletion", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  await withProvider(
+    artifact,
+    async (harness) => {
+      const { connection, refused, socket, synced, tripped } = harness;
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      // While the page is away another writer's list reaches the requirement on the server.
+      first.drop();
+      Y.applyUpdate(server, listInRequirement(9311, server));
+      const second = await closingSocket(harness, 1);
+      // Before the room's state reaches the reconnect, the page deletes the requirement. The fake
+      // socket reads as open before its `open` event, which a browser's never does, so the edit is
+      // made once that event has run, as a browser's queued edit goes out at the room's first
+      // frame. The provider answers the room's SyncStep1 with a SyncStep2; the room's SyncStep2
+      // carries the list. Frame by frame: on this socket no SyncStep2 is written.
+      const fragment = connection.doc.getXmlFragment("prosemirror");
+      fragment.delete(fragment.toArray().indexOf(requirementIn(connection.doc)), 1);
+      second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
+      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      await settle();
+
+      expect(second.closes).toBeGreaterThan(0);
+      expect(OpenSocket.opened).toHaveLength(2);
+      expect(tripped()).toBe(1);
+      expect(payloadsOf(second, artifact)).toEqual([]);
+      expect(requirementIn(server).toString()).toContain("A listed line.");
+      expect(refused).toEqual([]);
+    },
+    0,
+    ClosingSocket,
+    undefined,
+    compiledBlockSchema
+  );
+});
+
+test("the backstop releases the held SyncStep2 once the room's arrives and writes it once, and the room's answers clear the typing after it", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  Y.applyUpdate(server, listInRequirement(9321, server));
+  await withProvider(
+    artifact,
+    async ({ connection, pending, socket, synced }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      first.drop();
+      const second = await socket(1);
+      second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
+      expect(syncPayloads(second, artifact, 1)).toEqual([]);
+      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      const step2 = syncPayloads(second, artifact, 1)[0];
+      if (step2 === undefined) {
+        throw new Error("the page's SyncStep2 is written once the room's arrives");
+      }
+      second.receive(awarenessFrame(artifact));
+      second.receive(authenticatedFrame("read-write", artifact));
+      // The person types in an ordinary block.
+      const after = connection.doc
+        .getXmlFragment("prosemirror")
+        .toArray()
+        .find((node) => node.toString().includes("After insertion."));
+      const text = after instanceof Y.XmlElement ? after.get(0) : undefined;
+      if (!(text instanceof Y.XmlText)) {
+        throw new Error("the document holds a paragraph after the insertion slot");
+      }
+      text.insert(text.length, " Typed.");
+      await waitFor(() => expect(pending.at(-1)?.count).toBe(1));
+      const update = syncPayloads(second, artifact, 2)[0];
+      if (update === undefined) {
+        throw new Error("the typing goes out in an Update frame");
+      }
+
+      Y.applyUpdate(server, step2);
+      second.receive(syncStatusFrame(true, artifact));
+      Y.applyUpdate(server, update);
+      second.receive(syncStatusFrame(true, artifact));
+
+      await waitFor(() => expect(pending.at(-1)?.count).toBe(0));
+      expect(syncPayloads(second, artifact, 1)).toHaveLength(1);
+      expect(server.getXmlFragment("prosemirror").toString()).toContain("After insertion. Typed.");
+    },
+    0,
+    OpenSocket,
+    undefined,
+    compiledBlockSchema
+  );
 });
 
 // A transport that called `provider.connect()` would broadcast the edit to the second tab.
