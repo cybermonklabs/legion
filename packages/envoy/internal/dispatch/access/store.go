@@ -113,10 +113,10 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects (TestNoForUpdateOnOwnerTables). It answers
-// the project's owner as tx reads it in the statement after that lock, nil for a project with
-// none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a group are
-// sound only after it. The record of a removal's machine-login revocation
+// (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
+// answers the project's owner as tx reads it in the statement after that lock, nil for a project
+// with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
+// group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
 func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
@@ -749,7 +749,7 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	event, err := ev.Append(ctx, tx, projectChangeEvent(key, change, by))
+	event, err := ev.Append(ctx, tx, projectChangeEvent(key, change, access.Visibility, by))
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("append project.access_changed: %w", err)
 	}
@@ -763,20 +763,22 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 }
 
 // projectChangeEvent is the project.access_changed of one write of project key's access: the
-// project and the change alone (model.ProjectAccessEventPayload), to which the broker adds the
-// project's delivery-rank revision as it stores the event.
-func projectChangeEvent(key, change string, by model.Actor) model.Event {
+// project, the change and the project's visibility after the write alone
+// (model.ProjectAccessEventPayload), to which the broker adds the project's delivery-rank revision
+// as it stores the event.
+func projectChangeEvent(key, change, visibility string, by model.Actor) model.Event {
 	return model.Event{
 		ProjectKey: &key, Type: "project.access_changed", Actor: by.Recorded(),
-		Payload: model.ProjectAccessEventPayload{Project: key, Change: change},
+		Payload: model.ProjectAccessEventPayload{Project: key, Change: change, Visibility: visibility},
 	}
 }
 
 // recordProjectChanges writes, in tx, the server's own record of each project.access_changed of
 // eventIDs (project_access_changes): principal, which the change named, and the owner and visibility
-// of the event's project as tx left them. The payload names none of these, since every reader of the
-// project's events reads it; a live resume, which a later slice adds, is to read this record to tell
-// whether a change in its gap moved what its caller sees, and no route serves it.
+// of the event's project as tx left them. The payload names neither the principal nor the owner,
+// since every reader of the project's events reads it; a live resume, which a later slice adds, is
+// to read this record to tell whether a change in its gap moved what its caller sees, and no route
+// serves it.
 func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, principal string) error {
 	if _, err := tx.Exec(ctx, `
 		insert into project_access_changes (event_id, principal, owner, visibility)
@@ -1016,9 +1018,22 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that listed group %s: %w", name, err)
 	}
+	// Each project's visibility as the lock leaves it, which its project.access_changed carries.
+	visibilities := make(map[string]string, len(projects))
+	rows, err = tx.Query(ctx, `select key, visibility from projects where key = any($1)`, projects)
+	if err != nil {
+		return nil, fmt.Errorf("read the visibility of the projects that listed group %s: %w", name, err)
+	}
+	var key, visibility string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &visibility}, func() error {
+		visibilities[key] = visibility
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the visibility of the projects that listed group %s: %w", name, err)
+	}
 	changes := make([]model.Event, 0, len(projects)+1)
 	for _, project := range projects {
-		changes = append(changes, projectChangeEvent(project, model.AccessGroupRemoved, by))
+		changes = append(changes, projectChangeEvent(project, model.AccessGroupRemoved, visibilities[project], by))
 	}
 	changes = append(changes, groupChangeEvent(name, model.AccessGroupDeleted, by))
 	appended := make([]model.Event, len(changes))

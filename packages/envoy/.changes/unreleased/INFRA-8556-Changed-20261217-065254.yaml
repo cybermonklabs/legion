@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  A search whose only strong narrowing is its projects, of every project or of the largest
+  projects, reads its keyword candidates faster: each kind reads the index
+  over every kind, filtered to the kind, takes each candidate's score from that scan, and scores
+  only the 20 candidates that scan answers first again from their text. On production on
+  2026-12-17, over 26 of 104 judged queries, this read took a median of 0.64 s instead of 2.32 s,
+  and over all 104 it answered the reference top 10 in 516 of 519 lists of
+  one kind, where the read before, which scored every candidate from its text, answered 454. The 20
+  are scored from their text because pg_textsearch 1.5.1 can hold a wrong index score for a query
+  of several words after a segment merge. The rescore corrects such a score only in the first 20:
+  2 of those 519 lists, and 1 of 104 merged lists, are worse than the read before, one because a
+  comment between places 51 and 100 of its scan keeps its wrong score, and one because an issue past
+  place 100 is not read at all, as the scan reads 100 rows of a kind. After a repack of
+  search_items (the store README's "Repacking search_items after a bm25 index build") the same
+  reads run again, and their answer keeps the rescore or removes it. A search that
+  also names an author, an issue status or a date window, or whose query writes a condition, a
+  restricted member's search of every project, a search of smaller projects, and every search while
+  the index over every kind is missing read each kind's own index as before. Each kind's candidates
+  are now its best on the index's score, where before each kind picked by its own statistics and
+  the read rescored them, so in five earlier measured searches the two reads shared only 270 to 336
+  of 500 keyword candidates (292 of 388 in one), though they answered the same top 10 for 4 of 5. A
+  search's record names the path its keyword read took on its bm25_read step (path, wide or
+  narrow).
+time: 2026-12-17T06:52:54Z
+custom:
+  Issue: INFRA-8556

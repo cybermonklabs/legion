@@ -88,10 +88,11 @@ const Freshness = time.Minute
 // issue can move where every issue under that issue stands (rowsTouchedBy). Over the rig's 252
 // issues one event of a worker session states 2.8 keys on average and 6 at most, where the keys
 // and the issues above them alone are 1.8 and 2. The issues below cost no read of their own:
-// metrics.ReadIssues reads the whole tree of every key it is given (treeScopeKeys), so an issue
-// below a key is read whether or not the set names it. upsert writes a row only where a value of
-// that row moved. A row the issues below added and the computation left where it stood is
-// therefore written by nothing.
+// metrics.ReadIssues computes the whole tree of every key it is given (treeScopeKeys), from the
+// inputs this process keeps of each issue of it (keptInputs) and the reads of the issues it holds
+// none of, so an issue below a key is in the computation whether or not the set names it. upsert
+// writes a row only where a value of that row moved. A row the issues below added and the
+// computation left where it stood is therefore written by nothing.
 const PassRetry = 10 * time.Second
 
 // horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
@@ -175,6 +176,10 @@ type Deps struct {
 	// listener owe (WorkflowSignals). The server gives it ListenForWorkflow of its listener hub;
 	// nil is no workflow feed, which a rig that calls a pass itself runs with.
 	Workflow *WorkflowSignals
+	// kept is what this process keeps of each issue's inputs between its passes (keptInputs). run
+	// makes it, so every process starts holding nothing; a rig that calls a pass itself makes one
+	// for each process it stands for.
+	kept *keptInputs
 }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed
@@ -219,18 +224,17 @@ type process struct {
 	started time.Time
 }
 
-// Run keeps every project's stored Legion facts within a minute of their inputs. It stops when
-// ctx is done.
+// Run keeps issue_facts and issue_filings current with the inputs each project records. It
+// runs under Lease (duty.RunWoken) at startup and on the shared listener's wakes: dispatch_events,
+// dispatch_legion_state, delivery_changes, dispatch_workflow_plans and dispatch_workflow_runs.
+// There is no minimum gap. A change during a pass earns the next pass when the current one
+// returns, with attempts to take the lease spaced by duty.Jittered(PassRetry) if it is busy.
+// A failed pass retries after PassRetry; a held input retries after horizonRetry, doubling
+// up to PassRetry. Otherwise there is no timer. A pass that finds no new work stamps only its
+// cursors. A held observation leaves that feed's CursorAge stamp at the last pass that held none.
 //
-// It is a woken loop (duty.RunWoken) under one lease (Lease): one pass at start, a pass on each
-// of the four wakes, which starts as soon as the pass running when it came ends (PassRetry), a
-// pass PassRetry after one that failed, a pass soon after one whose safe horizon held an event
-// back, and no timer that rewrites a row. A pass recomputes an issue and upserts its row when
-// that issue's inputs move, and at no other time. An open issue's hours grow with the clock while
-// no input moves, and that is no input: the row holds the issue's facts closed at the newest
-// input they read and how fast each grows after it (metrics.ProjectFactsClosed), so a
-// recomputation whose inputs did not move answers the row the table holds and writes nothing,
-// and a reader gives each fact at its own clock (Row.At).
+// A row stores its values closed at the newest input and how fast open values grow (as_of and
+// growth). Row.At closes them at the reader's clock. Recomputing unchanged inputs writes no facts.
 //
 // Five inputs move a stored row. A pass reads the first three each from a cursor of its own:
 //  1. The issue's events, woken by Deps.Events. Every event of an issue can move that issue's
@@ -244,27 +248,32 @@ type process struct {
 //  3. A pull request's merge time, woken by Deps.Deliveries: of the issue that holds the pull
 //     request now, and of the issue a move of it left with a merge no pull request backs
 //     (readChangePage).
+//     If delivery.CursorLost reports a possible gap, the consumer reads all projects whole.
+//     A change row routinely pruned after the retention window is not a gap when a recent
+//     page read to the end. Each page judges that from its own clock.
 //  4. The issue's plans, woken by Deps.Workflow, which holds no cursor: a plan write appends no
 //     event and signals its issue on workflowstore.PlansChannel, and the first page of the next
 //     pass computes each signalled issue, and, at the consumer's start and after each connection
 //     of its listener, each issue whose stored plan_tuples differs from the count of its plans'
 //     tuples now (WorkflowSignals, workflowIssues).
-//  5. The issue's runs of the steps of the roles the deployment defines, woken by Deps.Workflow
-//     as its plans are: a run write appends no event and signals its issue on
-//     workflowstore.RunsChannel, and a pass computes each signalled issue, and each whose stored
-//     run_tuples differs from the count of its runs' tuples now, as it computes a plan's issue.
+//  5. The issue's workflow runs, woken by Deps.Workflow on workflowstore.RunsChannel. A run
+//     affects phase work when its step belongs to a role the deployment or the issue's plan
+//     defines; a failed run that returned its task can add a sent_back handoff. Like plans, the counts read with the
+//     tuples (plan_tuples and run_tuples) let workflowMoved recover writes missed while the
+//     listener was disconnected. A signalled issue is computed with its ancestors and descendants.
 //
-// Two reads answer what no feed carries, both on the first page of a pass (unfed, passPage).
-// A project the running build has not read whole is read whole (legionProjects, R27): the rule
-// that decides which issues carry Legion phase work lives in the build, so a release can give an
-// issue work or take it away with no event, and the whole read is what writes the one row and
-// deletes the other (deleteStaleProjectRows). So is each project once the last process of another
-// stamped build that served beside this build has stopped (legionProjects): the previous release's
-// intake takes no observations' lock, and an observation it wrote below the observations cursor
-// is one no feed names. And the build a project's record names reads the rows and the filings
-// another build of a roll wrote and computes them again (otherBuildsRows, otherBuildsFilings),
-// which is how the running build learns the roll has ended with no timer: once the older process
-// has stopped no row or filing is left that it wrote.
+// On its first page, a pass checks issue_facts_computed (legionProjects). It reads each project
+// whole when its build has not done so or when a recorded roll of two stamped builds has ended.
+// The roll timestamp in issue_facts_cursor (stamped_builds_roll) lets processes that start
+// afterward check whether their own build's record needs another whole read.
+//
+// A whole-read record from another build written since this process started makes it yield:
+// it stamps instead of deleting stale rows or filings. A write wakes the recorded build, which
+// recomputes entries with a different written_build (otherBuildsRows, otherBuildsFilings).
+// The yielding build can take the record after registryLag when processes.Live no longer
+// includes the stamped commit it names. Observations are read by ID without a horizon.
+// This build allocates IDs under legion.ObservationsLockKey until commit; older writers
+// without that lock may commit below the cursor. The read after their roll repairs that gap.
 //
 // The same passes keep each project's filings (issue_filings): an `issue.created` event a Legion
 // session wrote is a new filing of that session's project, a session that writes under a title
@@ -277,6 +286,10 @@ type process struct {
 // later, which reads the same rows again unless a wake's pass has read them first (runPass).
 // Every pass is safe to run twice: a row whose values did not move is not rewritten (upsert), and
 // a cursor moves only in the transaction that wrote the rows it covers (passPage).
+//
+// Each page writes changed rows and cursors together. The rows' triggers queue
+// delivery_changes_pending without taking the change-log lock. After commit, delivery.DrainPending
+// moves the pending rows in bounded transactions (delivery's drainBatch).
 func Run(ctx context.Context, deps Deps) {
 	run(ctx, deps, serverSchedule)
 }
@@ -294,6 +307,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 	if sched.started.IsZero() {
 		sched.started = sched.now()
 	}
+	deps.kept = newKeptInputs()
 	ctx = poolguard.WithTransactionTracking(ctx)
 	held := heldBackoff()
 	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
@@ -536,6 +550,7 @@ func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 	if err != nil {
 		return nil, nextPage{}, err
 	}
+	deps.kept.judge(cursors, committed)
 	page, err := readPage(ctx, deps, sched, cursors, committed, safe, ran, unfed)
 	if err != nil {
 		return nil, nextPage{line: pageLine{cursor: cursors.events}}, err
@@ -616,6 +631,18 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 			}
 		}
 	}
+	// The inputs this process keeps of an issue (keptInputs) that an event or a delivery change
+	// names may have moved, so the issue's computation reads them again by key: an event of the
+	// issue (its status, a role's event, an ask, a handoff), an event of a session whose title
+	// moved, which names the issues that session wrote on and the issue its title names
+	// (sessionIssues), and a change of a pull request, which names the issue that holds it and the
+	// issue it left (readChangePage). An observation forgets nothing: the computation reads the rows
+	// written since the last one and adds each to the issue it names (metrics.Kept).
+	for _, page := range []feed{read.events, read.changes} {
+		for _, touched := range page.touches {
+			deps.kept.inputs.Forget(touched.project, []string{touched.issue})
+		}
+	}
 	// A filing is the filer's project's, wherever the filed issue lives (legion.SessionTitle's
 	// OfProject, the rule metrics reads a filing by), so it is owed to the project its filer's
 	// newest title names, which computes and writes it. One project at most answers that: a
@@ -649,7 +676,14 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 		if err != nil {
 			return pageRead{}, err
 		}
+		// A write the workflow feed heard moved the plans or the runs of its issue; one no listener
+		// heard (the compare a new connection owes) may have moved any issue's, those of an issue
+		// with no stored row included, so the process forgets every issue's keyed inputs.
+		if workflow.compare {
+			deps.kept.inputs.ForgetKeyed()
+		}
 		for _, touched := range signalled {
+			deps.kept.inputs.Forget(touched.project, []string{touched.issue})
 			if work := needed(touched.project); work != nil {
 				work.keys[touched.issue] = true
 			}
@@ -702,7 +736,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 	// that takes those rows away.
 	computed := []projectPass{}
 	for _, project := range slices.Sorted(maps.Keys(work)) {
-		one, err := computeProjectWork(ctx, deps.Pool, project, work[project], now)
+		one, err := computeProjectWork(ctx, deps.Pool, project, work[project], now, deps.kept.inputs)
 		if err != nil {
 			return pageRead{}, err
 		}
@@ -762,9 +796,11 @@ func writePage(ctx context.Context, deps Deps, sched schedule, page pageRead) ([
 		return changed, nextPage{line: unwritten}, err
 	}
 	if reset {
+		deps.kept.forgetAll()
 		slog.Warn("dispatch: the event log or the Legion observations were reset under a Legion facts pass; it wrote nothing and the next pass reads them from their heads")
 		return nil, nextPage{held: true, line: unwritten}, nil
 	}
+	deps.kept.committed(page.to)
 	next := page.next
 	next.line.committed = committed
 	return changed, next, nil
@@ -807,8 +843,15 @@ type projectPass struct {
 // every filing a Legion session of the project made. Every other project is computed over the
 // rows its keys touch (rowsToCompute) and the filings named by its moved filings and by those
 // rows (filingsToCompute), and no row or filing outside those sets is written or deleted.
-func computeProjectWork(ctx context.Context, pool *store.Pool, project string, work *projectWork, now time.Time) (projectPass, error) {
+//
+// kept is the inputs this process keeps of each issue (keptInputs), which a narrow computation
+// reads from and adds to (computeKeys). A backfill forgets every input kept of the project first:
+// a project is read whole where an input no feed names can have moved, a release's phase-work
+// rule, an observation the previous release committed below the cursor or a hand edit of the
+// log among them (legionProjects), and the inputs kept of its issues may be those it moved.
+func computeProjectWork(ctx context.Context, pool *store.Pool, project string, work *projectWork, now time.Time, kept *metrics.Kept) (projectPass, error) {
 	if work.backfill {
+		kept.ForgetProject(project)
 		rows, filings, err := ComputeProject(ctx, pool, project, now)
 		if err != nil {
 			return projectPass{}, err
@@ -831,7 +874,7 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 	if err != nil {
 		return projectPass{}, err
 	}
-	rows, filings, err := computeKeys(ctx, pool, project, keys, filed, now)
+	rows, filings, err := computeKeys(ctx, pool, project, keys, filed, now, kept)
 	if err != nil {
 		return projectPass{}, err
 	}
@@ -868,7 +911,7 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 // The rows' and the filings' triggers record their changes in the change log's outbox (migrations
 // 20261117100002 and 20261117100019) and take no lock, so the transaction never takes the change
 // log's lock (6900, delivery's lockChangesStatement); once it has committed, the pass moves them
-// into the log (delivery.DrainPending). A drain that fails is logged and fails nothing: the rows committed, and
+// into the log (delivery.DrainPending). A drain failure is logged but cannot undo the commit:
 // the next drain of any process moves their changes (delivery.DrainPending states the bound). The
 // drain's notification is also the wake of the other process of a roll, whose build the project's
 // record may name (Deps.Deliveries).

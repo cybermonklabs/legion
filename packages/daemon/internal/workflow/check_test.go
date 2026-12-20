@@ -66,7 +66,7 @@ func newCheckRig(t *testing.T) checkRig {
 	clock := &checkClock{now: checkOpened}
 	logged := &bytes.Buffer{}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
-		slog.New(slog.NewTextHandler(logged, nil)))
+		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	return checkRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
 
@@ -489,7 +489,7 @@ func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *t
 func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	off := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil)
+	off := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil, testCore)
 	apply := applyFacts(t, rig.pool, off)
 
 	apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
@@ -700,7 +700,7 @@ func TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith(t *testing.T) {
 	rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
 	cfg := rig.engine.cfg
 	cfg.ProductionCheckBound = 3 * 24 * time.Hour
-	rebuilt := New(record.NewStore(), cfg, rig.engine.log)
+	rebuilt := New(record.NewStore(), cfg, rig.engine.log, testCore)
 	rig.clock.now = checkOpened.Add(checkBound)
 	applyFacts(t, rig.pool, rebuilt)("bound", intake.CheckBound{Issue: "LEGION-209"})
 	check := productionCheck(t, rig.pool, "LEGION-209")

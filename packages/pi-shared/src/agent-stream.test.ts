@@ -3246,4 +3246,18 @@ describe("a row's place in the conversation", () => {
       ["a:reply", 54],
     ]);
   });
+
+  test("a row a live frame carried gets no second frame when a catch-up reads it again", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const dated = {
+      id: "dated",
+      origin: "Claude Code date context",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, dated, false, undefined, { at: 50 });
+    publisher.backfill(SUBJECT, [{ event: dated, position: { at: 50 } }]);
+    expect(placed(published)).toEqual([["e:dated", 50]]);
+  });
 });

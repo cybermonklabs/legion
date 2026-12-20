@@ -488,7 +488,9 @@ func lostWaitEnded(ctx context.Context, err error) error {
 //
 // Every other failure leaves the call ambiguous: a request that timed out, a context that ended
 // under it, a connection that went (bus.ErrRequestLostWithConnection among them) are answers that
-// did not come back, and the server may have applied the call all the same. A fenced filter write
+// did not come back, and the server may have applied the call all the same. So is a create or
+// update answered 503 err_code 10008 (bus.ErrConsumerWriteUnconfirmed): a member that knows no
+// meta leader answers it while the meta leader may apply the same request. A fenced filter write
 // treats one as a write that may stand (fenceFilterWrite), because an older row's filter left on
 // a consumer with nothing to read it again is exactly what that fence is there to catch. The cost
 // of being wrong, for a call that did not land, is one bucket read when the row has not moved
@@ -496,6 +498,9 @@ func lostWaitEnded(ctx context.Context, err error) error {
 // consumer's read and an update that writes the newer row's filter, which the fence would
 // otherwise have left unwritten.
 func consumerCallAnswered(err error) bool {
+	if errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
+		return false
+	}
 	var api *jetstream.APIError
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||

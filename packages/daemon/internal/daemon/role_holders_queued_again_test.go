@@ -165,7 +165,7 @@ func TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
 	clock := microClock()
 	held := newHeldRoleHoldersPublish(r.client)
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
-	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: gatePublishProject, now: clock.Now, log: quietLogger()}
+	other := &outbox{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: gatePublishProject, now: clock.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
 	r.enqueueAt(issue, clock.Now())
 	end := held.drain(t, r, issue)
