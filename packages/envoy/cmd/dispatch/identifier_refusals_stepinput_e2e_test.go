@@ -234,8 +234,8 @@ func r4StepInputHeadConfig(binder *identifierIDBinder, left, head r4Observation,
 }
 
 // r4StepInputExchange is one side's send of a site's request: the request, its answer, the
-// observation a step compares (its answer "ans" beside its request log) and the lines its process
-// wrote while it ran.
+// observation a step compares (its answer "ans", with its window), its request log and the lines
+// its process wrote while it ran.
 type r4StepInputExchange struct {
 	req   identifierBuiltRequest
 	ans   httpAnswer
@@ -244,15 +244,21 @@ type r4StepInputExchange struct {
 	logs  map[string]r4OutputsRequestLog
 }
 
+// logObs is the exchange's request log as an observation of its own. The case compares it from B
+// to the head alone: W's process lines are compared with B's by the census's W-to-B comparator.
+func (e r4StepInputExchange) logObs() r4Observation {
+	obs := r4Observation{Role: e.obs.Role}
+	r4OutputsObserveRequestLogs(&obs, e.logs)
+	return obs
+}
+
 func r4StepInputSend(t *testing.T, role string, s *identifierRoleStack, req identifierBuiltRequest, pattern string) r4StepInputExchange {
 	t.Helper()
 	ans, observed, lines, log := r4OutputsSendLogged(t, s, req, pattern)
-	out := r4StepInputExchange{
+	return r4StepInputExchange{
 		req: req, ans: ans, lines: lines, logs: map[string]r4OutputsRequestLog{"ans": log},
 		obs: r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"ans": observed}, Window: observed.Window},
 	}
-	r4OutputsObserveRequestLogs(&out.obs, out.logs)
-	return out
 }
 
 func r4StepInputRequest(t *testing.T, h *identifierRefusalsHarness, role string, site r4StepInputSite, issue, id, value, key string) identifierBuiltRequest {
@@ -290,6 +296,19 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 		t.Helper()
 		wObs, bObs := r4NotRemovableBeside(base, w, l)
 		r4NativeAssertHead(t, raw, caseID, wObs, bObs, hd, wb, bh)
+	}
+	// compareLogs compares the head's request log with B's. In production mode, which runs no B,
+	// the head's log is held to its own request instead.
+	compareLogs := func(t *testing.T, caseID string, left, head r4StepInputExchange, binder *identifierIDBinder) {
+		t.Helper()
+		if !base {
+			r4OutputsRequireRequestLog(t, "H "+caseID, head.logs["ans"])
+			return
+		}
+		cfg := r4ComparisonConfig{IDBinder: binder}
+		r4OutputsRequestLogConfig(&cfg, left.logs, head.logs, true)
+		compareWithHead(t, caseID+"/logs", nil, left.logObs(), head.logObs(), r4ComparisonConfig{}, cfg)
+		r4OutputsLogControls(t, caseID, left.logs, head.logs, binder)
 	}
 	checkShown := func(t *testing.T, caseID, slot string, form r4StepInputForm, left, head r4StepInputExchange) {
 		t.Helper()
@@ -387,14 +406,12 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 							return
 						}
 						wObs, wb = &w.obs, r4ComparisonConfig{IDBinder: binderOf(t, *wSide, *bSide)}
-						r4OutputsRequestLogConfig(&wb, w.logs, left.logs, false)
 					case bSide != nil:
 						identifierInventoryNoWToB(t, "W has no refusal of "+site.name)
 					}
-					bh := r4StepInputHeadConfig(binderOf(t, *leftSide, hSide), left.obs, hd.obs, form.value)
-					r4OutputsRequestLogConfig(&bh, left.logs, hd.logs, true)
-					compareWithHead(t, caseID, wObs, left.obs, hd.obs, wb, bh)
-					r4OutputsLogControls(t, caseID, left.logs, hd.logs, bh.IDBinder)
+					binder := binderOf(t, *leftSide, hSide)
+					compareWithHead(t, caseID, wObs, left.obs, hd.obs, wb, r4StepInputHeadConfig(binder, left.obs, hd.obs, form.value))
+					compareLogs(t, caseID, *left, hd, binder)
 					if form.loneCR {
 						checkShown(t, caseID, site.name, form, *left, hd)
 					}
@@ -512,20 +529,16 @@ func r4StepInputCase(t *testing.T, h *identifierRefusalsHarness) {
 				}
 				var wObs *r4Observation
 				var wb r4ComparisonConfig
-				switch {
-				case bServes:
+				if seederRole == "W" {
+					wb = r4WToBReplay(r4ComparisonConfig{}, "ans", wtobReplayWCreated, wtobReplayWCreated)
+				}
+				if bServes {
 					w := sk.replays["W/"+pref.label]
 					wObs = &w.obs
-					wb = r4WToBReplay(r4ComparisonConfig{}, "ans", wtobReplayWCreated, wtobReplayWCreated)
-					r4OutputsRequestLogConfig(&wb, w.logs, left.logs, false)
-				case seederRole == "W":
-					wb = r4WToBReplay(r4ComparisonConfig{}, "ans", wtobReplayWCreated, wtobReplayWCreated)
-					r4OutputsRequireRequestLog(t, "H replay "+name, hRep.logs["ans"])
 				}
-				bh := r4StepInputHeadConfig(newIdentifierIDBinder(), left.obs, hRep.obs, sk.form.value)
-				r4OutputsRequestLogConfig(&bh, left.logs, hRep.logs, true)
-				compareWithHead(t, caseID, wObs, left.obs, hRep.obs, wb, bh)
-				r4OutputsLogControls(t, caseID, left.logs, hRep.logs, bh.IDBinder)
+				binder := newIdentifierIDBinder()
+				compareWithHead(t, caseID, wObs, left.obs, hRep.obs, wb, r4StepInputHeadConfig(binder, left.obs, hRep.obs, sk.form.value))
+				compareLogs(t, caseID, left, hRep, binder)
 			}
 			if after := r4NativeRequestKeyDigest(t, hUp.Stack, sk.req.IdempotencyKey); after != before[sk.req.IdempotencyKey] {
 				t.Errorf("H's repeats of %s changed its stored request_keys row", sk.label)
