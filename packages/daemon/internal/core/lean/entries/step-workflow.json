@@ -148,8 +148,6 @@
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.VerifyingRejoin",
-      "Cores.Workflow.Witnesses.VerifyingWait",
-      "Cores.Workflow.Witnesses.VerifyingWaitFacts",
       "Cores.Workflow.Witnesses.WindowFull",
       "Cores.Workflow.Witnesses.WindowFullGuard",
       "Cores.Workflow.Witnesses.WindowFullPlant",
