@@ -19,7 +19,7 @@ go_library(
     name = "cmdtest",
     srcs = [
         "cmdtest.go",
-        "constexpr.go",
+        "constvalue.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],
@@ -73,6 +73,7 @@ go_test(
     srcs = [
         "build_test.go",
         "cmdtest_test.go",
+        "constvalue_test.go",
         "parallel_rule_test.go",
     ],
     # The host-build tests run in cmdtest_host_go_test.

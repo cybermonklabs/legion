@@ -252,6 +252,13 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 // own context (unitContext), with its merge's credential minted before its journal row and its
 // posts (PrepareMerge).
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
+	// The change lists are read first, so the reads of main and of the members below are the last
+	// reads before the post and the merge. A unit whose change list cannot be read writes nothing
+	// and waits for a later step: no merge takes a profile its read did not decide.
+	workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
+	if err != nil {
+		return false, "", err
+	}
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
 		prs[pr.Number] = pr
@@ -308,7 +315,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
-	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo); err != nil {
+	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
@@ -326,9 +333,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
 	if stack {
-		return l.mergeStack(ctx, unit, id, mainAt)
+		return l.mergeStack(ctx, unit, id, mainAt, workflows)
 	}
-	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
+	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -367,9 +374,10 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as row id, and
 // reads the request once. The next step settles it (settle) and confirms the unit (landed).
-func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string) (bool, string, error) {
+// workflows chooses the merge's profile (membersChangeWorkflows).
+func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head)
+	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}

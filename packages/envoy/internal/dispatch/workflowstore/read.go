@@ -57,9 +57,10 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by
 // `envoy-dispatch issue-records`: an absent ReturnedTo, an empty report, commit or fix_check, a nil
-// Rating and a nil Experiment are a run that has none, which the record carries as null, the
-// rating and its reason both, and the experiment and the variant both; a return to place 0
-// carries 0. Answers the node does not hold are null, and an empty list of them is [].
+// Rating, a nil Experiment and a nil PullRequest are a run that has none, which the record carries
+// as null, the rating and its reason both, the experiment and the variant both, and the repo and
+// the pull_request both; a return to place 0 carries 0. Answers the node does not hold are null,
+// and an empty list of them is [].
 func (step StepRead) Record() model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
@@ -82,6 +83,10 @@ func (step StepRead) Record() model.StepRecord {
 	if step.Experiment != nil {
 		drawn := *step.Experiment
 		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
+	}
+	if step.PullRequest != nil {
+		pulled := *step.PullRequest
+		record.Repo, record.PullRequest = &pulled.Repo, &pulled.Number
 	}
 	return record
 }
