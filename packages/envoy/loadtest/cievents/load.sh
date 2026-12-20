@@ -58,6 +58,9 @@ if [ -z "$LISTENER_BIN" ] && [ -z "$LISTENER_ROOT" ]; then
 fi
 : "${DISPATCH_TEST_DATABASE_URL:?the Job must name its PostgreSQL server in DISPATCH_TEST_DATABASE_URL}"
 [ -f "$RATES" ] || unknown "rates file not found: $RATES"
+# The replay reads the rates file from packages/envoy (run_phase), so a path given relative to
+# where the script started is made absolute here.
+RATES=$(cd -- "$(dirname -- "$RATES")" && pwd)/$(basename -- "$RATES")
 for cmd in go curl jq psql python3 tar sha256sum; do command -v "$cmd" > /dev/null || unknown "missing $cmd"; done
 case $DATA in *"'"* | *$'\n'*) unknown "DATA cannot hold a quote or a newline" ;; esac
 mkdir -p "$OUT" "$DATA"
