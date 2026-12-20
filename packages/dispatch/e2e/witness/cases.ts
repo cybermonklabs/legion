@@ -2291,11 +2291,8 @@ const lineCases: readonly WitnessCase[] = [
   ...listKindCases,
 ];
 
-/** Why a page of this release that takes its reconnect's answer from a process of the previous
- *  release reads it as `main` reads it: this release's page reads the answer's messages as one
- *  arrival from the answer-start message that heads it, and that process writes no such message,
- *  so the page holds every message it cannot tell from the answer's until the SyncStep2 and reads
- *  each with no carry for an element it deletes (`noMarkerLimited`, `expectations.ts`). */
+/** The reason of a row of the no-marker limit (`noMarkerLimited`, `answerTakingFault`,
+ *  `expectations.ts`). */
 export const noMarkerLimitWhy =
   "the no-marker compatibility limit: B takes its reconnect's answer from the previous release, which heads it with no answer-start message, so B reads that answer's messages, and every live update that reaches it before the SyncStep2, with no carry for the item A's copy replaces, as main does";
 

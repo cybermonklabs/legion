@@ -66,12 +66,19 @@ function holdConnections(writers: readonly DocWire[]): HeldConnections {
   };
 }
 
+/** Whether a re-check pass ended `wire`'s `connection` since `at`. */
+function endedSince(wire: DocWire, at: number, connection: string | undefined): boolean {
+  return (
+    connection !== undefined &&
+    revokedSince(wire.closes, at).some((close) => close.connection === connection)
+  );
+}
+
 /** Each writer, with its held connection, whose held connection a re-check pass ended since
  *  `held.at`: the page opens a replacement for it. */
 function revokedHeld(held: HeldConnections): [DocWire, string][] {
   return [...held.connections].flatMap(([wire, connection]) =>
-    connection !== undefined &&
-    revokedSince(wire.closes, held.at).some((close) => close.connection === connection)
+    connection !== undefined && endedSince(wire, held.at, connection)
       ? [[wire, connection] as [DocWire, string]]
       : []
   );
@@ -90,17 +97,14 @@ async function awaitReplacements(
 }
 
 /** Whether a writer whose held connection a re-check pass ended since `held.at` still waits for
- *  its replacement's answer: `awaitReplacements` read at one moment, without waiting. It reads the
- *  writer's connection now, since a later pass can end the replacement too, and the page then
- *  opens the next. */
+ *  a replacement's answer, read at one moment, without waiting. `awaitReplacements` counts a
+ *  server's close of the replacement as its answer, so a replacement a later pass ended ends that
+ *  wait; this reads the writer's connection now and counts one a re-check ended as unanswered,
+ *  since the page then opens the next. */
 function replacementUnanswered(held: HeldConnections): boolean {
-  return revokedHeld(held).some(([wire]) => {
-    const current = wire.current();
-    const revoked = revokedSince(wire.closes, held.at).some(
-      (close) => close.connection === current
-    );
-    return !admissionAnswered(wire, revoked ? current : undefined);
-  });
+  return revokedHeld(held).some(
+    ([wire]) => endedSince(wire, held.at, wire.current()) || !admissionAnswered(wire)
+  );
 }
 
 /** `target`'s re-check counts, which every process `awaitRecheck` is handed serves. */
