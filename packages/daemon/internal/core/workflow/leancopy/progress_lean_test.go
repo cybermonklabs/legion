@@ -1491,10 +1491,10 @@ func TestLean_Progress_Stalls_readmit_needs_noMergeWaits(t *testing.T) {
 }
 
 var progressModProgressStallsReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStallsReview",
-	"Workflow.Progress.Stalls.reviewWrite_stalls")
+	"Workflow.Progress.Stalls.reviewWrite_rejoins")
 
-func TestLean_Progress_Stalls_reviewWrite_stalls(t *testing.T) {
-	progressModProgressStallsReview.Check(t, "Workflow.Progress.Stalls.reviewWrite_stalls")
+func TestLean_Progress_Stalls_reviewWrite_rejoins(t *testing.T) {
+	progressModProgressStallsReview.Check(t, "Workflow.Progress.Stalls.reviewWrite_rejoins")
 }
 
 var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStated",

@@ -955,7 +955,7 @@ theorem writeKeeps : WriteKeeps := by
       (Or.inr (Or.inr rfl)))
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
-    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
+    -- GAP pending t-g1-rha: the review handler as an engine write (row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"; infra-6532/review-handler) admits any state. Its route that stalled on #10082, `Workflow.Progress.Stalls.reviewWrite_rejoins` (ProgressStallsReview.lean), now settles by the unstood rejoin.
     sorry
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.

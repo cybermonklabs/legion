@@ -7851,9 +7851,9 @@
       "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
     },
     {
-      "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
+      "name": "Workflow.Progress.Stalls.reviewWrite_rejoins",
       "module": "Cores.Workflow.ProgressStallsReview",
-      "test": "TestLean_Progress_Stalls_reviewWrite_stalls"
+      "test": "TestLean_Progress_Stalls_reviewWrite_rejoins"
     },
     {
       "name": "Workflow.Progress.contract_of_L",

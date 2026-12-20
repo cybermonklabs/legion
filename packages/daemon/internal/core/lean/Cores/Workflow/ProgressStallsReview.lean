@@ -8,9 +8,9 @@ import Cores.Workflow.ProgressStalls
 (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t,
 1)"; p-after-cutover's "the review handler as an engine write", `infra-6532/review-handler`). Each step of the proof
 that reads it is a `sorry` naming that row (`ProgressWrites.writeKeeps`, `ProgressHolds.write_keeps_unheld`). This
-module is that row's control: a route of two facts the engine makes, from a state that keeps `Inv` and `Kept` where every
-open task has a next move, through the handler's write, to a state where an open task has none
-(`reviewWrite_stalls`).
+module is that row's route: two facts the engine makes, from a state that keeps `Inv` and `Kept` where every open task
+has a next move, through the handler's write. On #10082's copy it ended where an open task had none; the unstood
+rejoin now settles it, and every open task keeps a next move (`reviewWrite_rejoins`).
 
 The route is b66fed97's `ReviewHandler.handler_leaves_unstood` (the reviewer's own request for changes before it
 completes), whose write is the state b66fed97's model of the handler computed, and the state the core's own rejection
@@ -25,9 +25,11 @@ writes (`ProgressCloseRoute.fact1_route`) but for the row, which no report compl
   which its agent is free to take, so the core owes it. The state it leaves, `rvAfter1`, keeps `Inv` and `Kept`, and
   every open task has a next move: `a` its owed start (M1), `m` waits on its need `a` (M6).
 * Fact 2 (`rvFact2`): the engine's start of `a`'s run, its delivery, and `a`'s implementer's completion at `a1`: `a`
-  passes. `m`'s join is ready, its row is not completed and holds no approval: #10082's settle skips a wait whose work
-  does not stand (`Step.lean:493-494`), before any rejoin; its gate waits for `a`, and `a`'s finish for its attester `m`,
-  which does not cover it. Neither has a next move, and the result is in `WorkNotStanding`.
+  passes. `m`'s join is ready, and its row is not completed and requests changes. #10082's settle skipped a wait whose
+  work does not stand (`Step.lean:493-494` there), before any rejoin, and left `a` and `m` with no next move. The
+  settle now rejoins `m`, which implements nothing (`UnstoodRules.pass_rejoins_unstood`): `m` waits for the join of its
+  next attempt (M5) and `a` waits on its attester `m` (M6), so every open task has a next move
+  (`reviewWrite_rejoins`).
 -/
 
 namespace Workflow
@@ -161,25 +163,31 @@ theorem rvFact2_ok : FactActs step 300 [] [] rvAfter1 [] (rvFact2 rvAfter1) := b
     by contract_dec rvRank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- **Stall: the review handler's write** (`EngineWrite.reviewWrite`; the classification's row "Review handler:
-HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"; after-cutover PR: the review handler as an engine
-write, `infra-6532/review-handler`). From `rvBefore`, which keeps `Inv` and `Kept` and where every open task has a next
-move, fact 1 (the handler's write, then the hand-off of `a`'s start) meets the fact's contract and leaves `rvAfter1`,
-which keeps `Inv` and `Kept` and where every open task has a next move; from it fact 2 meets the fact's contract and
-leaves `a` with no next move, the result keeping `Inv` and `Kept` and in `WorkNotStanding`: `m` waits at its review,
-whose row no report completed. -/
-theorem reviewWrite_stalls :
+/-- **The review handler's write, its route now settled** (`EngineWrite.reviewWrite`; the classification's row "Review
+handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"). From `rvBefore`, which keeps `Inv` and
+`Kept` and where every open task has a next move, fact 1 (the handler's write, then the hand-off of `a`'s start) meets
+the fact's contract and leaves `rvAfter1`, where every open task has a next move. From it, fact 2 meets the fact's
+contract and leaves `rvAfter2`, which keeps `Inv` and `Kept`. `m`'s work there does not stand, the settle rejoins it,
+and every open task has a next move: `m` its join (M5), `a` waits on its attester `m` (M6). On #10082's copy this route
+stalled. The write itself still admits any state: its steps are the gap pending t-g1-rha. -/
+theorem reviewWrite_rejoins :
     Inv rvBefore ∧ Kept rvBefore ∧ (∀ reaches, Progressing reaches rvBefore) ∧ EngineWrite rvBefore rvHandled [] [] ∧
       FactActs step 210 [] [] rvBefore [] rvFact1 ∧ Inv rvAfter1 ∧ (∀ reaches, Progressing reaches rvAfter1) ∧
-      Stalls rvAfter1 (rvFact2 rvAfter1) 300 [] [] (rvAfter2.tasks.getD 0 default) ∧ Inv rvAfter2 ∧ Kept rvAfter2 ∧
-      Close.WorkNotStanding rvAfter2 := by
+      FactActs step 300 [] [] rvAfter1 [] (rvFact2 rvAfter1) ∧ Inv rvAfter2 ∧ Kept rvAfter2 ∧
+      Close.WorkUnstood rvAfter2 (rvAfter2.tasks.getD 1 default) ∧ (rvAfter2.tasks.getD 1 default).wait = WaitJoin ∧
+      ∀ reaches, Progressing reaches rvAfter2 := by
   refine ⟨by inv_dec rvRank, by decide +kernel, rvBefore_progressing, .reviewWrite _ _, rvFact1_ok,
-    by inv_dec rvRank, rvAfter1_progressing, ⟨by inv_dec rvRank, by decide +kernel, rvFact2_ok, by decide +kernel,
-      by decide +kernel, by decide +kernel, fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)⟩,
-    by inv_dec rvRank, by decide +kernel, by decide +kernel⟩
+    by inv_dec rvRank, rvAfter1_progressing, rvFact2_ok, by inv_dec rvRank, by decide +kernel,
+    by unfold Close.WorkUnstood; decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  intro _ t ⟨ht, _⟩
+  have hm : NextMove reaches rvAfter2 (rvAfter2.tasks.getD 1 default) := .join (by decide +kernel) (by decide +kernel)
+  refine rv_two (P := NextMove reaches rvAfter2) (by decide +kernel) ?_ hm t ht
+  exact .waitsOn (u := rvAfter2.tasks.getD 1 default) (by decide +kernel)
+    (WaitsFor.attester (x := (rvAfter2.tasks.getD 0 default).id) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel)) hm
 
-/-- info: 'Workflow.Progress.Stalls.reviewWrite_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewWrite_stalls
+/-- info: 'Workflow.Progress.Stalls.reviewWrite_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reviewWrite_rejoins
 
 end Stalls
 end Progress
