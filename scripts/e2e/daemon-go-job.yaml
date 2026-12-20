@@ -52,6 +52,14 @@ spec:
       volumes:
         - name: scratch
           emptyDir: {sizeLimit: 58Gi}
+        # The worker image's /var/run/legion/private is a root-owned, empty mount point that an
+        # issue pod binds each role's own private directory over (packages/daemon/docker's
+        # worker.Dockerfile). The leak guard of `legion gh`, of the relay and of the push step makes
+        # its copy of the check there whenever the directory is there, and refuses where it cannot
+        # (internal/leakguard's copyBase), so the Job mounts a directory of its own there as a pod
+        # does, which this container's user can write (fsGroup).
+        - name: role-private
+          emptyDir: {sizeLimit: 1Gi}
       containers:
         - name: test
           image: ${IMAGE}
@@ -93,6 +101,7 @@ spec:
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
+            - {name: role-private, mountPath: /var/run/legion/private}
           command: ["/bin/bash", "-c"]
           args:
             - |
