@@ -465,9 +465,10 @@ package that reaches `net` keys apart, so that entry would bring release_build i
 10 s of downloads, for a 1.3 GB restore. So release_build keeps go-agent-secrets of its own. The key
 is the Go version and the hash of every file that decides the build's modules and targets: the root
 go.work and go.work.sum, each workspace module's go.mod and go.sum, scripts/go-third-party-notices.sh
-(whose GO_LICENSES_VERSION is go-licenses' module) and the two target lists. release_build restores
-it by that exact key alone and saves it only when the key missed, after deleting the module zips no
-build reads (`go-cache-working-set.sh zips`, as the fills do;
+and the go.mod and go.sum of tools/pinned/go-licenses, the module it builds go-licenses from, and
+the two target lists. release_build restores it by that exact key alone and saves it only when the
+key missed, after deleting the module zips no build reads (`go-cache-working-set.sh zips`, as the
+fills do;
 [ci-caches.md](ci-caches.md#why-the-fills-delete-the-module-zips)). A restore by prefix would carry
 every earlier module version into each new entry
 (docs/solutions/github/only-main-saves-an-actions-cache-restore-and-save-steps-gated-on-the-ref-because-cache-mode-takes-no-expression-INFRA-584.md,
