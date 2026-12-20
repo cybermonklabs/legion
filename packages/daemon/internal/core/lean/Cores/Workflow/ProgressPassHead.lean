@@ -610,15 +610,17 @@ theorem mem_ite_nil {α : Type} {c : Prop} [Decidable c] {a : α} {X : List α} 
   · exact ⟨‹_›, h⟩
 
 /-- **Every row a report keeps records a read head where it is a pass**, whatever the state and the report: each early
-return of `attestationOf` keeps no row, and its rows (`attestationsKept`) come after its check of every expected input,
-which refuses a report with no commit; where the step attests some input, that input is expected
-(`completionInputs_ne`), so the check ran and the commit, each row's read head, is not empty. -/
+return of `attestationOf` keeps no row (the pass naming failed tasks refused among them), and its rows
+(`attestationsKept`) come after its check of every expected input, which refuses a report with no commit; where the step
+attests some input, that input is expected (`completionInputs_ne`), so the check ran and the commit, each row's read
+head, is not empty. -/
 theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     ∀ a ∈ (attestationOf s t row entry r current late).1, Good a := by
   intro a ha
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2,
     attestationOf] at ha
   simp only [apply_ite Id.run, apply_ite Prod.fst, Id.run_pure, Id.run_bind] at ha
+  obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
