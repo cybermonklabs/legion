@@ -1048,9 +1048,12 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 		steps []string
 		// reviewer is the place of c's reviewer's step.
 		reviewer int
+		// joined says the reviewer's step runs together with the tester's, so its wait for k is
+		// its own, at its own place (record.MemberWait), and c's task waits for nothing.
+		joined bool
 	}{
 		{name: "a step of its own", steps: []string{"implementer", "reviewer:k"}, reviewer: 2},
-		{name: "a tester-first join", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:k"}, reviewer: 3},
+		{name: "a tester-first join", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:k"}, reviewer: 3, joined: true},
 	} {
 		for _, tc := range []struct {
 			name   string
@@ -1098,8 +1101,34 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 					}
 				}
 
+				// assertWait checks that c's reviewer waits for k (waiting) or does not: a step of its own
+				// waits as c's task's wait at its place, and a step of a join waits at its own place while
+				// c's task, standing at its tester, waits for nothing (gap 2: Main's ruling of
+				// 2026-12-20 01:50Z puts a joined step's wait at its own place).
+				assertWait := func(when string, waiting bool) {
+					t.Helper()
+					tasks := tasksOf(t, pool, engine, root.Key)
+					want := record.StepWaitNone
+					if waiting && !shape.joined {
+						want = record.StepWaitAgent
+					}
+					assertWaits(t, tasks, "c", stepPlace(2), want)
+					if !shape.joined {
+						return
+					}
+					var waits []record.MemberWait
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						var err error
+						waits, err = record.NewStore().MemberWaits(t.Context(), tx, root.Key, root.Generation)
+						return err
+					})
+					if holds := slices.ContainsFunc(waits, func(w record.MemberWait) bool { return w.Task == "c" && w.Position == shape.reviewer }); holds != waiting {
+						t.Fatalf("c's joined reviewer %s keeps a wait of its own for k: %v, want %v (waits %+v)", when, holds, waiting, waits)
+					}
+				}
+
 				taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
-				assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
+				assertWait("after c's implementer", true)
 
 				review := tc.review
 				if review.Author == testReviewApp {
@@ -1108,13 +1137,13 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 					review.Submitted = submittedAt(k, headOne, 1)
 				}
 				mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
-				assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
+				assertWait("after the review", true)
 				assertRound("during the wait", 1)
 
 				taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 				tasks := tasksOf(t, pool, engine, root.Key)
 				assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
-				assertWaits(t, tasks, "c", stepPlace(2), record.StepWaitNone)
+				assertWait("once b freed k", false)
 				assertRound("in the round the hand-on started", 2)
 			})
 		}

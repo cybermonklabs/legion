@@ -384,10 +384,11 @@ type RunningRow struct {
 // workflow core's copy, whose running agents the loader reads from this (the copy's
 // RunningSnapshot). A held task stands at its place as the running task of a held issue does, and
 // its row says it is held. A step that waits for its agent is in no row, and neither is a task at
-// no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
-// DecodeRunning reads it.
+// no act, waiting, stopped, done or left, or a task whose every step at its place has reported: a
+// step of a join that waits for its agent at its own place (plan_member_waits) is left out with the
+// rest of the join's steps running. DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`, `and not `+memberWaitSQL)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
@@ -428,54 +429,72 @@ const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 fro
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
 func StoppedColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
+	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`, ``)
 }
 
 // ActsColumn is RunningColumn's read of every task of the run that stands at an act, whatever its
 // state and its wait: a step that waits and a stopped one among them (record's TaskActsOf).
 func ActsColumn(key, generation string) string {
-	return stepsColumn(key, generation, `true`, `t.task`)
+	return stepsColumn(key, generation, `true`, `t.task`, ``)
 }
 
 // AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
-// step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
-// longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id
-// (record's AgentWaiters and IssuesWithAgentWaiters).
+// step waits for its agent (plan_tasks.step_wait is agent) instead, and of each step of a join that
+// waits for its agent at its own place (plan_member_waits), the step that has waited longest first:
+// by the moment its wait began (the step's own wait's, else plan_tasks.step_wait_since), then by
+// task id (record's AgentWaiters and IssuesWithAgentWaiters). A joined step's row names its own
+// place and the await that opened its wait (agent_wait_effect).
 func AgentWaitersColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
+	return stepsColumn(key, generation, `t.state = 'running' and (t.step_wait = 'agent' or exists (select 1 from plan_member_waits m `+
+		`where m.issue = t.issue and m.generation = t.generation and m.task = t.task))`,
+		`coalesce(t.member_since, t.step_wait_since), t.task`, `and (t.step_wait = 'agent' or `+memberWaitSQL+`)`)
 }
+
+// memberWaitSQL holds for s, a step of the task of t, whose wait for its agent is kept at its own
+// place (plan_member_waits): a step of a join that waits while the join's other steps run.
+const memberWaitSQL = `exists (select 1 from plan_member_waits m where m.issue = t.issue and m.generation = t.generation ` +
+	`and m.task = t.task and m.position = s.position)`
 
 // stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
 // the tasks the SQL condition which names, over their alias t, in the SQL order order names and then
-// by the place of each step. A step joins the step at the task's place where every step after that
-// place up to it runs together with the step before it (plan_steps.together), and the step of a
-// retro and of a merge is the task's last of the type implementation.
+// by the place of each step, each step kept where the SQL condition steps names over the step's
+// alias s and its task's t holds. A step joins the step at the task's place where every step after
+// that place up to it runs together with the step before it (plan_steps.together), and the step of
+// a retro and of a merge is the task's last of the type implementation. A step whose own wait for
+// its agent is kept (plan_member_waits) names that wait's moment (member_since) and the await that
+// opened it, in place of its task's.
 // Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
 // reads its claim once. Join those materialized roles as a set, not a per-step subquery.
 // The parenthesized groups keep each concatenation chain short, so the claims walk reads every
 // statement that embeds this text within its depth (internal/textcheck/claimwalk's maxDepth, 64).
-func stepsColumn(key, generation, which, order string) string {
+func stepsColumn(key, generation, which, order, steps string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
-			a.role, a.agent_key, a.agent, a.position as at,
+			a.role, a.agent_key, a.agent, a.position as at, a.member_since, a.member_effect,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
-			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
+			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position, ` + memberWaitColumnsSQL + ` from plan_steps s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
 			or t.running_kind in ('retro', 'merge') and s.type = 'implementation' `) +
 		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
-			and r.type = 'implementation' and r.position > s.position))) a on true
+			and r.type = 'implementation' and r.position > s.position)) ` + steps + `) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
 			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
 			` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', coalesce(t.member_effect, t.agent_wait_effect), 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
+
+// memberWaitColumnsSQL is the moment and the opening await of the wait of s, a step of the task
+// of t, kept at its own place (plan_member_waits), each NULL where it keeps none.
+const memberWaitColumnsSQL = `(select m.since from plan_member_waits m where m.issue = t.issue and m.generation = t.generation ` +
+	`and m.task = t.task and m.position = s.position) as member_since, (select m.agent_wait_effect from plan_member_waits m ` +
+	`where m.issue = t.issue and m.generation = t.generation and m.task = t.task and m.position = s.position) as member_effect`
 
 // ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
 // standing roles, then the deployment's own in name order, so each reader built from one
