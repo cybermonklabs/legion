@@ -1973,10 +1973,11 @@ DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare
 
 `card-questions.sh` measures the command bar's card on a fixed set of questions with the real chat
 model: how long each answer takes, its model calls, searches and tokens, and whether a fresh reader
-finds it useful. The question set names real items, so it is kept on the Dispatch issue that
-measures the card, never in this repository: a TSV with a header row and the columns `kind`,
-`project`, `words` and `where`, the last a link to the item that holds the answer, which the
-grader never sees.
+finds it useful. The question set is kept on the Dispatch issue that measures the card, as a TSV
+with a header row and the columns `kind`, `project`, `words` and `where`, the last a link to the
+item that holds the answer, which the grader never sees; a row with other columns is UNKNOWN. This
+repository is public: it holds only the five questions the grading controls quote, which the
+investigation of the card published, and no item's text.
 
 ```bash
 packages/envoy/scripts/card-questions.sh read --questions <card-questions.tsv> --out <corpus> \
@@ -1999,41 +2000,54 @@ where no model can be called, and production's embedder does not answer a develo
   issue with its status, assignee, claim, children and primary document; a document's newest text
   with its blocks; a comment, an ask or a message); and each project. A read that answers degraded
   is read again, up to three tries. One that stays degraded makes the corpus UNKNOWN (exit 2), and
-  so does a failed meaning control: one query whose hit production finds with `keywords_only=false`
-  and does not find with `keywords_only=true`. `manifest.json` says which projects, how many items
-  of each kind, and when they were read.
+  so does an item the hits or `where` name that could not be read (a hit of a kind the card reads no
+  body of is not one), and a failed meaning control: one query whose hit production finds with
+  `keywords_only=false` and does not find with `keywords_only=true`. `manifest.json` says which
+  projects, how many items of each kind, and when they were read.
 - `load` migrates the empty database by starting the server once, writes the slice into it with
-  production's keys, ids, block ids and read times, and then starts the server again and reads each
-  issue and document back through it. A status, assignee, claim holder, child's status or
-  document text that differs from production's read is UNKNOWN.
-- `ask` starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. The card's seeding
-  search of each question takes production's answer, held for that read's `took_ms`. The n-th
-  seeding search of a question takes read ((n - 1) mod 3) + 1, so try 1 takes read 1. Every other
-  search, such as a card's own tool searches, is the local keyword search. Of the caller's
-  environment it passes only the chat-model settings (`DISPATCH_ANSWERER*`, `DISPATCH_CHAT_*`,
-  `DISPATCH_COMMAND_BAR_MODEL_*`). A question whose frozen answer is missing or degraded is UNKNOWN.
+  production's keys, ids, block ids and read times, each block's text cut by its byte range of the
+  markdown's UTF-8, and then starts the server again and reads each item back through it. A
+  status, assignee, claim holder, child's status, document text, block text or body that differs
+  from production's read is UNKNOWN.
+- `ask` first checks that the frozen answers can seed every question as the server takes them: a
+  line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
+  question named twice, and a question with no answer are UNKNOWN before any server starts. It
+  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
+  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
+  with the question's words takes production's answer, held for that read's `took_ms`, and the
+  server logs which read it served the run; the n-th such search of a question takes read
+  ((n - 1) mod 3) + 1. Every other search of a run, a later one with the same words included, is
+  the local keyword search. The server's environment is `PATH`, `TMPDIR` where it is set, the
+  harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
+  `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), and nothing else of the caller's.
   It asks each question `--tries` times, one run after another, and writes one line per run to
   `runs.jsonl`:
   - the client's time to the first text that stays (a `replace` frame voids the text before it) and
     to the end frame;
-  - the answer, its citations, the seed's hits, the read that seeded them and the `where` item;
+  - the answer, its citations, the seed's hits, the read the server served and the `where` item;
   - what the run's record (`dispatch: model aid run`) and steps line (`going: the short answer's
     steps`) logged.
 
   It prints first text p50 and p90 over every run, a failed run counted as the 30 s window, and
-  exits 1 when p90 is above `--bar`. It also splits each run's first text into its two parts: the
-  held seed, which is the seeding search step of its steps line (production's search time, which no
-  change to the card's answer moves), and the answer's part, which is the rest. It prints both
-  p90s. Where p90 misses `--bar`, it says the held seed puts it over when the answer's part has p90
-  within `--answer-share` (default 3,000 ms: the bar less production's 2,000 ms median search once
-  its speed work is live). Otherwise it says the answer's part is over its share.
-  `--delay-first-text` holds each stream's read that long: the control that shows the harness can
-  see a slow card. A run line with no time, no held seed, or no input and output tokens makes the
-  whole run UNKNOWN, and so does a line with no thinking tokens under `--need-thinking`, or a set
-  with no question. `--server <url>` and `--server-log <file>` use a server already running instead.
+  exits 1 when p90 is above `--bar`, and for nothing else. It also splits each run's first text
+  into its two parts: the held seed, which is the seeding search step of its steps line
+  (production's search time, which no change to the card's answer moves), and the answer's part,
+  which is the rest. It prints both p90s. Where p90 misses `--bar`, it says the held seed puts it
+  over when the answer's part has p90 within `--answer-share` (default 3,000 ms: the bar less
+  production's 2,000 ms median search once its speed work is live). Otherwise it says the answer's
+  part is over its share. `--delay-first-text` holds each stream's read that long: the control that
+  shows the harness can see a slow card. A run line with no time, no held seed, no frozen read the
+  server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
+  run whose input or output tokens are 0, since the run record writes a count its provider never
+  reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
+  question. `--server <url>` and `--server-log <file>` use a server already running instead.
 
-Every file goes to `--out`, a `mktemp -d` directory when not given, never the repository.
+Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
+answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1
+is a missed bar alone.
+
+Every file goes to `--out`, a `mktemp -d` directory when not given, never the repository, and only
+its user may read it.
 
 `grade-file` writes `grading.tsv`, one line per answer: a random id, the words, and the answer as
 the bar shows it, which is its text with markdown's escapes rendered, then the items it links.

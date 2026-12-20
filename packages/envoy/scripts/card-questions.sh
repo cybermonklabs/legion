@@ -35,12 +35,16 @@
 # DISPATCH_COMMAND_BAR_MODEL_), so one script serves builds with either form. --server and
 # --server-log point ask at a server already running and the file that server logs to instead.
 #
-# Exit codes: 0 a measurement; 1 a bar missed (--bar); 2 UNKNOWN (no question read, a corpus that
-# is not whole or does not read back, a question the frozen search cannot seed, a run line without
-# its times or tokens, or, with --need-thinking, without its thinking tokens; for score, a control
-# graded wrong or an answer left ungraded) or a usage error. Every file goes to --out, a
-# `mktemp -d` directory when not given, never the repository.
+# Exit codes: 0 a measurement; 1 a bar missed (--bar), and nothing else; 2 UNKNOWN (no question
+# read, a corpus that is not whole or does not read back, a question the frozen search cannot seed,
+# a run line without its times, its held seed or its tokens, or, with --need-thinking, without its
+# thinking tokens; for score, a control graded wrong or an answer left ungraded; and a harness that
+# could not run: a server that did not build, start or answer, a missing tool or setting, or any
+# other failure) or a usage error. Every file goes to --out, a `mktemp -d` directory when not given,
+# never the repository.
 set -euo pipefail
+# The corpus and the runs hold production's text: every file the harness writes is its user's alone.
+umask 077
 
 usage() {
   cat >&2 <<'EOF'
@@ -61,7 +65,7 @@ EOF
 command="$1"
 shift
 for needed in curl python3; do
-  command -v "$needed" >/dev/null || { printf '%s is required\n' "$needed" >&2; exit 1; }
+  command -v "$needed" >/dev/null || { printf 'UNKNOWN: %s is required\n' "$needed"; exit 2; }
 done
 measure="$(cd "$(dirname "$0")" && pwd)/card_questions.py"
 readonly measure
@@ -85,14 +89,11 @@ stop_server() {
   fi
 }
 
-# out_dir <given>: the directory a subcommand writes to, made when it is not given.
-out_dir() {
-  if [[ -n "$1" ]]; then
-    mkdir -p "$1"
-    printf '%s\n' "$1"
-  else
-    mktemp -d "${TMPDIR:-/tmp}/card-questions.XXXXXX"
-  fi
+# unknown <reason>: says the harness could not measure, and why, and exits 2, so a harness that
+# could not run is never read as a bar missed (exit 1).
+unknown() {
+  printf 'UNKNOWN: %s\n' "$1"
+  exit 2
 }
 
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -103,30 +104,38 @@ readonly root
 build_binary() {
   if [[ -z "$binary" ]]; then
     binary="${workdir}/envoy-dispatch"
-    (cd "$(dirname "$0")/.." && go build -o "$binary" ./cmd/dispatch)
-    [[ -n "$build" ]] || build="$(git -C "$root" rev-parse HEAD)"
+    (cd "$(dirname "$0")/.." && go build -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
+    [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
   fi
 }
 
 # start_server <log> [<setting>...]: starts the binary against DATABASE_URL with the settings
 # given beside the harness's own, and sets server to its address once /healthz answers. The
-# settings reach it through the environment a subshell exports, never through env's arguments:
-# DATABASE_URL and a key can hold secrets, and a process's arguments are any user's to read.
+# server's environment is exactly those settings and PATH (held-port.py --pass), so no other
+# setting of the caller's environment reaches it. The settings reach it through the environment a
+# subshell exports, never through env's arguments: DATABASE_URL and a key can hold secrets, and a
+# process's arguments are any user's to read.
 start_server() {
   local log="$1"
   shift
-  : "${DATABASE_URL:?DATABASE_URL must name the local database that holds the corpus}"
+  [[ -n "${DATABASE_URL:-}" ]] || unknown "DATABASE_URL must name the local database that holds the corpus"
   # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
   . "${root}/scripts/e2e/lib/port-file.sh"
   mkdir -p "${workdir}/home"
   rm -f "${workdir}/port"
+  local settings=("HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential
+    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@")
+  local passed=(--pass PATH) setting
+  [[ -z "${TMPDIR:-}" ]] || settings+=("TMPDIR=${TMPDIR}")
+  for setting in "${settings[@]}"; do
+    passed+=(--pass "${setting%%=*}")
+  done
   (
-    # shellcheck disable=SC2163 # each of "$@" is a NAME=value setting, which export exports
-    export "HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential \
-      DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 \
-      DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@"
+    # shellcheck disable=SC2163 # each of settings is a NAME=value setting, which export exports
+    export "${settings[@]}"
     exec python3 "${root}/scripts/e2e/lib/held-port.py" exec --port-file "${workdir}/port" \
-      --fd-env DISPATCH_LISTEN_FD \
+      --fd-env DISPATCH_LISTEN_FD "${passed[@]}" \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >"$log" 2>&1 &
@@ -134,35 +143,24 @@ start_server() {
   local port="" waited=0
   read_port_file "${workdir}/port" "$server_pid" port || waited=$?
   if ((waited != 0)); then
-    printf 'the server held no port; its log:\n' >&2
     cat "$log" >&2
-    exit 1
+    unknown "the server held no port; its log is above"
   fi
   server="http://127.0.0.1:${port}"
   for _ in $(seq 1 600); do
     curl -fsS --max-time 2 "${server}/healthz" >/dev/null 2>&1 && return 0
-    kill -0 "$server_pid" 2>/dev/null || { printf 'the server exited; its log:\n' >&2; cat "$log" >&2; exit 1; }
+    kill -0 "$server_pid" 2>/dev/null || { cat "$log" >&2; unknown "the server exited; its log is above"; }
     sleep 1
   done
-  printf 'the server did not answer /healthz within 10 minutes; its log:\n' >&2
   cat "$log" >&2
-  exit 1
+  unknown "the server did not answer /healthz within 10 minutes; its log is above"
 }
 
 binary=""
 build=""
 case "$command" in
-  read)
-    passed=()
-    out=""
-    while (($# > 0)); do
-      case "$1" in
-        --out) out="${2:?}"; shift 2 ;;
-        --questions | --meaning-query | --meaning-hit | --meaning-project | --reads) passed+=("$1" "${2:?}"); shift 2 ;;
-        *) usage ;;
-      esac
-    done
-    python3 "$measure" read --out "$(out_dir "$out")" "${passed[@]}"
+  read | grade-file | score)
+    python3 "$measure" "$command" "$@"
     ;;
   load)
     corpus=""
@@ -174,7 +172,7 @@ case "$command" in
       esac
     done
     [[ -n "$corpus" && -f "${corpus}/items.jsonl" ]] || usage
-    command -v psql >/dev/null || { printf 'psql is required\n' >&2; exit 1; }
+    command -v psql >/dev/null || unknown "psql is required"
     build_binary
     # The server migrates the database it is given as it starts, so one start makes the schema the
     # corpus is written into; the second reads the corpus back.
@@ -184,7 +182,7 @@ case "$command" in
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
     pg_url_run "$DATABASE_URL" psql -X -q -v ON_ERROR_STOP=1 -f "${workdir}/corpus.sql" >"${corpus}/load.log" 2>&1 ||
-      { printf 'the corpus could not be loaded:\n' >&2; tail -n 20 "${corpus}/load.log" >&2; exit 1; }
+      { tail -n 20 "${corpus}/load.log" >&2; unknown "the corpus could not be loaded; the end of its log is above"; }
     start_server "${corpus}/load-verify.log"
     python3 "$measure" verify --corpus "$corpus" --base "$server"
     ;;
@@ -201,13 +199,14 @@ case "$command" in
         --build) build="${2:?}"; shift 2 ;;
         --out) out="${2:?}"; shift 2 ;;
         --frozen-hits) frozen="${2:?}"; passed+=("$1" "$frozen"); shift 2 ;;
-        --need-thinking) passed+=("$1"); shift ;;
-        --questions | --tries | --person | --window-ms | --bar | --answer-share | --delay-first-text) passed+=("$1" "${2:?}"); shift 2 ;;
-        *) usage ;;
+        --questions) questions="${2:?}"; passed+=("$1" "$questions"); shift 2 ;;
+        *) passed+=("$1"); shift ;;
       esac
     done
-    [[ -n "${frozen:-}" ]] || usage
-    out="$(out_dir "$out")"
+    [[ -n "${frozen:-}" && -n "${questions:-}" ]] || usage
+    python3 "$measure" check-seeds --questions "$questions" --frozen-hits "$frozen"
+    out="${out:-$(mktemp -d "${TMPDIR:-/tmp}/card-questions.XXXXXX")}"
+    mkdir -p "$out"
     if [[ -n "$server" ]]; then
       [[ -n "$server_log" ]] || { printf -- '--server needs --server-log, the file that server logs to\n' >&2; exit 2; }
     else
@@ -222,22 +221,6 @@ case "$command" in
       start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
     fi
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"
-    ;;
-  grade-file)
-    out=""
-    files=()
-    while (($# > 0)); do
-      case "$1" in
-        --out) out="${2:?}"; shift 2 ;;
-        -*) usage ;;
-        *) files+=("$1"); shift ;;
-      esac
-    done
-    ((${#files[@]} > 0)) || usage
-    python3 "$measure" grade-file --out "$(out_dir "$out")" "${files[@]}"
-    ;;
-  score)
-    python3 "$measure" score "$@"
     ;;
   *) usage ;;
 esac

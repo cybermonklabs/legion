@@ -9,21 +9,27 @@
 # `load`'s SQL is read as written. Each control has a run beside it that must pass, so a harness
 # that refuses everything fails here too:
 #
-#   1. a first text at 6 s fails --bar 5000 with exit 1; a first text at 1 s passes it, and its
-#      line keeps the seed's hits, which frozen read seeded it and the item that holds the answer;
-#   2. a first text at 1 s read with --delay-first-text 6000 fails --bar 5000 (the delayed-delivery
-#      control);
+#   1. a first text at 6 s fails --bar 5000 with exit 1 and the bar's FAIL line; a first text at 1 s
+#      passes it, and its line keeps the seed's hits, the frozen read the server logged it served
+#      and the item that holds the answer;
+#   2. a first text at 1 s read with --delay-first-text 6000 fails --bar 5000 the same way (the
+#      delayed-delivery control); a first text over the bar says whether the held seed or the
+#      answer's part puts it over;
 #   3. a questions file with no question prints UNKNOWN and exits 2;
 #   4. with --need-thinking, a run record with no thinking tokens prints UNKNOWN and exits 2, and one
 #      with them passes;
-#   5. a run whose record never reaches the log has no tokens: UNKNOWN, exit 2;
-#   6. with --frozen-hits, a question whose frozen read is degraded, or that the file does not hold,
-#      prints UNKNOWN and exits 2;
+#   5. a run whose record, steps line or seeding search step never reaches the log, or an answered
+#      run whose record says 0 input and 0 output tokens, prints UNKNOWN and exits 2; so does a
+#      server binary that exits at once, and the server's environment holds the test hooks and none
+#      of the caller's own variables;
+#   6. a frozen search whose read of the question is degraded, that holds no answer to it, or that
+#      names it twice, prints UNKNOWN and exits 2;
 #   7. read keeps each question's reads and the items they name; a read degraded once is read again
-#      and kept; one degraded on every try, or a meaning control whose hit keyword search finds too,
-#      prints UNKNOWN and exits 2;
-#   8. load's SQL writes the issue with its claim and its children, the document's blocks with
-#      production's ids, and a body holding a quote as it was;
+#      and kept; one degraded on every try, a meaning control whose hit keyword search finds too, or
+#      a hit whose item answers 404, prints UNKNOWN and exits 2;
+#   8. load's SQL writes the issue with its claim and its children, each block's text cut by its
+#      byte range under production's id after a non-ASCII heading, and a body holding a quote as it
+#      was;
 #   9. score passes with every control graded as it must be, and prints UNKNOWN with exit 2 when a
 #      control that must grade `nothing` is graded `answers`.
 #
@@ -84,6 +90,9 @@ parser.add_argument("--first-text-ms", type=int, default=1000)
 parser.add_argument("--thinking", action="store_true")
 parser.add_argument("--no-record", action="store_true")
 parser.add_argument("--seed-ms", type=int)
+parser.add_argument("--no-steps", action="store_true")
+parser.add_argument("--no-search-step", action="store_true")
+parser.add_argument("--zero-tokens", action="store_true")
 args = parser.parse_args()
 with open(args.captured, encoding="utf-8") as captured:
     lines = captured.read().splitlines()
@@ -122,11 +131,18 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.frame("item", {"kind": "issue", "id": "DEMO-1", "title": "Demo", "href": "/issues/DEMO-1"})
             self.frame("end", {"words": 8, "items": 1})
             with open(args.log, "a", encoding="utf-8") as log:
-                steps = STEPS if args.seed_ms is None else re.sub(r"search 0-\d+", "search 0-%d" % args.seed_ms, STEPS)
-                log.write(steps + "\n")
+                log.write('time=2026-12-20T00:00:00Z level=INFO msg="dispatch going: the frozen seed" run=%s read=1 '
+                          'took_ms=1201\n' % run)
+                if not args.no_steps:
+                    steps = STEPS if args.seed_ms is None else re.sub(r"search 0-\d+", "search 0-%d" % args.seed_ms, STEPS)
+                    if args.no_search_step:
+                        steps = re.sub(r"search 0-\d+; ", "", steps)
+                    log.write(steps + "\n")
                 if not args.no_record:
                     record = re.sub(r"\brun=\S+", "run=" + run, RECORD)
                     record = re.sub(r"\bfirst_text_ms=\d+", "first_text_ms=%d" % args.first_text_ms, record)
+                    if args.zero_tokens:
+                        record = re.sub(r"\b(input|output)_tokens=\d+", r"\1_tokens=0", record)
                     if not args.thinking:
                         record = re.sub(r" thinking_tokens=\d+", "", record)
                     elif "thinking_tokens=" not in record:
@@ -206,7 +222,7 @@ ask() {
 # 1. The time bar.
 start_stand_in --first-text-ms 6000
 status="$(ask "$WORK/one.tsv" "$WORK/slow" --bar 5000)"
-judge "$([ "$status" = 1 ] && echo 0 || echo 1)" "a first text at 6 s fails --bar 5000 with exit 1" \
+judge "$([ "$status" = 1 ] && grep -q '^FAIL: first text p90' "$WORK/slow/stdout" && echo 0 || echo 1)" "a first text at 6 s fails --bar 5000 with exit 1" \
   "exit $status: $(tail -n 3 "$WORK/slow/stdout")"
 start_stand_in --first-text-ms 1000
 status="$(ask "$WORK/one.tsv" "$WORK/fast" --bar 5000)"
@@ -222,7 +238,7 @@ judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttru
 
 # 2. The delayed-delivery control.
 status="$(ask "$WORK/one.tsv" "$WORK/delayed" --bar 5000 --delay-first-text 6000)"
-judge "$([ "$status" = 1 ] && echo 0 || echo 1)" "a first text at 1 s read 6 s late fails --bar 5000" \
+judge "$([ "$status" = 1 ] && grep -q '^FAIL: first text p90' "$WORK/delayed/stdout" && echo 0 || echo 1)" "a first text at 1 s read 6 s late fails --bar 5000" \
   "exit $status: $(tail -n 3 "$WORK/delayed/stdout")"
 
 # 2b. A first text over the bar, split into the held seed (the seeding search step) and the
@@ -261,9 +277,55 @@ judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/norecord/stdout" && echo
   "a run whose record never reaches the log prints UNKNOWN and exits 2" \
   "exit $status: $(tail -n 3 "$WORK/norecord/stdout")"
 
+# 5b. No steps line: a run whose held seed the log does not say prints UNKNOWN and exits 2.
+start_stand_in --first-text-ms 200 --no-steps
+status="$(ask "$WORK/one.tsv" "$WORK/nosteps")"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/nosteps/stdout" && echo 0 || echo 1)" \
+  "a run whose steps line never reaches the log prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/nosteps/stdout")"
+
+# 5d. A steps line whose first step is not the seeding search says no held seed: UNKNOWN, exit 2.
+start_stand_in --first-text-ms 200 --no-search-step
+status="$(ask "$WORK/one.tsv" "$WORK/nosearch")"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/nosearch/stdout" && echo 0 || echo 1)" \
+  "a steps line with no seeding search step prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/nosearch/stdout")"
+
+# 5e. An answered run whose record says 0 input and 0 output tokens reported none: UNKNOWN, exit 2.
+start_stand_in --first-text-ms 200 --zero-tokens
+status="$(ask "$WORK/one.tsv" "$WORK/zero")"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/zero/stdout" && echo 0 || echo 1)" \
+  "an answered run with 0 input and 0 output tokens prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/zero/stdout")"
+
+# 5c. A server that does not start is a harness that could not measure, never a bar missed.
+mkdir -p "$WORK/nobinary"
+status=0
+DATABASE_URL=postgres://card-questions.invalid/none bash "$HARNESS" ask --questions "$WORK/one.tsv" \
+  --frozen-hits "$FROZEN" --tries 1 --binary /bin/false --bar 5000 --out "$WORK/nobinary" \
+  >"$WORK/nobinary/stdout" 2>&1 || status=$?
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/nobinary/stdout" && echo 0 || echo 1)" \
+  "ask with a server binary that exits at once prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/nobinary/stdout")"
+
+# 5f. The server's environment is the harness's settings alone: a caller's own variable never
+# reaches it, and the test hooks do. The binary writes its environment and exits.
+mkdir -p "$WORK/environment"
+printf '#!/usr/bin/env bash\nenv >"%s"\n' "$WORK/environment/env" >"$WORK/environment/binary"
+chmod +x "$WORK/environment/binary"
+status=0
+CARD_PROBE=1 DATABASE_URL=postgres://card-questions.invalid/none bash "$HARNESS" ask --questions "$WORK/one.tsv" \
+  --frozen-hits "$FROZEN" --tries 1 --binary "$WORK/environment/binary" --out "$WORK/environment" \
+  >"$WORK/environment/stdout" 2>&1 || status=$?
+judge "$([ "$status" = 2 ] && [ -s "$WORK/environment/env" ] && ! grep -q '^CARD_PROBE=' "$WORK/environment/env" &&
+  grep -q '^DISPATCH_TEST_HOOKS=1$' "$WORK/environment/env" && echo 0 || echo 1)" \
+  "the server is given the test hooks and none of the caller's own variables" \
+  "exit $status, env: $(tr '\n' ' ' <"$WORK/environment/env" 2>/dev/null | cut -c1-300)"
+
 # 6. A question the frozen search cannot seed.
 start_stand_in --first-text-ms 200
-for case in degraded other; do
+cat "$WORK/frozen.jsonl" "$WORK/frozen.jsonl" >"$WORK/frozen-twice.jsonl"
+for case in degraded other twice; do
   FROZEN="$WORK/frozen-$case.jsonl"
   status="$(ask "$WORK/one.tsv" "$WORK/frozen-$case")"
   judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/frozen-$case/stdout" && echo 0 || echo 1)" \
@@ -275,8 +337,9 @@ FROZEN="$WORK/frozen.jsonl"
 # 7. read, over a stand-in for `dispatch api` that answers from canned reads.
 cat >"$WORK/api.py" <<'PY'
 """A stand-in for `dispatch api --path <path>`: prints the canned answer to the path, or exits 1.
-The first $STUB_DEGRADED full searches of the question answer degraded, and $STUB_MEANING=everywhere
-puts the meaning control's hit in its keyword-only search too."""
+The first $STUB_DEGRADED full searches of the question answer degraded, $STUB_MEANING=everywhere
+puts the meaning control's hit in its keyword-only search too, and $STUB_MISSING=1 adds a hit whose
+item answers 404. A block's from and to are a byte range of the markdown's UTF-8, as Dispatch's are."""
 
 import json, os, sys, urllib.parse
 
@@ -297,6 +360,8 @@ if url.path == "/api/v1/search/results":
     answer = {"results": [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1"},
                           {"kind": "comment", "id": "c1", "href": "/issues/DEMO-1#comment-c1"}],
               "total": 2, "limit": 20, "offset": 0, "took_ms": 1500 + count}
+    if os.environ.get("STUB_MISSING"):
+        answer["results"].append({"kind": "message", "id": "m-gone", "href": "/issues/DEMO-1#message-m-gone"})
     if count < int(os.environ.get("STUB_DEGRADED", "0")):
         answer["degraded"] = "meaning_timeout"
     print(json.dumps(answer))
@@ -310,9 +375,9 @@ canned = {
                               "primary_artifact_id": "a1", "parent": None},
     "/api/v1/artifacts/a1": {"id": "a1", "issue_key": "DEMO-1", "project": "DEMO", "slug": "spec", "name": "spec.md",
                              "kind": "doc", "primary": True, "ref_key": "DEMO-1/spec"},
-    "/api/v1/artifacts/a1/text?blocks=true": {"markdown": "# Spec\n\nThe night watch hands the pager over.", "version": 2,
-                                               "blocks": [{"id": "b-head", "type": "heading", "from": 0, "to": 6},
-                                                          {"id": "b-body", "type": "paragraph", "from": 8, "to": 45}]},
+    "/api/v1/artifacts/a1/text?blocks=true": {"markdown": "# Spec — v2\n\nThe night watch hands the pager over.", "version": 2,
+                                               "blocks": [{"id": "b-head", "type": "heading", "from": 0, "to": 13},
+                                                          {"id": "b-body", "type": "paragraph", "from": 15, "to": 52}]},
     "/api/v1/comments/c1": {"comment": {"id": "c1", "issue_key": "DEMO-1", "author": {"kind": "user", "id": "ada@example.test"},
                                         "body": "It's handed over at 06:00.", "created_at": "2026-12-19T11:00:00Z"}},
     "/api/v1/projects": [{"key": "OTHER", "name": "Other"}, {"key": "DEMO", "name": "Demo", "gated_steps": []}],
@@ -350,6 +415,10 @@ status="$(read_corpus "$WORK/read-meaning" STUB_MEANING=everywhere)"
 judge "$([ "$status" = 2 ] && grep -q 'meaning control failed' "$WORK/read-meaning/stdout" && echo 0 || echo 1)" \
   "a meaning control whose hit keyword search finds too prints UNKNOWN and exits 2" \
   "exit $status: $(tail -n 3 "$WORK/read-meaning/stdout")"
+status="$(read_corpus "$WORK/read-missing" STUB_MISSING=1)"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN.*could not be read' "$WORK/read-missing/stdout" && echo 0 || echo 1)" \
+  "a hit whose item answers 404 makes read print UNKNOWN and exit 2" \
+  "exit $status: $(tail -n 3 "$WORK/read-missing/stdout")"
 
 # 8. load's SQL, as written for the corpus read above.
 status=0
@@ -357,10 +426,11 @@ python3 "$SCRIPT_DIR/card_questions.py" load-sql --corpus "$WORK/read" >"$WORK/c
 checks=0
 grep -q "insert into issues .*'DEMO-1', 'DEMO', 1, 'The pager handover', 'in_progress'.*'{\"kind\": \"session\", \"id\": \"s-1\"}'::jsonb, '2026-12-19T10:00:00Z'" "$WORK/corpus.sql" || checks=1
 grep -q "update issues set parent_key = 'DEMO-1' where key = 'DEMO-3';" "$WORK/corpus.sql" || checks=1
-grep -q "insert into document_block_texts .*'a1', 'b-body', 2, 'The night watch hands the pager over.'" "$WORK/corpus.sql" || checks=1
+grep -q "insert into document_block_texts .*'a1', 'b-head', 2, '# Spec — v2')" "$WORK/corpus.sql" || checks=1
+grep -q "insert into document_block_texts .*'a1', 'b-body', 2, 'The night watch hands the pager over.')" "$WORK/corpus.sql" || checks=1
 grep -q "'It''s handed over at 06:00.'" "$WORK/corpus.sql" || checks=1
 judge "$([ "$status" = 0 ] && [ "$checks" = 0 ] && echo 0 || echo 1)" \
-  "load's SQL writes the issue's claim and children, the document's blocks by production's ids, and a quoted body as it was" \
+  "load's SQL writes the issue's claim and children, each block's text cut by its byte range under production's id, and a quoted body as it was" \
   "exit $status, checks $checks: $(cat "$WORK/load-sql.err")"
 
 # 9. Grading.

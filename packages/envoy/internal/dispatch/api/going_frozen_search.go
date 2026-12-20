@@ -2,14 +2,17 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -20,9 +23,9 @@ var errGoingQuestionNotFrozen = errors.New("the frozen search holds no answer fo
 // GoingFrozenSearch is a test process's frozen answers of production's own search, one question
 // at a time (cmd/dispatch: DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks). The card
 // harness (packages/envoy/scripts/card-questions.sh) reads each question's search answer from
-// production and starts a server whose card takes it as its seed (goingSearch), so the card is
-// measured on production's hits on a database that holds only the items they name. A deployment
-// never sets it.
+// production and starts a server whose card takes it as its seed (goingFrozenSeed), so the card
+// is measured on production's hits on a database that holds only the items they name. A
+// deployment never sets it.
 type GoingFrozenSearch struct {
 	mu        sync.Mutex
 	questions map[goingFrozenKey]*goingFrozenQuestion
@@ -101,18 +104,43 @@ func LoadGoingFrozenSearch(path string) (*GoingFrozenSearch, error) {
 	return frozen, nil
 }
 
-// next answers the frozen answer the next seeding search of words, asked of project, takes, and
-// how long production's search took for it: the n-th seeding search of a question in this
-// process's life takes its read ((n - 1) mod reads) + 1. It answers false for a question the
-// file does not hold.
-func (f *GoingFrozenSearch) next(project, words string) (displaymodel.SearchResponse, time.Duration, bool) {
+// next answers the frozen answer the next seeding search of words, asked of project, takes, which
+// of the question's reads it is (from 1), and how long production's search took for it: the n-th
+// seeding search of a question in this process's life takes its read ((n - 1) mod reads) + 1. It
+// answers false for a question the file does not hold.
+func (f *GoingFrozenSearch) next(project, words string) (displaymodel.SearchResponse, int, time.Duration, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	question := f.questions[goingFrozenKey{project: project, words: words}]
 	if question == nil {
-		return displaymodel.SearchResponse{}, 0, false
+		return displaymodel.SearchResponse{}, 0, 0, false
 	}
-	read := question.reads[question.asked%len(question.reads)]
+	number := question.asked%len(question.reads) + 1
+	read := question.reads[number-1]
 	question.asked++
-	return read, time.Duration(read.TookMS) * time.Millisecond, true
+	return read, number, time.Duration(read.TookMS) * time.Millisecond, true
+}
+
+// goingFrozenSeed is local, the run's own search (goingSearch), with the run's seeding search taken
+// from the frozen answers (Deps.GoingFrozenSearch): the first search of the run with the question's
+// own words takes the question's next frozen answer once production's search time for it has
+// passed, and logs which of the question's reads it served, for the run requestID; a question the
+// frozen answers do not hold fails the run rather than being searched here. Every later search of
+// the run, the same words included, is local's, so one run takes one frozen read.
+func (s *server) goingFrozenSeed(requestID, project, words string, local func(context.Context, string) ([]going.Hit, error)) func(context.Context, string) ([]going.Hit, error) {
+	var seeded atomic.Bool
+	return func(ctx context.Context, q string) ([]going.Hit, error) {
+		if q != words || !seeded.CompareAndSwap(false, true) {
+			return local(ctx, q)
+		}
+		found, number, took, held := s.deps.GoingFrozenSearch.next(project, words)
+		if !held {
+			return nil, errGoingQuestionNotFrozen
+		}
+		if err := s.clock().Sleep(ctx, took); err != nil {
+			return nil, err
+		}
+		s.log().Info("dispatch going: the frozen seed", "run", requestID, "read", number, "took_ms", took.Milliseconds())
+		return goingHits(found), nil
+	}
 }

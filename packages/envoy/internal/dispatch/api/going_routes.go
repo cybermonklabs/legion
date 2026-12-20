@@ -257,9 +257,13 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		}
 		return err
 	}
+	search := s.goingSearch(origin, request.Project, request.Author, caller)
+	if s.deps.GoingFrozenSearch != nil {
+		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
+	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
-		Search: s.goingSearch(origin, request.Project, request.Words, request.Author, caller),
+		Search: search,
 		Bodies: s.goingBodies(request.ID),
 		OnOutcome: func(outcome going.Outcome) error {
 			used := outcome.Usage
@@ -295,23 +299,8 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
 // a statement its bound ended is the bare errSearchTimedOut here, and the record names it
 // timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
-//
-// On a test process given production's frozen answers (Deps.GoingFrozenSearch), the seeding
-// search, the one with the question's own words, takes the question's next frozen answer once
-// production's search time for it has passed, and a question the frozen answers do not hold fails
-// the run rather than being searched here; every search with other words is this store's.
-func (s *server) goingSearch(origin searchorigin.Origin, project, words string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		if frozen := s.deps.GoingFrozenSearch; frozen != nil && q == words {
-			found, took, held := frozen.next(project, words)
-			if !held {
-				return nil, errGoingQuestionNotFrozen
-			}
-			if err := s.clock().Sleep(ctx, took); err != nil {
-				return nil, err
-			}
-			return goingHits(found), nil
-		}
 		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
 		if err != nil {
 			return nil, err

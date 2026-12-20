@@ -39,11 +39,15 @@ type fakeAnswerer struct {
 	// searches, when set, is what the run searches for before it emits anything; the hits and
 	// their bodies are kept for the test to read.
 	searches string
+	// again, with searches set, has the run search the same words once more after its first search,
+	// as a model's own search may; that search's hits are kept apart (againHits).
+	again bool
 
-	mu     sync.Mutex
-	asked  []string
-	hits   []going.Hit
-	bodies map[string]string
+	mu        sync.Mutex
+	asked     []string
+	hits      []going.Hit
+	againHits []going.Hit
+	bodies    map[string]string
 	// searchBegan and searched are the wall clock as the run's search began and as it returned.
 	searchBegan, searched time.Time
 }
@@ -69,6 +73,15 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 		f.mu.Lock()
 		f.hits, f.bodies = hits, bodies
 		f.mu.Unlock()
+		if f.again {
+			hits, err := request.Search(ctx, f.searches)
+			if err != nil {
+				return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			}
+			f.mu.Lock()
+			f.againHits = hits
+			f.mu.Unlock()
+		}
 	}
 	for _, frame := range f.frames {
 		if err := emit(frame); err != nil {
@@ -327,6 +340,52 @@ func TestAQuestionTheFrozenSearchDoesNotHoldFailsTheRun(t *testing.T) {
 	_, hits, _ := answerer.read()
 	if len(hits) != 0 || len(frames) != 1 || !strings.Contains(frames[0], contracts.GoingErrorAnswerFailed) {
 		t.Fatalf("the run ended %v with the seed %+v, want it failed with no seed", frames, hits)
+	}
+}
+
+// TestARunTakesOneFrozenRead: a run's later search with the question's own words, as a model's own
+// search may make, is the local search's, so one run takes one frozen read; and the server logs
+// which of the question's reads it served the run, which the harness pairs with the run.
+func TestARunTakesOneFrozenRead(t *testing.T) {
+	t.Parallel()
+	const words = "when do the pelicans arrive?"
+	logged, logger := serverLog()
+	answerer := &fakeAnswerer{searches: words, again: true, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	frozen := writeGoingFrozenSearch(t, "GFO", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen, logger: logger,
+	})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	seedGoingProject(t, rig.handler, "GFO")
+
+	response := rig.ask(t, "alice", map[string]any{"words": words, "project": "GFO"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := decodeBody[askedRun](t, response).ID
+	rig.awaitTerminal(t, run)
+	answerer.mu.Lock()
+	seed, again := answerer.hits, answerer.againHits
+	answerer.mu.Unlock()
+	if len(seed) != len(frozenGoingHits()) {
+		t.Fatalf("the run's seed is %+v, want the frozen answer's %d hits", seed, len(frozenGoingHits()))
+	}
+	for _, hit := range again {
+		if hit.ID == "GFZ-7" {
+			t.Fatalf("the run's second search with the same words answered %+v, a frozen hit, want the local search's", again)
+		}
+	}
+	served := 0
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "the frozen seed") {
+			served++
+			if !strings.Contains(line, "run="+run) || !strings.Contains(line, "read=1") {
+				t.Errorf("the frozen seed's line is %q, want this run and read 1", line)
+			}
+		}
+	}
+	if served != 1 {
+		t.Fatalf("the server logged %d frozen seeds for one run, want 1: %s", served, logged.String())
 	}
 }
 

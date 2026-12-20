@@ -17,6 +17,7 @@ import shlex
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -24,12 +25,16 @@ import urllib.request
 
 RECORD = "dispatch: model aid run"
 STEPS = "going: the short answer's steps"
+SEED = "dispatch going: the frozen seed"
 # The two ready-made non-answers the card's rules gave the model before INFRA-1588's S3.
 READY_MADE = re.compile(r"holds no answer|needs the full answer", re.IGNORECASE)
 GRADES = ("answers", "points", "nothing")
 # A read of production's search that answers degraded is read again this many times in all before
 # its question's corpus is UNKNOWN.
 SEARCH_TRIES = 3
+# NO_READER is why a hit of a kind the card reads no body of has no item: such a hit is no gap in
+# the corpus, since the card's own read (goingItemText) answers nothing for it either.
+NO_READER = "no reader for this kind"
 
 # The ten controls grade-file mixes in, each a question, the answer's text as the stream carries
 # it and the items it links. The first seven are the production answers of the investigation of
@@ -86,17 +91,20 @@ def percentile(values, share):
 
 
 def questions_of(path):
+    """The questions of a set: each row past the header is kind, project, words and where. A row with
+    any other count of columns is UNKNOWN, since a question cut short is not the question asked."""
     found = []
     with open(path, encoding="utf-8") as rows:
-        for row in rows:
+        for number, row in enumerate(rows, 1):
             row = row.rstrip("\n")
             if not row.strip():
                 continue
             cells = row.split("\t")
-            if cells[0] == "kind" or len(cells) < 3:
+            if cells[0] == "kind":
                 continue
-            found.append({"kind": cells[0], "project": cells[1], "words": cells[2],
-                          "where": cells[3] if len(cells) > 3 else ""})
+            if len(cells) != 4 or not cells[2].strip():
+                unknown("row %d of %s has %d columns, want kind, project, words and where" % (number, path, len(cells)))
+            found.append({"kind": cells[0], "project": cells[1], "words": cells[2], "where": cells[3]})
     return found
 
 
@@ -146,6 +154,8 @@ def where_items(where):
 
 
 def read_corpus(args):
+    args.out = args.out or tempfile.mkdtemp(prefix="card-questions.")
+    os.makedirs(args.out, exist_ok=True)
     reader = Reader()
     questions = questions_of(args.questions)
     if not questions:
@@ -184,6 +194,10 @@ def read_corpus(args):
     if not control["passed"]:
         problems.append("the meaning control failed: %s" % control["why"])
     items, missing = read_items(reader, wanted, slugs)
+    unread = [item for item in missing if item["why"] != NO_READER]
+    if unread:
+        problems.append("%d items the hits or where name could not be read (first: %s %s, %s)"
+                        % (len(unread), unread[0]["kind"], unread[0]["id"], unread[0]["why"]))
     projects = sorted({item["read"].get("project") or item["read"].get("project_key")
                        for item in items if item["kind"] in ("issue", "document")} - {None})
     listed, error = reader.get("/api/v1/projects") if projects else ([], None)
@@ -249,7 +263,7 @@ def read_items(reader, wanted, slugs):
         elif kind in ("comment", "ask", "message"):
             read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
         else:
-            missing.append({"kind": kind, "id": ident, "why": "no reader for this kind"})
+            missing.append({"kind": kind, "id": ident, "why": NO_READER})
             continue
         if read is None:
             missing.append({"kind": kind, "id": ident, "why": error})
@@ -360,13 +374,17 @@ def load_sql(args):
         # The blocks the hits name are production's, with production's ids: each block's text is
         # the markdown between its from and to, and the version is marked indexed so the server
         # cuts no blocks of its own over them.
+        # Each block's from and to are a byte range of the markdown's UTF-8 (model.ArtifactBlock),
+        # which a character index into a str would miss after the first non-ASCII character.
+        raw = markdown.encode("utf-8")
         for block in text.get("blocks") or []:
-            body = markdown[block.get("from", 0):block.get("to", 0)]
+            piece = raw[block.get("from", 0):block.get("to", 0)]
+            body = piece.decode("utf-8")
             node = (read.get("ref_key") or ident) + "#" + block["id"]
             out.append("insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) "
                        "values (%s, %s, %s, %s, %s, %s, %d, %s::timestamptz) on conflict do nothing;"
                        % (lit(ident), lit(block["id"]), lit(node), lit(block.get("type") or "paragraph"),
-                          lit(hashlib.sha256(body.encode()).hexdigest()), lit(body[:200]), version, lit(item["read_at"])))
+                          lit(hashlib.sha256(piece).hexdigest()), lit(body[:200]), version, lit(item["read_at"])))
             out.append("insert into document_block_texts (artifact_id, block_id, version, text) values (%s, %s, %d, %s) on conflict do nothing;"
                        % (lit(ident), lit(block["id"]), version, lit(body)))
         out.append("insert into document_block_versions (artifact_id, version, store_version) values (%s, %d, %d) "
@@ -435,11 +453,19 @@ def request(method, url, person, body=None, timeout=60):
             return refused.code, None
 
 
+def block_texts(text):
+    """Each block of a document's text read (`/text?blocks=true`) by its id, as the text its byte
+    range cuts from the markdown's UTF-8."""
+    raw = (text.get("markdown") or "").encode("utf-8")
+    return {block["id"]: raw[block.get("from", 0):block.get("to", 0)].decode("utf-8", "replace")
+            for block in text.get("blocks") or []}
+
+
 def verify(args):
     """Reads back, through the local server, every item production answered, and holds what the card
     reads of it to production's read: an issue's status, assignee, claim holder and children's
-    statuses; the stored markdown of a document's version, which the card's body is cut from; and a
-    comment's and a message's body."""
+    statuses; the stored markdown of a document's version, which the card's body is cut from, and
+    the text of each of its blocks; and a comment's and a message's body."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     problems, checked, unread = [], {}, 0
 
@@ -468,6 +494,14 @@ def verify(args):
                 continue
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
+            blocks = read_back("/api/v1/artifacts/%s/text?blocks=true" % quoted)
+            if blocks is None:
+                continue
+            theirs, ours = block_texts(item["text"]), block_texts(blocks)
+            differ = [block for block, text in theirs.items() if ours.get(block) != text]
+            if differ:
+                problems.append("document %s: %d of its %d blocks differ from production's (first: %s)"
+                                % (ident, len(differ), len(theirs), differ[0]))
         elif kind in ("comment", "message"):
             local = read_back("/api/v1/%ss/%s" % (kind, quoted))
             if local is None:
@@ -556,23 +590,28 @@ def read_stream(args, run, started):
 
 
 def log_lines(path, offset, run, wait_seconds=10):
-    """The run's record and the steps line logged before it, read from offset on."""
+    """The run's record, the steps line logged before it, and the frozen seed the server logged it
+    served the run, read from offset on."""
     deadline = time.monotonic() + wait_seconds
     while True:
-        record, steps = None, None
+        record, steps, seed = None, None, None
         if os.path.exists(path):
             with open(path, encoding="utf-8", errors="replace") as log:
                 log.seek(offset)
                 for line in log:
                     if STEPS in line:
                         steps = logfmt(line)
+                    elif SEED in line:
+                        fields = logfmt(line)
+                        if fields.get("run") == run:
+                            seed = fields
                     elif RECORD in line:
                         fields = logfmt(line)
                         if fields.get("run") == run:
                             record = fields
                             break
         if record is not None or time.monotonic() > deadline:
-            return record, steps
+            return record, steps, seed
         time.sleep(0.2)
 
 
@@ -604,13 +643,10 @@ def observations(record, steps):
 
 def run_line(args, question, attempt):
     frozen = args.frozen[(question["project"], question["words"])]
-    read = frozen["reads"][(attempt - 1) % len(frozen["reads"])]
     line = {"kind": question["kind"], "project": question["project"], "words": question["words"], "try": attempt,
             "build": args.build or None, "run": None, "outcome": "failed", "code": None, "text": "",
             "first_text_ms": None, "end_ms": None, "cited": [], "where": frozen.get("where"),
-            "seed_read": (attempt - 1) % len(frozen["reads"]) + 1, "seed_read_at": read.get("read_at"),
-            "seed_took_ms": read["answer"].get("took_ms"),
-            "seed_hits": [{key: hit.get(key) for key in ("kind", "id", "href")} for hit in read["answer"].get("results", [])]}
+            "seed_read": None, "seed_read_at": None, "seed_took_ms": None, "seed_hits": None}
     offset = os.path.getsize(args.server_log) if os.path.exists(args.server_log) else 0
     started = time.monotonic()
     body = {"words": question["words"]}
@@ -626,13 +662,21 @@ def run_line(args, question, attempt):
     line.update({"outcome": "answered" if seen["terminal"] == "end" else "failed", "code": seen["code"],
                  "text": "".join(seen["texts"]), "first_text_ms": seen["first_text_ms"], "end_ms": seen["end_ms"],
                  "cited": seen["cited"]})
-    record, steps = log_lines(args.server_log, offset, answer["id"])
+    record, steps, seed = log_lines(args.server_log, offset, answer["id"])
+    # The seed is the frozen read the server logged it served this run, not one worked out from
+    # the try: a run that searched the words twice, or a server that served another, shows.
+    served = number(seed, "read")
+    if served is not None and 1 <= served <= len(frozen["reads"]):
+        read = frozen["reads"][served - 1]
+        line.update({"seed_read": served, "seed_read_at": read.get("read_at"), "seed_took_ms": read["answer"].get("took_ms"),
+                     "seed_hits": [{key: hit.get(key) for key in ("kind", "id", "href")}
+                                   for hit in read["answer"].get("results", [])]})
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
     # The held seed is the seeding search step the steps line names, the time the server held the
-    # frozen answer; a build that logs no steps line is held for the frozen read's took_ms.
+    # frozen answer.
     seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")
-    observed["held_seed_ms"] = int(seeding.group(2)) - int(seeding.group(1)) if seeding else line["seed_took_ms"]
+    observed["held_seed_ms"] = int(seeding.group(2)) - int(seeding.group(1)) if seeding else None
     line.update(observed)
     return line
 
@@ -646,17 +690,41 @@ def middle(values, unit=""):
 
 
 def frozen_of(path, questions):
-    frozen = {(row.get("project", ""), row["words"]): row for row in jsonl(path)}
-    problems = []
+    """The frozen search file at path, by project and words, and each way it cannot seed the
+    questions: what the server refuses at boot (LoadGoingFrozenSearch: a line with no words or no
+    read, a degraded read, a read whose took_ms is missing or below zero, a question named twice),
+    and a question it holds no answer to."""
+    frozen, problems = {}, []
+    for row in jsonl(path):
+        key = (row.get("project", ""), row.get("words") or "")
+        reads = row.get("reads") or []
+        if not key[1].strip():
+            problems.append("a frozen line names no words")
+        elif key in frozen:
+            problems.append("the frozen search names %r twice" % key[1])
+        elif not reads:
+            problems.append("the frozen search holds no read of %r" % key[1])
+        elif any((read.get("answer") or {}).get("degraded") for read in reads):
+            problems.append("a frozen read of %r is degraded" % key[1])
+        elif any(not isinstance((read.get("answer") or {}).get("took_ms"), int) or read["answer"]["took_ms"] < 0
+                 for read in reads):
+            problems.append("a frozen read of %r has no took_ms of zero or more" % key[1])
+        frozen[key] = row
     for question in questions:
-        row = frozen.get((question["project"], question["words"]))
-        if row is None:
+        if (question["project"], question["words"]) not in frozen:
             problems.append("the frozen search holds no answer to %r" % question["words"])
-        elif not row.get("reads"):
-            problems.append("the frozen search holds no read of %r" % question["words"])
-        elif any(read["answer"].get("degraded") for read in row["reads"]):
-            problems.append("a frozen read of %r is degraded" % question["words"])
     return frozen, problems
+
+
+def check_seeds(args):
+    """ask's check before it starts a server: the questions are read, and the frozen search can seed
+    each of them as the server would take it."""
+    questions = questions_of(args.questions)
+    if not questions:
+        unknown("no question read from %s" % args.questions)
+    _, problems = frozen_of(args.frozen_hits, questions)
+    if problems:
+        unknown("the corpus cannot seed every question: " + "; ".join(problems))
 
 
 def ask(args):
@@ -692,11 +760,14 @@ def ask(args):
     print("seed bodies: %s" % ("UNKNOWN" if not bodies else "largest %d characters, largest seed %d characters"
                                % (max((max(b) for b in bodies if b), default=0), max(sum(b) for b in bodies))))
     print("ready-made non-answers: %d" % sum(1 for line in lines if READY_MADE.search(line["text"] or "")))
+    # modelrun.Log writes a count the provider never reported as 0, so an answered run whose input
+    # or output tokens are 0 reported none, which is no measurement of it.
     lacking = [line for line in lines if line["end_ms"] is None or line.get("input_tokens") is None
-               or line.get("output_tokens") is None or line.get("held_seed_ms") is None]
+               or line.get("output_tokens") is None or line.get("held_seed_ms") is None or line.get("seed_read") is None
+               or (line["outcome"] == "answered" and not (line.get("input_tokens") and line.get("output_tokens")))]
     if lacking:
-        unknown("%d of %d runs lack a time, their held seed or their input and output tokens (first: %s try %d)"
-                % (len(lacking), len(lines), lacking[0]["words"], lacking[0]["try"]))
+        unknown("%d of %d runs lack a time, their held seed, the frozen read the server served them or their input and "
+                "output tokens (first: %s try %d)" % (len(lacking), len(lines), lacking[0]["words"], lacking[0]["try"]))
     # The first text's two parts: the held seed, production's search time the seeding step waited,
     # which no change to the card's answer moves, and the answer's part, the rest.
     seeds = [line["held_seed_ms"] for line in lines]
@@ -739,6 +810,8 @@ def runs_of(paths):
 
 
 def grade_file(args):
+    args.out = args.out or tempfile.mkdtemp(prefix="card-questions.")
+    os.makedirs(args.out, exist_ok=True)
     runs = runs_of(args.runs)
     rows = [(source, run["words"], shown(run["text"], run.get("cited")), "") for source, run in runs.items()]
     rows += [("control:%d" % index, words, shown(text, cited), grade)
@@ -806,13 +879,16 @@ def main():
     reading.add_argument("--meaning-hit", required=True)
     reading.add_argument("--meaning-project", default="")
     reading.add_argument("--reads", type=int, default=3)
-    reading.add_argument("--out", required=True)
+    reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-sql")
     loading.add_argument("--corpus", required=True)
     verifying = commands.add_parser("verify")
     verifying.add_argument("--corpus", required=True)
     verifying.add_argument("--base", required=True)
     verifying.add_argument("--person", default="card-questions@example.test")
+    checking = commands.add_parser("check-seeds")
+    checking.add_argument("--questions", required=True)
+    checking.add_argument("--frozen-hits", required=True)
     asking = commands.add_parser("ask")
     asking.add_argument("--base", required=True)
     asking.add_argument("--server-log", required=True)
@@ -830,26 +906,21 @@ def main():
     asking.add_argument("--need-thinking", action="store_true")
     asking.add_argument("--out", required=True)
     grading = commands.add_parser("grade-file")
-    grading.add_argument("--out", required=True)
+    grading.add_argument("--out", default=None)
     grading.add_argument("runs", nargs="+")
     scoring = commands.add_parser("score")
     scoring.add_argument("--key")
     scoring.add_argument("files", nargs="+")
     args = parser.parse_args()
-    if args.command == "read":
-        read_corpus(args)
-    elif args.command == "load-sql":
-        load_sql(args)
-    elif args.command == "verify":
-        verify(args)
-    elif args.command == "ask":
-        ask(args)
-    elif args.command == "grade-file":
-        grade_file(args)
-    else:
-        if len(args.files) < 2:
-            parser.error("score needs at least one runs file and the grades file")
-        score(args)
+    if args.command == "score" and len(args.files) < 2:
+        parser.error("score needs at least one runs file and the grades file")
+    # A harness that fails measures nothing: any failure is UNKNOWN (exit 2), never a bar missed
+    # (exit 1), which only ask's bar check exits with.
+    try:
+        {"read": read_corpus, "load-sql": load_sql, "verify": verify, "check-seeds": check_seeds, "ask": ask,
+         "grade-file": grade_file, "score": score}[args.command](args)
+    except Exception as failed:  # pylint: disable=broad-exception-caught
+        unknown("%s failed: %r" % (args.command, failed))
 
 
 main()
