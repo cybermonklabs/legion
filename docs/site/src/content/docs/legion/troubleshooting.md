@@ -1766,7 +1766,8 @@ The daemon does not send a phase task while another non-architect claim of the s
 A prompt on its way to any other claim of that issue there also holds adoption.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
 An architect's send in flight and any background work that the architect reports still hold adoption.
-A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
+A claim's agent works in the copy of the last phase task whose prompt it took, and its turns stay there after that task ends.
+Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
 Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
 
@@ -1778,7 +1779,7 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 The notice does not release the hold.
 After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue that may work in that copy, and that still works the issue's current run, reports background work running, and while the waiting claim itself reports it, in any copy.
+The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
 The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
 A worker whose step has ended, or that works no step of the issue's current run, holds no adoption with its background work, whatever its session reports.
 A worker in its retro, beside the merge or after it, holds no adoption with its background work; its turns still hold.
@@ -1786,6 +1787,12 @@ A worker that handed off while a subagent or job of its own still writes in the 
 The adoption runs under it, so what it writes after the adoption lands in the next role's commit, under that role's App, and the next role starts on a tree that still changes.
 A job such as a watcher can run for as long as its session lives, and its report would otherwise hold every later phase task of the issue with no end.
 Its turns still hold adoption, and the end of each of them lets the held task go.
+The waiting claim's own background work never holds its own task, in any copy: the agent that runs those jobs is the one that gets the task.
+When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
+From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in every copy of the issue.
+The daemon keeps these copies in memory, for the claim's process.
+The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
+A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
