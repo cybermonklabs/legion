@@ -67,23 +67,26 @@ func devSignInSharedSigningKey(shared string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// logServiceTokens logs the issuer and audience boot verifies service-account tokens under, the
-// issuer through redact.URL: oidc.IssuerRefusal has refused a credential in its userinfo, past its
-// host, or in its query or fragment, and redact.URL prints none of a value that is no plain URL.
+// logServiceTokens logs each issuer boot verifies service-account tokens of, by its name and its URL,
+// and the audience, the URL through redact.URL: oidc.IssuerRefusal has refused a credential in its
+// userinfo, past its host, or in its query or fragment, and redact.URL prints none of a value that
+// is no plain URL.
 func logServiceTokens(boot bootConfig) {
-	slog.Info("dispatch: verifying service-account tokens", "issuer", redact.URL(boot.OIDCIssuer), "audience", boot.OIDCAudience)
+	for _, issuer := range boot.OIDCIssuers {
+		slog.Info("dispatch: verifying service-account tokens", "name", issuer.Name, "issuer", redact.URL(issuer.URL), "audience", boot.OIDCAudience)
+	}
 }
 
-// serviceTokenVerifier is the verifier of the projected service-account tokens boot's
-// DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It reads
-// nothing: the issuer is discovered in the background (idtoken.LazyVerifier.Run, which main starts at
-// boot) or by the first token, and until then a JWT-shaped bearer is answered 503.
-func serviceTokenVerifier(boot bootConfig) *idtoken.LazyVerifier {
-	if boot.OIDCIssuer == "" {
+// serviceTokenVerifier is the verifier of the projected service-account tokens each issuer of
+// boot's DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It
+// reads nothing: each issuer is discovered in the background (idtoken.VerifierSet.Run, which main
+// starts at boot) or by its first token, and until then such a token is answered 503.
+func serviceTokenVerifier(boot bootConfig) *idtoken.VerifierSet {
+	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
-	return idtoken.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+	return idtoken.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait

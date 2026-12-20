@@ -24,7 +24,7 @@ const (
 
 // serviceTokenIssuer is the shared local issuer plus the two conveniences these
 // tests want: a token for one audience, and a verifier for the audience
-// Dispatch runs with.
+// Dispatch runs with, as Dispatch builds it for one bare issuer URL.
 type serviceTokenIssuer struct {
 	*oidctest.Issuer
 	signing *oidctest.Key
@@ -43,13 +43,9 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
-func (ti *serviceTokenIssuer) verifier(t *testing.T) *idtoken.Verifier {
+func (ti *serviceTokenIssuer) verifier(t *testing.T) *idtoken.VerifierSet {
 	t.Helper()
-	verifier, err := idtoken.New(context.Background(), ti.URL(), serviceTokenAudience)
-	if err != nil {
-		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
-	}
-	return verifier
+	return idtoken.NewVerifierSet([]idtoken.NamedIssuer{{URL: ti.URL()}}, serviceTokenAudience)
 }
 
 // seedServiceTokenIssue gives a service-token test an issue to write on.
@@ -174,11 +170,11 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 }
 
 // issuerDownVerifier is a service-account token verifier whose issuer cannot be reached, as
-// *idtoken.LazyVerifier answers before its issuer is discovered.
+// *idtoken.VerifierSet answers before a token's issuer is discovered.
 type issuerDownVerifier struct{}
 
-func (issuerDownVerifier) Verify(context.Context, string) (idtoken.Claims, error) {
-	return idtoken.Claims{}, fmt.Errorf("%w: the test's issuer is down", idtoken.ErrIssuerUnavailable)
+func (issuerDownVerifier) Verify(context.Context, string) (string, idtoken.Claims, error) {
+	return "", idtoken.Claims{}, fmt.Errorf("%w: the test's issuer is down", idtoken.ErrIssuerUnavailable)
 }
 
 // signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,

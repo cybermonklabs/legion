@@ -101,7 +101,7 @@ Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
 Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
-view-switch timing, bus or stub project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+view-switch timing, bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
 alone builds no broker. The runner decides once, from its own command line, and hands the answer
 to its workers and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start
 with no `playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`,
@@ -159,10 +159,11 @@ A missing table whose version is recorded, or whose creator is not unique, still
 Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
-(`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
-rows read one issue whose seed takes about a minute. Its rows are one serial group that
-overrides `freshDatabase` with no reset, and the group's `beforeAll` resets the database once
-and then seeds, before the first row; each row opens a browser context of its own.
+(`e2e/test.ts`). Two files run it once for a group of rows instead, each group overriding
+`freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its
+first row. `e2e/conversation-large.e2e.ts`'s three rows read one issue whose seed takes about a
+minute: they are one serial group whose `beforeAll` then seeds, and each row opens a browser
+context of its own. `e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
 
 Run the local harness with its isolated database available:
 
@@ -186,6 +187,8 @@ checkout deletes the first one's: give each of two runs that share a checkout it
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
 The tree assertions, browser reads, stored reads and evidence helpers live under `e2e/task-form/`.
+Its rows run in four groups, one for each Playwright worker: a group's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two pages, each in a signed-in context of its own, which the group's first row that reads a page opens from its own `browser`, so that row's time holds the load.
+Each row's fixture is an issue of its own: the row loads it into the priority page's Description with `setMarkdown` from the priority's own text, and opens its version and its paste issue in the issue page by in-app navigation.
 The DisplayVersion record's `display_version.tree` is read from the version editor's DOM, including each task's child blocks in order.
 Run it against one head-built server and web app in Chromium, after the contracts and web builds:
 
@@ -204,8 +207,9 @@ records (`GITHUB_SHA` supplies the commit where it is set).
 `DISPATCH_TASK_FORM_CONTROL` labels a control build's records; unset, it is `head`.
 The `task-form control:near:` controls require the form assertion to reject their actual live
 readings.
-Each row runs four of them, each in a step named for its fixture, on a page and document of its own,
-because one control's time spans the slow-row band across runners.
+Each row runs four of them, each in a step named for its fixture, in the group's Description page,
+from the priority's own text; four to a row because one control once spanned the slow-row band
+across runners.
 The paste's complete tree is compared with the live-policy tree after only the changes recorded
 for that fixture in `task-form-paste.json`; only minted block ids are ignored.
 The result names each recorded change and its paste stage, and independent assertions retain
@@ -377,6 +381,10 @@ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+
+A Firefox that a worker launches makes its profile on `/dev/shm` where that is
+a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
+disk (e2e/browser-profiles.ts says why).
 
 ```bash
 cd packages/dispatch
@@ -1159,13 +1167,49 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 The three stub projects run that layer.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
+
+`e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
+Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
+They and `e2e/margin-ask-layout.e2e.ts` run in `chromium-layout` alone, which the full lane's layout target, `//packages/dispatch:e2e_layout`, runs apart from the spec groups (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
+The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
+The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
+Reading rectangles can force layout inside skipped content without making its text visible.
+The shared browser readers therefore distinguish native box occupancy, content exposure and each element's visibility; `contentVisibilityAuto` stays off so ordinary offscreen text is not missing.
+The visibility controls reject hidden headings while retaining boxless visible overrides and drawn empty or zero-width blocks.
+A separate control folds and unfolds a deep list through its real outline control, verifies the product's `hidden="until-found"` state, and keeps the model and stored document unchanged.
+Room measurements omit undrawn text, but line blockers keep hidden or transparent boxes that still consume space.
+Each level's widest-font calculation still includes every stored text block, including empty and undrawn descendants.
+Shallow stored-tree and block-box comparisons retain those nodes and compare their drawn bits, so hiding a base-drawn block at the head is a difference, never an eligibility exclusion.
+Only the head must match the stored tree: a real base's layout and text room alone decide eligibility, and its actual drawn blocks are the geometry reference.
+An always-run shallow control opens an independent gate-free page with a different rendered source tree and requires a 2 px head shift to remain a comparison failure, including without an optional base build.
+After typing, the caret reading requires editor focus and a collapsed DOM selection synchronized with the model at the required last/deepest target's end.
+It measures that DOM range's own exposed rectangle inside the column and does not substitute model coordinates or an earlier visible target.
+`e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
+Both take their Markdown and expected parsed shape from the shared fixture table.
+The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-deep`; the second reads `ask-in-quotes-nested-60-deep`.
+The closed ask rows compare their full authored structural DOM, including folded source-option lists, and separately require the question's text to be drawn.
+All four cases check the question's room, and both narrow cases put back a frame gate that counts its left side alone as a negative control.
+The top-level and 8-deep cases also compare the frame's geometry with the base, and the 33-deep case checks that removing the nesting gates reports the editor's page-scroll.
+The nested-ask corpus documents remain in the shallow rows' selection too.
+`e2e/shallow-layout.e2e.ts` also holds one row that reads the corpus documents that hold a list or a quote until its 2 px control has parted a kept one from the base at each window.
+The deep and shallow specs compare against a base, and each record names it.
+By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
+With `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` set, the base is another build's web dist: each row opens a second page whose document, scripts and stylesheets come from that dist, against this run's server, and refuses a base page that holds a nesting gate.
+Build the base and run the layout specs against it, from the repository root, with the harness's Postgres provider set as above:
+
+```bash
+packages/envoy/scripts/build-dispatch-build.sh --commit <base> --web-only --out "$TMPDIR/layout-base"
+cd packages/dispatch
+DISPATCH_E2E_LAYOUT_BASE_WEB_DIST="$TMPDIR/layout-base/web" \
+  bun run e2e -- --project=chromium-layout
+```
 
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
@@ -2136,6 +2180,17 @@ context, so the browser has no `navigator.locks`: there a tab holds the person's
 another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
 
+`nestingLayoutProject`:
+`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+(`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
+The full lane's layout target runs it with four workers apart from the spec groups, whose lanes
+name their projects and leave this one out (.github/ci-notes/dispatch-browser.md#layout-job).
+It stays in the default selection, unlike the `-alone`, view-switch timing and bus projects: the duplicate-row guard
+(`e2e/__tests__/row-configurations.test.ts`) and the no-browser listing name no project, so a
+project out of the default selection would drop both files from them.
+`retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
+and the target's deadline, read from one attempt per row, holds each run.
+
 `aloneProjects`:
 The projects a command names: the rows whose claim is a wall-clock time, with the machine to
 themselves.
@@ -2381,9 +2436,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-view-ack-timing`, `chromium-bus`, the
-two `visual` ones, the three stubbed ones and the multiprocess one each set `retries: 0`, each
-for a reason its own paragraph gives.
+none of its own: the three `-alone` projects, `chromium-view-ack-timing`, `chromium-bus`,
+`chromium-layout`, the two `visual` ones, the three stubbed ones and the multiprocess one each set
+`retries: 0`, each for a reason its own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`

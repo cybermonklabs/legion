@@ -309,6 +309,44 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+// TestKMSAppBindingSettingIsRead: BROKER_KMS_APP_SECRETS binds each github-app-kms secret, by the
+// name a session asks for, to one Cloud KMS key version, nil when unset. An entry that is not
+// <name>=<version>, a name that is no agent-secret name, a version that is no key version's full
+// name, and one secret named twice each refuse the start, naming the setting and the entry. Named
+// revert: accept a version of another shape, and its row loads.
+func TestKMSAppBindingSettingIsRead(t *testing.T) {
+	const version = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1"
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KMSAppSecrets != nil {
+		t.Fatalf("KMSAppSecrets = %v, want nil when BROKER_KMS_APP_SECRETS is unset", cfg.KMSAppSecrets)
+	}
+	e := validEnv()
+	e["BROKER_KMS_APP_SECRETS"] = " github.legion=" + version + "\tLEGION_APP=" + version + "\n"
+	if cfg, err = Load(env(e)); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"github.legion": version, "LEGION_APP": version}; !maps.Equal(cfg.KMSAppSecrets, want) {
+		t.Fatalf("KMSAppSecrets = %v, want %v", cfg.KMSAppSecrets, want)
+	}
+	for _, entry := range []string{
+		"github.legion",
+		"github.le_gion=" + version,
+		"github.mallory=projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion",
+		"github.mallory=" + version + "/",
+		"github.legion=" + version,
+	} {
+		e := validEnv()
+		e["BROKER_KMS_APP_SECRETS"] = "github.legion=" + version + " " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_KMS_APP_SECRETS ") || !strings.Contains(err.Error(), strconv.Quote(entry)) {
+			t.Errorf("Load(BROKER_KMS_APP_SECRETS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
 // TestAppOperationsBindingsAreReadFromTheirSetting: BROKER_GITHUB_APP_OPERATIONS binds each caller
 // of the App operations to the stored secret its operations are made as and the App id that
 // secret must name, whitespace-separated <caller>=<SECRET NAME>:<App id> entries; unset binds

@@ -7,10 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -77,9 +80,15 @@ type bootConfig struct {
 	MergeBotModes mergebot.Modes
 	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
-	MergeBotCI         string
+	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
+	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
+	MergeBotStacks mergebot.Stacks
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
+	// MergeBotBroker is DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE
+	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
+	// none.
+	MergeBotBroker brokertokens.Config
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges
@@ -297,14 +306,16 @@ type bootConfig struct {
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
 	MergeBotFast bool
-	// OIDCIssuer and OIDCAudience configure verification of projected
-	// service-account tokens. Both set or neither; empty means no verifier.
-	OIDCIssuer   string
+	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
+	// DISPATCH_OIDC_ISSUER's issuers (idtoken.ParseNamedIssuers), one with no name for a bare issuer
+	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.
+	OIDCIssuers  []idtoken.NamedIssuer
 	OIDCAudience string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
-	// subjects: the verified service-account tokens that read a project's repositories
-	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
-	ProjectRepositoryReaders []string
+	// entries, each a subject bound to one of OIDCIssuers (serviceSubjects): the verified
+	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
+	// Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []api.ServiceSubject
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -431,6 +442,9 @@ type bootConfig struct {
 	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
 	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
 	Writing writingSettings
+	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
+	// for none, and otherwise the login its migrations run as.
+	ClickHouse telemetry.Config
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),

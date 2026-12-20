@@ -122,12 +122,12 @@
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
 # jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 to 17 and 19
 # are not used.
-#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event:
-#      ci.yaml runs on no push;
+#  12. where ci.yaml has no push trigger, a job or step of ci.yaml, or of a workflow only ci.yaml
+#      calls, gated on a push event, which then decides nothing;
 #  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
 #      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
 #      run, and such a job named other than merge_group_check_name gives, with another `if:` than
-#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or needed by ci-ok;
+#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or not needed by ci-ok;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a

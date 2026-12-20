@@ -845,7 +845,7 @@ func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) 
 		t.Errorf("the notice reads %q, want it to open with %q and to say nothing cannot start", told, lead)
 	}
 
-	(&outbox{supervisor: rig.sup}).releaseReviewHold(podUpdateIssue, critic.Token, 1)
+	(&outbox{supervisor: rig.sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).releaseReviewHold(podUpdateIssue, critic.Token, 1)
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
 		t.Errorf("the holds after the held delivery ended undelivered = %+v, want none", holds)
 	}
@@ -892,7 +892,7 @@ func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
 	rig.sweepsSettled(1)
 	rig.wantNoRound("a decline read after the row's hold began")
 
-	(&outbox{supervisor: rig.sup}).releaseReviewHold(podUpdateIssue, critic.Token, row)
+	(&outbox{supervisor: rig.sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).releaseReviewHold(podUpdateIssue, critic.Token, row)
 	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
 		t.Fatalf("after the row ended undelivered the holds are %+v, want none", holds)
 	}

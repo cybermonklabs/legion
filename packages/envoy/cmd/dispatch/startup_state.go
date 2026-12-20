@@ -77,7 +77,7 @@ type startupState struct {
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *idtoken.LazyVerifier
+	serviceTokens   *idtoken.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency

@@ -356,8 +356,8 @@ func TestAGrantTheProjectRuleEndsIsLeftOutBesideAHealthyGrant(t *testing.T) {
 // TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded: the proxy names, in the refusal
 // of a request that still carries a placeholder after the swap, the grant that placeholder was
 // minted for. A live grant's placeholder names its grant, and so does an ended grant's until the
-// sweep deletes its rows; a placeholder the broker never minted names none, and so does an ended
-// grant's once its rows are gone.
+// sweep deletes its rows, endedPlaceholdersKept after the grant ended; a placeholder the broker
+// never minted names none, and so does an ended grant's once its rows are gone.
 func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -379,6 +379,11 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	named("an ended grant's placeholder before the sweep", held, grantID)
+	if _, err := m.deleteSpentPlaceholders(t.Context()); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	named("an ended grant's placeholder the sweep keeps", held, grantID)
+	endedLongAgo(t, m, grantID)
 	if _, err := m.deleteSpentPlaceholders(t.Context()); err != nil {
 		t.Fatalf("the sweep: %v", err)
 	}

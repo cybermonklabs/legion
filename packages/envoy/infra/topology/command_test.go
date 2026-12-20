@@ -107,14 +107,19 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and, in fixed mode, the durable's copies.
+// settle waits for each declared stream's copies and the copies of each declared durable the mode
+// makes: every one in fixed mode, and in fresh mode each one Dispatch does not name afresh.
 func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
-		if mode == reconcile.FixedNames {
-			for _, consumer := range store.Consumers {
-				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+		for _, consumer := range store.Consumers {
+			if mode == reconcile.FixedNames || !consumer.FreshlyNamed {
+				copies := consumer.Config.Replicas
+				if copies == 0 {
+					copies = store.Config().Replicas
+				}
+				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, copies)
 			}
 		}
 	}
@@ -136,7 +141,7 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the six exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the seven exact change lines an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -145,6 +150,7 @@ func madeLines() []string {
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream ENVOY_CI_EVENTS",
+		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 	}
 }
 
@@ -197,7 +203,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all six missing items, sends no mutation, and becomes clean after Apply.
+// Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
@@ -211,13 +217,14 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
 		"stream ENVOY_CI_EVENTS is missing",
+		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 6, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), 7, "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -301,8 +308,18 @@ func (l *refusalLog) snapshot() (string, []time.Time) {
 	return l.buffer.String(), append([]time.Time(nil), l.times...)
 }
 
-// requireRefusals checks the logged server text, timestamp and fixed ten-second retry spacing.
-func requireRefusals(t *testing.T, text string, times []time.Time) {
+// retrySpacing is the wait between authorization refusals the usage text promises ("retried every
+// 10 seconds"), written here rather than read from the code, so a wrong interval fails.
+const retrySpacing = 10 * time.Second
+
+// requireRefusals checks each logged refusal's server text and timestamp, and the retry spacing the
+// loop planned (waits, from command.RecordAdmissionWaits): every wait between refusals is
+// retrySpacing, save the last, which the admission wait's end may cut short, and together they fit
+// in admitWait, the row's --admit-wait. A refusal is followed by a wait unless the loop ends there.
+// A wait never ends early, so each gap between two refusals, as written and as logged, is at least
+// the wait planned between them; the gap also holds the next connect attempt, which a loaded
+// machine stretches, so it has no upper bound here.
+func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.Duration, admitWait time.Duration) {
 	t.Helper()
 	var stamps []time.Time
 	for _, line := range lines(text) {
@@ -316,16 +333,34 @@ func requireRefusals(t *testing.T, text string, times []time.Time) {
 		stamps = append(stamps, when)
 	}
 	require.Len(t, stamps, len(times))
+	if len(times) == 0 {
+		require.Empty(t, waits)
+		return
+	}
+	require.GreaterOrEqual(t, len(waits), len(times)-1, "a refusal the loop retried without a wait: %v", waits)
+	require.LessOrEqual(t, len(waits), len(times), "a wait with no refusal before it: %v", waits)
+	var planned time.Duration
+	for i, wait := range waits {
+		if i < len(waits)-1 {
+			require.Equal(t, retrySpacing, wait, "planned retry spacing")
+		} else {
+			require.Positive(t, wait, "planned retry spacing")
+			require.LessOrEqual(t, wait, retrySpacing, "planned retry spacing")
+		}
+		planned += wait
+	}
+	require.LessOrEqual(t, planned, admitWait, "planned waits %v past the admission wait", waits)
 	for i := 1; i < len(times); i++ {
-		require.InDelta(t, 10, times[i].Sub(times[i-1]).Seconds(), 1, "retry spacing")
-		require.InDelta(t, 10, stamps[i].Sub(stamps[i-1]).Seconds(), 1, "logged retry spacing")
+		require.GreaterOrEqual(t, times[i].Sub(times[i-1]), waits[i-1], "a retry before its planned wait ended")
+		require.GreaterOrEqual(t, stamps[i].Sub(stamps[i-1]), waits[i-1], "a logged retry before its planned wait ended")
 	}
 }
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: A3's 10-second spacing and A4's 25-to-37-second bound are wall-clock bounds.
+	// Not parallel: each row plants a recorder in the package's admission timer, and A3's and A4's
+	// elapsed bounds are wall-clock bounds.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
@@ -355,27 +390,36 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A2", "A2b", "A4", "A6":
 						args = []string{word, "--servers", h.url, "--token-file", h.unlistedFile}
 					}
+					// admit adds the row's --admit-wait and keeps it for requireRefusals.
+					var admitWait time.Duration
+					admit := func(d time.Duration) {
+						admitWait = d
+						args = append(args, "--admit-wait", d.String())
+					}
 					switch row {
 					case "A2b":
-						args = append(args, "--admit-wait", "0")
+						admit(0)
 					case "A3":
-						args = append(args, "--admit-wait", "1m")
+						admit(time.Minute)
 						wantCode = 0
 					case "A4":
-						args = append(args, "--admit-wait", "25s")
+						admit(25 * time.Second)
 					case "A5":
 						// A port the test holds bound and never listening: every dial to it is refused,
 						// and no other process can take the port and answer (testport.Refused).
 						url := "nats://" + testport.Refused(t)
-						args = []string{word, "--servers", url, "--token-file", h.tokenFile, "--admit-wait", "1m"}
+						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
+						admit(time.Minute)
 						// A retry-every-error fault must fail this row without making the test wait a minute.
 						var stop context.CancelFunc
 						ctx, stop = context.WithTimeout(ctx, 6*time.Second)
 						defer stop()
 					case "A6":
-						args = append(args, "--admit-wait", "1m")
+						admit(time.Minute)
 						stderr.cancel = cancel
 					}
+					var waits []time.Duration
+					command.RecordAdmissionWaits(t, func(d time.Duration) { waits = append(waits, d) })
 					started := time.Now()
 					code := run(ctx, args, "", &stdout, stderr)
 					elapsed := time.Since(started)
@@ -384,7 +428,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					require.Equal(t, wantCode, code, text)
 					require.NotContains(t, stdout.String()+text, listedToken)
 					require.NotContains(t, stdout.String()+text, unlistedToken)
-					requireRefusals(t, text, times)
+					requireRefusals(t, text, times, waits, admitWait)
 					switch row {
 					case "A1":
 						require.Empty(t, text)
@@ -417,7 +461,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 6)
+						require.Len(t, watch.take(t), 7)
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -530,20 +574,22 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes only the five streams, and Check owes the missing durable to Dispatch.
-// The write watch catches a command that accidentally uses FixedNames for either word.
-func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
+// Fresh-mode Apply makes the five streams and ClickHouse's durable, which keeps its declared name in
+// every mode, and no durable Dispatch names afresh; Check owes Dispatch's missing durable to
+// Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
+func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS",
+		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
-	require.Len(t, writes, 5)
+	require.Len(t, writes, 6)
 	for _, subject := range writes {
-		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE."), subject)
+		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+"."), subject)
 	}
 	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)

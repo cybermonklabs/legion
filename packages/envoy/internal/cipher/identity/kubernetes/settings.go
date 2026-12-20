@@ -46,7 +46,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	issuers, err := parseIssuers("BROKER_K8S_OIDC_ISSUER", value)
+	issuers, err := idtoken.ParseNamedIssuers("BROKER_K8S_OIDC_ISSUER", value)
 	if err != nil {
 		return Config{}, err
 	}
