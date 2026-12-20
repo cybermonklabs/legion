@@ -120,3 +120,78 @@ func TestTwoMergesOfOnePlanShareTheirMergersAgentOneAtATime(t *testing.T) {
 		})
 	}
 }
+
+// A merge into another issue's branch frees its merger for another task's merge. A task whose own
+// pull request merged into another issue's branch stands at its merge for good: that merge moves
+// nothing, no merger works it (enterReady's merged-base branch), and only a person or the controller
+// ending the issue moves the task (workflow/resume.go). So it occupies no agent (Main's decision of
+// 2026-12-20 on CHECK's review of the merge-reserves change). Task a stands at such a merge, and b's
+// implementer passes, which moves b into its own merge under the same merger. b's merge is owed at
+// once, where the core reads occupancy from the record's running agents, which list a under the
+// merger as record.RunningOf does, and where it reads its tasks. The controls: with a not listed,
+// b's merge is owed as well; with a's own pull request open, a's merge holds the merger and b's merge
+// waits for it, in both reads.
+//
+// The fault it catches is a busy read that counts a's stranded merge, under which b's merge waits for
+// a merger that nothing frees.
+func TestAMergeIntoAnotherIssuesBranchFreesItsMergerForAnotherTasksMerge(t *testing.T) {
+	t.Parallel()
+	line := func(impl string) []LineStep {
+		return []LineStep{{Phase: Implementing, Role: Implementer, Claim: impl, Implements: true}, {Phase: Merging, Role: Merger, Claim: mergerAgent}}
+	}
+	pass := Report{Key: "impl-b-pass", Claim: cImplB, Role: Implementer, Task: "b", Generation: 3, Serving: 3, Entry: 1,
+		Commit: "b1", Summary: "implemented", Record: "rec-impl-b", Version: 1, Body: `{"head":"b1"}`, Session: "s-impl-b"}
+	owedMerge := func(effects []Effect) int {
+		n := 0
+		for _, f := range effects {
+			if f.Kind == EffectOweTask && f.Owe.Task == "b" && f.Owe.Place == 2 {
+				n++
+			}
+		}
+		return n
+	}
+	stacked := Task{ID: "a", Line: line(cImplA), At: 2, State: TaskRunning, PullState: PullRequestMerged, PullMergedIntoIssueBase: true}
+	open := Task{ID: "a", Line: line(cImplA), At: 2, State: TaskRunning, PullState: PullRequestOpen, PullHead: "a1"}
+	for _, tc := range []struct {
+		name          string
+		a             Task
+		known, listed bool
+		owed          bool
+	}{
+		{name: "the record lists a under the merger", a: stacked, known: true, listed: true, owed: true},
+		{name: "occupancy read from the tasks", a: stacked, owed: true},
+		{name: "control: a not listed", a: stacked, known: true, owed: true},
+		{name: "control: a's own pull request open, a listed", a: open, known: true, listed: true},
+		{name: "control: a's own pull request open, occupancy read from the tasks", a: open},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, MovedAt: 100,
+				PullRequest: PullRequest{State: PullRequestOpen, Head: "b1"},
+				Tasks:       []Task{tc.a, {ID: "b", Line: line(cImplB), At: 1, State: TaskRunning, PullState: PullRequestOpen, PullHead: "b1"}},
+				Runs:        []Run{{Task: "b", Place: 1, Role: Implementer, Claim: cImplB, Entry: 1, Given: true}},
+				LastEffect:  10,
+			}
+			if tc.known {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "b", Place: 1, ClaimAgent: cImplB}}
+				if tc.listed {
+					s.RunningAgents = []AgentOccupant{{Task: "a", Place: 2, ClaimAgent: mergerAgent}, {Task: "b", Place: 1, ClaimAgent: cImplB}}
+				}
+			}
+			moved, effects := Step(s, NewReport(200, pass))
+			b, _ := taskOf(moved.Tasks, "b")
+			if b.At != 2 {
+				t.Fatalf("b after its pass stands at %d; want its merge, place 2; effects = %+v", b.At, effects)
+			}
+			if tc.owed && (owedMerge(effects) != 1 || b.Wait != "") {
+				t.Fatalf("b's merge was owed %d times at its move, b waiting %q; want it owed once: a stands at its merge for good and occupies no agent; effects = %+v",
+					owedMerge(effects), b.Wait, effects)
+			}
+			if !tc.owed && (owedMerge(effects) != 0 || b.Wait != WaitAgent) {
+				t.Fatalf("b's merge was owed %d times at its move, b waiting %q; want it waiting for the merger: a's merge, its pull request open, holds it; effects = %+v",
+					owedMerge(effects), b.Wait, effects)
+			}
+		})
+	}
+}

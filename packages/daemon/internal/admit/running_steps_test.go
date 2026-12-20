@@ -331,11 +331,11 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 // LEGION-306's plan holds two tasks, each of one implementer step and needing nothing, so each
 // merges by itself, and both stand at their merges with the merger's claim suspended. One task's
 // pull request is open; the other's merged into the branch of another issue, which moves nothing,
-// so that task stays at its merge with nothing left for the merger there. The promotion starts the
-// merge of the task whose pull request is open, and that start waits for the issue's one merger,
-// which the other task's merge holds (workflow's waitForAgent): the open merge stands in line for
-// the merger, which its agent's hand-on gives it once the other merge lets it go, and is not passed
-// over. Two orders:
+// so that task stays at its merge for good with nothing left for the merger there. That task
+// occupies no agent, though the record lists it under the merger (record.RunningOf), so the
+// promotion starts the merge of the task whose pull request is open at once, and does not make it
+// wait for a merger that the stranded merge would hold until a person or the controller ends the
+// issue (Main's decision of 2026-12-20 on CHECK's review of the merge-reserves change). Two orders:
 //   - the open task a first, the other task b held there by its owner's escalation: b, the last
 //     unfinished task in id order, is the task the issue-wide merge row names;
 //   - the other task a first, still running at its merge, and the open task b after it: one claim
@@ -345,11 +345,11 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 // The faults it catches are the promotion's owners judged on the issue-wide merge (its control:
 // startMidPhaseMembers skipping the member while the issue-wide merge row's pull request is merged,
 // the former workflow.PhaseFinished, under which in the first order b's merged #45 leaves a's merge
-// with no start and no wait, so no hand-on ever reaches it while #42 is open), and a finished
-// merge's worker answering for the claim before it is passed over (its control: startMidPhaseMembers
-// dropping finished steps from the workers OpenStepWorkers names, under which in the second order
-// a's finished merge takes the merger's one worker and b's merge is given neither a start nor a
-// wait).
+// with no start), a finished merge's worker answering for the claim before it is passed over (its
+// control: startMidPhaseMembers dropping finished steps from the workers OpenStepWorkers names, under
+// which in the second order a's finished merge takes the merger's one worker and b's merge is given
+// no start), and a busy read that counts the stranded merge, under which the open merge waits for
+// the merger.
 func TestAPromotionTakesUpOneTasksMergeBesideAnotherTasksMergeIntoAnotherIssuesBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -431,12 +431,15 @@ func TestAPromotionTakesUpOneTasksMergeBesideAnotherTasksMergeIntoAnotherIssuesB
 					t.Fatal(err)
 				}
 				open, ok := stored.TaskOf(tc.open)
-				if !ok || open.State != record.TaskRunning || open.Place != merge || open.StepWait != record.StepWaitAgent {
-					t.Fatalf("after the promotion task %s of %s reads %+v, want its merge running and waiting for the merger %s's merge holds: its #42 is open",
+				if !ok || open.State != record.TaskRunning || open.Place != merge || open.StepWait != "" {
+					t.Fatalf("after the promotion task %s of %s reads %+v, want its merge running and waiting for nothing: %s's merge into another issue's branch holds no merger",
 						tc.open, member, open, tc.stacked)
 				}
 			})
 			_, runs := enteredRoles(t, pool, member)
+			if run := record.EntryRunAt(runs, member, 1, claim.RoleMerger, merge.StepPlace(tc.open), true); run.Entry.Entry == 0 || run.Ref.Place() != merge.StepPlace(tc.open) {
+				t.Fatalf("the merger's run of %s at %s's merge = %+v, want its own entry: its #42 is open and the merger is free", member, tc.open, run)
+			}
 			if run := record.EntryRunAt(runs, member, 1, claim.RoleMerger, merge.StepPlace(tc.stacked), true); run.Entry.Entry != 0 {
 				t.Fatalf("the merger's run of %s at %s's merge = %+v, want none: its #45 merged into another issue's branch", member, tc.stacked, run)
 			}
