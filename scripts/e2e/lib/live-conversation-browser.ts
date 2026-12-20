@@ -280,6 +280,9 @@ export class ConversationPage {
   session = "";
   /** The Dispatch and web under test predate event rows (`--older-dispatch`). */
   olderDispatch = false;
+  /** The run's report is `main`'s drawing for a later run to judge against
+   *  (`--records-reference`), so each phase's report keeps every row its page drew. */
+  recordsReference = false;
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
   private rowWatch: RowWatch | undefined;

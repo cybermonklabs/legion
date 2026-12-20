@@ -56,6 +56,7 @@ async function drive(): Promise<number> {
       "history-page": { type: "boolean" },
       listener: { type: "string" },
       "main-reference": { type: "string" },
+      "records-reference": { type: "boolean" },
       "native-attachments": { type: "string" },
       "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
@@ -72,7 +73,7 @@ async function drive(): Promise<number> {
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
-                                       [--older-dispatch] [--main-reference FILE]
+                                       [--older-dispatch] [--main-reference FILE | --records-reference]
        bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
                                        --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
@@ -114,6 +115,8 @@ report of the --baseline --older-dispatch run of the same plugins. Each case mus
 that run drew it: once, in its style and words, and none lost or added, but for a row not the
 person's that this web draws as an event row, and a Send at its journal place.
 The exposure guard still judges a legacy person's row of an event frame as that event.
+--records-reference: with --baseline --older-dispatch --plugins-from on main's web (c-old-clients
+step 1's reference run), each phase's report keeps every row its page drew, for --main-reference.
 --send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
 control is the head with each accepted Send kept at its press place until a reload; case 3's is the
 head with the restored Send placed at its stored time. The guide's patch makes each, on its own
@@ -237,6 +240,19 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     );
   }
   if (
+    values["records-reference"] &&
+    (!values.baseline ||
+      !values["older-dispatch"] ||
+      values["plugins-from"] === undefined ||
+      focused.length > 0 ||
+      profile !== undefined ||
+      codexStack)
+  ) {
+    throw new Error(
+      "--records-reference goes with --baseline --older-dispatch --plugins-from alone, the regular cases on main's web"
+    );
+  }
+  if (
     values.baseline &&
     (((focused.includes("history-page") || focused.includes("copied-rows")) &&
       focused.length > 1) ||
@@ -299,7 +315,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, MainReference, sessionWindows },
+    { dispatchLogRefusals, historyProbeExcused, MainReference, sessionWindows, unjudgedLine },
     { claudeQuestionScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
@@ -496,6 +512,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses = view.historyProbeResponses;
         historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
+        view.recordsReference = values["records-reference"] === true;
         // The driver's Claude Code terminal, as `historyPageScenario` starts it, for the cases a
         // person types or answers there.
         const claudeTerminal = {
@@ -821,6 +838,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       values.baseline && mainReference === undefined ? `; baseline expects ${item.baseline}` : "";
     console.log(`${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`);
     for (const failure of item.failures) console.log(`  ${failure}`);
+    for (const pair of item.wordsNotCompared ?? []) console.log(unjudgedLine(item, pair));
   }
   for (const failure of [...browserErrors, ...failures]) console.error(failure);
   console.log(`Conversation proof: ${verdict}`);
