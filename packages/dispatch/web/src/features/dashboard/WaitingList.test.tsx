@@ -77,8 +77,11 @@ function PagedList({
  *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). `redraw` draws
  *  the list again with other items, and with `names` where it is given, under the same
  *  providers. */
-function drawList(items: readonly WaitingItem[], page: DashboardPage) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function drawList(
+  items: readonly WaitingItem[],
+  page: DashboardPage,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
@@ -235,6 +238,35 @@ test("a waiting ask draws its issue and priority in one card head on both pages"
       expect(row.querySelector("[data-ask-answer]")).not.toBeNull();
     } finally {
       view.unmount();
+    }
+  }
+});
+
+test("an approval on either Dashboard names its requested document and version in the card", () => {
+  const ask = asksOpenBody.find((row) => row.kind === "approval") as unknown as IssueAskRow;
+  if (ask.approval === undefined) throw new Error("the fixture has no approval request");
+  const artifact = ISSUE.artifacts?.find((document) => document.id === ask.approval?.artifact_id);
+  if (artifact === undefined) throw new Error("the fixture has no requested document");
+  const item: WaitingItem = {
+    ask,
+    at: ask.created_at,
+    documents: ask.approval.documents ?? [],
+    id: ask.id,
+    kind: "approval",
+  };
+  for (const page of ["today", "new"] as const) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["artifact", artifact.id], artifact);
+    const view = drawList([item], page, client);
+    try {
+      const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
+      const state = row.querySelector("[data-approval-state]");
+      expect(state).not.toBeNull();
+      expect(state?.textContent).toContain("spec.md");
+      expect(state?.textContent).toContain("v2");
+    } finally {
+      view.unmount();
+      client.clear();
     }
   }
 });
