@@ -75,6 +75,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		return input, writtenOnly
 	}
 	input.Unread = func(name string) (string, bool) {
+		if len(h.Missing) > 0 { return "a gap", true }
 		gap, touched := h.Touched(name)
 		if !touched {
 			return "", false
