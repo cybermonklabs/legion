@@ -117,7 +117,8 @@ bun_test(
 # the first command of the test script). Two files run a row under zsh, which skips where zsh is
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
 # replace-blocks-guard.test.ts and migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no
-# server.
+# server, and preview-postgres.test.ts skips where no PostgreSQL server is installed under
+# /usr/lib/postgresql (or named by PREVIEW_PG_BIN).
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
