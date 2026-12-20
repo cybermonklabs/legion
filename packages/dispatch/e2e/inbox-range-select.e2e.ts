@@ -1604,6 +1604,28 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
       };
       read("armed");
       window.addEventListener("scroll", () => read("scroll"));
+      const watched = document.querySelector(`[data-inbox-row="${id}"]`);
+      if (watched !== null) {
+        const lines = () =>
+          [...(watched.firstElementChild?.children ?? [])]
+            .map((line) => {
+              const r = line.getBoundingClientRect();
+              const name = [...line.attributes].map((a) => a.name).filter((n) => n.startsWith("data-")).join("|");
+              return `${name || line.tagName}:${r.height.toFixed(1)}w${r.width.toFixed(1)}`;
+            })
+            .join(" ");
+        new ResizeObserver(() => read(`resize ${lines()}`)).observe(watched);
+        const original = window.scrollTo.bind(window);
+        const by = window.scrollBy.bind(window);
+        window.scrollTo = ((...args: Parameters<typeof window.scrollTo>) => {
+          read(`scrollTo-call ${JSON.stringify(args)} ${lines()}`);
+          original(...args);
+        }) as typeof window.scrollTo;
+        window.scrollBy = ((...args: Parameters<typeof window.scrollBy>) => {
+          read(`scrollBy-call ${JSON.stringify(args)} ${lines()}`);
+          by(...args);
+        }) as typeof window.scrollBy;
+      }
     }, landing);
     const before = await scrollPositions(page);
     await bar(page).getByRole("button", { name: "Dismiss selected threads" }).click();
