@@ -150,8 +150,9 @@ set -euo pipefail
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
 set +x
 
+# With no token file, the plain command, escaped as ci-log-command escapes it.
 private_names_command() {
-  local name=$1 message=$2
+  local name=$1 message=$2 plain property value separator=' '
   shift 2
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
     case ${CI_LOG_STEP_WRITER:-} in
@@ -168,7 +169,19 @@ private_names_command() {
     [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
     return "${statuses[1]}"
   fi
-  printf '::%s::%s\n' "$name" "$message" >&2
+  plain=::$name
+  for property in "$@"; do
+    value=${property#*=}
+    value=${value//'%'/%25}
+    value=${value//$'\r'/%0D}
+    value=${value//$'\n'/%0A}
+    value=${value//:/%3A}
+    plain+=$separator${property%%=*}=${value//,/%2C}
+    separator=,
+  done
+  message=${message//'%'/%25}
+  message=${message//$'\r'/%0D}
+  printf '%s::%s\n' "$plain" "${message//$'\n'/%0A}" >&2
 }
 
 # A relative path argument is read from the caller's directory, so it is prefixed with that
@@ -560,22 +573,6 @@ if [ ${#terms[@]} -gt 0 ]; then
   search_paths "$term_label" -E -i -f "$patterns_file"
 fi
 
-# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
-# reads them.
-escape_data() {
-  local text=${1//'%'/%25}
-  text=${text//$'\r'/%0D}
-  printf '%s' "${text//$'\n'/%0A}"
-}
-
-# escape_property <text>: text as a workflow command's property value: escaped as a message is,
-# and its ":" and "," too.
-escape_property() {
-  local text
-  text=$(escape_data "$1")
-  text=${text//:/%3A}
-  printf '%s' "${text//,/%2C}"
-}
 # The records name each file by its own path, so they are made unique by file and line before any
 # path is masked: two files that print alike once masked count as two findings.
 if [ -s "$hits" ]; then
@@ -587,17 +584,10 @@ if [ -s "$hits" ]; then
     rest=${hit#*$'\t'}
     label=${rest%%$'\t'*}
     path=$(mask "${rest#*$'\t'}")
-    if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
-      if [ "$line" = 0 ]; then
-        private_names_command error "$path: $label"
-      else
-        private_names_command error "$path:$line: $label" "file=$path" "line=$line"
-      fi
-    elif [ "$line" = 0 ]; then
-      printf '::error::%s\n' "$(escape_data "$path: $label")" >&2
+    if [ "$line" = 0 ]; then
+      private_names_command error "$path: $label"
     else
-      printf '::error file=%s,line=%s::%s\n' "$(escape_property "$path")" "$line" \
-        "$(escape_data "$path:$line: $label")" >&2
+      private_names_command error "$path:$line: $label" "file=$path" "line=$line"
     fi
   done < "$hits"
   echo "check-private-names: $findings finding(s) ($scanned). This repository is public, so:"

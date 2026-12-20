@@ -206,7 +206,7 @@ if sys.argv[4] == "1":
     print("K9_SOURCE unpaced broker-client-manifest", hashlib.sha256((evidence / "candidate-client-sources.json").read_bytes()).hexdigest())
 overlay.write_text(json.dumps({"Replace": replacements}) + "\n")
 PY
-  ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
+  ci_log_guard go -C "$tree/packages/daemon" test -overlay "$overlay" -c -tags e2e -o "$out" ./internal/daemon/ || return 1
   printf 'K9_SOURCE driver %s\n' "$(sha256sum "$out")"
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }

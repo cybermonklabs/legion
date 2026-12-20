@@ -5,10 +5,10 @@
 # them: what actions/setup-go does with `go-download-base-url: https://go.dev/dl`, `token: ''` and
 # `cache: false`, from the same source.
 #
-# Its caller is the Kubernetes Job that tools/models/internal/buildjob writes (job.go's script): a
-# plain container with no actions/setup-go, which points GITHUB_ENV and GITHUB_PATH at files of its
-# scratch directory and RUNNER_TEMP at that directory, and reads the two files back before it
-# builds the models command with this Go.
+# Its callers are the Kubernetes Job that tools/models/internal/buildjob writes (job.go's script)
+# and scripts/e2e/dispatch-browser-timing/job-build.sh: each runs with no actions/setup-go, points
+# GITHUB_ENV and GITHUB_PATH at files of its scratch directory and RUNNER_TEMP at that directory,
+# and reads the two files back before it builds with this Go.
 #
 # GOTOOLCHAIN=local is written first, before anything can fail, as setup-go writes it: a failed
 # install then leaves the job either no go at all or the image's own go, which refuses the version
@@ -26,6 +26,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
+# Its callers source the env file as shell, so it gets a plain line, not a ci_file_env record.
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"
 gomod=${1:?usage: go-install-archive.sh <go.mod>}
 version=$(sed -n 's/^toolchain go\([0-9][0-9.a-z]*\)$/\1/p' "$gomod")
@@ -62,4 +63,5 @@ mkdir -p "$dest"
 tar -xzf "$temp/$file" -C "$dest"
 rm -f "$temp/$file" "$temp/go-releases.json"
 "$dest/go/bin/go" version
+# Its callers, not a runner, read the path file: one plain line they put first on PATH.
 echo "$dest/go/bin" >>"${GITHUB_PATH:?GITHUB_PATH must name the path file of the runner}"

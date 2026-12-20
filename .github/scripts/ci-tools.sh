@@ -258,8 +258,8 @@
 # .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
 # those five seams, so every case runs this file's own code and no case reaches the network.
 
-# shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
+# shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 ci_tools__scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return 1
 

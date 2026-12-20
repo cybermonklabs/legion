@@ -195,7 +195,7 @@ build_daemon_driver() {
   local ldflags=() race=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
+  ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,

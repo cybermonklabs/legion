@@ -128,8 +128,7 @@ for order, first, second in (("stderr-first", "stderr", "stdout"), ("stdout-firs
 # stdout-in-block: standard error up to its first stop, then all of standard output, then the rest
 # of standard error, all under one state. A batch hands the parser its standard error lines first
 # (ProcessInvoker.cs:417-440), so a stdout line written beside a block can reach it while the block
-# is open; the runner's own reader dropped a step's own `::warning::` written on stdout just after
-# a block in 32 of 50 runs. A step's own command beside a block survives this order only on stderr.
+# is open. A step's own command beside a block survives this order only on stderr.
 stops = [i for i, line in enumerate(streams["stderr"]) if (parse(line, REGISTERED) or ("",))[0] == "stop-commands"]
 cut = stops[0] + 1 if stops else len(streams["stderr"])
 st = State()

@@ -207,8 +207,6 @@ while IFS= read -r leg; do
   src=${taken_dir[$leg]}
   for part in blob-report rows; do
     if [ -d "$src/$part" ]; then
-      # The colliding paths are named after find's block closes, outside it, where the runner acts
-      # on the ::error:: lines; the loop beside find would write them while its block is open.
       collided=()
       if ! ci_log_guard_stderr find "$src/$part" -type f -print0 |
         while IFS= read -r -d '' file; do

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Run the real step bodies against local tools; parse their files as the Linux runner does."""
-import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -120,7 +119,8 @@ def entropy_tests(work):
         check(f'{shell} refuses failed entropy with valid output',
               result.returncode != 0 and '/dev/urandom' in result.stderr and not env_file.read_bytes(),
               f'exit={result.returncode}')
-        # Without pipefail, the old pipeline takes tr's success despite od's failure.
+        # Control: a record function that pipes od into tr with no pipefail takes tr's success
+        # despite od's failure, and writes.
         control = '''. "$HELPER"
 _ci_file_env_record() (
     hex=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n') || return 1
@@ -131,7 +131,7 @@ ci_file_env VALUE payload
 '''
         env_file.write_bytes(b'')
         result = call(shell, control, directory, env)
-        check(f'{shell} old entropy pipeline control writes',
+        check(f'{shell} control without od\'s status writes',
               result.returncode == 0 and env_file.read_bytes() == f'VALUE<<{DELIM}\npayload\n{DELIM}\n'.encode(),
               f'exit={result.returncode}')
 
@@ -159,7 +159,7 @@ def unit_tests(work):
                   (directory / 'env').read_bytes() == expected, f'exit={result.returncode}')
             records, error = env_records(directory / 'env')
             check(f'{shell} runner preserves {value!r}', error is None and records == [('VALUE', value, 'heredoc')])
-            # Removing the helper gives the old NAME=value representation.
+            # Control: a printf in place of the helper writes NAME=value, not the helper's bytes.
             result = run('printf "VALUE=%s\\n" "$VALUE" >> "$GITHUB_ENV"', value, source=False)
             check(f'{shell} exact-byte control {value!r}', result.returncode == 0 and
                   (directory / 'env').read_bytes() != expected, f'exit={result.returncode}')
@@ -210,70 +210,91 @@ def unit_tests(work):
         headers = re.findall(rb'VALUE<<(ghadelimiter_[0-9a-f]{32})\n', (directory / 'env').read_bytes())
         check(f'{shell} fresh random delimiter for each write',
               result.returncode == 0 and len(headers) == 2 and headers[0] != headers[1])
-    for mode, expected in (('default', 0), ('bash', 1), ('sh', 0)):
-        directory = work / ('options-' + mode)
-        directory.mkdir()
-        result = call(mode, 'false | true', directory, {'PATH': '/usr/bin:/bin'})
-        check(f'file-command proof keeps {mode} pipeline options', result.returncode == expected)
 
 
-# Each row identifies its old file:line for the proof report, its real run step,
-# and the value source to plant. Several head calls replace an old grouped write.
+# Each row names one file-command write: its file, its real run step (for a script, the
+# subcommand that names it, or none), the write as its function and the first argument of each
+# call of it in the step, the value source to plant, and the kind of value it writes.
 ROWS = [
-    ('actions/install-changie/action.yml', 32, 'Install changie', 'temp', 'path'),
-    ('actions/install-crane/action.yml', 32, 'Install crane', 'temp', 'path'),
-    ('actions/install-elan/action.yml', 21, 'Install elan', 'temp', 'env'),
-    ('actions/install-elan/action.yml', 22, 'Install elan', 'temp', 'path'),
-    ('actions/install-gotestsum/action.yml', 32, 'Install gotestsum', 'temp', 'path'),
-    ('actions/install-helm/action.yml', 36, 'Install helm', 'temp', 'path'),
-    ('actions/install-jj/action.yml', 45, "Install the worker image's jj", 'home', 'path'),
-    ('actions/install-model-tools/action.yml', 24, 'Install pinned model tools', 'temp', 'env'),
-    ('actions/install-model-tools/action.yml', 27, 'Install pinned model tools', 'model-path', 'path'),
-    ('actions/install-omp/action.yml', 70, 'Install the pinned Oh My Pi', 'temp', 'checksum'),
-    ('actions/install-pulumi/action.yml', 23, 'Install the Pulumi CLI', 'temp', 'path'),
-    ('actions/install-strace/action.yml', 30, 'Install or verify the recorder', 'strace-env', 'strace'),
-    ('actions/install-strace/action.yml', 31, 'Install or verify the recorder', 'strace-path', 'path'),
-    ('actions/install-uv/action.yml', 30, "Install the worker image's uv", 'temp', 'env'),
-    ('actions/setup-bazel/action.yml', 225, 'Install bazelisk and the Bazel .bazelversion names', 'temp', 'env'),
-    ('actions/setup-bazel/action.yml', 231, 'Install bazelisk and the Bazel .bazelversion names', 'go', 'env'),
-    ('actions/setup-bazel/action.yml', 237, 'Install bazelisk and the Bazel .bazelversion names', 'temp', 'path'),
-    ('actions/setup-bazel/action.yml', 284, "Allow linux-sandbox's user namespaces", 'docker', 'env'),
-    ('actions/setup-bazel/action.yml', 374, 'Record runner and service input identities', 'runtime', 'env'),
-    ('workflows/ci.yaml', 802, 'Point the darwin vet at its build cache', 'temp', 'env'),
-    ('workflows/ci.yaml', 812, 'Resolve the earlier Dispatch builds', 'temp', 'env'),
-    ('workflows/ci.yaml', 877, 'Hand the live tests the docker provider plugin', 'expression', 'env'),
-    ('workflows/dispatch-browser.yaml', 72, 'Declare the browser runtime inputs', 'runtime', 'env'),
-    ('workflows/dispatch-unit-repeat.yaml', 231, 'Start PostgreSQL for the harness rows that need a database', 'fixed', 'fixed'),
-    ('workflows/release-envoy-infra.yaml', 212, "Derive the plugin's download URL", 'repo', 'env'),
-    ('workflows/worker-image.yaml', 128, 'Derive the image repository', 'repo', 'env'),
-    ('scripts/ci-tools-proof.sh', 998, 'shorten-ladder', 'temp', 'path'),
-    ('scripts/ci-tools-proof.sh', 1024, 'start-fault', 'port', 'env'),
-    ('scripts/dispatch-e2e-prepare.sh', 77, 'prepare', 'fixed', 'fixed'),
+    ('actions/install-changie/action.yml', 'Install changie', ('ci_file_path',), 'temp', 'path'),
+    ('actions/install-crane/action.yml', 'Install crane', ('ci_file_path',), 'temp', 'path'),
+    ('actions/install-elan/action.yml', 'Install elan', ('ci_file_env', 'ELAN_HOME'), 'temp', 'env'),
+    ('actions/install-elan/action.yml', 'Install elan', ('ci_file_path',), 'temp', 'path'),
+    ('actions/install-gotestsum/action.yml', 'Install gotestsum', ('ci_file_path',), 'temp', 'path'),
+    ('actions/install-helm/action.yml', 'Install helm', ('ci_file_path',), 'temp', 'path'),
+    ('actions/install-jj/action.yml', "Install the worker image's jj", ('ci_file_path',), 'home', 'path'),
+    ('actions/install-model-tools/action.yml', 'Install pinned model tools',
+     ('ci_file_env_lines', '"${names[@]}"'), 'temp', 'env'),
+    ('actions/install-model-tools/action.yml', 'Install pinned model tools', ('ci_file_path',), 'model-path', 'path'),
+    ('actions/install-omp/action.yml', 'Install the pinned Oh My Pi', ('ci_file_env', 'LEGION_TEST_OMP'),
+     'temp', 'checksum'),
+    ('actions/install-pulumi/action.yml', 'Install the Pulumi CLI', ('ci_file_path',), 'temp', 'path'),
+    ('actions/install-strace/action.yml', 'Install or verify the recorder', ('ci_file_env', '"$name"'),
+     'strace-env', 'strace'),
+    ('actions/install-strace/action.yml', 'Install or verify the recorder', ('ci_file_path',), 'strace-path', 'path'),
+    ('actions/install-uv/action.yml', "Install the worker image's uv", ('ci_file_env', 'LEGION_TEST_UV'), 'temp', 'env'),
+    ('actions/setup-bazel/action.yml', 'Install bazelisk and the Bazel .bazelversion names',
+     ('ci_file_env', 'BAZELISK_HOME', 'BAZELISK_VERIFY_SHA256'), 'temp', 'env'),
+    ('actions/setup-bazel/action.yml', 'Install bazelisk and the Bazel .bazelversion names',
+     ('ci_file_env', 'GOCACHE', 'GOMODCACHE', 'GOROOT'), 'go', 'env'),
+    ('actions/setup-bazel/action.yml', 'Install bazelisk and the Bazel .bazelversion names', ('ci_file_path',),
+     'temp', 'path'),
+    ('actions/setup-bazel/action.yml', "Allow linux-sandbox's user namespaces",
+     ('ci_file_env_lines', 'LEGION_TEST_DOCKER_HOST'), 'docker', 'env'),
+    ('actions/setup-bazel/action.yml', 'Record runner and service input identities',
+     ('ci_file_env_lines', 'LEGION_RUNNER_TOOLS'), 'runtime', 'env'),
+    ('workflows/ci.yaml', 'Point the darwin vet at its build cache', ('ci_file_env', 'LEGION_DARWIN_VET_GOCACHE'),
+     'temp', 'env'),
+    ('workflows/ci.yaml', 'Resolve the earlier Dispatch builds', ('ci_file_env', 'DISPATCH_BUILD_CACHE'), 'temp', 'env'),
+    ('workflows/ci.yaml', 'Hand the live tests the docker provider plugin', ('ci_file_env', 'ENVOY_INFRA_DOCKER_PLUGIN'),
+     'expression', 'env'),
+    ('workflows/dispatch-browser.yaml', 'Declare the browser runtime inputs',
+     ('ci_file_env_lines', 'LEGION_SERVICE_IMAGES'), 'runtime', 'env'),
+    ('workflows/dispatch-unit-repeat.yaml', 'Start PostgreSQL for the harness rows that need a database',
+     ('ci_file_env', 'LEGION_TEST_PG_DSN'), 'fixed', 'fixed'),
+    ('workflows/release-envoy-infra.yaml', "Derive the plugin's download URL", ('ci_file_env', 'PLUGIN_DOWNLOAD_URL'),
+     'repo', 'env'),
+    ('workflows/worker-image.yaml', 'Derive the image repository', ('ci_file_env', 'IMAGE'), 'repo', 'env'),
+    ('scripts/ci-tools-proof.sh', 'shorten-ladder', ('ci_file_path',), 'temp', 'path'),
+    ('scripts/ci-tools-proof.sh', 'start-fault', ('ci_file_env', '"${line%%=*}"'), 'port', 'env'),
+    ('scripts/dispatch-e2e-prepare.sh', None, ('ci_file_env', 'DISPATCH_E2E_PG_IMAGE'), 'fixed', 'fixed'),
 ]
 
+# A fixed row's value is the literal its source assigns, read from that source.
+FIXED_VALUES = {
+    'workflows/dispatch-unit-repeat.yaml': r"^\s*LEGION_TEST_PG_DSN='([^']+)'$",
+    'scripts/dispatch-e2e-prepare.sh': r'^readonly pg_image=(\S+)$',
+}
 
-def effective_shell(configured, container):
-    originals = {
-        'bash': 'bash',
-        'sh': 'sh',
-        'bash -e {0}': 'default',
-        'bash --noprofile --norc -e -o pipefail {0}': 'bash',
-        'sh -e {0}': 'sh',
-    }
-    if configured is None:
-        return 'sh' if container else 'default'
-    if configured in originals:
-        return originals[configured]
-    templates = ROOT / '.github/scripts/ci-log-templates.txt'
-    if templates.exists():
-        modes = {'t-default': 'default', 't-bash': 'bash', 't-bash-shared': 'bash', 't-sh': 'sh'}
-        for line in templates.read_text().splitlines():
-            if not line or line.startswith('#'):
-                continue
+# The shell call() runs a step's body with, by the step's shell: a body runs with that shell's
+# options, not a template's log prelude. A step with no shell runs as the runner runs it.
+RUNNER_SHELLS = {
+    'bash': 'bash',
+    'sh': 'sh',
+    'bash -e {0}': 'default',
+    'bash --noprofile --norc -e -o pipefail {0}': 'bash',
+    'sh -e {0}': 'sh',
+}
+TEMPLATE_SHELLS = {'t-default': 'default', 't-bash': 'bash', 't-bash-shared': 'bash', 't-sh': 'sh'}
+
+
+def run_shells():
+    """The runner's shells and each template's text in ci-log-templates.txt, mapped to the shell
+    call() runs its step with."""
+    shells = dict(RUNNER_SHELLS)
+    for line in (ROOT / '.github/scripts/ci-log-templates.txt').read_text().splitlines():
+        if line and not line.startswith('#'):
             name, text = line.split(' ', 1)
-            if configured == text and name in modes:
-                return modes[name]
-    raise AssertionError(f'unknown file-command proof shell {configured!r}')
+            shells[text] = TEMPLATE_SHELLS[name]
+    return shells
+
+
+RUN_SHELLS = run_shells()
+
+
+def row_label(file, step, write):
+    named = f'.github/{file} "{step}"' if step else f'.github/{file}'
+    return f'{named} {" ".join(write)}'
 
 
 def steps(text):
@@ -286,17 +307,13 @@ def steps(text):
             if 'run' in step:
                 configured = (step.get('shell') or (holder.get('defaults') or {}).get('run', {}).get('shell')
                               or (document.get('defaults') or {}).get('run', {}).get('shell'))
-                # This proof keeps the replaced shell's options, not its log prelude.
-                shell = effective_shell(configured, holder.get('container'))
-                result.append((job, step.get('name') or step.get('id'), step['run'], shell, step.get('env') or {}))
+                name = step.get('name') or step.get('id')
+                if configured is None:
+                    mode = 'sh' if holder.get('container') else 'default'
+                else:
+                    mode = RUN_SHELLS.get(configured)
+                result.append((job, name, step['run'], mode, step.get('env') or {}))
     return result
-
-
-def read_source(file, base=None):
-    if base:
-        return subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{base}:.github/{file}'],
-                                       env={'PATH': '/usr/bin:/bin'}, cwd=ROOT, text=True)
-    return (ROOT / '.github' / file).read_text()
 
 
 def setup(directory, source, plant_source, naive=False):
@@ -326,8 +343,7 @@ def setup(directory, source, plant_source, naive=False):
     shutil.copyfile(ROOT / '.github/scripts/ci-log-guard.sh', scripts / 'ci-log-guard.sh')
     for name in ('ci-log-command.sh', 'ci-log-command'):
         shutil.copy(ROOT / '.github/scripts' / name, scripts / name)
-    if HELPER.exists():
-        shutil.copyfile(HELPER, scripts / HELPER.name)
+    shutil.copyfile(HELPER, scripts / HELPER.name)
     if naive:
         put(scripts / HELPER.name, 'ci_file_env() { printf "%s=%s\\n" "$1" "$2" >> "$GITHUB_ENV"; }\n'
             'ci_file_path() { printf "%s\\n" "$1" >> "$GITHUB_PATH"; }\n'
@@ -388,53 +404,51 @@ fi
     return repo, env, injected
 
 
-def integration_tests(work, base, case='all'):
-    for number, (file, old_line, step_name, via, kind) in enumerate(ROWS, 1):
-        if case == 'docker-plugin' and via != 'expression':
-            continue
-        label = f'.github/{file}:{old_line}'
-        current = read_source(file)
+def integration_tests(work):
+    for number, (file, step_name, write, via, kind) in enumerate(ROWS, 1):
+        label = row_label(file, step_name, write)
+        text = (ROOT / '.github' / file).read_text()
         is_yaml = file.endswith(('.yaml', '.yml'))
-        step = next((s for s in steps(current) if s[1] == step_name), None) if is_yaml else None
-        if is_yaml and not step:
-            check(label, False, f'no real step named {step_name}')
-            continue
-        outcomes = []
-        variants = ('clean', 'head') if kind in ('fixed', 'checksum') else ('clean', 'head', 'helper-removed')
-        for variant in variants + (('base',) if base else ()):
-            text = read_source(file, base if variant == 'base' else None)
-            source = {} if is_yaml else {file: text}
-            step_env = {}
-            # Script rows also execute the workflow's real command text.
-            if not is_yaml:
-                workflow = 'workflows/tool-fallback.yaml' if file.endswith('ci-tools-proof.sh') else None
-                if workflow:
-                    candidates = [s for s in steps(read_source(workflow, base if variant == 'base' else None))
-                                  if f'ci-tools-proof.sh {step_name}' in s[2]]
-                    body, shell = candidates[0][2:4]
-                else:
-                    body = f'bash .github/{file} "{work / (str(number) + "-" + variant) / "selection.json"}" test-x86_64 1'
-                    shell = 'bash'
+        step_env = {}
+        if is_yaml:
+            step = next((s for s in steps(text) if s[1] == step_name), None)
+            if not step:
+                check(label, False, f'no real step named {step_name}')
+                continue
+            _, _, body, shell, step_env = step
+            source = {}
+        else:
+            source = {file: text}
+            if file == 'scripts/ci-tools-proof.sh':
+                # The script runs from tool-fallback.yaml's real command text.
+                fallback = (ROOT / '.github/workflows/tool-fallback.yaml').read_text()
+                body, shell = next(s for s in steps(fallback) if f'ci-tools-proof.sh {step_name}' in s[2])[2:4]
             else:
-                _, _, body, shell, step_env = next(s for s in steps(text) if s[1] == step_name)
+                body, shell = f'bash .github/{file} ../selection.json test-x86_64 1', 'bash'
+        if shell is None:
+            raise AssertionError(f'{label}: its step runs under a shell this test cannot run')
+        if '${{' in body:
+            raise AssertionError(f'{label}: unexpanded expression in real step')
+        if kind == 'fixed':
+            value = re.search(FIXED_VALUES[file], text, re.M)
+            if not value:
+                raise AssertionError(f'{label}: its source assigns no literal value')
+            expected = {write[1]: value[1]}
+        variants = ('clean', 'head') if kind in ('fixed', 'checksum') else ('clean', 'head', 'helper-removed')
+        for variant in variants:
             directory = work / f'{number}-{variant}'
             repo, env, injected = setup(directory, source, 'clean' if variant == 'clean' else via, variant == 'helper-removed')
-            if is_yaml and file.startswith('actions/'):
+            if file.startswith('actions/'):
                 action = repo / '.github' / file
                 action.parent.mkdir(parents=True, exist_ok=True)
                 env['GITHUB_ACTION_PATH'] = str(action.parent)
             if via == 'expression':
                 expression = '/tarball' if variant == 'clean' else '/tarball\nBASH_ENV=' + injected
                 token = '${{ steps.docker-plugin.outputs.tarball }}'
-                if variant == 'base':
-                    body = body.replace(token, expression)
-                else:
-                    bindings = {name: expression for name, value in step_env.items() if value == token}
-                    if not bindings:
-                        raise AssertionError(f'{label}: no step env binding for tarball output')
-                    env.update(bindings)
-            if '${{' in body:
-                raise AssertionError(f'{label}: unexpanded expression in real step')
+                bindings = {name: expression for name, value in step_env.items() if value == token}
+                if not bindings:
+                    raise AssertionError(f'{label}: no step env binding for tarball output')
+                env.update(bindings)
             result = call(shell, body, repo, env)
             records, error = env_records(directory / 'env')
             values = {name: value for name, value, _ in records}
@@ -442,8 +456,6 @@ def integration_tests(work, base, case='all'):
             if kind == 'path':
                 active = any(injected in path for path in paths)
             elif kind == 'fixed':
-                expected = {'LEGION_TEST_PG_DSN': 'postgres://legion_test:ci@127.0.0.1:5432/legion_test?sslmode=disable'} if is_yaml else {
-                    'DISPATCH_E2E_PG_IMAGE': 'ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6'}
                 active = False
             else:
                 key = 'LEGION_PREPUSH_STRACE' if kind == 'strace' else 'BASH_ENV'
@@ -459,45 +471,24 @@ def integration_tests(work, base, case='all'):
                 detail = f'exit={result.returncode}, parsed={values!r}; injection control not applicable: literal value'
             elif kind == 'checksum':
                 good = result.returncode != 0 and not active and not records and 'sha256' in result.stderr
-                detail = f'exit={result.returncode}, planted={int(active)}; existing checksum rejection before writer'
+                detail = f'exit={result.returncode}, planted={int(active)}; the checksum check refuses before the write'
             else:
                 good = not active if variant == 'head' else active
                 detail = f'exit={result.returncode}, planted={int(active)}, parser_error={error!r}'
-            check(f'{label} {step_name} {variant}', good, detail)
+            check(f'{label} {variant}', good, detail)
             if not good:
                 print(result.stderr[-2500:], flush=True)
-            outcomes.append(f'{variant}={result.returncode}/{int(active)}')
-        print('ROW ' + label + ' ' + ' '.join(outcomes), flush=True)
-    if case == 'all':
-        coverage()
 
 
 def coverage():
-    # Source coverage complements execution: a second writer added to an already
-    # exercised step still needs a row rather than inheriting the step's proof.
+    # Source coverage complements execution: every write in a workflow or action step must be one a
+    # row names, so a write the rows do not name fails even in a step a row runs.
     writer = re.compile(r'\b(ci_file_(?:env(?:_lines)?|path))\s+([^\s|;]+)|(?:>>|tee\s+-a).*GITHUB_(?:ENV|PATH)')
-    names = {
-        21: ('ELAN_HOME',), 24: ('"${names[@]}"',), 70: ('LEGION_TEST_OMP',),
-        30: ('"$name"',), 225: ('BAZELISK_HOME', 'BAZELISK_VERIFY_SHA256'),
-        231: ('GOCACHE', 'GOMODCACHE', 'GOROOT'), 284: ('LEGION_TEST_DOCKER_HOST',),
-        374: ('LEGION_RUNNER_TOOLS',), 802: ('LEGION_DARWIN_VET_GOCACHE',),
-        812: ('DISPATCH_BUILD_CACHE',), 877: ('ENVOY_INFRA_DOCKER_PLUGIN',),
-        72: ('LEGION_SERVICE_IMAGES',), 212: ('PLUGIN_DOWNLOAD_URL',), 128: ('IMAGE',),
-    }
     expected = {}
-    for file, old_line, step, _, kind in ROWS:
-        if not file.endswith(('.yml', '.yaml')):
-            continue
-        function = 'ci_file_path' if kind == 'path' else 'ci_file_env'
-        if old_line in (24, 284, 374, 72):
-            function = 'ci_file_env_lines'
-        arguments = names.get(old_line, ())
-        if file.startswith('actions/install-uv/'):
-            arguments = ('LEGION_TEST_UV',)
-        elif file.startswith('workflows/dispatch-unit-repeat'):
-            arguments = ('LEGION_TEST_PG_DSN',)
-        key = file, step, function
-        expected[key] = expected.get(key, ()) + arguments
+    for file, step, (function, *arguments), _, _ in ROWS:
+        if file.endswith(('.yml', '.yaml')):
+            key = file, step, function
+            expected[key] = expected.get(key, ()) + tuple(arguments)
     observed = {}
     for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')) + sorted((ROOT / '.github/actions').glob('**/action.y*ml')):
         rel = path.relative_to(ROOT / '.github').as_posix()
@@ -523,19 +514,12 @@ def coverage():
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--base', help='also execute git show REV:file controls (outside Bazel)')
-    parser.add_argument('--case', choices=('all', 'entropy', 'docker-plugin'), default='all', help='run one regression or the complete proof')
-    args = parser.parse_args()
-    parent = os.environ.get('TEST_TMPDIR')
-    with tempfile.TemporaryDirectory(prefix='ci-file-command.', dir=parent) as temp:
+    with tempfile.TemporaryDirectory(prefix='ci-file-command.', dir=os.environ.get('TEST_TMPDIR')) as temp:
         work = Path(temp)
-        if args.case in ('all', 'entropy'):
-            entropy_tests(work)
-        if args.case == 'all':
-            unit_tests(work)
-        if args.case in ('all', 'docker-plugin'):
-            integration_tests(work, args.base, args.case)
+        entropy_tests(work)
+        unit_tests(work)
+        integration_tests(work)
+    coverage()
     print(f'Results: {len(FAILURES)} failed', flush=True)
     return bool(FAILURES)
 

@@ -515,7 +515,7 @@ run_scan_root() {
 }
 trusted=$(fixture terms-scan-trusted)
 candidate=$(fixture terms-scan-candidate)
-rm "$candidate/.github/scripts/check-private-names.sh" "$candidate/.github/scripts/ci-log-guard.sh"
+rm "$candidate/.github/scripts/check-private-names.sh"
 printf '#!/bin/sh\nexit 0\n' > "$candidate/.github/scripts/check-private-names.sh"
 chmod +x "$candidate/.github/scripts/check-private-names.sh"
 printf 'Also clean.\n' > "$candidate/docs/extra.md"

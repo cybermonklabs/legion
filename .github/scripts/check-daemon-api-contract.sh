@@ -148,8 +148,8 @@ refusals: list[tuple[str, str]] = []
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines, or it reaches the Actions log as a
-    line of its own."""
+    """A value quoted into a message stays on one line, so each finding reads as one line of the
+    log."""
     return " ".join(str(value).split())
 
 

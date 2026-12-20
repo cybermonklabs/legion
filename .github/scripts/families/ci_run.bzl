@@ -1,6 +1,7 @@
-"""The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
-evidence, the graph checks, the change base and fetches, the Go and Bun records a leg keeps, and
-the log guard every step's network commands run under.
+"""The machinery of a ci.yaml run: its routes, the targets job's selection and the leg inventory
+it writes, the change base and fetches, the Go and Bun records a leg keeps, the log guard every
+step's network commands run under, the writer of a step's own workflow commands and the helper
+that writes its file commands.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
@@ -200,7 +201,6 @@ def ci_run_targets():
         data = [
             "ci-log-command",
             "ci-log-command.sh",
-            "ci_log_command.py",
             "ci-log-guard.sh",
             "ci-ok-judge.sh",
             "ci-route.sh",
@@ -233,13 +233,13 @@ def ci_run_targets():
     # Job test-arm64: ci-log-guard.sh under bash and dash, over a stand-in client that plants each
     # workflow command form on both streams, read in the runner's four stream orders; and each
     # inline copy of the guard that a workflow or action step defines, found with the declared
-    # PyYAML in every workflow and action file, driven the same way, each npm publish step whole.
+    # PyYAML in every workflow and action file, driven the same way, each npm publish step whole,
+    # its own workflow commands through the writer beside the guard (ci-log-command).
     tool_harness_test(
         name = "ci_log_guard_test",
         src = "ci-log-guard.test.sh",
         data = [
             "ci-log-command",
-            "ci-log-command.sh",
             "ci-log-guard.sh",
             "ci-log-parse.py",
             "test-lib.sh",
@@ -249,6 +249,12 @@ def ci_run_targets():
         tools = ["pyyaml"],
     )
 
+    # Job test-arm64: the step writer, ci-log-command, run alone and through ci-log-command.sh: its
+    # frame and escaping, the cut at the one write's limit, the plain command with no token file,
+    # and its refusal of a bad token, sink or writer; and each run-step template of
+    # ci-log-templates.txt: the writer it embeds is ci-log-command, a planted workflow command on
+    # either stream stays inert in each of the runner's read orders (ci-log-parse.py), and each
+    # failure of its prelude stops the step before its script runs.
     harness_test(
         name = "ci_log_command_test",
         src = "ci-log-command.test.sh",
@@ -262,6 +268,8 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: ci_log_command.py's emit: the plain command on standard error with no token
+    # file, the framed command on the sink with one, and its refusal of a missing or failed writer.
     harness_test(
         name = "ci_log_command_python_test",
         src = "//bazel/sh:python-unittest.sh",
@@ -282,7 +290,14 @@ def ci_run_targets():
         name = "ci_file_command_test",
         src = "ci-file-command.test.sh",
         data = [
-            ":all_files",
+            "ci-file-command.sh",
+            "ci-file-command.test.py",
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-guard.sh",
+            "ci-log-templates.txt",
+            "ci-tools-proof.sh",
+            "dispatch-e2e-prepare.sh",
             "//:github_workflows",
             "//.github/actions:tree",
         ],

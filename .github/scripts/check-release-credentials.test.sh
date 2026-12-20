@@ -1438,7 +1438,7 @@ action scan '. "$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh"; ci_log_guard
 mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action whose step sources another checkout file beside the private-name secret: exits 1" "$(is "$status" 1)"
-check "names the action's step and the newly sourced file" \
+check "names the action's step and the checkout file it sources" \
   "$(contains "$out" "whose step 'Scan' runs '\$GITHUB_WORKSPACE/.github/scripts/ci-log-guard.sh'")"
 
 root=$(fixture terms-action-log-guard-bare)

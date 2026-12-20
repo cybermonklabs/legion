@@ -34,9 +34,9 @@
 #   GITHUB_REPOSITORY  owner/repo, as Actions sets it. merge_group only.
 #   RUNNER_TEMP        where the payloads it writes land. merge_group only.
 #
-# Every message goes to stderr, so stdout holds the paths and nothing else; a refusal is an
-# ::error:: line there, which the runner annotates from either stream. A commit is named by its
-# sha alone, never its subject. It exits 0 with the paths; 1 for a branch that names no pull
+# Stdout holds the paths and nothing else: every message goes to stderr, and a refusal is an
+# ::error:: command written through ci_log_command. A commit is named by its sha alone, never its
+# subject. It exits 0 with the paths; 1 for a branch that names no pull
 # request, for each range merge-group-entries.sh refuses or cannot read, and for an answer of
 # another number or with no base and head sha of 40 hex digits; and with gh_wait_reset's status
 # when GitHub refused a read of a pull request (gh-read.sh's header lists those).

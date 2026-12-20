@@ -102,7 +102,7 @@ CGO_ENABLED=0 ci_log_guard go -C "$source/packages/envoy" build -o "$work/bin/fi
 CGO_ENABLED=0 build_nats_server "$source/packages/envoy" v2.15.4 "$work/bin/nats-server"
 
 build_driver() {
-  CGO_ENABLED=0 ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon
+  CGO_ENABLED=0 ci_log_guard go -C "$1/packages/daemon" test -c -tags e2e -o "$2" ./internal/daemon
 }
 begin build-drivers
 build_driver "$source" "$work/head.test"

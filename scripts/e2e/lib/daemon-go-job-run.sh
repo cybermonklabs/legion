@@ -35,9 +35,10 @@ daemon_go_results() {
 # nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
 # set), fetches the release tarball from its primary under the row's max_time, falls back to its
 # second source, refuses a tarball of another digest, and takes the binary out of it.
-# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh, the ci-log-guard.sh it sources and the
-# manifest in the Job's tools.tar beside this runner, so the fetch is this runner's own and not
-# REF's, which may predate it. It runs as a program, not sourced: ci-tools.sh picks its fetch
+# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh, the files ci-tools.sh sources and runs
+# (ci-log-guard.sh, ci-log-command.sh, ci-log-command and ci_log_command.py) and the manifest in
+# the Job's tools.tar beside this runner, so the fetch is this runner's own and not REF's, which
+# may predate it. It runs as a program, not sourced: ci-tools.sh picks its fetch
 # function at run time by a name the source scan of lib/start-settings.test.ts cannot read in a
 # file a script of scripts/e2e sources.
 # What it says goes to standard output where it succeeds and to standard error where it fails.

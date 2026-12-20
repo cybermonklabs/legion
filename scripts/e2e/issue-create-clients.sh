@@ -182,7 +182,7 @@ run_case() {
     export ISSUE_CREATE_BROWSER_TMPDIR="$browser_tmp"
     export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
     cd "$root/packages/envoy/cmd/dispatch" || exit 1
-    "$work/bin/clients.test" -test.v -test.run '^TestIssueCreateClientsLive$' -test.timeout 12m
+    env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER "$work/bin/clients.test" -test.v -test.run '^TestIssueCreateClientsLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
 }
 stage=baseline

@@ -3,7 +3,6 @@
 
 import os
 import re
-import secrets
 import subprocess
 import sys
 from pathlib import PurePosixPath
@@ -24,25 +23,8 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def escape(value):
-    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
-def guarded(text):
-    """Writes text to stderr inside a stop-commands block of its own, with the markers
-    .github/scripts/ci-log-guard.sh writes, and nothing where text is empty: git writes a server's
-    words on its stderr, and no line of them may become a workflow command."""
-    if text:
-        token = secrets.token_hex(16)
-        sys.stderr.write(f"\n::stop-commands::{token}\n{text}\n::{token}::\n")
-
-
 def issue_pattern():
-    result = subprocess.run(["git", "ls-remote", "origin", "refs/heads/legion/*"],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    guarded(result.stderr.decode(errors="replace"))
-    result.check_returncode()
-    refs = result.stdout
+    refs = git("ls-remote", "origin", "refs/heads/legion/*")
     projects = set()
     for line in refs.splitlines():
         match = LEGION_REF.fullmatch(line.partition(b"\t")[2])
@@ -58,8 +40,7 @@ def issue_pattern():
 def report(warnings):
     for index, (path, reason) in enumerate(warnings, 1):
         message = f"{reason} {README_FORM}"
-        log = escape(f"{path}: {message}").replace("::", "%3A%3A").replace("##[", "%23%23%5B")
-        print(f"Changelog: {log}")
+        print(f"Changelog: {path}: {message}")
         if index > ANNOTATION_LIMIT:
             continue
         suffix = ""
@@ -105,6 +86,7 @@ def fragment_findings(path, data, issue_key):
 
 
 def main(base, head):
+    # Match exact renames by blob ID without reading any existing fragment's contents.
     paths = git("diff", "--name-only", "-z", "--diff-filter=A", "--find-renames=100%",
                 base, head, "--", FRAGMENTS)
     issue_key = issue_pattern() if paths else None

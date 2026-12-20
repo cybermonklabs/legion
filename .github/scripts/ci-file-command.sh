@@ -107,8 +107,8 @@ ci_file_env_lines() (
     fi
     lines=$(ci_file_command_read "$@") || return 1
     records=
-    while IFS='=' read -r name value; do
-        record=$(_ci_file_env_record "$name" "$value") || return 1
+    while IFS= read -r line; do
+        record=$(_ci_file_env_record "${line%%=*}" "${line#*=}") || return 1
         records="$records$record
 "
     done <<EOF

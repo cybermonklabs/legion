@@ -47,38 +47,22 @@ named=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys
 [[ $named =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { printf 'this check reads the ShellCheck image from the line const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:<digest>" of this file, and found %s' "'$image'" | ci_log_command error "file=$pin" || exit "$?"; exit 2; }
 
 # Extended analysis stays on: SC2218 needs its control flow (checkUseBeforeDefinition in
-# ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
+# ShellCheck 0.11.0's src/ShellCheck/Analytics.hs). The container gets no CI_LOG_STEP_ variable,
+# so ci_log_command there prints the plain command, as it does under this script's one runner, a
+# Bazel test, which has no step sink.
 # shellcheck disable=SC2016 # the container's sh expands these
 check='shellcheck --norc --severity=error --format=gcc -- "$1" || {
   s=$?
   if [ "$s" != 1 ]; then
-    printf "%s\0" "$1" "$s" > "/ci-shellcheck-results/$$" || exit "$?"
-    printf "%s\0" "$$" > /ci-shellcheck-ready || exit "$?"
+    ci_log_command_dir=/repo/.github/scripts
+    . /repo/.github/scripts/ci-log-command.sh
+    printf "ShellCheck exited %s on this file" "$s" | ci_log_command error "file=$1"
   fi
   exit 1
 }'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/results"
-mkfifo "$work/ready"
-# Keep both ends open while Docker starts and until its last result has been read.
-exec 8<>"$work/ready"
-report_exits() {
-  local result file check_status status=0
-  while IFS= read -r -d '' result; do
-    [ -n "$result" ] || break
-    if ! { IFS= read -r -d '' file && IFS= read -r -d '' check_status; } < "$work/results/$result"; then
-      status=1
-      continue
-    fi
-    if [ "$status" -eq 0 ]; then
-      printf 'ShellCheck exited %s on this file' "$check_status" |
-        ci_log_command error "file=$file" || status=$?
-    fi
-  done < "$work/ready"
-  return "$status"
-}
 
 scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD)
 [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes "$self" "$pin")" ] || scope=(ls-files -z)
@@ -89,16 +73,4 @@ du -0b --files0-from="$work/shell-files" | sort -z -nr | cut -z -f2- > "$work/by
 [ -s "$work/by-size" ] || exit 0
 # shellcheck disable=SC2016 # the container's sh expands these
 run='ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$1" sh -c "$2" sh'
-report_exits &
-reporter=$!
-status=0
-docker run --rm -i --mount "type=bind,src=$PWD,dst=/repo" \
-  --mount "type=bind,src=$work/results,dst=/ci-shellcheck-results" \
-  --mount "type=bind,src=$work/ready,dst=/ci-shellcheck-ready" \
-  -w /repo --entrypoint sh "$image" -c "$run" sh "$(nproc)" "$check" < "$work/by-size" || status=$?
-printf '\0' >&8
-report_status=0
-wait "$reporter" || report_status=$?
-exec 8>&-
-[ "$report_status" -eq 0 ] || exit "$report_status"
-exit "$status"
+docker run --rm -i --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh "$image" -c "$run" sh "$(nproc)" "$check" < "$work/by-size"

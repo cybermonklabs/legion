@@ -102,7 +102,7 @@ run_arm() {
 run_preflight() {
   local arm=$1 expectation=$2 status=0
   begin "$arm-preflight"
-  CGO_ENABLED=0 go -C "$root/packages/daemon" test \
+  CGO_ENABLED=0 env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$root/packages/daemon" test \
     -overlay "$work/$arm-preflight-overlay.json" -count=1 -parallel=1 -timeout=2m -json \
     -run '^TestEveryWayACachesTokenChangesReachesEveryLivePod$/^the_cache_is_made_again$' \
     ./internal/runtime/sandbox 2>"$evidence/$arm-preflight.stderr.log" | ci_log_guard tee "$evidence/$arm-preflight.jsonl" || status=$?

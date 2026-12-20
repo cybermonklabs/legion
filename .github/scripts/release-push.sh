@@ -193,10 +193,12 @@
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
-#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk
-#            and getconf, and reads /proc. A `release` create
-#            GitHub refuses after gh created the draft leaves the draft, which
-#            the step's re-run publishes, as any other failed upload does.
+#            the shell, mktemp, cat, rm, grep, head, date, sleep, timeout, awk,
+#            getconf and, for its own annotations, the step's writer at
+#            CI_LOG_STEP_WRITER when the step holds a token file; it reads
+#            /proc and sources nothing. A `release` create GitHub refuses after
+#            gh created the draft leaves the draft, which the step's re-run
+#            publishes, as any other failed upload does.
 # push-tag:  push the local tag <tag> to $GITHUB_REPOSITORY on GitHub over SSH
 #            with the deploy key in $DEPLOY_KEY, for a job whose checkout keeps
 #            no credential. The key and GitHub's host keys, pinned below, go
@@ -454,8 +456,9 @@ github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+V
 KNOWN_HOSTS
 }
 
+# With no token file, the plain command, escaped as ci-log-command escapes it.
 release_log_command() {
-  local name=$1 message=$2 property separator=' '
+  local name=$1 message=$2 plain property value separator=' '
   shift 2
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
     case ${CI_LOG_STEP_WRITER:-} in
@@ -472,12 +475,19 @@ release_log_command() {
     [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
     return "${statuses[1]}"
   fi
-  printf '::%s' "$name" >&2 || return "$?"
+  plain=::$name
   for property in "$@"; do
-    printf '%s%s' "$separator" "$property" >&2 || return "$?"
+    value=${property#*=}
+    value=${value//'%'/%25}
+    value=${value//$'\r'/%0D}
+    value=${value//$'\n'/%0A}
+    value=${value//:/%3A}
+    plain+=$separator${property%%=*}=${value//,/%2C}
     separator=,
   done
-  printf '::%s\n' "$message" >&2
+  message=${message//'%'/%25}
+  message=${message//$'\r'/%0D}
+  printf '%s::%s\n' "$plain" "${message//$'\n'/%0A}" >&2
 }
 
 fail_error() {

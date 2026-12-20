@@ -211,7 +211,7 @@
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
-# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
+# .github/scripts/check-ci-images.sh. No harness tests it.
 set -euo pipefail
 
 ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -552,8 +552,8 @@ def asset_whole(url: str) -> re.Match[str] | None:
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines: a block scalar in a workflow would
-    otherwise reach the Actions log as its own `::stop-commands::` line."""
+    """A value quoted into a message stays on one line: a block scalar in a workflow holds
+    newlines, and each finding reads as one line of the log."""
     return " ".join(str(value).split())
 
 

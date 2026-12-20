@@ -97,7 +97,7 @@ begin tmux-driver
 # The tmux arm's resume-directory subtests run the pinned Oh My Pi LEGION_OMP_PATH names in their
 # panes (testbin.OMP reads it as LEGION_TEST_OMP).
 if ! LEGION_E2E_REVIEW_SOURCE=$source LEGION_E2E_REVIEW_EVIDENCE=$evidence/tmux LEGION_TEST_OMP=$LEGION_OMP_PATH \
-  go -C "$root/packages/daemon" test -tags e2e -count=1 -timeout 20m -v \
+  env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$root/packages/daemon" test -tags e2e -count=1 -timeout 20m -v \
     -run '^TestSharedReviewerInTmuxLive$' ./internal/runtime/tmux/ 2>&1 | ci_log_guard tee "$evidence/tmux-driver.log"; then
   fail "tmux driver or an intended-diagnostic control failed; see $evidence/tmux-driver.log"
 fi

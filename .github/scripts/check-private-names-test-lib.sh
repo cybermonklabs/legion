@@ -91,7 +91,6 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/docs"
   ln -s "$check_script" "$root/.github/scripts/check-private-names.sh"
-  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   printf '# Notes\n\nNothing private here.\n' > "$root/docs/notes.md"
   git -C "$root" init -q
   git -C "$root" add docs/notes.md

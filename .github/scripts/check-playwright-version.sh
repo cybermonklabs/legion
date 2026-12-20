@@ -111,8 +111,8 @@ problems: list[tuple[str, dict[str, str | int]]] = []
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines: it would otherwise reach the Actions
-    log as its own `::stop-commands::` line."""
+    """A value quoted into a message stays on one line, so each finding reads as one line of the
+    log."""
     return " ".join(str(value).split())
 
 

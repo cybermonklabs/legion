@@ -469,6 +469,7 @@ go_test(
         ":cipher",  # keep
         ":cipher_test_backoff",  # keep
         ":cipher_test_stamped",  # keep
+        "//.github/scripts:ci-log-command",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],

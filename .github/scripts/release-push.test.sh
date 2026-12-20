@@ -1352,7 +1352,6 @@ run_name_step() {
 mkdir -p "$work/wir-bare" "$work/wir-checkout/.github/scripts"
 cp "$release_push" "$work/wir-checkout/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$work/wir-checkout/.github/scripts/gh-read.sh"
-cp "$script_dir/ci-log-guard.sh" "$work/wir-checkout/.github/scripts/ci-log-guard.sh"
 leak_rules_into "$work/wir-checkout"
 run_name_step "$work/wir-bare"
 check "with no checkout: the step exits 127, having called no gh, as every legion release did" \
@@ -1818,7 +1817,6 @@ check "the release-section write, a passing engine: viewed the body and edited i
 mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
 leak_rules_into "$work/scanner-checkout"
 cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
-cp "$script_dir/ci-log-guard.sh" "$work/scanner-checkout/.github/scripts/ci-log-guard.sh"
 cp "$work/bin/leak-engine" "$work/gitleaks"
 tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
 scanner_digest=$(sha256sum "$work/scanner.tar.gz")
@@ -1953,8 +1951,6 @@ cp "$release_push" "$k7/none/.github/scripts/release-push.sh"
 cp "$release_push" "$k7/bad/.github/scripts/release-push.sh"
 cp "$script_dir/gh-read.sh" "$k7/none/.github/scripts/gh-read.sh"
 cp "$script_dir/gh-read.sh" "$k7/bad/.github/scripts/gh-read.sh"
-cp "$script_dir/ci-log-guard.sh" "$k7/none/.github/scripts/ci-log-guard.sh"
-cp "$script_dir/ci-log-guard.sh" "$k7/bad/.github/scripts/ci-log-guard.sh"
 printf 'this file is no TOML at all {{{\n' > "$k7/bad/.github/private-names.toml"
 # k7_run <tree>: the `release` create from that tree's copy of the script, against the stub gh.
 k7_run() {
@@ -2356,7 +2352,7 @@ pub="$work/legion-archives"
 mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
 identity "$pub/repo"
-cp "$release_push" "$script_dir/ci-log-guard.sh" "$pub/repo/.github/scripts/"
+cp "$release_push" "$pub/repo/.github/scripts/"
 # archive_step_exec <version>: the step under `bash -e` with VERSION=<version>, from the checkout
 # as it is, over the commit HEAD names, with both archives handed over afresh; sets out, rc and
 # outputs.
@@ -2445,7 +2441,7 @@ ho="$work/hand-over"
 mkdir -p "$ho/repo/.github/scripts"
 git init -q -b main "$ho/repo"
 identity "$ho/repo"
-cp "$release_push" "$script_dir/ci-log-guard.sh" "$ho/repo/.github/scripts/"
+cp "$release_push" "$ho/repo/.github/scripts/"
 for manifest in pi-envoy:@sjawhar/pi-envoy pi-legion:@sjawhar/pi-legion \
   claude-envoy:@sjawhar/claude-envoy claude-envoy/codex:@sjawhar/codex-envoy; do
   mkdir -p "$ho/repo/packages/${manifest%%:*}"

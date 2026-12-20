@@ -1070,10 +1070,8 @@ judge() {
          elif $t.outcome == "PASS" and $t.complete == true then empty
          else "\($wanted): \($t.outcome), complete \($t.complete): \([$t.reasons[]?, ($t.configurations[]? | .reasons[]?)] | join("; "))" end)
   ' "$verdict")
-  # A requested label is a line of the downloaded part file, and a carriage return in it would end
-  # the ::error:: line, so each reason goes through ci_log_first_line.
   while IFS= read -r reason; do
-    [ -z "$reason" ] || problem "$(ci_log_first_line <<<"$reason")"
+    [ -z "$reason" ] || problem "$reason"
   done <<< "$reasons"
 }
 

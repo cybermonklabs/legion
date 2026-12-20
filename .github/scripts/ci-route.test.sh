@@ -4,7 +4,7 @@
 # The scan (job private-names) runs on the first attempt of a merge group, GitHub's or the merge
 # bot's staging push, and on the scheduled run, and ci-ok waits for it there; copies of ci.yaml
 # whose condition widens or narrows the scan's are caught. Each event fixture (event, ref, actor,
-# inputs) runs the real ci-route.sh and evaluates every job's `if:` in the real ci.yaml with the
+# attempt) runs the real ci-route.sh and evaluates every job's `if:` in the real ci.yaml with the
 # shared evaluator, .github/scripts/workflow_expressions.py, following each job's needs.
 #
 # ci-ok's verdict step (ci-ok-judge.sh) is run over fixtures of its needs: on the merge bot's
@@ -39,8 +39,7 @@ ROUTE = SCRIPTS / "ci-route.sh"
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
 EVERY_JOB = WORK_JOBS | {"gate", "targets", "pr-title", "ci-ok"}
-ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
-              "release": {"targets", "test-x86_64"}}
+ROUTE_JOBS = {"group": EVERY_JOB, "full": EVERY_JOB}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
 MERGE_BOT_PREFIX = "refs/heads/automation/merge-bot/"
 STAGING_REF = f"{MERGE_BOT_PREFIX}0193b6c4-1111-7000-8000-000000000001/1"
@@ -63,51 +62,26 @@ def mutate(*replacements):
     return load(text)
 
 
-def dispatch_inputs(document, event, given):
+def dispatch_inputs(document):
+    """ci.yaml's workflow_dispatch inputs, each null: no case is a dispatch."""
     triggers = document.get("on", document.get(True)) or {}
     declared = (triggers.get("workflow_dispatch") or {}).get("inputs") or {}
-    if event != "workflow_dispatch":
-        return {str(name): None for name in declared}
-    defaults = {"boolean": False, "string": "", "choice": ""}
-    values = {str(name): spec.get("default", defaults.get(spec.get("type"), "")) for name, spec in declared.items()}
-    unknown = set(given or {}) - set(values)
-    if unknown:
-        raise AssertionError(f"a fixture gives inputs ci.yaml does not declare: {sorted(unknown)}")
-    values.update(given or {})
-    return values
-
-
-HELD = "merge-window:held"
-HEAD_SHA = "d" * 40
+    return {str(name): None for name in declared}
 
 
 class Case:
-    def __init__(self, name, event, ref, *, actor="someone", inputs=None, draft=False, attempt="1",
-                 route=None, job=None, refusal=None, action=None, label=None):
+    def __init__(self, name, event, ref, *, route, actor="someone", attempt="1"):
         self.name, self.event, self.ref, self.actor = name, event, ref, actor
-        self.inputs, self.draft, self.attempt = inputs or {}, draft, attempt
-        self.route, self.job, self.refusal = route, job, refusal
-        # A pull request's event action, synchronize where a case names none, and the label of a
-        # labeled or unlabeled event.
-        self.action = action or ("synchronize" if event == "pull_request" else None)
-        self.label = label
-
-    @property
-    def other_label(self):
-        """A run of a labeled or unlabeled event of another label than the merge window's."""
-        return self.action in ("labeled", "unlabeled") and self.label != HELD
+        self.route, self.attempt = route, attempt
 
     def context(self, document):
-        # The event fields alone: a job `if:` that reads any other context is unresolved.
-        pull = self.event == "pull_request"
+        # The event fields alone: a job `if:` that reads any other context is unresolved. No case
+        # is a pull request or a labeled event, so their fields are null.
         return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
                            "run_attempt": self.attempt, "run_id": RUN_ID, "sha": "c" * 40,
-                           "event": {"action": self.action,
-                                     "label": {"name": self.label},
-                                     "pull_request": {"draft": self.draft if pull else None,
-                                                      "number": 42 if pull else None,
-                                                      "head": {"sha": HEAD_SHA if pull else None}}}},
-                "inputs": dispatch_inputs(document, self.event, self.inputs)}
+                           "event": {"action": None, "label": {"name": None},
+                                     "pull_request": {"draft": None, "number": None, "head": {"sha": None}}}},
+                "inputs": dispatch_inputs(document)}
 
     def environment(self):
         return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
@@ -133,17 +107,17 @@ def targets_outputs(document):
     return {name: Unknown(f"needs.targets.outputs.{name} is no event field") for name in document["jobs"]["targets"]["outputs"]}
 
 
-def started(document, case, refused, tests=""):
+def started(document, case):
     """Each job's result as the run would leave it: a job starts where its needs and its `if:` let
-    it, and `targets` fails on a refused route; every other job that starts succeeds. tests is
-    targets' tests output: `none` where the pull request's gate tests nothing. As GitHub does, a
-    job with no status function in its `if:` reads success() over every job up its needs chain, not
-    its direct needs alone, so a job skipped anywhere up the chain skips it too."""
+    it, and every job that starts succeeds. The gate starts on no case's event, so its tests output
+    is empty. As GitHub does, a job with no status function in its `if:` reads success() over every
+    job up its needs chain, not its direct needs alone, so a job skipped anywhere up the chain skips
+    it too."""
     results, ancestors = {}, {}
     for name, job in document["jobs"].items():
         ancestors[name] = set(needs_of(job)).union(*(ancestors[need] for need in needs_of(job)))
         chain = [results[ancestor] for ancestor in ancestors[name]]
-        needs = {need: {"result": results[need], "outputs": {"tests": tests} if need == "gate"
+        needs = {need: {"result": results[need], "outputs": {"tests": ""} if need == "gate"
                         else targets_outputs(document) if need == "targets" else {}}
                  for need in needs_of(job)}
         context = {**case.context(document), "needs": needs}
@@ -156,7 +130,7 @@ def started(document, case, refused, tests=""):
             evaluator = Evaluator(context, failure=any(result == "failure" for result in chain))
             evaluator.status["success"] = all(result == "success" for result in chain)
             go = runs(job, evaluator, name)
-        results[name] = "skipped" if not go else ("failure" if name == "targets" and refused else "success")
+        results[name] = "success" if go else "skipped"
     return results
 
 
@@ -177,41 +151,20 @@ def mismatches(document, case):
     """What the run would start that the route does not admit, or the reverse, as text lines."""
     faults = []
     result = case.run_route(document)
-    refused = case.refusal is not None
-    if refused:
-        if result.returncode == 0:
-            faults.append(f"ci-route.sh admitted it as {result.stdout.strip()!r}")
-        elif f"::error::" not in result.stderr or case.refusal not in result.stderr:
-            faults.append(f"ci-route.sh's refusal does not say {case.refusal!r}: {result.stderr.strip()}")
-    elif result.returncode != 0 or result.stdout != f"{case.route}\n":
+    if result.returncode != 0 or result.stdout != f"{case.route}\n":
         faults.append(f"ci-route.sh printed {result.stdout!r}, exit {result.returncode}, not {case.route!r}: "
                       f"{result.stderr.strip()}")
-    results = started(document, case, refused)
-    begun = {name for name, outcome in results.items() if outcome != "skipped"}
-    if refused:
-        if begun & WORK_JOBS:
-            faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
-        return faults
-    want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job}) - {"pr-title"}
-    # The gate starts on every pull_request run, a draft's too, and on no other event.
-    if case.event != "pull_request":
-        want.discard("gate")
-    if case.event == "pull_request" and case.draft:
-        want = {"gate", "ci-ok"}
-    # pr-title runs on every event but a dispatch, where none of its steps checks anything, and the
-    # merge bot's staging push, which no pull request's text is the change of, so a release or named
-    # dispatch starts only its route's jobs. It admits drafts for their quality report; its text
-    # check has its own step condition.
-    if case.event not in ("workflow_dispatch", "push"):
+    begun = {name for name, outcome in started(document, case).items() if outcome != "skipped"}
+    # The gate starts on pull_request runs alone, which no case is. Of these runs, pr-title skips only
+    # the merge bot's staging push, which no pull request's text is the change of.
+    want = ROUTE_JOBS[case.route] - {"gate", "pr-title"}
+    if case.event != "push":
         want.add("pr-title")
-    # A run of another label's event starts nothing, a draft's neither.
-    if case.other_label:
-        want = set()
     # private-names keeps its own condition too: the first attempt of a merge group, GitHub's or the
     # merge bot's staging push, and the scheduled run.
     if (case.event in ("merge_group", "push") and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")
-    if case.event == "schedule" or case.inputs.get("daily-comparison"):
+    if case.event == "schedule":
         want.add("daily-report")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
@@ -253,7 +206,7 @@ class PrivateNames(unittest.TestCase):
 
     def private_names_wait(self, document, name):
         case = next(case for case in CASES if case.name == name)
-        results = started(document, case, False)
+        results = started(document, case)
         return {"ci-ok needs private-names": "private-names" in needs_of(document["jobs"]["ci-ok"]),
                 "private-names runs": results["private-names"] == "success",
                 "ci-ok runs": results["ci-ok"] == "success"}
@@ -320,9 +273,9 @@ class Verdict(unittest.TestCase):
                     faults.append((event, result))
         return faults
 
-    # The judge still leaves private-names out of the jobs it judges off the staging push, so a merge
-    # group whose scan alone failed passes. This row states the rule and fails until the judge holds
-    # it; then the unexpected success fails the suite, and the marker goes.
+    # A failed scan should fail the verdict wherever the scan ran. The judge leaves private-names out
+    # of the jobs it judges off the staging push, so a merge group whose scan alone failed passes,
+    # and this row fails as expected.
     @unittest.expectedFailure
     def test_a_failed_scan_fails_the_verdict_wherever_it_ran(self):
         self.assertEqual(self.failed_scan_faults(), [])

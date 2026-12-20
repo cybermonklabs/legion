@@ -183,8 +183,8 @@ wrapper_steps: list = []
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines: a block scalar in a workflow would
-    otherwise reach the Actions log as its own `::stop-commands::` line."""
+    """A value quoted into a message stays on one line: a block scalar in a workflow holds
+    newlines, and each finding reads as one line of the log."""
     return " ".join(str(value).split())
 
 

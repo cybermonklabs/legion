@@ -459,7 +459,8 @@ EOF
   # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
   # rather than into them. The variables unset are those an agent's session carries that name the
   # Envoy, Dispatch and NATS it reaches, who it is there and its credentials, and where its Oh My Pi
-  # session is kept: the names the plugins and the daemon read. The rig names its own.
+  # session is kept: the names the plugins and the daemon read. The rig names its own. The step's
+  # log variables (CI_LOG_STEP_*) go too, so a workflow command a test writes acts on no job.
   : >"$evidence/daemon.log"
   rm -f "$evidence/proof.log"
   env -u ENVOY_CONFIG_FILE -u ENVOY_MACHINE_ID -u ENVOY_URL -u ENVOY_TOKEN -u ENVOY_TOKEN_FILE \
@@ -473,6 +474,7 @@ EOF
     -u OMP_SESSION_ID -u OMP_SESSION_STORAGE -u OMP_SESSION_SQL_DSN -u OMP_SESSION_SQL_DSN_FILE \
     -u OMP_CONFIG_ROOT -u OMP_PROFILE -u PI_PROFILE -u PI_SESSION_FILE -u PI_SESSION_ID -u PI_CONFIG_FILES \
     -u PI_CONFIG_DIR -u PI_CODING_AGENT_DIR -u PI_SHELL_PREFIX -u PI_TOOL_CALL_ID \
+    -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER \
     LEGION_E2E_NATS_BIN="$nats_bin" \
     LEGION_E2E_ENVOY_LISTENER="$work/envoy-listener" \
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \

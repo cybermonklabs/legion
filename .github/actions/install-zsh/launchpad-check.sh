@@ -34,7 +34,8 @@ install() {
   local name=$1 into=$2
   shift 2
   set +e
-  env INSTALL_ZSH_PORTS=http://127.0.0.1:1/ports "$@" bash "$here/install.sh" "$into" \
+  env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER \
+    INSTALL_ZSH_PORTS=http://127.0.0.1:1/ports "$@" bash "$here/install.sh" "$into" \
     > "$work/$name.out" 2> "$work/$name.err"
   status=$?
   set -e

@@ -15,7 +15,7 @@ export interface CiLogStep {
   readonly CI_LOG_STEP_WRITER?: string;
 }
 
-const stepVariables = [
+export const ciLogStepVariables = [
   "CI_LOG_STEP_TOKEN_FILE",
   "CI_LOG_STEP_SINK",
   "CI_LOG_STEP_WRITER",
@@ -32,7 +32,7 @@ function currentCiLogStep(): CiLogStep {
 
 export function isolateCiLogStep(): CiLogStep {
   isolatedStep ??= currentCiLogStep();
-  for (const name of stepVariables) delete process.env[name];
+  for (const name of ciLogStepVariables) delete process.env[name];
   return isolatedStep;
 }
 
@@ -57,7 +57,7 @@ export function writeCiLogCommand(
     );
   }
   const environment = { ...process.env };
-  for (const name of stepVariables) {
+  for (const name of ciLogStepVariables) {
     const value = step[name];
     if (value === undefined) delete environment[name];
     else environment[name] = value;

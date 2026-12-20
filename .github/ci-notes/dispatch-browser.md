@@ -318,11 +318,11 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 
 
 This job runs no `go` command, directly or through a script: Bazel builds every binary the
-suite's scripts would have built ([what the legs take from Bazel](#what-the-legs-take-from-bazel)). This job pins no
-`defaults.run.shell`, so a `run:` that names no `shell:` is executed by `sh -e {0}`, not bash, as
-each step's log shows, and must stay POSIX.
-The runtime-input projection step is POSIX and runs under that `sh -e`; the by-name shard step uses `shell: bash` and delegates label construction to `.github/scripts/dispatch-browser-shard-by-name.sh`;
-the alone job's step still builds its label with bash's `${VAR//-/_}`, which `sh` refuses.
+suite's scripts would have built ([what the legs take from Bazel](#what-the-legs-take-from-bazel)).
+This job pins `defaults.run.shell` to t-sh of `.github/scripts/ci-log-templates.txt`, whose prelude runs the step's script with `sh -e {0}`, the shell the runner gives a container job's step that names none.
+So a `run:` that names no `shell:` runs under `sh -e`, not bash, and must stay POSIX.
+The runtime-input projection step and the by-name shard step name no shell and run under that `sh -e`; the by-name step runs `.github/scripts/dispatch-browser-shard-by-name.sh`, which builds the suite's label in the bash its first line names.
+The alone job pins the same t-sh, and its browser step names t-bash of the same file, since it builds its label with bash's `${VAR//-/_}`, which `sh` refuses.
 A script a step calls runs in the shell its own first line names, out of reach of that `-e`: the suite's,
 PostgreSQL's, record and readiness scripts carry `#!/usr/bin/env bash`.
 The shared one-collection.sh carries `#!/bin/sh` and begins with `set -eu`.
@@ -903,7 +903,7 @@ Playwright command of .github/scripts/dispatch-browser-alone-suite.sh, and no fi
 the same everywhere else, so the two can be diffed; the two bodies that are really shared
 are scripts both jobs call, the sampler and the PostgreSQL reading, which is part of what
 keeps them so. They are not one composite action for the reason this file's head gives.
-The container, the `sh -e {0}` rule and the `env:` rule of the shard job's head hold here
+The container, the t-sh rule and the `env:` rule of the shard job's head hold here
 too, and so do their reasons.
 
 ## Alone budget

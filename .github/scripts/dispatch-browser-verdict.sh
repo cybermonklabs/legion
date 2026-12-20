@@ -55,10 +55,8 @@ done
 report="$RUNNER_TEMP/report.json"
 if [ -f "$report" ]; then
   unexpected=$(jq '.stats.unexpected' "$report")
-  # The report is merged from the blob reports the legs uploaded, so the count is held to digits
-  # before bash's test, whose error quotes it, or this job's own ::error:: prints it; and to 18 of
-  # them, which bash's 64-bit integers always hold: past them `[ -gt ]` errors, and an `elif` that
-  # errors takes no branch, so the job would pass.
+  # The count is held to at most 18 digits, which bash's 64-bit integers always hold: on any other
+  # value `[ -gt ]` errors, and an `elif` that errors takes no branch, so the job would pass.
   if [[ ! $unexpected =~ ^[0-9]{1,18}$ ]]; then
     printf '%s' "the merged report's stats.unexpected is no whole number of at most 18 digits, so its failed rows cannot be counted" |
       ci_log_command error || exit "$?"

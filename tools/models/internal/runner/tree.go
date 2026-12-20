@@ -90,9 +90,8 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			}
 		}
 		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools",
-			".github/scripts/ci-tools.sh", ".github/scripts/ci-file-command.sh", ".github/scripts/ci-log-guard.sh",
-			".github/scripts/ci-log-command.sh", ".github/scripts/ci-log-command", ".github/scripts/ci_log_command.py",
-			"go.work", "go.work.sum")
+			".github/scripts/ci-tools.sh", ".github/scripts/ci-log-guard.sh", ".github/scripts/ci-log-command.sh",
+			".github/scripts/ci-log-command", ".github/scripts/ci_log_command.py", "go.work", "go.work.sum")
 		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
 			inputs, err := manifest.ValidationInputs(ctx, s.Root)
 			if err != nil {

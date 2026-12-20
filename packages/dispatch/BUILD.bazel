@@ -24,7 +24,6 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 # with the fixture table beside it, and the notices script web/vite.config.ts imports (which the
 # scripts program, web/tsconfig.scripts.json, lists).
 _LANE_LABELS = [
-    "//.github/scripts:ci-log-command",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/design:srcs",
@@ -154,6 +153,10 @@ bun_test(
         # Workflow files and scripts the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
+        # The writer that scripts/ci-log-command.ts runs where no step's token file is set:
+        # e2e/__tests__/ci-log-command.test.ts drives it, and the shard reporter the lane's
+        # Playwright runs write their warnings through it.
+        "//.github/scripts:ci-log-command",
         "//packages/contracts:reads_dispatch_harness",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
         # it.
@@ -426,14 +429,18 @@ bun_script_test(
 # @dispatch_clone_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the key
 # holds the baseline's bytes at the base, not the base's commit id, so a new base whose baseline
 # is the same leaves the result cached. The wrapper makes the copy a repository of its own, so the
-# test reads no history or index of the checkout's.
+# test reads no history or index of the checkout's. web/scripts/clone-gate.ts writes its findings
+# through the writer scripts/ci-log-command.ts runs, .github/scripts/ci-log-command here.
 bun_script_test(
     name = "check_clones",
     command = [
         "bash",
         "scripts/check-clones-ci.sh",
     ],
-    data = _LANE_DATA + ["@dispatch_clone_base//:base"],
+    data = _LANE_DATA + [
+        "//.github/scripts:ci-log-command",
+        "@dispatch_clone_base//:base",
+    ],
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
 )
 
@@ -895,7 +902,6 @@ sh_binary(
     testonly = True,
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
-        "//.github/scripts:ci-log-command.sh",
         _RUN_IDENTITY_DATA,
         ":e2e_data",
         "//:bazel_pins",
@@ -1413,7 +1419,6 @@ filegroup(
         # The harness quotes each value it prints with the scripts' shellQuote.
         "scripts/shell-quote.ts",
         "tsconfig.json",
-        "//.github/scripts:ci-log-command",
         "//packages/proof-editor:srcs",
         # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root,
         # and a Firefox launch its profile's directory from @legion/test-fixtures/memory-root.
@@ -1530,7 +1535,7 @@ exports_files(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["e2e/visual-run.sh"],

@@ -13,9 +13,11 @@
 # logs no wait. When that time falls past the limit, or no limit can be read, it runs nothing more
 # and fails by name at once. Any other failure keeps the command's status and stderr, not its
 # stdout: a failed call can print an error body or only the first pages of a list. The helper
-# returns the final run's status, the copy's status if the saved stdout cannot be read, or 75 if
-# the helper cannot wait for the rate limit or the retry hits it again. Its own lines go to
-# stderr. It copies stdout only after a successful run.
+# returns the final run's status, the copy's status if the saved stdout cannot be read, the step
+# writer's status if its own ::warning:: or ::error:: cannot be written, or 75 if the helper cannot
+# wait for the rate limit or the retry hits it again. Its own lines go to stderr, and its
+# ::warning:: and ::error:: through the step's writer, or plain on stderr where the step holds no
+# token file. It copies stdout only after a successful run.
 #
 # --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
@@ -142,6 +144,7 @@ GH_WAIT_MARGIN=30
 _GH_READ_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 _GH_READ_SOURCE=$_GH_READ_DIR/$(basename "${BASH_SOURCE[0]}")
 
+# With no token file, the plain command, escaped as ci-log-command escapes it.
 _gh_read_command() {
   local name=$1 message=$2
   if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
@@ -159,7 +162,9 @@ _gh_read_command() {
     [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
     return "${statuses[1]}"
   fi
-  printf '::%s::%s\n' "$name" "$message" >&2
+  message=${message//'%'/%25}
+  message=${message//$'\r'/%0D}
+  printf '::%s::%s\n' "$name" "${message//$'\n'/%0A}" >&2
 }
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under

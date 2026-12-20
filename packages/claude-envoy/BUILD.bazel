@@ -10,8 +10,8 @@ _PACKAGE = glob(
 )
 
 # What scripts/verify-build.sh and the scripts/build.ts it runs read: every file the published
-# plugin is built from, and
-# .github/scripts/release-push.sh, whose check-built it runs.
+# plugin is built from, .github/scripts/ci-log-command.sh, which verify-build.sh sources, with the
+# ci-log-command it runs, and .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
     "//:reads_claude_envoy_build",
     "//.github/scripts:reads_claude_envoy_build",

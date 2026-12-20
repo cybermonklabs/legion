@@ -122,7 +122,7 @@ printf '== %s\n' "${tests[@]}"
 # go test's status, kept so that each test's result line prints before the script exits with it.
 status=0
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | ci_log_guard tee "$log" || status=$?
+  env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | ci_log_guard tee "$log" || status=$?
 for name in "${tests[@]}"; do
   if go_tests_passed "$log" "$name" >/dev/null; then
     echo "ok $name"

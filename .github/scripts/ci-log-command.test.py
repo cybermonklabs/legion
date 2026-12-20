@@ -65,10 +65,9 @@ def dotnet_argv(arguments):
     return out
 
 
-def templates():
-    return dict(line.split(" ", 1) for line in
-                (SCRIPTS / "ci-log-templates.txt").read_text().splitlines()
-                if line and not line.startswith("#"))
+TEMPLATES = dict(line.split(" ", 1) for line in
+                 (SCRIPTS / "ci-log-templates.txt").read_text().splitlines()
+                 if line and not line.startswith("#"))
 
 
 def frame(command):
@@ -114,7 +113,7 @@ class CommandFixture(unittest.TestCase):
 
 class WriterTests(CommandFixture):
     def test_embedded_writer_contract_and_execution(self):
-        for name, text in templates().items():
+        for name, text in TEMPLATES.items():
             with self.subTest(template=name):
                 encoded = re.search(r"printf %s ([A-Za-z0-9+/=]+) >\$w;base64 -d", text)
                 self.assertIsNotNone(encoded)
@@ -437,7 +436,7 @@ print("CI_LOG_ENV_TOKEN_LEAKED" if token_leaked else "CI_LOG_ENV_TOKEN_PRIVATE")
 print("CI_LOG_ENV_ENTROPY_LEAKED" if entropy_leaked else "CI_LOG_ENV_ENTROPY_PRIVATE")
 PY
 '''
-        for name, shell in templates().items():
+        for name, shell in TEMPLATES.items():
             with self.subTest(template=name):
                 result, _ = self.run_step(
                     shell, body,
@@ -462,7 +461,7 @@ done
 . "$WRAPPER" || exit
 printf %s intended | ci_log_command notice
 '''
-        for name, shell in templates().items():
+        for name, shell in TEMPLATES.items():
             for guarded, actual_shell in ((True, shell), (False, SHELLS[name])):
                 with self.subTest(template=name, guarded=guarded):
                     result, _ = self.run_step(actual_shell, body)
@@ -504,7 +503,7 @@ printf %s intended | ci_log_command notice
             "compressed-file-remove": ("rm", "exit 1"),
             "chmod-failure": ("chmod", "exit 1"),
         }
-        for name, shell in templates().items():
+        for name, shell in TEMPLATES.items():
             for case in (*cases, "temp-missing", "stderr-closed", "stderr-broken",
                          "printf-partial-failure", "printf-output-then-failure",
                          "matcher-write", "stop-write", "script-exec"):

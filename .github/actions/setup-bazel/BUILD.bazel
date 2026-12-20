@@ -29,6 +29,8 @@ harness_test(
     src = "test-docker.test.sh",
     data = [
         "test-docker.sh",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//.github/scripts:test-lib.sh",
     ],
 )

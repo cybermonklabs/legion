@@ -121,7 +121,6 @@ def release_targets():
         name = "release_push_host_keys_test",
         src = "release-push-host-keys.test.sh",
         data = [
-            "ci-log-guard.sh",
             "release-push.sh",
             "test-lib.sh",
             "//:.github/private-names.toml",
@@ -134,9 +133,6 @@ def release_targets():
         name = "release_bump_test",
         src = "release-bump.test.sh",
         data = [
-            "ci-log-command",
-            "ci-log-command.sh",
-            "ci-log-guard.sh",
             "release-bump.sh",
             "test-lib.sh",
         ],

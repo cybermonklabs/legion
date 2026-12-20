@@ -43,7 +43,6 @@ filegroup(
         "check-private-names.sh",
         "ci-log-command",
         "ci-log-command.sh",
-        "ci-log-guard.sh",
         "release-claude-envoy-check-packed.sh",
         "release-claude-envoy-manifest-repository.sh",
         "release-claude-envoy-version.sh",
@@ -66,8 +65,9 @@ filegroup(
 )
 
 # What a target outside this package needs to run fetch-ci-tool.sh: the script, the helper it
-# sources, the log guard that helper sources and the manifest that helper reads by default. The
-# targets whose scripts and tests fetch a row's tool with it hold this in their data:
+# sources (ci-tools.sh), the log guard and the log helper that helper sources, the writer the log
+# helper runs, the Python module that helper imports and the manifest that helper reads by default.
+# The targets whose scripts and tests fetch a row's tool with it hold this in their data:
 # //scripts/e2e/lib:bun_test (shfmt, and nats-server for the daemon Job's runner, staged as
 # daemon-go-job.sh's tools.tar stages it, and for fetch_nats_release) and
 # //packages/envoy/infra/gcp's natslive tests (prometheus-nats-exporter; their helm is the declared
@@ -104,7 +104,6 @@ exports_files(
         "ci-log-command",
         "ci-log-command.sh",
         "ci-log-guard.sh",
-        "ci-log-parse.py",
         "ci-log-templates.txt",
         "ci-tools.sh",
         "ci_log_command.py",

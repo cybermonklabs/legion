@@ -54,8 +54,10 @@ chmod +x "$work/client"
 
 lib="$script_dir/ci-log-guard.sh"
 
-# step <name> <shell body>: runs the body as a run: step does (bash -e, the library sourced), and
-# keeps its two streams as the runner receives them, and its exit status.
+# step <name> <shell body>: runs the body under bash -e with the library sourced, and keeps its
+# standard output, its standard error and its exit status in files of their own. A run-step
+# template sends a step's standard output to standard error; step keeps the two apart, so the parse
+# reads each stream, and the two in each of the runner's read orders.
 step() {
   local name=$1 body=$2 status=0
   bash -e -c ". '$lib'; $body" >"$work/$name.out" 2>"$work/$name.err" || status=$?
@@ -258,12 +260,14 @@ SH
 chmod +x "$work/npm-bin/npm"
 echo '{"name": "@example/plugin"}' >"$work/package/package.json"
 
-# publish_step <name> <script>: runs a publish step's text as the runner does (bash -e, in the
-# package's directory, the step's env set), npm the stand-in.
+# publish_step <name> <script>: runs a publish step's text under bash -e, in the package's
+# directory, with the step's env, npm the stand-in, and CI_LOG_STEP_WRITER the writer beside this
+# file, which with no token file prints the step's own workflow command plainly on standard error.
 publish_step() {
   local name=$1 script=$2 status=0
   (cd "$work/package" && PATH="$work/npm-bin:$PATH" VERSION=1.2.3 NAME=@example/plugin STEM=example \
-    RUNNER_TEMP="$work" bash -e "$script") >"$work/$name.out" 2>"$work/$name.err" || status=$?
+    RUNNER_TEMP="$work" CI_LOG_STEP_WRITER="$script_dir/ci-log-command" bash -e "$script") \
+    >"$work/$name.out" 2>"$work/$name.err" || status=$?
   echo "$status" >"$work/$name.status"
 }
 

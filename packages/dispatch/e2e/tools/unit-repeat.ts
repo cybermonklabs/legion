@@ -117,7 +117,11 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { type CiLogCommand, writeCiLogCommand } from "../../scripts/ci-log-command";
+import {
+  type CiLogCommand,
+  ciLogStepVariables,
+  writeCiLogCommand,
+} from "../../scripts/ci-log-command";
 
 export type Lane = "web" | "web-cold" | "harness";
 
@@ -1677,14 +1681,6 @@ export function markdown(report: Report): string {
   return lines.join("\n");
 }
 
-function workflowCommand(
-  name: "error" | "notice",
-  properties: Readonly<Record<string, string>>,
-  message: string
-): CiLogCommand {
-  return { name, properties, message };
-}
-
 /** The GitHub Actions annotations of the report: one `::error` per failure that belongs to no
  *  row, then one per test file whose runs are projected past the deadline, then one per test file
  *  that was running when the leg was stopped, then one per test file a worker died in, then one
@@ -1692,61 +1688,57 @@ function workflowCommand(
  *  ERROR_LIMIT errors a step. So where there are more, the last of the ERROR_LIMIT errors takes
  *  the place of the rest and says how many more failures report.md lists. */
 export function annotations(report: Report): CiLogCommand[] {
-  const rowless = report.rowlessFailures.map((failure) =>
-    workflowCommand(
-      "error",
-      { title: "Failure outside any test" },
-      `${failure.text} (seed ${report.seed})`
-    )
-  );
+  const rowless = report.rowlessFailures.map((failure): CiLogCommand => ({
+    name: "error",
+    properties: { title: "Failure outside any test" },
+    message: `${failure.text} (seed ${report.seed})`,
+  }));
   const { stop } = report;
   const projected = stop?.cause.by === "projection" ? stop.cause : null;
   const overruns =
     stop === null || projected === null
       ? []
-      : projected.overruns.map((overrun) =>
-          workflowCommand(
-            "error",
-            {
-              file: `packages/dispatch/${overrun.file}`,
-              title: "Runs projected past the deadline",
-            },
+      : projected.overruns.map((overrun): CiLogCommand => ({
+          name: "error",
+          properties: {
+            file: `packages/dispatch/${overrun.file}`,
+            title: "Runs projected past the deadline",
+          },
+          message:
             `${overrun.file}: ${overrunFacts(overrun, report.reruns, projected.deadlineSeconds)}, ` +
-              `so the tool stopped the leg after ${stop.afterSeconds.toFixed(1)} s ` +
-              `(seed ${report.seed}). Run its runs again from packages/dispatch: ${overrun.reproduce}`
-          )
-        );
+            `so the tool stopped the leg after ${stop.afterSeconds.toFixed(1)} s ` +
+            `(seed ${report.seed}). Run its runs again from packages/dispatch: ${overrun.reproduce}`,
+        }));
   const running =
     stop === null
       ? []
-      : stop.running.map((file) =>
-          workflowCommand(
-            "error",
-            { file: `packages/dispatch/${file.file}`, title: "Running when the leg was stopped" },
+      : stop.running.map((file): CiLogCommand => ({
+          name: "error",
+          properties: {
+            file: `packages/dispatch/${file.file}`,
+            title: "Running when the leg was stopped",
+          },
+          message:
             `${file.file}: in ${placeText(file, report.reruns)}, when ` +
-              `${stopperText(stop.cause)} stopped the ` +
-              `leg after ${stop.afterSeconds.toFixed(1)} s (seed ${report.seed}). Run it again ` +
-              `from packages/dispatch: ${file.reproduce}`
-          )
-        );
-  const died = report.died.map((file) =>
-    workflowCommand(
-      "error",
-      { file: `packages/dispatch/${file.file}`, title: "Running when its worker died" },
+            `${stopperText(stop.cause)} stopped the ` +
+            `leg after ${stop.afterSeconds.toFixed(1)} s (seed ${report.seed}). Run it again ` +
+            `from packages/dispatch: ${file.reproduce}`,
+        }));
+  const died = report.died.map((file): CiLogCommand => ({
+    name: "error",
+    properties: { file: `packages/dispatch/${file.file}`, title: "Running when its worker died" },
+    message:
       `${file.file}: in ${placeText(file, report.reruns)}, when its worker or Bun's test process ` +
-        `died (seed ${report.seed}). Run it again from packages/dispatch: ${file.reproduce}`
-    )
-  );
-  const rows = report.failingRows.map((row) =>
-    workflowCommand(
-      "error",
-      {
-        file: `packages/dispatch/${row.file}`,
-        title: row.fails === row.runs ? "Failing unit test" : "Flaky unit test",
-      },
-      `${row.name} failed ${row.fails}/${row.runs} runs (seed ${report.seed}): ${row.message}`
-    )
-  );
+      `died (seed ${report.seed}). Run it again from packages/dispatch: ${file.reproduce}`,
+  }));
+  const rows = report.failingRows.map((row): CiLogCommand => ({
+    name: "error",
+    properties: {
+      file: `packages/dispatch/${row.file}`,
+      title: row.fails === row.runs ? "Failing unit test" : "Flaky unit test",
+    },
+    message: `${row.name} failed ${row.fails}/${row.runs} runs (seed ${report.seed}): ${row.message}`,
+  }));
   const groups = [
     {
       lines: rowless,
@@ -1781,25 +1773,23 @@ export function annotations(report: Report): CiLogCommand[] {
       before += group.lines.length;
     }
     lines.length = shown;
-    lines.push(
-      workflowCommand(
-        "error",
-        { title: "More failures in report.md" },
+    lines.push({
+      name: "error",
+      properties: { title: "More failures in report.md" },
+      message:
         `report.md lists ${left.join(" and ")}: GitHub keeps ${ERROR_LIMIT} errors a step ` +
-          `(seed ${report.seed}).`
-      )
-    );
+        `(seed ${report.seed}).`,
+    });
   }
-  lines.push(
-    workflowCommand(
-      "notice",
-      { title: `Repeated unit tests: ${report.lane} lane` },
+  lines.push({
+    name: "notice",
+    properties: { title: `Repeated unit tests: ${report.lane} lane` },
+    message:
       `Seed ${report.seed}, ${report.reruns} reruns, ${report.wallSeconds.toFixed(1)} s. ` +
-        `One run: ${oneRunText(report)}. All runs: ${testcasesText(report)}. ` +
-        `${failuresText(report)} Machine memory, which counts every process and not Bun's ` +
-        `alone: ${memoryText(report.machineMemory)}.`
-    )
-  );
+      `One run: ${oneRunText(report)}. All runs: ${testcasesText(report)}. ` +
+      `${failuresText(report)} Machine memory, which counts every process and not Bun's ` +
+      `alone: ${memoryText(report.machineMemory)}.`,
+  });
   return lines;
 }
 
@@ -1863,14 +1853,10 @@ async function rowNamesOf(
     // Under GitHub Actions Bun would print each of this run's failures as an annotation too, and
     // they are none of the lane's.
     Object.entries(process.env).filter(
-      ([name]) =>
-        name !== "DISPATCH_UNIT_REPEAT_PROGRESS" &&
-        name !== "GITHUB_ACTIONS" &&
-        name !== "CI_LOG_STEP_TOKEN_FILE" &&
-        name !== "CI_LOG_STEP_SINK" &&
-        name !== "CI_LOG_STEP_WRITER"
+      ([name]) => name !== "DISPATCH_UNIT_REPEAT_PROGRESS" && name !== "GITHUB_ACTIONS"
     )
   );
+  for (const name of ciLogStepVariables) delete environment[name];
   const started = performance.now();
   const child = Bun.spawn(
     [process.execPath, "run", script, file, `--seed=${seed}`, "--preload", progressPreload],
@@ -2062,9 +2048,7 @@ export async function runLane(
   // Bun's start on the clock the progress file writes, which a file's projected runs count from.
   const startedAt = Date.now();
   const environment = { ...process.env };
-  delete environment.CI_LOG_STEP_TOKEN_FILE;
-  delete environment.CI_LOG_STEP_SINK;
-  delete environment.CI_LOG_STEP_WRITER;
+  for (const name of ciLogStepVariables) delete environment[name];
   // `detached` makes Bun's `bun run` the leader of a process group of its own, which Bun's test
   // process and its workers stay in, so that the tool can kill all of them at once, at the
   // grace's end after a stop and once Bun has ended, and none of them outlives the report.
