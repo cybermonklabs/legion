@@ -153,11 +153,13 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 	}
 }
 
-// A complete read that leaves an open pull request with no mergeable answer, GitHub still computing
-// the merges after a base move, owes another complete read: the merge bot takes a pull request only
-// where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer. The next pass reads
-// the repository whole again, and goes on while the answers are missing, at most
-// windowUnknownReads passes in a row; once GitHub answers, no pass reads it whole again.
+// A complete read after a push moved the base that leaves an open pull request with no mergeable
+// answer, GitHub still computing the merges, owes another complete read: the merge bot takes a
+// pull request only where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer.
+// The next pass reads the repository whole again, and goes on while the answers are missing, at
+// most windowUnknownReads passes in a row; once GitHub answers, no pass reads it whole again. A
+// read at no base move owes none: a pull request GitHub leaves unanswered then is one more reads
+// cannot help.
 //
 // Fails where an unknown answer owes nothing: the pass after the first reads no list.
 func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
@@ -166,15 +168,21 @@ func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 	ctx := t.Context()
 	r.WithEventFeed(caughtUpFeed())
 	fake.mu.Lock()
-	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7")}
-	fake.direct[7] = windowTestPullAt(7, "main", "head-7")
+	fake.pulls = []map[string]any{windowTestPull(7, "main")}
+	fake.direct[7] = windowTestPull(7, "main")
 	fake.pulls[0]["mergeable"] = "UNKNOWN"
 	fake.mu.Unlock()
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the cold start: %v", err)
 	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the read after the base move: %v", err)
+	}
 	lists := windowGitHubReadsOf(fake).lists
-	for pass := 1; pass <= windowUnknownReads; pass++ {
+	for pass := 1; pass < windowUnknownReads; pass++ {
 		if err := r.Repair(ctx); err != nil {
 			t.Fatalf("the pass after %d unknown answers: %v", pass, err)
 		}
@@ -185,7 +193,7 @@ func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the pass past the bound: %v", err)
 	}
-	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
+	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads-1; got != want {
 		t.Errorf("past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", windowUnknownReads, got, want)
 	}
 

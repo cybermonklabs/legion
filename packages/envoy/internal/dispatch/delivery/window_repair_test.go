@@ -233,6 +233,10 @@ func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
 	t.Parallel()
 	r, fake, in := windowRepairTestRig(t)
 	ctx := t.Context()
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(7, "main")}
+	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
 	lists := windowGitHubReadsOf(fake).lists
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
 		t.Fatalf("route the push to main: %v", err)

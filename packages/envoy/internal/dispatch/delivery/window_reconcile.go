@@ -761,8 +761,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 	// Count the Attributor's reads and token requests under the setting's spelling.
 	ctx = cost.requests.Observe(ctx, repo.full)
 	var prior string
-	codeOwnersOwed := true
-	if err := r.pool.QueryRow(ctx, `select base_sha, code_owners_owed from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	codeOwnersOwed, baseMoved, retrying := true, false, false
+	if err := r.pool.QueryRow(ctx, `
+		select base_sha, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
+			mergeable_unknown_reads > 0
+		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &retrying); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	stage = "queue"
@@ -776,8 +779,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 	// A base that moved with no push event the window applied (a lost push) leaves each mergeable
 	// answer the old base's: the repair reads the repository whole, as a push event's base move owes
 	// (windowColdStartOwed).
-	if !complete && prior != "" && queue.base != prior {
-		complete = true
+	if prior != "" && queue.base != prior {
+		complete, baseMoved = true, true
 	}
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
@@ -834,9 +837,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 	// A complete read soon after a base move finds GitHub still computing the merges: it records
 	// UNKNOWN, which keeps no answer, so the repository owes another complete read, up to
 	// windowUnknownReads of them (windowColdStartOwed). One measurement on agent-infra: 87 of 100
-	// open pull requests read UNKNOWN 12 s after a push to main, none 78 s after it.
+	// open pull requests read UNKNOWN 12 s after a push to main, none 78 s after it. Only a read
+	// that follows a base move, or one that follows such a read while an answer is still missing,
+	// owes another: a pull request GitHub answers for at no base move is one the reads cannot help.
 	unknown := false
-	if complete {
+	if complete && (baseMoved || retrying) {
 		stage = "unanswered mergeability"
 		if err := r.pool.QueryRow(ctx, `
 			select exists (select from pull_request_heads h
