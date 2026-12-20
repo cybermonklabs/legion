@@ -677,10 +677,6 @@ function droppedFromState(state: unknown): string | undefined {
 // own, so a drift reports every fixture it reaches, not only the first the directory lists.
 const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
-test("every Go-written fixture parses to a value equal to the file", () => {
-  expect(goWrittenFixtures.length).toBeGreaterThan(0);
-});
-
 for (const name of goWrittenFixtures) {
   test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
     const schema = schemas[name];

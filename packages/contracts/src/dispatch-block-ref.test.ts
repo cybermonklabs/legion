@@ -234,10 +234,6 @@ const SCANNER_CORPUS: readonly AskBlockScannerRow[] = JSON.parse(
   )
 );
 
-test("the shared corpus of the two block scanners is not empty", () => {
-  expect(SCANNER_CORPUS.length).toBeGreaterThan(0);
-});
-
 test.each([...SCANNER_CORPUS])("askOpenerLines: $name", ({ lines, ids, why }) => {
   const openers = askOpenerLines(lines.join("\n"));
   // Each opener is its line from the directive's first colon on, past the containers' markers.

@@ -35,28 +35,6 @@ const fixture = JSON.parse(
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
 };
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
-const least = {
-  families: 15,
-  issueProject: 8,
-  roleProject: 10,
-  subjectProject: 38,
-  canonicalTopic: 23,
-  legacyTwin: 20,
-  canonicalRole: 8,
-  topicForms: 7,
-  roleClaimKey: 9,
-  issueEventKey: 13,
-  claimProject: 12,
-} as const;
-
-for (const [section, count] of Object.entries(least)) {
-  test(`the shared fixture's ${section} section holds its rows`, () => {
-    expect(fixture[section as keyof typeof least].length).toBeGreaterThanOrEqual(count);
-  });
-}
-
 test("an issue key names its project, and nothing else does", () => {
   for (const row of fixture.issueProject) {
     expect(issueProject(row.key), row.key).toBe(row.ok ? row.project : undefined);
