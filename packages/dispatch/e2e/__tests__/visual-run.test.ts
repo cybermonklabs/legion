@@ -370,9 +370,10 @@ test(
 // in a session of its own (`setsid`), so the signal reaches the run's group, read from the
 // container's pid, and not this test's; it waits for the container to start. The group is
 // signalled with `/usr/bin/kill -s INT -- -PGID`. The second run names an `--output` that starts
-// with a dash, and that is a directory there, in a copy of the script under a tree of its own: a
-// command of the script that took that name as an option would fail, and under `set -e` end the
-// script with its own status in place of 130.
+// with a dash, and that is a directory there, in a copy of the script, and of the library source
+// it builds (e2e/chromium-netlink.c), under a tree of its own: a command of the script that took
+// that name as an option would fail, and under `set -e` end the script with its own status in
+// place of 130.
 test(
   "a Ctrl-C to a running run stops its stack and exits 130, with an --output that starts with a dash too",
   async () => {
@@ -380,6 +381,10 @@ test(
     mkdirSync(join(dashed, "e2e"), { recursive: true });
     mkdirSync(join(dashed, "-x"));
     copyFileSync(join(dispatchPackage, "e2e/visual-run.sh"), join(dashed, "e2e/visual-run.sh"));
+    copyFileSync(
+      join(dispatchPackage, "e2e/chromium-netlink.c"),
+      join(dashed, "e2e/chromium-netlink.c")
+    );
     for (const [cwd, args] of [
       [dispatchPackage, []],
       [dashed, ["--output=-x"]],

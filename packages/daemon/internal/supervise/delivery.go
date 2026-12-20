@@ -164,9 +164,9 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (intake.EntryFence). Zero for a task of no entry, including a level-entry resume; its start
-	// row uses the existing entry as a fence. The promotion's resume of a mid-phase worker carries
-	// the entry it raised (workflow.Engine.StartPromotedWorker).
+	// (rule 8 of the workflow core's report). Zero for a task of no entry, including a
+	// level-entry resume; its start row uses the existing entry as a fence. The promotion's resume
+	// of a mid-phase worker carries the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
 	// Role is the role of the step this task is of where that is a role other than the claim's own
 	// (Claim.Role), from the request that queued it (RequestDeliver.Role), and "" for a task of the
@@ -364,14 +364,14 @@ type Delivery struct {
 	// (dispatch://INFRA-956/artifact/cause-evidence-md), so no provider text reaches a prompt.
 	// Empty for a task no provider error has taken back.
 	ProviderErrorNote string
-	// RoundNamed is the typed fact that Task ends with the daemon's two sentences of a reviewer's
-	// review round (reviewround.Sentences), from the start that queued it (RequestDeliver.RoundNamed):
+	// RoundNamed is the typed fact that Task ends with the daemon's sentence of a reviewer's
+	// review round (reviewround.RoundSentence), from the start that queued it (RequestDeliver.RoundNamed):
 	// the start row's own mark (record.SuperviseRequest.RoundNamed), or the round the start
 	// executor names on a reviewer's start queued for news alone (the daemon's newsForStart). The
-	// send of a task that carries news keeps the two last, after the news (the daemon's
-	// renderNews). message reads it: a task of the reviewer without it, which a start row of the
-	// release before this one, an operator or a delivery the release before stored can be, is sent
-	// with the daemon's sentences naming no commit and no entry at its end.
+	// send of a task that carries news keeps it last, after the news (the daemon's renderNews).
+	// message reads it: a task of the reviewer without it, which a start row of the release before
+	// this one, an operator or a delivery the release before stored can be, is sent with the
+	// daemon's sentence naming no commit at its end.
 	RoundNamed bool
 	// Agent is the agent of the step the start that queued this task is a run of
 	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
@@ -611,71 +611,62 @@ type sentences struct{ abandoned, ended bool }
 // since there is no task to continue (abandonedTask); the record's sentence does not, because it
 // is the text.
 //
-// A task of the reviewer ends with the daemon's two sentences of its review round, the last two
-// of each task the reviewer is sent (reviewround.Sentences), and this is the one place each
-// prompt of a delivery is composed, so it is where the rule holds for every task, whatever queued
-// it. A task that says it ends with them (RoundNamed), as each task the workflow queues for the
-// reviewer does (workflow's queuedRow) and each the start executor names on a reviewer's start
-// queued for news alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer
-// that does not say so is given them at its end, naming no commit and no entry: a start row or a
-// delivery the release before this one stored, whose text can end with words of the same shape
-// that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
-// keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task,
-// and gets no such sentences.
+// A task of the reviewer ends with the daemon's sentence of its review round, the last of each
+// task the reviewer is sent (reviewround.RoundSentence), and this is the one place each prompt of a
+// delivery is composed, so it is where the rule holds for every task, whatever queued it. A task
+// that says it ends with it (RoundNamed), as each task the workflow queues for the reviewer does
+// (workflow's queuedRow) and each the start executor names on a reviewer's start queued for news
+// alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer that does not
+// say so is given it at its end, naming no commit: a start row or a delivery the release before
+// this one stored, whose text can end with words of the same shape that no review recorded, or a
+// task an operator wrote. Its reviewer reads the whole change. It is the fact and never the task's
+// text that tells the two apart, since two such texts can be the same word for word. The
+// relaunch's record is no task, and gets no such sentence.
 //
 // Each prompt to a review role — the reviewer, or a role of type review the deployment or the
 // claim's issue's plan defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
-// full commit ID: a reviewer's task names it just before its two closing sentences, which
+// full commit ID: a reviewer's task names it just before its closing sentence, which
 // reviewround.Split finds, another task at its end, and the relaunch's record after its sentence,
 // so the process a head move started knows the head it reviews.
 //
-// Each task of a reviewer carries, before that head and its two closing sentences, the rules of a
-// deciding round and a Legion footer for each pull request the task names (reviewround.Contract):
-// its own pull request's, filled in with the claim's session, that head and the round's entry
-// (the entry its sentences name, or, where they name none, the newest the claim was given,
-// Claim.GivenEntry), and one for each of linked, the pull requests the task names beside its own,
-// filled in with that pull request's head as the record held it when the send read it
-// (reviewLinked). The relaunch's record carries them too, filled in with the head the process was
-// started again at, so a reviewer whose head moved writes no footer of the old head: the record of
-// a let-go that left a head the record no longer holds (leftReviewHead), and that of the process
-// before a launch at another head (launchedAtAnotherHead). Each task of a merger ends with its
-// rules before a merge (MergingTask), unless the task is of a phase other than merging: a wake or
-// an operator's task names no phase (MergerRulesApply). Each is the daemon's because a repository
-// role file in `mode: replace` takes the place of the role's own text, and the daemon reads what
-// these rules produce.
+// Each task of a reviewer carries, before that head and its closing sentence, the rules of a
+// deciding round (reviewround.Contract): each review through the `legion` tool's submit_review,
+// then one handoff_complete naming that head. The relaunch's record carries them too, naming the
+// head the process was started again at, so a reviewer whose head moved hands off no review of the
+// old head: the record of a let-go that left a head the record no longer holds (leftReviewHead),
+// and that of the process before a launch at another head (launchedAtAnotherHead). Each task of a
+// merger ends with its rules before a merge (MergingTask), unless the task is of a phase other than
+// merging: a wake or an operator's task names no phase (MergerRulesApply). Each is the daemon's
+// because a repository role file in `mode: replace` takes the place of the role's own text, and the
+// daemon reads what these rules produce.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.
-func (d Delivery) message(c Claim, linked []reviewround.Linked) (string, sentences) {
+func (d Delivery) message(c Claim) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
-		text += reviewround.Sentences("", 0)
+		text += reviewround.RoundSentence("")
 	}
 	switch {
 	case c.Role == claim.RoleReviewer && relaunch:
-		text += c.ReviewContract(linked)
+		text += c.ReviewContract()
 	case c.Role == claim.RoleReviewer:
-		body, footer, _ := reviewround.Split(text)
-		entry := reviewround.Entry(footer)
-		if entry == 0 {
-			entry = c.GivenEntry
-		}
-		text = body + c.reviewContract(entry, linked) + footer
+		body, round, _ := reviewround.Split(text)
+		text = body + c.ReviewContract() + round
 	case reviewround.IsHead(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
 		} else {
-			body, footer, _ := reviewround.Split(text)
-			text = body + recorded + footer
+			body, round, _ := reviewround.Split(text)
+			text = body + recorded + round
 		}
 	}
 	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
@@ -712,28 +703,19 @@ func (d Delivery) message(c Claim, linked []reviewround.Linked) (string, sentenc
 	return d.StartAt.note() + prefix + text, carried
 }
 
-// reviewContract is what each prompt of a reviewer carries before its closing sentences: the rules
-// of a deciding round with a Legion footer for each pull request its task names, filled in with
-// the claim's session and entry: its own pull request's with the head its process was launched at,
-// and each of linked's with its own head (reviewround.Contract); then the launch head's line where
-// it is a full commit ID.
-func (c Claim) reviewContract(entry int64, linked []reviewround.Linked) string {
+// ReviewContract is what each prompt of a reviewer carries before its closing sentence: the rules
+// of a deciding round naming the head its process was launched at (reviewround.Contract), then the
+// launch head's line where it is a full commit ID. The relaunch's record ends with it (message),
+// and so does each message the daemon holds for a reviewer outside its tasks (internal/daemon's
+// deliverHeld), which a reviewer down while its head moved (a suspension, a release, a pause) can
+// read before the record its ready hands it (launchedAtAnotherHead).
+func (c Claim) ReviewContract() string {
 	var head, recorded string
 	if reviewround.IsHead(c.ReviewLaunchHead) {
 		head = c.ReviewLaunchHead
 		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
 	}
-	return reviewround.Contract(c.Session, head, entry, linked) + recorded
-}
-
-// ReviewContract is reviewContract filled in with the newest entry the claim was given, linked
-// being the pull requests the reviewer's task names beside its own, at the heads the record holds
-// for them. The relaunch's record ends with it (message), and so does each message the daemon
-// holds for a reviewer outside its tasks (internal/daemon's deliverHeld), which a reviewer down
-// while its head moved (a suspension, a release, a pause) can read before the record its ready
-// hands it (launchedAtAnotherHead).
-func (c Claim) ReviewContract(linked []reviewround.Linked) string {
-	return c.reviewContract(c.GivenEntry, linked)
+	return reviewround.Contract(head) + recorded
 }
 
 // MergingTask is task as a merger is sent it while it merges (message): followed by its completion
@@ -743,7 +725,7 @@ func (c Claim) ReviewContract(linked []reviewround.Linked) string {
 // enqueue (internal/daemon's heldMessage.mergeRules), and the tests of other packages hold what a
 // merger is sent to it.
 func MergingTask(task, issue string) string {
-	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for: the call moves nothing. " +
+	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for. Send no `report`: the merger writes no handoff. The call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
 		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
 }
@@ -2619,19 +2601,7 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // acknowledgement, and a turn taken for the task's while it is in flight, credit that record's
 // copy (creditNews, acked, turnAnswers). commits is the claim's role's answer to roleCommits, which
 // sendPending read before it.
-//
-// A reviewer's prompt gives a Legion footer for each pull request its task names beside its own
-// (Delivery.message), at the head the record holds for it when the prompt is composed
-// (reviewLinked), so that read comes first here, after every check of sendPending that can leave
-// the task unsent. A record that does not answer holds the task: nothing is sent, and the next
-// decision asks again, as for the head the reviewer reads (reviewHeadHolds).
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool) error {
-	linked, err := m.reviewLinked(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the record did not answer the heads of the pull requests the reviewer's task names beside its own; the task waits",
-			"delivery", pendingID(m.claim.Pending), "error", err)
-		return nil
-	}
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
@@ -2644,7 +2614,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if d.StartAt.Set() {
 		holder = m.current()
 	}
-	prompt, carried := d.message(m.claim, linked)
+	prompt, carried := d.message(m.claim)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {

@@ -3,7 +3,6 @@ package supervise
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -362,12 +361,12 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 }
 
 // A reviewer holding no task whose process is started again at a head the record moved to is told
-// that head's footer when it comes back: its let-go is recorded though its last turn reported
-// nothing running (leftReviewHead), and the relaunch's record ends with the contract filled in for
-// the new head (Delivery.message). That holds for the relaunch a message held for the reviewer
-// raises (ReviewHeadHolds) and for a death after the head moved. A death at the head the process
-// was launched at records nothing, and the process it starts is sent nothing.
-func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsFooter(t *testing.T) {
+// that head when it comes back: its let-go is recorded though its last turn reported nothing
+// running (leftReviewHead), and the relaunch's record ends with the contract naming the new head
+// (Delivery.message). That holds for the relaunch a message held for the reviewer raises
+// (ReviewHeadHolds) and for a death after the head moved. A death at the head the process was
+// launched at records nothing, and the process it starts is sent nothing.
+func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsHead(t *testing.T) {
 	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	died := endDied(runtime.Observation{Kind: runtime.Gone})
 	for _, tc := range []struct {
@@ -403,7 +402,7 @@ func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsFooter(t *testing.T
 				return
 			}
 			said := h.wantPrompts(2)[1].Message
-			want := reviewround.Contract(session, merged, 0, nil) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
+			want := reviewround.Contract(merged) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
 			if !strings.Contains(said, tc.cause) || !strings.HasSuffix(said, want) {
 				t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and then %q", said, want)
 			}
@@ -768,84 +767,5 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereItNeitherAdoptsN
 				t.Fatalf("the agent's own turn taken for %s's task = %t, want %t", tc.name, taken, tc.taken)
 			}
 		})
-	}
-}
-
-// linkedRead is the pull requests a test's record links beside the issue's own, at their heads,
-// which the machine reads through Deps.ReviewLinked: a test makes the read fail and answer again,
-// and reads which claim each read was asked for.
-type linkedRead struct {
-	mu     sync.Mutex
-	linked []reviewround.Linked
-	err    error
-	asked  []claim.Token
-}
-
-func (r *linkedRead) fail(err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.err = err
-}
-
-func (r *linkedRead) answer(_ context.Context, _ string, _ claim.Role, token claim.Token) ([]reviewround.Linked, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.asked = append(r.asked, token)
-	if r.err != nil {
-		return nil, r.err
-	}
-	return r.linked, nil
-}
-
-func (r *linkedRead) askedFor() []claim.Token {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.asked)
-}
-
-// Each prompt to a reviewer gives a Legion footer for each pull request its task names beside its
-// own, at the head the record holds for it when the prompt is composed (Deps.ReviewLinked,
-// Delivery.message). A record that does not answer that read holds the task, unsent, and the next
-// decision sends it once the record answers.
-func TestAReviewersPromptGivesAFooterForEachPullRequestItsRecordLinks(t *testing.T) {
-	const launched = "1111111111111111111111111111111111111111"
-	read := &linkedRead{linked: []reviewround.Linked{{Name: "acme/deploy#6990", Head: "6990699069906990699069906990699069906990"}}}
-	h := newBareHarness(t)
-	h.deps.ReviewHead = (&recordedHead{head: launched}).answer
-	h.deps.ReviewLinked = read.answer
-	h.specs.setReviewHead(launched)
-	c := queuedClaim()
-	c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
-	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateIdle)
-	gives := func(prompt string) bool {
-		held := h.claim()
-		return strings.Contains(prompt, reviewround.Contract(held.Session, launched, held.GivenEntry, read.linked))
-	}
-	if prompt := h.wantPrompts(1)[0].Message; !gives(prompt) {
-		t.Fatalf("the reviewer was sent %q, want the contract with a footer for %s at its head", prompt, read.linked[0].Name)
-	}
-
-	read.fail(errors.New("the store is down"))
-	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
-	h.m.Wait()
-	h.wantPrompts(1)
-	if p := h.pending(); p.Task != "review round two" || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the pending delivery is %+v, want the round's task, unsent, while the record does not answer", p)
-	}
-	read.fail(nil)
-	h.must(IssueTurnEnded{Claim: h.token})
-	h.m.Wait()
-	if prompt := h.wantPrompts(2)[1].Message; !strings.Contains(prompt, "review round two") || !gives(prompt) {
-		t.Fatalf("the reviewer was sent %q once the record answered, want the round's task with a footer for %s at its head", prompt, read.linked[0].Name)
-	}
-	for _, asked := range read.askedFor() {
-		if asked != h.token {
-			t.Fatalf("the machine read the linked pull requests for the claims %v, want each read for its own claim %s", read.askedFor(), h.token)
-		}
 	}
 }

@@ -241,7 +241,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	}
 	// A message held for a reviewer ends with the reviewer's contract for its launch head, as every
 	// prompt to a reviewer does (supervise.Claim.ReviewContract).
-	want := message + machine.Claim().ReviewContract(nil)
+	want := message + machine.Claim().ReviewContract()
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != want || delivered[0].holder != "ses-reviewer" {
 		t.Fatalf("delivered = %+v, want the held message once, ending with the reviewer's contract: %q", delivered, want)
 	}

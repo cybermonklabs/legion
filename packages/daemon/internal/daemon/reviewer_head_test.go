@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -196,7 +195,6 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
@@ -273,12 +271,12 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 
 // A reviewer holding no task whose pod an idle release took at the head its process was launched
 // at, and which a message over Envoy wakes once its pull request's head has moved, is launched at
-// the moved head, and the first prompt that process is sent gives it the Legion footer of that
-// head, as intake reads it off a review that ends with it. Without it the reviewer's newest footer
-// names the head it was released at, and the round refuses each review it ends with it. The
-// control is the same wake at the head it was released at: its launch records nothing, and it is
-// sent nothing, since any footer a prompt gave it before names that head.
-func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsFooter(t *testing.T) {
+// the moved head, and the first prompt that process is sent ends with the reviewer's contract
+// naming that head. Without it the newest contract the reviewer was given names the head it was
+// released at, and its handoff names a head Legion no longer records. The control is the same wake
+// at the head it was released at: its launch records nothing, and it is sent nothing, since any
+// contract a prompt gave it before names that head.
+func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsHead(t *testing.T) {
 	t.Parallel()
 	const released, moved = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	for _, woken := range []string{moved, released} {
@@ -340,11 +338,11 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsFooter(t *testing
 				return
 			}
 			if len(prompts) == 0 {
-				t.Fatalf("the reviewer woken at %s was sent nothing, so the newest footer it was given names %s: want its first prompt to give the footer of %s", moved, released, moved)
+				t.Fatalf("the reviewer woken at %s was sent nothing, so the newest contract it was given names %s: want its first prompt to name %s", moved, released, moved)
 			}
-			if footer := (intake.PullRequestReview{Body: prompts[0].Message}); footer.LegionHead() != moved || footer.LegionSession() != "ses-reviewer" {
-				t.Fatalf("the first prompt to the reviewer woken at %s gives a footer of head %q and session %q, want %s and ses-reviewer: %q",
-					moved, footer.LegionHead(), footer.LegionSession(), moved, prompts[0].Message)
+			if want := machine.Claim().ReviewContract(); !strings.HasSuffix(prompts[0].Message, want) || !strings.Contains(want, moved) {
+				t.Fatalf("the first prompt to the reviewer woken at %s is %q, want it to end with the contract naming that head, %q",
+					moved, prompts[0].Message, want)
 			}
 		})
 	}
@@ -446,7 +444,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 }
 
 // The two heads of a held landing (newHeldLanding), each spelled as GitHub spells a head, so the
-// footer a reviewer is given names one (reviewround.IsHead): the head the role's process was
+// contract a reviewer is given names one (reviewround.IsHead): the head the role's process was
 // launched at, and the head the merge forward landed, which the record holds.
 const heldLaunchedHead, heldLandedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 
@@ -581,111 +579,29 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published", heldLandedHead, err)
 	}
 	// The reviewer's contract is built from a claim held at the head the reviewer was started again
-	// at, and its footer is read back as intake reads a review's: a launch head the relaunch left
-	// stale fails here, where an expectation read off the claim under test would carry it too.
+	// at: a launch head the relaunch left stale fails here, where an expectation read off the claim
+	// under test would carry it too.
 	want := h.held.message
 	if role == claim.RoleReviewer {
 		relaunched := h.machine.Claim()
 		relaunched.ReviewLaunchHead = heldLandedHead
-		want += relaunched.ReviewContract(nil)
+		want += relaunched.ReviewContract()
 	}
 	_, delivered := h.publisher.snapshot()
 	if len(delivered) != 1 || delivered[0].message != want {
-		t.Fatalf("delivered %+v, want once %q: the message, and for the reviewer the contract filled in for its session at %s", delivered, want, heldLandedHead)
-	}
-	if footer := (intake.PullRequestReview{Body: delivered[0].message}); role == claim.RoleReviewer &&
-		(footer.LegionHead() != heldLandedHead || footer.LegionSession() != h.live.Session) {
-		t.Fatalf("the message held for the reviewer gives a footer of head %q and session %q, want %s, the head it was started again at, and %s",
-			footer.LegionHead(), footer.LegionSession(), heldLandedHead, h.live.Session)
+		t.Fatalf("delivered %+v, want once %q: the message, and for the reviewer the contract naming %s", delivered, want, heldLandedHead)
 	}
 	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))
 	}
 }
 
-// A message the daemon holds for a reviewer ends with a Legion footer for each pull request the
-// reviewer's task names beside its own, read through the supervisor's own read of the record
-// (supervise.Deps.ReviewLinked) when the message goes: the footer intake reads off a review that
-// ends with it names the linked pull request's head. A read that fails holds the row with that
-// error, and nothing is published.
-func TestAMessageHeldForAReviewerGivesTheFooterOfEachLinkedPullRequest(t *testing.T) {
-	t.Parallel()
-	const launched, linkedHead = "1111111111111111111111111111111111111111", "6990699069906990699069906990699069906990"
-	publisher := &holderPublisher{}
-	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
-	recorded := &pullRequestHead{head: launched}
-	sup.deps.ReviewHead = recorded.read
-	linked := []reviewround.Linked{{Name: "acme/deploy#6990", Head: linkedHead}}
-	refused := errors.New("read the pull requests LEGION-208 links: the record is down")
-	var mu sync.Mutex
-	failing := true
-	var asked []claim.Token
-	sup.deps.ReviewLinked = func(_ context.Context, _ string, _ claim.Role, token claim.Token) ([]reviewround.Linked, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		asked = append(asked, token)
-		if failing {
-			return nil, refused
-		}
-		return linked, nil
-	}
-
-	ctx := context.Background()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	live := liveClaim(1, token, sup.deps.PluginContract)
-	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
-	live.ReviewLaunchHead, live.ReviewLaunchGeneration = launched, live.Generation
-	if _, _, err := sup.Create(ctx, live, ""); err != nil {
-		t.Fatalf("create the reviewer's claim: %v", err)
-	}
-	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-
-	row := mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardHold, Head: launched,
-		Base: "main", Phase: phase.Reviewing, PullRequest: 86, Why: record.ConflictCheckNotGreen}, time.Now())
-	held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing},
-		token: token, role: claim.RoleReviewer, what: "the merge-forward hold of LEGION-208", message: "hold the workspace",
-		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
-	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, refused) {
-		t.Fatalf("the attempt whose read of the linked pull requests failed = %v, want that read's error", err)
-	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the attempt whose read of the linked pull requests failed published %d times, want none", attempts)
-	}
-
-	mu.Lock()
-	failing = false
-	mu.Unlock()
-	if err := runner.deliverHeld(ctx, row, held); err != nil {
-		t.Fatalf("the attempt once the record answers = %v, want the message published", err)
-	}
-	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 {
-		t.Fatalf("delivered %+v, want the message once", delivered)
-	}
-	var heads []string
-	for _, piece := range strings.SplitAfter(delivered[0].message, "-->") {
-		heads = append(heads, (intake.PullRequestReview{Body: piece}).LegionHead())
-	}
-	if !slices.Contains(heads, launched) || !slices.Contains(heads, linkedHead) {
-		t.Fatalf("the message held for the reviewer gives footers of the heads %q, want %s, its own, and %s, the linked one's: %q",
-			heads, launched, linkedHead, delivered[0].message)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, read := range asked {
-		if read != token {
-			t.Fatalf("the held message read the linked pull requests for the claims %v, want each read for its reviewer's claim %s", asked, token)
-		}
-	}
-}
-
 // A held message's reviewer contract follows the role of the claim it is held for, as each send of
 // that claim's machine composes it (supervise's Delivery.message), not the role the row names: a
 // row an older release stored can name one role while it goes to a claim of another. A message to
-// the reviewer's claim under another role's name ends with the reviewer's footer, filled in for its
-// session at the head its process was launched at, and the linked pull requests are read for the
-// reviewer; a message to another role's claim under the reviewer's name ends with no footer and
-// reads none.
+// the reviewer's claim under another role's name ends with the reviewer's contract, naming the head
+// its process was launched at; a message to another role's claim under the reviewer's name ends
+// with no contract.
 func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *testing.T) {
 	t.Parallel()
 	const launched = "1111111111111111111111111111111111111111"
@@ -703,14 +619,6 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
 			recorded := &pullRequestHead{head: launched}
 			sup.deps.ReviewHead = recorded.read
-			var mu sync.Mutex
-			var asked []claim.Role
-			sup.deps.ReviewLinked = func(_ context.Context, _ string, role claim.Role, _ claim.Token) ([]reviewround.Linked, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				asked = append(asked, role)
-				return nil, nil
-			}
 
 			ctx := context.Background()
 			token := mustClaimToken(t, "LEGION-208", tc.claimRole)
@@ -734,19 +642,12 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			if len(delivered) != 1 {
 				t.Fatalf("delivered %+v, want the message once", delivered)
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			footer := intake.PullRequestReview{Body: delivered[0].message}
-			if !tc.contract {
-				if delivered[0].message != held.message || len(asked) != 0 {
-					t.Fatalf("the message held for the %s's claim under the reviewer's name is %q and read the linked pull requests for %v, want %q and no read",
-						tc.claimRole, delivered[0].message, asked, held.message)
-				}
-				return
+			want := held.message
+			if tc.contract {
+				want += reviewround.Contract(launched) + "\n\n" + reviewround.LaunchHeadLabel + ": " + launched + "."
 			}
-			if footer.LegionHead() != launched || footer.LegionSession() != live.Session || !slices.Equal(asked, []claim.Role{claim.RoleReviewer}) {
-				t.Fatalf("the message held for the reviewer's claim under the %s's name gives a footer of head %q and session %q and read the linked pull requests for %v, want %s, %s and one read for the reviewer: %q",
-					tc.named, footer.LegionHead(), footer.LegionSession(), asked, launched, live.Session, delivered[0].message)
+			if delivered[0].message != want {
+				t.Fatalf("the message held for the %s's claim under the %s's name is %q, want %q", tc.claimRole, tc.named, delivered[0].message, want)
 			}
 		})
 	}
@@ -754,10 +655,9 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 
 // A held message is published under a key of its row that follows the text it composes: an
 // attempt that composes the same text again repeats the key, so the listener and the plugin take
-// it for the copy they hold, and an attempt whose footer changed, here a linked pull request's
-// head that moved while the row waited for the reviewer's session, goes under a new key, so the
-// corrected copy is not dropped as that copy.
-func TestAHeldMessageWhoseFooterChangedIsPublishedUnderANewKey(t *testing.T) {
+// it for the copy they hold, and an attempt whose text changed while the row waited for the
+// reviewer's session goes under a new key, so the corrected copy is not dropped as that copy.
+func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	t.Parallel()
 	const launched = "1111111111111111111111111111111111111111"
 	publisher := &holderPublisher{}
@@ -765,13 +665,6 @@ func TestAHeldMessageWhoseFooterChangedIsPublishedUnderANewKey(t *testing.T) {
 	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: launched}
 	sup.deps.ReviewHead = recorded.read
-	var mu sync.Mutex
-	linkedHead := "6990699069906990699069906990699069906990"
-	sup.deps.ReviewLinked = func(context.Context, string, claim.Role, claim.Token) ([]reviewround.Linked, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return []reviewround.Linked{{Name: "acme/deploy#6990", Head: linkedHead}}, nil
-	}
 
 	ctx := context.Background()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
@@ -806,12 +699,10 @@ func TestAHeldMessageWhoseFooterChangedIsPublishedUnderANewKey(t *testing.T) {
 	if again.message != first.message || again.key != first.key {
 		t.Fatalf("the attempt that composes the same text went under key %q, want the first attempt's %q", again.key, first.key)
 	}
-	mu.Lock()
-	linkedHead = "7007700770077007700770077007700770077007"
-	mu.Unlock()
-	moved := attempt("the attempt after the linked pull request's head moved")
-	if moved.message == first.message || moved.key == first.key {
-		t.Fatalf("the attempt whose footer names the linked pull request's new head went under key %q with the first attempt's key %q, want a new key for its new text",
-			moved.key, first.key)
+	held.message = "hold the workspace until the merge forward lands"
+	changed := attempt("the attempt whose text changed")
+	if changed.message == first.message || changed.key == first.key {
+		t.Fatalf("the attempt whose text changed went under key %q with the first attempt's key %q, want a new key for its new text",
+			changed.key, first.key)
 	}
 }

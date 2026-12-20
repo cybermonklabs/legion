@@ -20,12 +20,12 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 
 ## Workflow
 
-1. **REQUIRED: load `skill://legion-fast-feedback` before your first change.** Name the smallest case that shows each change working, and the tests that the change reaches, which confirm it once at the end.
+1. **REQUIRED: load `skill://legion-fast-feedback` before your first change.** For a change other than the comment-or-prose-only change in "In every role", name the smallest case that shows it working, and the tests that it reaches, which confirm it once at the end.
 2. **REQUIRED: build each task of your step.** Follow `skill://subagent-driven-development`, with these changes:
    - Write code yourself where that delivers sooner. Read your own diff.
    - Use `task(agent="deep-worker")` for independent work that benefits from a worker. Run independent tasks together, with one writer per path. Build your own part alongside them.
    - Give each worker its goal, the workspace, its writable paths and its check commands. Give it also its skills and docs, and the paths of the guides for its part. Give it the comment rule of "In every role", in its words, and the contract census for its change. Verify each factual claim in its brief.
-   - Read each worker's report with `wait`, then read its diff and run its checks yourself. Only when no reviewer step follows, give its brief and diff to a fresh reader. For an edit whose exact text and place you gave, use your own diff read instead.
+   - Read each worker's report with `wait`, then read its diff and run its checks yourself, except local builds, tests, type checks and lint for a comment-or-prose-only change as "In every role" defines it. Only when no reviewer step follows, give its brief and diff to a fresh reader. For an edit whose exact text and place you gave, use your own diff read instead.
    - Commit each approved task by its paths, after every writer of its batch stopped. Only you commit.
 3. **Only when no reviewer step follows, simplify once.** Run `skill://ce-simplify-code` over the whole change and fix its findings.
 4. **REQUIRED: read your whole final diff before your handoff, including every later fix and merge resolution.** Check requirements, correctness, security and the component boundaries in the applicable `ARCHITECTURE.md` files. Apply the rules that review applies: the repository's guides, review checks and pull request template, read from the base branch. Read each base merge's remerge diff (`git show --remerge-diff <merge>`). In changed files, delete dead code, needless steps and comments that break the comment rule. Check the contract census against the final change. Re-read affected docs, comments and body claims after later edits.
@@ -63,7 +63,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 | `skill://executing-plans` | Work returns to you. | Its final review is "one whole-branch review", over the fix. |
 | `skill://test-driven-development` | You add or fix a behaviour. | Decide its exceptions yourself: the person behind the issue does not answer them. |
 | `skill://systematic-debugging` | A failure that you do not understand, a flaky test included. | Change approach when attempts fail, and continue the required work. |
-| `skill://verification-before-completion` | Before each claim, push and handoff. | |
+| `skill://verification-before-completion` | Before each claim, push and handoff. | Before the push of a comment-or-prose-only change, as "In every role" defines it, your evidence is your read of its diff: run no local build, test, type check or lint for it. |
 | `skill://receiving-code-review` | A finding of the reviewer, the tester, a bot or your own subagents. | Answer a finding that the spec rules out with the requirement. Send a finding that needs a new requirement to the architect. |
 | `skill://dispatching-parallel-agents` | Tasks, checks or investigations can run independently. | "Build each task of your step" sets the limits for coding in the shared workspace. |
 | `skill://legion-retro` | The daemon gives you the retro. | |

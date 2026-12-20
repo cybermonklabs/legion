@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Each task the reviewer is sent, and each message the daemon holds for it, carries the rules of a deciding round and a filled-in Legion footer for each pull request its own task's round names: its own, and, for the task that merges, each ready pull request the issue links. So a repository role file in `mode: replace` no longer drops them, a review of a linked pull request names that pull request's head, and the reviewer of a task that does not merge is told to review no linked pull request.
-  A task that names no entry fills the footer with the newest entry the claim was given, and a reviewer holding no task that the daemon launches at another head of its own pull request, after a restart or a wake, gets that head's footer with its relaunch record.
+  Each task the reviewer is sent, and each message the daemon holds for it, carries the rules of a deciding round: each review submitted with the `legion` tool's `submit_review`, then one `handoff_complete` whose `report` is the review handoff naming the head the reviewer's process was launched at. So a repository role file in `mode: replace` no longer drops them.
+  A reviewer holding no task that the daemon launches at another head of its own pull request, after a restart or a wake, gets those rules for that head with its relaunch record.
   Each task of a merger in merging or of no phase, and each message the daemon holds for it in merging, carries its completion before a merge, the head it is bound to and the `Dispatch:` line of a `PR_BODY` squash.
   The refusal of an implementer's completion with no recorded pull request names the empty commit that a root with no code of its own needs.
   A new root architect's start task asks for the work divided into tasks or necessary independent children, and says that each child's release comes once its work is ready.

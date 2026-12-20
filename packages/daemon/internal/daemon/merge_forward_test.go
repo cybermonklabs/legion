@@ -237,7 +237,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if !ok {
 			t.Fatal("the reviewer has no claim")
 		}
-		want := review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) + machine.Claim().ReviewContract(nil)
+		want := review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) + machine.Claim().ReviewContract()
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != want {
 			t.Fatalf("delivered %+v, want the review once to %s, ending with the reviewer's contract", delivered, reviewer)
