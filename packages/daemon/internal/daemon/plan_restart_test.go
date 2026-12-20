@@ -207,16 +207,19 @@ func (r *ownerStepsRig) waitBoots(count int) {
 
 // waitBootsRepaired waits for the record to hold count boots' own facts as applied: each boot's
 // fact (intake.DaemonBooted), which is its resume by rule and its admission pass, and the repair of
-// the owners' acceptances that the boot applies after it (intake.OwnersAcceptanceRepair).
+// the owners' acceptances that the first boot applies after it (intake.OwnersAcceptanceRepair). The
+// repair is applied under the one id the project keeps for it (repairOwnersAcceptances), so a later
+// boot's apply is a duplicate that writes no row and repairs nothing: one repair row stands for
+// every boot.
 func (r *ownerStepsRig) waitBootsRepaired(count int) {
 	r.t.Helper()
 	var boots, repairs int
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where event_id like $1), count(*) filter (where event_id like $2)
-			from processed_events where source = 'daemon'`, "boot:"+r.cfg.Project+":%", "owners-acceptance-repair:"+r.cfg.Project+":%").Scan(&boots, &repairs); err != nil {
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where event_id like $1), count(*) filter (where event_id = $2)
+			from processed_events where source = 'daemon'`, "boot:"+r.cfg.Project+":%", "owners-acceptance-repair:"+r.cfg.Project).Scan(&boots, &repairs); err != nil {
 			r.t.Fatalf("count the boots applied: %v", err)
 		}
-		return boots >= count && repairs >= count
+		return boots >= count && repairs > 0
 	})
 }
 
