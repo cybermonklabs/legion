@@ -61,6 +61,11 @@ type supervisor struct {
 	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
 	// openSupervision sets the plan's (plan.claimCall).
 	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run (workflowRuntime.worksCurrentRun, plan.worksCurrentRun), which claimBackgroundWork asks of
+	// every other claim whose background work would hold an adoption. nil, for a daemon with no
+	// workflow and a supervisor a test builds with none, answers that every claim does.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals

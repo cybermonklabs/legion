@@ -118,6 +118,32 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
+// worksCurrentRun answers the supervisor's question of whether c still works its issue's current
+// run (supervisor.worksCurrentRun), which decides whether c's background work holds another claim's
+// adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
+// transaction. An architect does: it owns its issue in every phase, and its background work, a
+// subagent among it, may write in the issue's copy. Any other role does while it works an open
+// step of the issue's run (openStepRun, the rule a released worker's backstop reads too). A claim
+// on an issue the daemon does not record does, as stepStands holds such a claim's task: the
+// workflow never made it.
+func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
+	if c.Role == claim.RoleArchitect {
+		return true, nil
+	}
+	works := true
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		_, _, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
+	}
+	return works, nil
+}
+
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
 // task still stands at that join. It never admits a queued task: those must not repeat the report.
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
