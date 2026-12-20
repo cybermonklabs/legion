@@ -21,7 +21,14 @@ import {
   seedWorkspaceAgents,
   visitAgents,
 } from "./agent-workspace";
-import { agentRow, pollAgentListEvery, seedUnreadReply, setSessionStopped } from "./agents";
+import {
+  agentRow,
+  listedSession,
+  pollAgentListEvery,
+  seedUnreadReply,
+  setLiveSessions,
+  setSessionStopped,
+} from "./agents";
 import {
   createComment,
   createIssue,
@@ -1314,6 +1321,143 @@ test("a sidebar shown in another tab that takes away the focused right conversat
       before,
       "another tab showed the sidebar and took the right pane away"
     );
+  } finally {
+    await other.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
+// sidebar removes the focused right composer while the populated left transcript stays mounted.
+// SLOW(>=2s): seed two isolated streams, wrap a draft in a populated split, then show another tab's sidebar.
+test("a wrapping draft keeps a populated transcript still when another tab removes the focused right pane @webkit", async ({
+  context,
+  page,
+}) => {
+  // Fresh IDs keep another row's replay and responder answers out of both panes.
+  const [first, second] = ["Workspace 1", "Workspace 2"].map((name) => ({
+    id: crypto.randomUUID(),
+    name,
+  }));
+  await setLiveSessions([first, second].map(({ id, name }) => listedSession(id, name)));
+  await putAgentState(first.id, { pinned: true });
+  await seedFocusTranscript(
+    first.id,
+    Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
+  );
+  await seedFocusTranscript(second.id, []);
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await page.goto(liveAddress(second));
+    const left = pane(page, "left");
+    const right = pane(page, "right");
+    const column = openColumn(page);
+    await expectPane(left, second);
+    await openAgentFromRail(page, first.id);
+    await expectPane(left, first);
+    await expectOrder(column, [second, first]);
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    const showInOther = other.getByRole("button", { name: "Show sidebar" });
+    await expect(showInOther).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    await expect(right).toHaveCount(0);
+    const thread = left.getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    await expect(turns).toHaveCount(40);
+    await expect(turns.last()).toContainText("Transcript turn 40.");
+    const input = composer(left);
+    await expect(input).toHaveValue("");
+    const draft = "Please keep this draft here while I finish reviewing the current changes.";
+    const draftFits = () =>
+      input.evaluate((node: HTMLTextAreaElement, text) => {
+        const style = getComputedStyle(node);
+        const measure = document.createElement("canvas").getContext("2d");
+        if (measure === null) throw new Error("no 2d canvas to measure the composer draft with");
+        measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room =
+          node.clientWidth -
+          Number.parseFloat(style.paddingLeft) -
+          Number.parseFloat(style.paddingRight);
+        return measure.measureText(text).width <= room;
+      }, draft);
+    const retained = await thread.evaluateHandle((node) => node);
+    expect(await retained.evaluate((node) => node.isConnected)).toBe(true);
+
+    // Capture the window and retained scroll boxes, not a right-pane handle that will detach.
+    // Their baseline is read only after the split and its focus have settled.
+    const offsets = await scrollOffsets(page);
+    await openAtSide(column, second).click();
+    await expectPane(left, first);
+    await expectPane(right, second);
+    await expect(right.getByTestId("agent-thread").locator("[data-message-id]")).toHaveCount(0);
+    await expect(right.getByTestId("agent-thread-empty")).toBeVisible();
+    const area = page.getByTestId("agent-pane-area");
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
+    const widthBefore = await left.evaluate((node) => node.clientWidth);
+    const emptyHeight = await settledValue("the empty split composer's height", () =>
+      input.evaluate((node) => node.getBoundingClientRect().height)
+    );
+    await input.fill(draft);
+    await expect(input).toHaveValue(draft);
+    await expect.poll(draftFits, { message: "the draft must wrap in the split pane" }).toBe(false);
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBeGreaterThan(emptyHeight);
+    const box = composer(right);
+    await expect(box).toHaveValue("");
+    await box.focus();
+    await expect(box).toBeFocused();
+    await nextFrames(page);
+    await expect
+      .poll(() =>
+        thread.evaluate(
+          (node) =>
+            node.scrollHeight > node.clientHeight &&
+            node.scrollHeight - node.scrollTop - node.clientHeight < 8
+        )
+      )
+      .toBe(true);
+    expect(await settledScrollTop(thread)).toBeGreaterThan(0);
+    expect(
+      await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
+    ).toBe(true);
+    const before = await settledValue("the wrapping draft's retained scroll offsets", offsets);
+
+    await showInOther.click();
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    expect(await page.evaluate(() => window.innerWidth)).toBe(1300);
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
+    await expect(right).toHaveCount(0);
+    await expectPane(left, first);
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeGreaterThan(widthBefore);
+    await expect(input).toHaveValue(draft);
+    await expect
+      .poll(draftFits, { message: "the draft must fit on one line in the widened pane" })
+      .toBe(true);
+    expect(
+      await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
+    ).toBe(true);
+    await expect(turns).toHaveCount(40);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab removed the focused right pane beside the populated transcript and wrapping draft"
+    );
+
+    await input.fill("Short draft.");
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBe(emptyHeight);
+    await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBeGreaterThan(emptyHeight);
+    await input.fill("");
+    await expect
+      .poll(() => input.evaluate((node) => node.getBoundingClientRect().height))
+      .toBe(emptyHeight);
   } finally {
     await other.close();
   }

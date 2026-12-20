@@ -68,7 +68,6 @@ go_test(
         "gotest_test.go",
         "graphsubject_test.go",
         "history_test.go",
-        "imports_test.go",
         "lineartime_test.go",
         "members_test.go",
         "models_test.go",
@@ -92,12 +91,9 @@ go_test(
         "workflowjobs_test.go",
         "yamlinput_test.go",
     ],
-    # Its tests run the declared go and module proxy (go list -deps, -export of the packages this
-    # one imports) in the tree of the files declared here (source_tree, testcheckout): the module's
-    # whole tree, the fixtures and spec-check's testdata.
+    # Its tests run the declared go (go list, with GOWORK=off) over the module under
+    # testdata/citations, and read spec-check's testdata.
     data = glob(["testdata/**"]) + [
-        ":specgraph",  # keep
-        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
@@ -112,7 +108,6 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",

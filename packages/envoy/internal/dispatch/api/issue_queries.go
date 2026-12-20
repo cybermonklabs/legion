@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -338,6 +339,13 @@ const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.ke
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
+	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "")
+}
+
+// orderedIssueListingQuery is issueListingQuery in order, over the issue aliased `i`. pageFilters,
+// where not empty, makes the paged text read its page straight from issues in order, through an
+// index of that order, with no `filtered` term to sort (rankListingTextsOf).
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -372,20 +380,24 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, parameter, parameter+1)
+	)`, order, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
+	}
+	filteredTerms := reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms
+	if paged && pageFilters != "" {
+		filteredTerms, columns = indexedPageTerms(filters, pageFilters, pinnedJoin, order, parameter, issueSummaryColumns(advancesColumns, values))
 	}
 	terms := reads.valueTerms
 	if readAdvances {
 		terms = reads.advancesTerms + `, ` + terms
 	}
-	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
+	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
 	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
-	order by ` + issueListOrder + `
+	order by ` + order + `
 `
 }
 
@@ -572,9 +584,15 @@ const issueClaimColumns = `i.claimed_by, i.claimed_at`
 // the single-issue lateral answers 0, so both coalesce to the count progressScan expects.
 const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
 
+// issueProgressColumnsUnread answers those four columns as the constants of their types an issue
+// with no task list and no child reads as, for the issue row of a read that answers no progress
+// (issueRowSelect's readProgress): the row keeps its shape, so one scan serves both texts, and the
+// read counts no child.
+const issueProgressColumnsUnread = `null::integer, null::integer, 0::bigint, 0::bigint`
+
 // issueProgressLateral counts one issue's direct children in one pass over the partial
-// issues_parent_key index, for the single-issue read; a listing counts the children of its whole
-// page in one grouped read instead (issueSummaryJoins).
+// issues_parent_key index, for the single-issue read that answers its progress; a listing counts
+// the children of its whole page in one grouped read instead (issueSummaryJoins).
 const issueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
@@ -1318,6 +1336,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	order := strings.TrimSpace(query.Get("order"))
+	if order != "" && order != issuelist.SortStatus && order != issuelist.SortRank {
+		writeError(w, r, apicode.InvalidQuery, "order must be status or rank")
+		return
+	}
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
@@ -1343,7 +1366,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	labelsFrom, labelsTo := labelFoldMap(labels)
 	// Each time bound is read under its literal key rather than through a helper taking the key,
-	// so routes_query_keys_test.go's walk can tie each one to issueListQuery.
+	// so the code-rule analyzer querykeys can tie each one to issueListQuery.
 	var updatedSince *time.Time
 	if query.Has("updated_since") {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(query.Get("updated_since")))
@@ -1440,7 +1463,25 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var listQuery string
+	var listed *routeRoster
+	var argument []byte
 	switch {
+	case order == issuelist.SortRank:
+		source := listingAtCut
+		if !atCut {
+			source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		}
+		scope := rankScopeOneProject
+		if project == "" {
+			scope = rankScopeAll
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+			return
+		}
+		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+			inSQL, routeStatus = true, ""
+		}
 	case atCut && inSQL:
 		listQuery = listIssuesPageQueryAtCut
 	case atCut:
@@ -1452,7 +1493,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
@@ -1475,7 +1519,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
 // answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1489,7 +1533,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus)
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, listed)
 	return issues, total, ok
 }
 
@@ -1499,7 +1543,7 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]model.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
@@ -1516,7 +1560,9 @@ func (s *server) finishIssueListing(
 	} else if issueSummariesRouted(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
-		if judged {
+		if listed != nil { // the roster the statement judged the page's route_status by (rankListing)
+			roster = *listed
+		} else if judged {
 			// A filter for a judged state cannot be cut from an answer it could not read: a failed
 			// read of the stored answer is the database's failure and is answered as one, and only
 			// a listener that did not answer is the listener's.
@@ -2050,6 +2096,9 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // A request whose referenced_by_count is none (issueReadCountsBacklinks) reads no backlink count
 // of the issue's own: the dispatch command reads the issue on almost every call and shows no such
 // count, and on an issue many documents cite the count is most of the read's database time.
+// Since that form reads less than the plain one, its access line names it as read_shape
+// referenced_by_count=none (noteReadShape), from the parsed form and never from the query's text;
+// the plain read notes nothing, so its line carries no read_shape outside a cut.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting poolguard.ErrNestedAcquire exists
@@ -2067,6 +2116,9 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if !counted {
+		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"referenced_by_count", "none"}}})
 	}
 	trees := wantsDisplayTrees(r)
 	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
@@ -2176,34 +2228,56 @@ type issuePullRequest struct {
 	URL string `json:"url"`
 }
 
-// issueReadParts are the parts of an issue's read beyond its row, its progress and its external
-// links: GET /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own
-// backlink count where its query asks for none (issueReadCountsBacklinks), and GET
-// /api/v2/issues/{key} its artifacts unless its exclude= names them and each other part only where
-// its include= names it (the route map's J3). Given no part, readIssueParts reads the row alone:
-// one batch of the row's statement and its external links', the two statements PATCH's answer
-// runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
-// getIssueV2 does not name it, since issueReadV2 carries no pull request
-// (dispatch://INFRA-4071/spec R2).
+// issueReadParts are the parts of an issue's read beyond its row and its external links: GET
+// /api/v1/issues/{key} reads every one of them (everyIssueReadPart), less the issue's own backlink
+// count where its query asks for none (issueReadCountsBacklinks), and GET /api/v2/issues/{key}
+// its artifacts unless its exclude= names them and each other part only where its include= names
+// it (the route map's J3). Given no part, readIssueParts reads the row alone: one batch of the
+// row's statement, without its progress (issueRowStatement), and its external links', and no
+// second batch. pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
+// issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+	// artifacts is how the read reads the issue's artifacts, if at all (issueArtifactsRead).
+	artifacts issueArtifactsRead
+
+	// progress reads the issue's progress in its row (issueRowWithProgressStatement), which counts
+	// its direct children; a read that answers no progress reads the row without it and counts no
+	// child (issueRowStatement).
+	progress bool
+
+	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
 }
+
+// issueArtifactsRead is how an issue's read reads the issue's artifacts beside their rows: not at
+// all; with every version of each, as GET /api/v1/issues/{key} answers them
+// (queueArtifactDetails, artifactVersionsStatement); or with each one's head, the facts of its
+// newest version and its count, as the rows of GET /api/v2/issues/{key} answer them
+// (queueArtifactHeads, artifactHeadsStatement), which read no version but the newest.
+type issueArtifactsRead int
+
+const (
+	issueArtifactsUnread issueArtifactsRead = iota
+	issueArtifactsWithVersions
+	issueArtifactsWithHeads
+)
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
-	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
-	referencedByCount: true, pullRequest: true, approvalGate: true,
+	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, openAsks: true, children: true,
+	commentCount: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
 // progress, and each part parts named, its artifacts with every version, review and approval
-// request among them; a part it did not name is left at its zero value, so a read that names no
+// request among them, or with their heads (keyed by artifact id) in place of their versions where
+// parts names the heads; a part it did not name is left at its zero value, so a read that names no
 // artifacts holds none.
 type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
 	blocks            []string
 	artifacts         []model.Artifact
+	heads             map[string]artifactHead
 	asks              []model.Ask
 	replies           map[string]model.AskLastReply
 	children          []model.IssueChild
@@ -2272,7 +2346,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
+	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
@@ -2291,7 +2365,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.blocks)
 		})
 	}
-	if parts.artifacts {
+	if parts.artifacts != issueArtifactsUnread {
 		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
 			scanned, err := collectArtifacts(rows)
 			read.artifacts = scanned
@@ -2350,10 +2424,10 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if parts.referencedByCount && !atCut {
 		// The count's selectivity varies greatly by issue. Its custom plan sees the
 		// actual key, and extra sort memory avoids spilling large tuple histories. Both
-		// settings are local to this batch's implicit transaction; work_mem is per sort
-		// or hash operation, not a bound on the whole read.
-		first.Queue(`set local plan_cache_mode = force_custom_plan`)
-		first.Queue(`set local work_mem = '8MB'`)
+		// settings are local to this batch's implicit transaction (queueLocalSetting); work_mem is
+		// per sort or hash operation, not a bound on the whole read.
+		queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
+		queueLocalSetting(first, "work_mem", "8MB")
 		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
@@ -2367,20 +2441,29 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks)); err != nil {
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
 }
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
-// into the artifacts and asks it read, by the one queue-and-apply each of them has
-// (queueArtifactDetails, queueAskReadDetails). An issue with no artifact and no open ask names
-// nothing, so it queues nothing and sends no batch.
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask) error {
+// into the artifacts and asks read holds, by the one queue-and-apply each of them has: the
+// artifacts' versions and approvals (queueArtifactDetails), or their heads and approvals
+// (queueArtifactHeads) where artifacts names the heads, which it puts in read; and the asks'
+// details with their rewrites (queueAskReadDetails). An issue with no artifact and no open ask
+// names nothing, so it queues nothing and sends no batch.
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
 	batch := &pgx.Batch{}
-	applyArtifacts := queueArtifactDetails(ctx, batch, artifacts)
-	applyAsks := queueAskReadDetails(ctx, batch, who, asks)
+	listed := artifactPointers(read.artifacts)
+	var applyArtifacts func()
+	if artifacts == issueArtifactsWithHeads {
+		read.heads = make(map[string]artifactHead, len(listed))
+		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
+	} else {
+		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
+	}
+	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -2424,64 +2507,124 @@ func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Is
 // no issue carries has no entry.
 func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
-	if len(keys) == 0 {
-		return issues, nil
-	}
-	rows, err := q.Query(ctx, issueRowsStatement, keys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var links []byte
-		issue, _, err := scanIssueRow(rows, &links)
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return nil, fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
-		}
-		issues[issue.Key] = issue
-	}
-	return issues, rows.Err()
+	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	return issues, err
 }
 
-// issueRowStatement reads one issue with its progress, $1 its key; scanIssueRow decodes it. It
-// is the issue read's first queued statement (getIssue), whose callback records a missing issue
-// for the read to answer as this row's pgx.ErrNoRows whatever the rest of the batch found. The
-// text is built once, at start, rather than on every read: its component, repository and
-// priority terms are package-level values of their own, so the concatenation is work a request
-// would repeat for a statement that never differs, and pgx caches a prepared plan per statement
-// text.
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+// loadIssueEventPayloads reads the payload of an issue.updated on each issue of keys, which names
+// each key once, as newIssueEventPayload builds one that moves no reference: the issue as
+// loadIssues reads it, with its ancestors. It reads every issue and every chain in one statement
+// (issueEventRowsStatement), rather than a read and an ancestor walk per issue, for a write that
+// appends an event on each of many issues that no one descent links (appendRankRunEvents). A key
+// no issue carries has no entry.
+func loadIssueEventPayloads(ctx context.Context, q queryer, keys []string) (map[string]model.IssueEventPayload, error) {
+	payloads := make(map[string]model.IssueEventPayload, len(keys))
+	var ancestors []string
+	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		// A root's chain is the empty array, which issueAncestors answers as [], never null.
+		payload.Ancestors = ancestors
+		if payload.Ancestors == nil {
+			payload.Ancestors = []string{}
+		}
+		payloads[issue.Key] = payload
+	}, &ancestors)
+	return payloads, err
+}
 
-// issueRowStatementAtCut is issueRowStatement for a read at a cut (asof): it reads which
+// readIssueRows runs statement, issueRowsStatement or a form of it with more columns after the
+// external links, over keys, and hands each issue it answers to each, once its row is scanned, its
+// links decoded and the columns after them scanned into extra.
+func readIssueRows(ctx context.Context, q queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, statement, keys)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var links []byte
+	columns := append([]any{&links}, extra...)
+	for rows.Next() {
+		issue, _, err := scanIssueRow(rows, columns...)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
+			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
+		}
+		each(issue)
+	}
+	return rows.Err()
+}
+
+// issueRowStatement reads one issue's row without its progress, $1 its key: every column
+// scanIssueRow decodes, the progress columns as the constants of no progress
+// (issueProgressColumnsUnread), so the read counts no child. It is the row of GET
+// /api/v2/issues/{key} without include=progress, the Legion daemon's boot read
+// (?exclude=artifacts) among them, which answers every other field of the row, and that read's
+// first queued statement (readIssueParts), whose callback records a missing issue for the read to
+// answer as this row's pgx.ErrNoRows whatever the rest of the batch found. The text is built once,
+// at start, rather than on every read: its component, repository and priority terms are
+// package-level values of their own, so the concatenation is work a request would repeat for a
+// statement that never differs, and pgx caches a prepared plan per statement text.
+var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
+
+// issueRowWithProgressStatement is issueRowStatement with the issue's progress, its direct
+// children counted (issueProgressLateral): the row of GET /api/v1/issues/{key} (getIssue), of GET
+// /api/v2/issues/{key} with include=progress, and of PATCH's answer (loadIssueWithProgress).
+var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+// issueRowAdvancesTermsAtCut are the `advances` terms of the issue row at a cut (asof): which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
-// keeps only the present state, reads no component member (issueComponentsTermsAtCut), counts
-// the issue's children from their candidate keys (issueProgressLateralAtCut), and excludes
-// updates and checkpoints from the decisions document lookup.
-var issueRowStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
-		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
+// keeps only the present state, and the relations at the cut.
+var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
+		` + issueAdvancesTermsAtCut
 
-// issueRowStatementAt is the issue row's statement for a read under ctx: issueRowStatementAtCut
-// when ctx carries a cut, else issueRowStatement.
-func issueRowStatementAt(ctx context.Context) string {
-	if _, atCut := asof.CutFrom(ctx); atCut {
+// issueRowStatementAtCut and issueRowWithProgressStatementAtCut are issueRowStatement and
+// issueRowWithProgressStatement for a read at a cut (asof): each reads its `advances` at the cut
+// (issueRowAdvancesTermsAtCut), no component member (issueComponentsTermsAtCut), and excludes
+// updates and checkpoints from the decisions document lookup (refs.DecisionsDocumentOf); the one
+// with progress counts the issue's children from their candidate keys (issueProgressLateralAtCut).
+var (
+	issueRowStatementAtCut             = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
+	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
+)
+
+// issueRowStatementAt is the issue row's statement for a read under ctx, with the issue's progress
+// where progress is true: its form at a cut when ctx carries a cut.
+func issueRowStatementAt(ctx context.Context, progress bool) string {
+	_, atCut := asof.CutFrom(ctx)
+	switch {
+	case atCut && progress:
+		return issueRowWithProgressStatementAtCut
+	case atCut:
 		return issueRowStatementAtCut
+	case progress:
+		return issueRowWithProgressStatement
 	}
 	return issueRowStatement
 }
 
-// issueRowsStatement is issueRowStatement's key-array form: every issue of $1, a text array that
-// names each key once, read as issueRowStatement reads one, in one statement, each row with the
-// issue's external links after the columns scanIssueRow scans (issueRowLinksColumn), which the
-// single read takes from a statement of its own (issueExternalLinksStatement). A key no issue
-// carries answers no row, and the rows come in no order. Its terms climb every key's chain
-// together, as the listing's do for a page, so a write that appends an event on each of many
-// issues reads every payload in one round trip (loadIssues). A write reads no cut, so it has no
-// form for one.
+// issueRowsStatement is issueRowWithProgressStatement's key-array form: every issue of $1, a text
+// array that names each key once, read as issueRowWithProgressStatement reads one, in one
+// statement, each row with the issue's external links after the columns scanIssueRow scans
+// (issueRowLinksColumn), which the single read takes from a statement of its own
+// (issueExternalLinksStatement). A key no issue carries answers no row, and the rows come in no
+// order. Its terms climb every key's chain together, as the listing's do for a page, so a write
+// that appends an event on each of many issues reads every payload in one round trip
+// (loadIssues). A write reads no cut, so it has no form for one.
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+// issueEventRowsStatement is issueRowsStatement with each issue's ancestors after its external
+// links, parent first up to the root (refs.IssueAncestorsTerm over the issue's parent, the one
+// ancestor walk), so a write that appends an event on each of many issues reads every payload,
+// chains included, in one statement (loadIssueEventPayloads).
+var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn+`,
+		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,
@@ -2490,14 +2633,20 @@ var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
 const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
-// issueRowSelect is the text of issueRowStatement, of its form at a cut, issueRowStatementAtCut,
-// and of its key-array form, issueRowsStatement, so the three read every column alike: subjects
-// is the term of the keys whose chains the terms climb, links the columns after every one
-// scanIssueRow scans ("" for none), where the issues the statement answers, advances the terms
-// that answer `advances`, components the terms that answer `comp`, progress the lateral that
-// counts the issue's children (issueProgressLateral, or issueProgressLateralAtCut at a cut), and
-// atCut selects the historical decisions document predicate.
+// issueRowSelect is the text of every issue row statement - issueRowStatement and
+// issueRowWithProgressStatement, their forms at a cut, and the key-array form issueRowsStatement -
+// so all of them read every column alike: subjects is the term of the keys whose chains the terms
+// climb, links the columns after every one scanIssueRow scans ("" for none), where the issues the
+// statement answers, advances the terms that answer `advances`, components the terms that answer
+// `comp`, progress the lateral that counts the issue's direct children for its progress
+// (issueProgressLateral, or issueProgressLateralAtCut at a cut), or "" for a row that answers the
+// progress columns as the constants of no progress (issueProgressColumnsUnread), which scan the
+// same and count nothing, and atCut selects the historical decisions document predicate.
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
+	progressColumns := issueProgressColumnsUnread
+	if progress != "" {
+		progressColumns = issueProgressColumns
+	}
 	return `
 		with recursive subjects as (` + subjects + `),
 		` + advances + `,
@@ -2514,7 +2663,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
 		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
-		       ` + issueProgressColumns + `,
+		       ` + progressColumns + `,
 		       ` + issueComponentsColumns + `,
 		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
 		from issues i
@@ -2605,8 +2754,9 @@ func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 	return &pullRequest, nil
 }
 
-// scanIssueRow decodes one issueRowStatement row into the issue and the progress the read
-// carries beside it. ExternalLinks is left nil: issueExternalLinksStatement carries them, run
+// scanIssueRow decodes one row of an issue row statement (issueRowSelect) into the issue and the
+// progress the read carries beside it, which is none for a row read without its progress
+// (issueRowStatement). ExternalLinks is left nil: issueExternalLinksStatement carries them, run
 // after this row or queued beside it. extra receives the columns a row carries after those, which
 // issueRowsStatement's rows do (issueRowLinksColumn).
 func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
@@ -2675,7 +2825,7 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 // loadIssueWithProgress is loadIssue together with the issue's progress, which the read response
 // carries beside the issue (model.IssueProgress says why it is not a field of it).
 func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key string) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx), key))
+	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx, true), key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

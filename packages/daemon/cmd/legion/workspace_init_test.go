@@ -48,7 +48,8 @@ const winitHelper = workspace.GitHubCredentialHelper
 // the test closes its end there, and exits without initializing. A fresh provisioning's first jj
 // command is that init, so a process held there is mid-provisioning. With WINIT_CUT_CHECKOUT set,
 // `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout that
-// was cut short. Both are empty for every other case.
+// was cut short. With WINIT_FAIL_FSMONITOR set, the jj that sets the file monitor writes it to
+// stderr and exits 1 instead. All three are empty for every other case.
 const fakeJJ = `#!/bin/sh
 pin=
 case "$1" in --config=*) pin=$1; shift ;; esac
@@ -61,6 +62,10 @@ if [ -n "$WINIT_HOLD" ] && [ "$1 $2 $3" = "git init --colocate" ]; then
 fi
 if [ -n "$WINIT_CUT_CHECKOUT" ] && [ "$1 $2" = "sparse reset" ]; then
 	exec "$WINIT_CUT_CHECKOUT" "$@"
+fi
+if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmonitor.backend" ]; then
+	printf '%s\n' "$WINIT_FAIL_FSMONITOR" >&2
+	exit 1
 fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 `
@@ -196,12 +201,17 @@ func newIssueVolume(t *testing.T) *issueVolume {
 		"WINIT_TAG":            "",
 		"WINIT_HOLD":           "",
 		"WINIT_CUT_CHECKOUT":   "",
+		"WINIT_FAIL_FSMONITOR": "",
 		"WINIT_GIT_CONFIG_LOG": "",
 		"WINIT_GIT_STARTER":    "",
-		"JJ_USER":              "Legion test",
-		"JJ_EMAIL":             "legion-test@example.invalid",
-		"XDG_CONFIG_HOME":      filepath.Join(dir, "config"),
-		"JJ_CONFIG":            filepath.Join(dir, "no-user-config.toml"),
+		// A socket nothing serves: a case that provisions one volume twice keeps its config home, so
+		// the second provision's jj reads the file monitor the first one set, and with no socket
+		// named jj's watchman client would start the machine's own watchman, or reach it.
+		"WATCHMAN_SOCK":   filepath.Join(dir, "no-watchman.sock"),
+		"JJ_USER":         "Legion test",
+		"JJ_EMAIL":        "legion-test@example.invalid",
+		"XDG_CONFIG_HOME": filepath.Join(dir, "config"),
+		"JJ_CONFIG":       filepath.Join(dir, "no-user-config.toml"),
 	}
 	return v
 }

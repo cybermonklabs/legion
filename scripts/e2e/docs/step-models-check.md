@@ -108,8 +108,8 @@ Each item below names a comparison, then what it takes and judges.
 | 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, or it could read nothing to judge |
 
 It could read nothing to judge where a command failed, a line has fewer than 16 words or a malformed tail, or the log holds no read line.
-The valid tail is an optional ` profile <profile>` before the run's commits (` at <start>..<end>`) and the check a fix fixes (` fix of <check>`).
-Older lines without a profile remain valid.
+The valid tail is an optional ` profile <profile>`, then an optional ` pr <owner>/<name>#<number>`, before the run's commits (` at <start>..<end>`) and the check a fix fixes (` fix of <check>`).
+Older lines without a profile or a pull request remain valid.
 The same holds where a log line holds the read line's message and is no JSON, or where a record that names a set, answering or last model has an agent that the agents file lacks.
 Each `PASS:` or `FAIL:` line of a taken step names its harness, so a pass shows each harness that it covered.
 Its last two lines are `c-real: <verdict>` and `live-at-both-reads: <verdict>`, on every exit.

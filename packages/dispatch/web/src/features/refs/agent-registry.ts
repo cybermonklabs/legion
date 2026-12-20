@@ -1,5 +1,6 @@
 import {
   type QueryClient,
+  QueryObserver,
   type RefetchOptions,
   useQueries,
   useQuery,
@@ -151,26 +152,56 @@ function useRegistryPolling(
  *  refetches on mount or retries a failed read on mount - the shell's poller refreshes them, and
  *  a page draws an agent's name in many places, each of which would otherwise ask a failed chunk
  *  again. What they answer is read from the client's `StatesLedger`, not from these observers, so
- *  they draw nothing themselves. A `held` reader's observers stay unsubscribed and ask nothing;
- *  they subscribe as the hold ends, which asks what a mount asks. */
+ *  they draw nothing, and the reader keeps them outside its render: each card a long page draws
+ *  brings names that cut the page's chunks again, which would otherwise draw every name reader
+ *  of the page at each cut. The first chunks are taken on a microtask, after every reader of the
+ *  commit has named its values, so they share one read. A `held` reader keeps no observer and
+ *  asks nothing; it takes them as the hold ends, which asks what a mount asks. */
 function useStatesReads(
   page: RegistryPage,
   values: readonly string[],
   enabled: boolean,
   held: boolean
 ): void {
-  const chunksOf = () => page.chunksOf(values);
-  const chunks = useSyncExternalStore(held ? followNothing : page.subscribe, chunksOf, chunksOf);
-  useQueries({
-    queries: chunks.map((chunk) => ({
-      ...agentStatesQuery(chunk),
-      enabled,
-      notifyOnChangeProps: [],
-      refetchOnMount: false,
-      retryOnMount: false,
-    })),
-    subscribed: !held,
-  });
+  const client = useQueryClient();
+  useEffect(() => {
+    if (held) return;
+    // Each chunk's observer, by the chunk the page cut: a cut keeps an unchanged chunk's array.
+    const reads = new Map<readonly string[], () => void>();
+    let following = true;
+    const follow = () => {
+      if (!following) return;
+      const chunks = page.chunksOf(values);
+      for (const [chunk, stop] of reads) {
+        if (chunks.includes(chunk)) continue;
+        stop();
+        reads.delete(chunk);
+      }
+      for (const chunk of chunks) {
+        if (reads.has(chunk)) continue;
+        // A full-list reader counted in this commit tells the page before this reader draws
+        // again with `enabled` off, so the page is asked here too: no page sends both reads.
+        const observer = new QueryObserver(client, {
+          ...agentStatesQuery(chunk),
+          enabled: enabled && !page.full.any(),
+          notifyOnChangeProps: [],
+          refetchOnMount: false,
+          retryOnMount: false,
+        });
+        reads.set(
+          chunk,
+          observer.subscribe(() => {})
+        );
+      }
+    };
+    const unfollow = page.subscribe(follow);
+    queueMicrotask(follow);
+    return () => {
+      following = false;
+      unfollow();
+      for (const stop of reads.values()) stop();
+    };
+  }, [client, enabled, held, page, values]);
 }
 
 /** A draft's naming generation, stable until its references change. Changing it recollects text
