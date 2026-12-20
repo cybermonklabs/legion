@@ -69,8 +69,11 @@ func pendingJobsKey(owner, repo, sha string) string {
 // One commit's entry is written by one goroutine of this process at a time (pendingLock), since
 // every job of a head arrives at the same listener and they would otherwise race each other for
 // it: at ten times the busiest hour, 1,185 of 671,975 workflow_job deliveries were answered 503
-// for lost races before this lock. A race another replica wins is tried again, up to
-// pendingJobsAttempts times, each after a CAS backoff.
+// for lost races before this lock. Each try reads the entry from the stream's leader, as a held
+// write reads a record it may not find (write): a read of a follower of a three-copy bucket can
+// answer a revision the leader has moved past, whose compare-and-swap then loses to nobody, which
+// left 2 of 139,817 deliveries answered 503 at the busiest hour's rate. A race another replica
+// wins is tried again, up to pendingJobsAttempts times, each after a CAS backoff.
 func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error {
 	key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 	id := checkRunID(job.JobID)
@@ -83,7 +86,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
