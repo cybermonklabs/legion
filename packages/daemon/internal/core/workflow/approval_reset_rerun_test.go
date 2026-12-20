@@ -261,3 +261,31 @@ func TestAResetWithdrawsAHeldRerunStartAsTheTaskWithdrawsIt(t *testing.T) {
 		}
 	}
 }
+
+// A reset joins the merge's reruns only to a task standing at its merge (CHECK's S3OnMain finding
+// of 2026-12-20 17:21Z, kernel-checked as joining_gains_reruns; its ruling: as resetOn's branch for
+// an approval that already reads no requires). A task that left its merge to wait for its join (the
+// rejoin of an attester, which clears its reruns and keeps the approval yes) and then takes a new
+// commit on its own pull request has its approval reset to no, but no reruns joined: the rejoin
+// already runs its steps again from its first attesting place, so reruns joined there would run the
+// same steps a second time once it is back at its merge. The control: the same new commit to the
+// task standing at its merge joins the reruns and owes the first.
+func TestAResetJoinsNoRerunsToATaskWaitingForItsJoin(t *testing.T) {
+	t.Parallel()
+	waiting := with(abAtMerge(abYes("h2")), func(s *State) {
+		s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].Reruns = 3, WaitJoin, nil
+	})
+	s, effects := rrStep(t, waiting, abChange(abGitHub("h3"), "synchronize", true))
+	if s.PullRequest.Approval.Yes {
+		t.Fatalf("a new commit to a task waiting for its join left the approval yes; want it reset to no")
+	}
+	if a := s.Tasks[0]; len(a.Reruns) != 0 || rrOwed(effects, Tester, 3) != 0 {
+		t.Fatalf("a new commit to a task waiting for its join at place 3 joined the reruns %v (start owed at 3: %v); want none: the rejoin runs its steps again, so these would run a second time at its merge: %v",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, effectKinds(effects))
+	}
+	atMerge, effects := rrStep(t, abAtMerge(abYes("h2")), abChange(abGitHub("h3"), "synchronize", true))
+	if a := atMerge.Tasks[0]; len(a.Reruns) == 0 || rrOwed(effects, Tester, 3) == 0 || atMerge.PullRequest.Approval.Yes {
+		t.Fatalf("the control: a new commit to the task at its merge joined the reruns %v, owed the tester at 3 %v and left the approval %v; want reruns joined, that start owed and the approval no",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, atMerge.PullRequest.Approval.Yes)
+	}
+}
