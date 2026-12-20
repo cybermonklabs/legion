@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -624,50 +625,95 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	}
 
 	// The boot fill meets a write of two files with no row that writes the later id first, as the
-	// decisions step's conversion writes two documents in one transaction: the write inserts
-	// version 2 of the later file, its trigger holding that file's row; the fill's insert stores
-	// the earlier file's row and waits on the later one's; the write then inserts version 2 of
-	// the earlier file, and its trigger waits on the fill's row. Each waits on the other, and
-	// Postgres ends the fill's statement, whose wait began first, once deadlock_timeout has
-	// passed: the write's insert then goes on. The fill runs the batch again, waits on the
-	// write's rows, and does nothing for them once the write commits, and both rows equal their
-	// count(*).
+	// decisions step's conversion writes two documents in one transaction. The write inserts
+	// version 2 of the later file, its trigger holding that file's row, and a third write holds
+	// the row of a file between the two. The fill's insert stores the earlier file's row and waits
+	// on the middle one's; the write then inserts version 2 of the earlier file, and its trigger
+	// waits on the fill's row; the third write commits, and the fill's insert, which does nothing
+	// for the middle file, waits on the later file's row the write holds. Each waits on the other,
+	// and Postgres ends the fill's statement: the write's insert then goes on. The fill runs the
+	// batch again, waits on the write's rows, and does nothing for them once the write commits,
+	// and every row equals its count(*).
+	//
+	// Postgres checks a waiter for a deadlock once, deadlock_timeout after its wait began, and
+	// ends the statement of the first waiter whose check finds the cycle. So the fill's wait is
+	// the one that closes the cycle, and the write's check must not find it: where the fill waited
+	// first, its one check would run before a write slow to ask had closed the cycle, and the
+	// write's check would then end the write. A role that may set deadlock_timeout (a superuser,
+	// as CI's and Bazel's login is) sets the write's to the longest Postgres takes, for its
+	// transaction alone, so the write's check never runs while the test does. The pods'
+	// legion_test role may not, and there the third write commits only once the write's wait has
+	// lasted twice its deadlock_timeout on the server's clock, the second as a margin for the
+	// write's backend to run its check: that path rests on the margin, the other on nothing.
+	// Before the third write commits, a fourth transaction queues for a share lock on
+	// artifact_version_counts, and the insert of the fill's next batch queues behind it, so that
+	// batch goes on only once the write has committed: one that went on while the write's insert
+	// had not yet stored the earlier file's row would store it first and close the cycle again,
+	// with the fill waiting first.
 	//
 	// Negative control: FillVersionCounts with no retry of a batch ended by a deadlock fails with
 	// "FillVersionCounts: fill a batch of artifact_version_counts: ERROR: deadlock detected
 	// (SQLSTATE 40P01)".
 	t.Run("the fill deadlocked by a write of two files, the later id first, runs its batch again", func(t *testing.T) {
-		earlier := fileWithNoRow(t, "fill-cycle-one", 1)
-		later := fileWithNoRow(t, "fill-cycle-two", 1)
-		if later < earlier {
-			earlier, later = later, earlier
+		ids := []string{
+			fileWithNoRow(t, "fill-cycle-one", 1),
+			fileWithNoRow(t, "fill-cycle-two", 1),
+			fileWithNoRow(t, "fill-cycle-three", 1),
 		}
-		writer, _ := beginTitlesWrite(t, s, "the write of two files")
+		slices.Sort(ids)
+		earlier, middle, later := ids[0], ids[1], ids[2]
+		writer, writerPID := beginTitlesWrite(t, s, "the write of two files")
+		var maySetDeadlockTimeout bool
+		var writerDeadlockTimeout string
+		if err := writer.QueryRow(ctx, `select has_parameter_privilege('deadlock_timeout', 'SET'), current_setting('deadlock_timeout')`).Scan(&maySetDeadlockTimeout, &writerDeadlockTimeout); err != nil {
+			t.Fatalf("read whether the write may set its deadlock_timeout: %v", err)
+		}
+		if maySetDeadlockTimeout {
+			if _, err := writer.Exec(ctx, `select set_config('deadlock_timeout', '2147483647ms', true)`); err != nil {
+				t.Fatalf("set the write's deadlock_timeout: %v", err)
+			}
+		}
 		if _, err := writer.Exec(ctx, insertFileVersion, later, 2); err != nil {
 			t.Fatalf("the write's version 2 of the later file: %v", err)
 		}
-		filled := startFill(t, "the write's row of the later file")
-		// Not startBehind: once deadlock_timeout passes, the insert's wait ends with the fill's,
-		// and a poll that came later would read it as an insert that never waited.
-		insertCtx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		inserted := make(chan error, 1)
-		wg.Go(func() {
-			_, err := writer.Exec(insertCtx, insertFileVersion, earlier, 2)
-			inserted <- err
-		})
+		third, _ := beginTitlesWrite(t, s, "the write of the middle file")
+		if _, err := third.Exec(ctx, insertFileVersion, middle, 2); err != nil {
+			t.Fatalf("the third write's version 2 of the middle file: %v", err)
+		}
+		filled := startFill(t, "the third write's row of the middle file")
+		inserted := startBehind(t, writer, writerPID, "the write's version 2 of the earlier file", insertFileVersion, earlier, 2)
+		if !maySetDeadlockTimeout {
+			testwait.Until(t, "the write's wait to last twice its deadlock_timeout ("+writerDeadlockTimeout+")", func() (bool, bool) {
+				if len(inserted) == 1 {
+					t.Fatalf("the write's version 2 of the earlier file returned while the third write held the fill: %v", <-inserted)
+				}
+				var lasted bool
+				if err := s.Pool.QueryRow(ctx, `
+					select coalesce(bool_or(clock_timestamp() - waitstart > 2 * $2::interval), false)
+					  from pg_locks
+					 where pid = $1 and not granted
+				`, writerPID, writerDeadlockTimeout).Scan(&lasted); err != nil {
+					t.Fatalf("read how long the write has waited: %v", err)
+				}
+				return lasted, lasted
+			})
+		}
+		holder, holderPID := beginTitlesWrite(t, s, "the hold of the fill's next batch")
+		held := startBehind(t, holder, holderPID, "the share lock on artifact_version_counts", `lock table artifact_version_counts in share mode`)
+		endWrite(t, third, "the write of the middle file", true)
 		if err := testwait.Receive(t, "the write's version 2 of the earlier file", inserted); err != nil {
-			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill's statement, whose wait began first, ended in its place", err)
+			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill's statement, whose wait closed the cycle, ended in its place", err)
 		}
 		endWrite(t, writer, "the write of two files", true)
+		if err := testwait.Receive(t, "the share lock on artifact_version_counts", held); err != nil {
+			t.Fatalf("the share lock on artifact_version_counts: %v", err)
+		}
+		endWrite(t, holder, "the hold of the fill's next batch", false)
 		if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
 			t.Fatalf("FillVersionCounts: %v", err)
 		}
 		requireVersionCountEqualsLive(t, ctx, s.Pool, earlier, "the earlier file of the cycle", 2)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, middle, "the middle file the third write held", 2)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, later, "the later file of the cycle", 2)
 		assertNoWrongVersionCount(t, ctx, s, "after the fill's batch ran again")
 	})
