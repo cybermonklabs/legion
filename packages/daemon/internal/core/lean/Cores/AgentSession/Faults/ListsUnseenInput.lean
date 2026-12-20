@@ -12,7 +12,7 @@ def stepCancelReturnsInputs (s : State) (e : Event) : State × List Effect :=
   ((step s e).1, (step s e).2.map fun x =>
     match x with
     | .endTurn code ins b =>
-      if code == .cancelled then .endTurn code ((step s e).1.started ++ (step s e).1.taken) b
+      if code == .cancelled then .endTurn code (s.started ++ s.taken) b
       else .endTurn code ins b
     | _ => x)
 
@@ -36,11 +36,7 @@ theorem valid :
         [.endTurn .cancelled [1] ""] := by
   decide
 
-/--
-info: 'AgentSession.Faults.ListsUnseenInput.breaks_noLostInput' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
+/-- info: 'AgentSession.Faults.ListsUnseenInput.breaks_noLostInput' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms breaks_noLostInput
 /-- info: 'AgentSession.Faults.ListsUnseenInput.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms valid
