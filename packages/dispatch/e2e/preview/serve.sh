@@ -9,12 +9,15 @@
 #                                            http://127.0.0.1:8766/ through kubectl port-forward
 #   serve.sh finish <job>                    delete a preview Job; its pod and node go with it
 #
-# `serve` needs TAILSCALE_API_KEY: it mints a one-use, pre-authorized, ephemeral key for the
-# pod's node, tagged tag:ghost-wispr, and revokes it once the node has joined. Members' devices,
-# dev boxes, routed pods and the call pools' subnet reach that tag on 443; preview-proxy.ts answers
-# members' own devices alone, and a tag of the preview's own needs agent-infra's root/. `copy` reads
-# production with `dispatch api`, which carries this session's own credential; no production
-# credential reaches the pod.
+# `serve` needs the client ids of the two Tailscale identities that theorem-labs/agent-infra's root/
+# declares for the serving Job, one for each build worker's token issuer: the root apply's outputs
+# tailnetClientId-dispatch-preview-serve-dispatch-gke in PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH and
+# tailnetClientId-dispatch-preview-serve-central-gke in PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL. A client
+# id is not a credential: the pod joins as tag:dispatch-preview with its own ServiceAccount token
+# (tailnet-join.sh), and no Tailscale key is minted or put in the Job. Members' devices alone reach
+# that tag, on 443, and preview-proxy.ts answers them alone. `copy` reads production with
+# `dispatch api`, which carries this session's own credential; no production credential reaches
+# the pod.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "serve.sh: $*" >&2; exit 1; }
@@ -112,22 +115,16 @@ case "${1:-}" in
     ;;
   serve)
     receipt=${2:?usage: serve.sh serve <receipt file>}
-    : "${TAILSCALE_API_KEY:?serve mints the node key with TAILSCALE_API_KEY}"
+    for var in PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL; do
+      [[ ${!var:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "set $var to the root apply's client id of its identity (README.md, \"What you need\")"
+    done
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
-    key=$(jq -n '{capabilities: {devices: {create: {reusable: false, ephemeral: true, preauthorized: true,
-        tags: ["tag:ghost-wispr"]}}}, expirySeconds: 3600, description: "Dispatch preview INFRA 6968"}' |
-      curl -fsS -u "$TAILSCALE_API_KEY:" -H 'Content-Type: application/json' --data-binary @- \
-        https://api.tailscale.com/api/v2/tailnet/-/keys)
-    key_id=$(jq -r .id <<< "$key")
-    revoke() { curl -fsS -u "$TAILSCALE_API_KEY:" -X DELETE "https://api.tailscale.com/api/v2/tailnet/-/keys/$key_id" > /dev/null || true; }
-    trap revoke EXIT
     manifest=$(mktemp --suffix=.yaml)
-    chmod 600 "$manifest"
     render serve-job.yaml SESSION="$session" TITLE="${title//\'/\'\'}" HOSTNAME="$hostname" \
       COMMIT="$(jq -r .commit "$receipt")" ARCHIVE_OBJECT="$(jq -r .object "$receipt")" \
       ARCHIVE_GENERATION="$(jq -r .generation "$receipt")" ARCHIVE_SHA256="$(jq -r .sha256 "$receipt")" \
-      AUTHKEY="$(jq -r .key <<< "$key")" > "$manifest"
-    unset key
+      CLIENT_ID_DISPATCH="$PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH" \
+      CLIENT_ID_CENTRAL="$PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL" > "$manifest"
     job=$(create "$manifest")
     rm -f "$manifest"
     echo "PREVIEW-CREATED job=$job" >&2

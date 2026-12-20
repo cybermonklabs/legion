@@ -1,12 +1,18 @@
 # The preview's serving pod (README.md, "Serve"): it restores the tree one build-job.yaml run
 # archived, checks the archive's SHA-256, and runs packages/dispatch/e2e/preview/serve-pod.sh from it.
 # It installs and builds nothing. serve.sh fills each name between at signs, dry-runs it on the
-# server and creates it on the MultiKueue manager. AUTHKEY is a one-use, pre-authorized, ephemeral
-# Tailscale key that serve.sh mints for this Job and revokes once the node has joined.
+# server and creates it on the MultiKueue manager. The pod runs as builds/dispatch-preview-serve,
+# which theorem-labs/agent-infra's cluster-grants admits only on a Job named
+# dispatch-preview-serve-<suffix> that a Legion worker's account or a box account creates, with one
+# projected token of audience theorem.dev/tailnet/dispatch-preview-serve. tailnet-join.sh gives
+# that token to Tailscale with the client id of the worker's issuer (CLIENT_ID_DISPATCH or
+# CLIENT_ID_CENTRAL, root/'s outputs; a client id is not a credential), and the node joins as
+# tag:dispatch-preview. The account acts as builds-jobs@, so the pod reads the archive as a pod of
+# the namespace's default would.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: dispatch-preview-
+  generateName: dispatch-preview-serve-
   namespace: builds
   labels:
     owner: infra-6968-preview
@@ -31,6 +37,7 @@ spec:
         size.theorem.dev/source: placeholder
     spec:
       restartPolicy: Never
+      serviceAccountName: dispatch-preview-serve
       automountServiceAccountToken: false
       activeDeadlineSeconds: 21600
       terminationGracePeriodSeconds: 30
@@ -46,6 +53,10 @@ spec:
               accessModes: [ReadWriteOnce]
               storageClassName: build-scratch
               resources: {requests: {storage: 30Gi}}
+      - name: tailnet-token
+        projected:
+          sources:
+          - serviceAccountToken: {audience: theorem.dev/tailnet/dispatch-preview-serve, path: token}
       containers:
       - name: serve
         image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
@@ -55,7 +66,9 @@ spec:
         - {name: ARCHIVE_GENERATION, value: '@ARCHIVE_GENERATION@'}
         - {name: ARCHIVE_SHA256, value: '@ARCHIVE_SHA256@'}
         - {name: PREVIEW_HOSTNAME, value: '@HOSTNAME@'}
-        - {name: PREVIEW_AUTHKEY, value: '@AUTHKEY@'}
+        - {name: PREVIEW_TAILNET_TOKEN, value: /var/run/secrets/tailnet/token}
+        - {name: PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH, value: '@CLIENT_ID_DISPATCH@'}
+        - {name: PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL, value: '@CLIENT_ID_CENTRAL@'}
         - {name: HOME, value: /work/home}
         command: [/bin/bash, -c]
         args:
@@ -74,7 +87,9 @@ spec:
           rm /work/runtime.tar.zst
           echo "PREVIEW-RESTORED commit=$COMMIT object=$ARCHIVE_OBJECT generation=$ARCHIVE_GENERATION at=$(date -u +%FT%TZ)"
           exec bash /work/legion/packages/dispatch/e2e/preview/serve-pod.sh
-        volumeMounts: [{name: work, mountPath: /work}]
+        volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: tailnet-token, mountPath: /var/run/secrets/tailnet, readOnly: true}
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
         resources:
           requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}

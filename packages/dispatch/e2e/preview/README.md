@@ -11,10 +11,10 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
   server as `.github/workflows/dispatch-browser.yaml` builds them, and stores the whole tree as one
   zstd tar in the build bucket, created once (`ifGenerationMatch=0`). It prints the archive's
   receipt: commit, object, generation, SHA-256.
-- **Serve** (`serve-job.yaml`, `serve-pod.sh`): in the same image, it restores one archive by its
-  generation, checks its SHA-256, and builds and installs nothing. It starts a Postgres on
-  loopback, the browser suite's harness with its dev sign-in on `127.0.0.1:8766`
-  (`preview-instance.ts`), and a Tailscale node that serves it at
+- **Serve** (`serve-job.yaml`, `serve-pod.sh`, `tailnet-join.sh`): in the same image, it restores
+  one archive by its generation, checks its SHA-256, and builds and installs nothing. It starts a
+  Postgres on loopback, the browser suite's harness with its dev sign-in on `127.0.0.1:8766`
+  (`preview-instance.ts`), and a Tailscale node, `tag:dispatch-preview`, that serves it at
   `https://dispatch-preview-infra-6968.<tailnet>/` through `preview-proxy.ts`. The pod runs until
   its Job is deleted, or for 6 hours. Its data dies with it.
 - **Copy** (`preview-copy.ts`, from a dev box): reads production with `dispatch api` and writes
@@ -81,22 +81,27 @@ is released, the copy also takes each node with its parent and state (S3.5p, ste
 
 ## Who reaches it
 
-The Tailscale key that lets the pod's node join is one-use, pre-authorized and ephemeral, lasts an
-hour at most, and is revoked by `serve.sh` once the node has joined; until then it stands in the
-Job's spec. The node carries `tag:ghost-wispr`. The tailnet policy lets members' devices (443 and
-22), dev boxes and routed pods (443) and another subnet, the call pools' (443), reach that tag.
-`preview-proxy.ts` answers only a member's own device, which `tailscale serve` names in
-`Tailscale-User-Login`, and refuses every other request 403 `MEMBER_DEVICE_ONLY`, since the dev
-sign-in takes any login. Tailscale documents both halves of that header
+The serving Job runs as the ServiceAccount `builds/dispatch-preview-serve`, which
+theorem-labs/agent-infra's `cluster-grants/dispatchpreviewserve.go` admits only on a Job named
+`dispatch-preview-serve-<suffix>` that a Legion worker's account or a box account creates, with one
+projected token of audience `theorem.dev/tailnet/dispatch-preview-serve`. `tailnet-join.sh` reads
+the token's issuer, takes the client id of that build worker's Tailscale identity, and runs
+`tailscale up` with the token as a file. Each identity (`root/dispatchpreviewtailnet.go`) trusts
+that account's token of that audience alone and mints `tag:dispatch-preview` alone, an ephemeral,
+pre-authorized node. No Tailscale key is minted, and none is in the Job. Code in the pod can
+exchange its token again for a key of the same tag, whose node reaches as little.
+
+The tailnet policy lets members' devices alone reach `tag:dispatch-preview`, on 443, and the tag
+reaches nothing but DNS. `preview-proxy.ts` answers only a member's own device, which `tailscale
+serve` names in `Tailscale-User-Login`, and refuses every other request 403 `MEMBER_DEVICE_ONLY`,
+since the dev sign-in takes any login. Tailscale documents both halves of that header
 ([Tailscale Serve, "Identity headers"](https://tailscale.com/kb/1312/serve)): Serve removes the
 header from an incoming request, so a client cannot send its own, and does not fill it for
-traffic from a tagged device, so a `tag:devbox` box never carries it. A routed pod and the call
-pools arrive through subnet routers, which Serve names as the tagged router or not at all, so they
-never carry it either. A machine a member signed in as themselves, untagged, is that member's own
-device and passes. Serve also fills the header for a user a share brings in; the policy grants
-such users (`autogroup:shared`) no reach to `tag:ghost-wispr`.
-`e2e/__tests__/preview-proxy.test.ts` holds the proxy's half. A tag of the preview's own needs a
-change of the tailnet policy in theorem-labs/agent-infra's `root/`.
+traffic from a tagged device. A machine a member signed in as themselves, untagged, is that
+member's own device and passes. Serve also fills the header for a user a share brings in; the
+policy grants such users (`autogroup:shared`) no reach to `tag:dispatch-preview`.
+`e2e/__tests__/preview-proxy.test.ts` holds the proxy's half, and `e2e/__tests__/preview-serve.test.ts`
+holds the Job's account, its token and its join.
 
 The copy reaches the harness by `kubectl port-forward` to local port 8766, past the proxy: the
 server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is answered 421
@@ -120,14 +125,18 @@ the copy that way: the same people read these INFRA issues in production.
 
 - `OMP_SESSION_ID` (else `DISPATCH_SESSION_ID`, else `PI_SESSION_ID`), the session the Jobs
   report to.
-- `TAILSCALE_API_KEY` for `serve`, a key that may create tagged auth keys.
+- `PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH` and `PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL` for `serve`: the
+  client ids of the serving Job's two Tailscale identities, one for each build worker's issuer.
+  The `root` job of agent-infra's seed run prints them as the outputs
+  `tailnetClientId-dispatch-preview-serve-dispatch-gke` and
+  `tailnetClientId-dispatch-preview-serve-central-gke`. A client id is not a credential.
 - `dispatch` signed in, and `bun`, for `copy`.
 
 ## Run it
 
 ```bash
 ./serve.sh build <commit> build.json                        # about 10 minutes
-secrets TAILSCALE_API_KEY -- ./serve.sh serve build.json    # PREVIEW-READY job=<job> https://<name>/
+./serve.sh serve build.json                                  # PREVIEW-READY job=<job> https://<name>/
 # The PREVIEW-POD line names the pod and its worker's context.
 kubectl --context <ctx> -n builds port-forward pod/<pod> 8766:8766 &
 ./serve.sh copy http://127.0.0.1:8766/                       # PREVIEW-COPIED <counts>
