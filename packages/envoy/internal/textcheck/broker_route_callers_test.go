@@ -200,6 +200,10 @@ var routeCallers = []callerRow{
 		why:   "not a client: Anthropic's token endpoint",
 	},
 	{
+		files: []string{"packages/daemon/internal/claudebridge/capture.go"},
+		why:   "not a client: the Claude Code bridge's loopback proxy compares the path of a call Claude Code sends to its provider at ANTHROPIC_BASE_URL with that provider's OAuth token exchange (captureAuxiliary), and sends no request of its own",
+	},
+	{
 		files: []string{"packages/envoy/cmd/cipher-devrelay/main.go"},
 		why:   "not a client of production: the local development stack's stand-in for Dispatch's relay, which decides a machine login by hand without a Dispatch deployment (its package comment)",
 	},
