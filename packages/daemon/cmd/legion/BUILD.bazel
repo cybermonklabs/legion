@@ -280,6 +280,7 @@ go_test(
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
+        "workspace_init_watchman_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
