@@ -705,7 +705,6 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 func (d *heldDurable) stop(ctx context.Context) {
 	d.StopDelivering(ctx)
 	if d.hold == nil {
-		d.lapseUnansweredTake()
 		return
 	}
 	hold, lapse := d.hold, d.recorded.start != 0
