@@ -323,7 +323,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		if options.mergeState != nil {
 			if err := options.mergeState.Observe(answer, event, payload); err != nil {
-				failures.deliveryFailed(w, delivery, "github merge state record", err)
+				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
 		}
