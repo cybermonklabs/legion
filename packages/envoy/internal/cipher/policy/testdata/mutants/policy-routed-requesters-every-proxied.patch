@@ -1,0 +1,20 @@
+# policy-routed-requesters-every-proxied: the requirement that a routed profile name its own
+# requesters holds every proxied profile, so a file of no serves whose proxied profiles leave their
+# requesters to their source is refused before any profile of it is routed.
+# must fail: TestAFileOfUnroutedProxiedProfilesLoadsUnchanged
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/policy/profiles.go b/packages/envoy/internal/cipher/policy/profiles.go
+index fd3820a7e8d..bd3af28b6cf 100644
+--- a/packages/envoy/internal/cipher/policy/profiles.go
++++ b/packages/envoy/internal/cipher/policy/profiles.go
+@@ -868,7 +868,8 @@ func servesForm(serves []string) []string {
+ func (p Profiles) checkRouted() error {
+ 	var routed []int
+ 	for i, profile := range p.list {
+-		if profile.Serves == nil {
++		// MUTANT: every proxied profile is held to requesters of its own, routed or not.
++		if profile.Serves == nil && profile.ProxyKind == "" && profile.Proxy == nil && profile.block == nil {
+ 			continue
+ 		}
+ 		if profile.Requesters == nil {
