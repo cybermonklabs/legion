@@ -134,9 +134,14 @@ Search reads `search_items`, which the server's search items worker fills from t
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 
 The reset runs before every row by default, as the automatic fixture `freshDatabase` (`e2e/test.ts`).
-Two files run it once for a group of rows instead, each group overriding `freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its first row.
+Three kinds of group run it once instead, each group overriding `freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its first row.
 `e2e/conversation-large.e2e.ts`'s three rows read one issue whose seed takes about a minute:
-they are one serial group whose `beforeAll` then seeds, and each row opens a browser context of its own.
+they are one serial group whose `beforeAll` then seeds.
+A `describe` block whose rows only read one seed calls `seedOncePerBlock` (`e2e/block-seed.ts`), which does the same in `default` mode, so a failed row skips none after it.
+Each of its rows guards its page (`guardBlockSeed`, on the shared-corpus guard of `e2e/corpus-guard.ts` that the visual rows use too):
+a write the page sends over HTTP, a document socket or the live socket is stopped before it reaches the seed, and fails the row.
+`e2e/accessibility.e2e.ts` deals its reading rows into four such blocks, one for each worker of its target.
+Each row of these two kinds opens a browser context of its own.
 `e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
 
 Run the local harness with its isolated database available:
@@ -211,6 +216,16 @@ needs no file written again. An import of a file outside `:e2e_closure_srcs` fai
 module under `e2e/__tests__/`, or a test file, is not in it), and so does an import whose path is
 computed, unless it is inside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`), whose module the served web build offers.
+
+`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index of this
+suite in the graph: each target that runs a browser spec with its identity tags, its stack, the
+Playwright projects it runs and the spec files it runs, and each `e2e/**/*.e2e.ts` file with the
+targets that run it or the reason no CI target does.
+Every check that counts targets reads it, and `//packages/dispatch:e2e_all` runs every target in
+it.
+`//packages/dispatch:population_test` fails a spec file that no target runs and no reason covers,
+a target that runs no spec, and a target whose projects are not the ones its own runner selects;
+the projects come from `_LANE_PROJECTS` and `_STEP_PROJECTS` in `e2e/population.bzl`.
 
 A SIGTERM stops the stacks this suite starts and no more.
 A run that holds a stubbed row also starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a SIGINT and leaves running on a SIGTERM:
@@ -881,13 +896,14 @@ A run that met an error, such as a producer that did not make its step, an order
 `e2e/witness/run-plan.ts` defines the prepared steps, writer placement and release orders.
 `e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
 
-The witness asks each process for nothing its own ticker does not do, so it measures a build's server and web unchanged: it calls the schema-recheck test hook on each process to run the pass that process's ticker runs, waits for a writer's replacement connection after a `4412`, `1006` or code-less close, and waits out the ticker's window instead only for a process of another build that lacks the hook.
-After the run settles it reads the room's verdict, has each process run one pass of its schema-admission re-check through `POST /api/v1/artifacts/_test/schema-recheck`, the pass the process's ticker runs every live window of the registry (15 s), and reads the verdict again.
-Before that second verdict it settles again, counting the quiet window only from after the last hook answered: a zero count can mean the ticker already revoked a socket, not that none is closing.
-Each writer whose pre-hook connection a re-check ended (the server's admission-revoked close `4412`, or the `1006` or code-less end a page too slow for that close frame reads) must have its replacement admitted and sent the initial state, or refused, before that settle can finish; after any other close, the page's own or another code of the server's, the settle waits for no replacement, and its quiet window alone covers what follows.
-A process of another build may lack that hook: Dispatch B running `DISPATCH_E2E_BINARY_B`, or every process of a run that lays this harness over another source (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` naming another commit than the source).
-Such a process answers 404 (or 405 on a router without the dashboard's catch-all) and gets a whole live window and 2 s for its ticker; the record says that it waited that window, not that it observed a ticker pass (`recheckEachProcess`, `e2e/witness/settle.ts`).
-A process of this run's own build has the hook, so a 404 or 405 from it fails the run: its hook is missing or its test hooks are off.
+The witness reads the routes, test hooks and tables the server under test has, so it measures a build's server and web unchanged.
+One hook it reads is there for it: each process counts the passes of its schema-admission re-check and the writable document sockets they closed (`GET /api/v1/artifacts/_test/schema-rechecks`).
+After the run settles it reads the room's verdict, waits until the count has risen on every process, within three live windows of the registry, and reads the verdict again (`awaitRecheck`, `e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
+Where the passes closed sockets, the wait then takes each close, the server's admission-revoked close `4412` or the `1006` or code-less end a page too slow for that close frame reads, and each writer whose connection from before the wait was closed so must have its replacement admitted and sent the initial state, or refused, before the second verdict is read; a close the page made, whatever its code, is not the re-check's.
+The witness targets run their servers with a one-second registry heartbeat (`DISPATCH_TEST_PROCESS_HEARTBEAT`, `packages/dispatch/BUILD.bazel`), so a pass runs every 3 s; without it the window is 15 s.
+A process of a build before the count answers the hook 404, which fails the row: a two-build run's Dispatch B, and the source of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), must be a build that counts its passes.
+A settle (`e2e/witness/settle.ts`) waits until, for 1.5 s, no sync frame, close or navigation moved on a writer's wire and no sync frame or close on a room observer, and the store, each process's live text, each room and each writer's admission read the same twice in a row.
+Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker, seed and process (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
 The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
 The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
@@ -1251,6 +1267,17 @@ A bus changes the server for every row of its stack, so the project sets `defaul
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
+
+## The tools that measure the suite
+
+The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run from this package, and the header of each file holds the rest of its contract.
+`bash e2e/tools/browser-job.sh --commit <sha> --targets <labels> --out <dir>` runs `bazel test --config=ci` of the targets at a pushed commit in a build Job, in the image that ci.yaml's `&browser-image` names at that commit, and copies the records of each target back to `<dir>`.
+`bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
+Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+`bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
+BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.
+`bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` runs the full lane at `<sha>` with the JavaScript and Go coverage of each row, one build Job for each shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
+`python3 e2e/tools/browser-cover/replay.py <coverage dir> e2e/tools/replay/rows.tsv e2e/tools/replay/changes.json <out dir> e2e/tools/replay/defects.json` then finds, for each recorded change, the spec files its paths reach, and the rows and row-seconds those specs hold.
 
 ## Module-loading timing evidence
 
