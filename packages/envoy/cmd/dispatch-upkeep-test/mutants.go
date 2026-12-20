@@ -169,10 +169,30 @@ var rebuildWrongBuilds = []wrongBuild{
 		{upkeepWorker, "func (u *Upkeep) Pass(ctx context.Context) {\n", "func (u *Upkeep) Pass(ctx context.Context) {\n\t_ = u.stamp(ctx)\n"}}},
 }
 
-// cycleCopyWrongBuilds is cf-cycle-copy's wrong build: the cleanup runs before the rebuilds. With
-// nothing rebuilt it starts the cleanup, whose completion ends the cycle, so no graph is rebuilt and
-// the cycle the copy judges never completes within its limit.
+// cycleCopyWrongBuilds are cf-cycle-copy's wrong builds. cycle-skips-smallest is its negative
+// control (scripts/e2e/lib/index-upkeep.sh): its cycle leaves out its smallest HNSW index that the
+// retired-index list does not name. Each pass skips the smallest graph the cycle has not rebuilt,
+// so the cycle rebuilds the others from the second smallest up and, with that graph alone left,
+// starts the cleanup, whose completion ends the cycle with it never rebuilt: cycle_within_limit
+// fails naming it. cleanup-first runs the cleanup before the rebuilds. With nothing rebuilt it
+// starts the cleanup, whose completion ends the cycle, so no graph is rebuilt; the run records its
+// cycle as a measurement of the cleanup on graphs not yet rebuilt, not as a control.
 var cycleCopyWrongBuilds = []wrongBuild{
+	{"cycle-skips-smallest", []substitution{
+		{upkeepCycle,
+			"\tvar next *IndexState\n",
+			"\tvar smallest *IndexState\n" +
+				"\tfor i := range indexes {\n" +
+				"\t\tindex := &indexes[i]\n" +
+				"\t\tif index.Method == MethodHNSW && !index.Rebuilt && (smallest == nil || index.Size < smallest.Size ||\n" +
+				"\t\t\tindex.Size == smallest.Size && index.Name < smallest.Name) {\n" +
+				"\t\t\tsmallest = index\n" +
+				"\t\t}\n" +
+				"\t}\n" +
+				"\tvar next *IndexState\n"},
+		{upkeepCycle,
+			"\t\tif index.Method != MethodHNSW || index.Rebuilt {\n",
+			"\t\tif index.Method != MethodHNSW || index.Rebuilt || index == smallest {\n"}}},
 	{"cleanup-first", []substitution{{upkeepCycle,
 		"\tvar next *IndexState\n",
 		"\trebuiltAny := false\n" +
