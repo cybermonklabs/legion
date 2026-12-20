@@ -526,11 +526,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-      -- A task that implements nothing and waits for attestation with no joined head waits before its first join (a
-      -- request for changes there sent an input back, `returnAttested`), so no report of its own stands: once its
-      -- inputs pass again (its join ready), it is rejoined (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532; the
-      -- skip of the core's `settleAttestations` in `core/workflow/attest.go`, and main's in
-      -- `workflow/attestation.go`'s `settleAttestations`).
+      -- A task that implements nothing and waits for attestation with no joined head (before its first join, where a
+      -- request for changes sent an input back, `returnAttested`, or after a pass that recorded no head) has no report
+      -- of its own that stands: once its inputs pass again (its join ready), it is rejoined (LEGION 2026-12-19
+      -- 11:30:16Z, option (a), INFRA-6532; the skip of the core's `settleAttestations` in `core/workflow/attest.go`).
       if !implements t && t.joinedHead == "" then
         st := rejoinAttester st ti
       continue

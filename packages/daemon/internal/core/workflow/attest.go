@@ -1003,9 +1003,10 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // task that has not started (At 0, its first step not yet entered), passed or running, is not
 // rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
 // start back that never ran (the copy's FirstStartRejoin). A task that only attests and waits for
-// attestation with no joined head waits before its first join: a request for changes there sent an
-// input back before its step ever ran, so its work never stands, and once its join is ready it reads
-// its inputs again (LEGION 2026-12-19 11:30:16Z; the copy's RejoinsUnjoined).
+// attestation with no joined head (before its first join, where a request for changes sent an input
+// back before its step ever ran, or after a pass that recorded no head) has no work that stands on a
+// join, so once its join is ready it reads its inputs again (LEGION 2026-12-19 11:30:16Z; the copy's
+// RejoinsUnjoined).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on

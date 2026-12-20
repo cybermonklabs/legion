@@ -736,10 +736,11 @@
 // failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
 // decided, or its join is no longer current, or where it waits for attestation with no JoinedHead
-// (before its first join; a request for changes there sent an input back) and its work does not
-// stand (LEGION 2026-12-19 11:30:16Z). The rejoin enters that place, so its role's row there
-// loses its round as an entry's does (Commit, Summary, Record, Version, Report, Session,
-// FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and of its
+// (before its first join, where a request for changes sent an input back, or after a pass that
+// recorded no head) and its work does not stand (LEGION 2026-12-19 11:30:16Z). The rejoin enters
+// that place, so its role's row there loses its round as an entry's does (Commit, Summary, Record,
+// Version, Report, Session, FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead
+// and Reviews, and of its
 // completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step drops
 // every linked pull request's decision. So a decision from before the rejoin neither passes nor
 // rejects the new join, but for a person's approval on a row that held only a kept completion: it

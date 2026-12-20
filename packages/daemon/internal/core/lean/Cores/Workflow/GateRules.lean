@@ -298,9 +298,10 @@ def MovesOn (s : State) (t : Task) : Prop :=
 
 /-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
 `fj_moves`): a task that implements nothing, running and waiting for attestation at a place of its line, its join
-ready, whose work does not stand, and with no joined head. It waits before its first join: a request for changes at
-that join sent an input back (`returnAttested`) before any join of its own, so it has no report a later settle could
-stand on and its step's start was the one held behind the join. Once its inputs pass again it is rejoined. -/
+ready, whose work does not stand, and with no joined head. Before its first join, a request for changes at that join
+sent an input back (`returnAttested`) before any join of its own, so it has no report a later settle could stand on and
+its step's start was the one held behind the join; after a pass that recorded no head (`passAttested` at no commit and
+no pull request) it is in the same case. Once its inputs pass again it is rejoined. -/
 def RejoinsUnjoined (s : State) (t : Task) : Prop :=
   implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
     (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t

@@ -4,11 +4,11 @@ import Cores.Workflow.FirstJoinRules
 # FirstJoinStalls: a task waiting for attestation before its first join is never rejoined
 
 LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532): once its inputs pass again, the settle rejoins a task
-that waits for attestation with an empty joined head. Before it, the settle skipped every task waiting for attestation
-whose work does not stand (`passBefore`, the copy's `settleAttestations` before the ruling, at 124b950f; the skip in the
-core's `settleAttestations`, `core/workflow/attest.go`; main's in `workflow/attestation.go`'s `settleAttestations`), so
-a task the request for changes sent to its attestation wait before its first join waited for a report of its own that
-never comes: its reviewer's start was the one held behind the join.
+that waits for attestation with no joined head. Before it, the settle skipped every task waiting for attestation whose
+work does not stand (`passBefore`, the copy's `settleAttestations` before the ruling, at 124b950f; the skip in the
+core's `settleAttestations`, `core/workflow/attest.go`), so a task the request for changes sent to its attestation
+wait before its first join waited for a report of its own that never comes: its reviewer's start was the one held
+behind the join.
 
 On `FirstJoinRules.fjCase` (ProgressProof's `fj_moves` state, after the request for changes and `a`'s pass again) the
 plant leaves `x` waiting for its attestation, and a second pass changes nothing (`plant_fixed`), so no number of passes

@@ -8,11 +8,11 @@ maintainer requests changes at an attester's first join. `x` implements nothing 
 run of its reviewer, so the fail evidence of its input `a` is written at entry 0, `a` goes back to its implementation,
 and the attestation wait replaces `x`'s join wait (`returnAttested`), its joined head "". After `a` passes again, the
 settle skipped `x`: its reviewer's row holds a person's request for changes and no completion, so its work does not
-stand (the skip in the core's `settleAttestations`, `core/workflow/attest.go`; main's in `workflow/attestation.go`'s
-`settleAttestations`). The rejoin of a task whose work stands and was rejected (`RejoinsWaiting`) cannot apply: `x` has
-no report of its own, and its reviewer's start was the one held behind the join. LEGION ruled option (a): once its
-inputs pass again, the settle rejoins a task that waits for attestation with an empty joined head (`RejoinsUnjoined`,
-`Step.lean`'s `settleAttestations`). It does not change what a rejection does to the waiting task.
+stand (the skip in the core's `settleAttestations`, `core/workflow/attest.go`). The rejoin of a task whose work stands
+and was rejected (`RejoinsWaiting`) cannot apply: `x` has no report of its own, and its reviewer's start was the one
+held behind the join. LEGION ruled option (a): once its inputs pass again, the settle rejoins a task that waits for
+attestation with no joined head (`RejoinsUnjoined`, `Step.lean`'s `settleAttestations`): before its first join, as
+`x`, or after a pass that recorded no head. It does not change what a rejection does to the waiting task.
 
 - `UnjoinedIn p`: the rule over a pass `p`. The copy's pass keeps it (`unjoined_in`, from `SettleAttest.unjoined_rejoins`).
 - `fjCase`: `fj_moves`'s state in the copy's words after the request for changes and `a`'s pass again (`fjState`). The
