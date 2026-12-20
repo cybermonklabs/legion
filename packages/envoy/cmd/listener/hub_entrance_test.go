@@ -203,9 +203,8 @@ func hubEntranceSend(t *testing.T, address, header string, request *http.Request
 	return response.StatusCode
 }
 
-// requestSeriesOf is envoy_listener_requests_total as the listener at address reports it on
-// /metrics, keyed by its credential and path labels.
-func requestSeriesOf(t *testing.T, address string) map[[2]string]int64 {
+// metricsOf is the /metrics exposition of the listener at address.
+func metricsOf(t *testing.T, address string) string {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, "http://"+address+"/metrics", nil)
 	if err != nil {
@@ -225,17 +224,65 @@ func requestSeriesOf(t *testing.T, address string) map[[2]string]int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return parseRequestSeries(t, string(exposition))
+	return string(exposition)
 }
+
+// counterSum is the sum of every series of the counter name in a /metrics exposition, 0 where it
+// has none.
+func counterSum(t *testing.T, exposition, name string) int64 {
+	t.Helper()
+	var sum int64
+	for line := range strings.Lines(exposition) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), name)
+		if !ok || (!strings.HasPrefix(rest, "{") && !strings.HasPrefix(rest, " ")) {
+			continue
+		}
+		value := rest[strings.LastIndexByte(rest, ' ')+1:]
+		count, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			t.Fatalf("a sample of %s whose value is not a count: %q", name, line)
+		}
+		sum += count
+	}
+	return sum
+}
+
+// requestSeriesOf is envoy_listener_requests_total as the listener at address reports it on
+// /metrics, keyed by its credential and path labels.
+func requestSeriesOf(t *testing.T, address string) map[[2]string]int64 {
+	t.Helper()
+	return parseRequestSeries(t, metricsOf(t, address))
+}
+
+// logRecordsOf is every JSON record of output whose msg is message, in the order written.
+func logRecordsOf(output, message string) []map[string]any {
+	var records []map[string]any
+	for line := range strings.SplitSeq(output, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == message {
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
+// refusedWithoutBrokerToken is the line the hub's session listener writes, at most once a minute
+// for each caller address, for a request it refuses 401 for want of a broker token from a peer that
+// is no trusted proxy.
+const refusedWithoutBrokerToken = "listener: request refused without a broker token"
 
 // The hub's session listener with broker settings and no ENVOY_API_ALLOW_UNAUTHENTICATED answers
 // 401 through its tailnet entrance to a caller that presents no broker token, as it answers through
 // the internal load balancer: no credential, a made-up token and the shared token each get 401 from
 // every /v1 route, the session registration among them, through both, and the listener counts none
 // of them admitted. A broker token the broker accepts is served through both, and the boot line says
-// every Host must present a credential. The control is the same listener with the flag set, as the
+// every Host must present a credential. As the internal load balancer's refusals are counted in
+// envoy_listener_proxy_refusals_total, the tailnet entrance's are counted in
+// envoy_listener_direct_refusals_total, and the caller is named in one line for its minute, with
+// what it presented and its User-Agent. The control is the same listener with the flag set, as the
 // hub runs today: through the tailnet entrance every one of those requests is admitted and counted
-// as credential none, while the internal load balancer's path still refuses each.
+// as credential none, and none is counted or logged as refused, while the internal load balancer's
+// path still refuses each.
 func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKeepsItOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -283,23 +330,50 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 			if status := hub.throughInternal(t, hubEntranceBrokerRequest(t, caller, "/v1/sessions", token)); status != http.StatusOK {
 				t.Errorf("GET /v1/sessions with a broker token the broker accepts through the internal load balancer answered %d, want 200", status)
 			}
+			// The line of a trusted proxy's refusal is written for each request, before its answer:
+			// once this one's is read, every line written before it has been read too.
+			const markerCaller = "10.8.0.99"
+			marker := hubEntranceRequest(t, http.MethodGet, "/v1/sessions", "", "marker/1")
+			marker.Header.Set("X-Forwarded-For", markerCaller+", 10.127.0.1")
+			if status := hubEntranceSend(t, hub.main, "", marker); status != http.StatusUnauthorized {
+				t.Errorf("the marker through the internal load balancer answered %d, want 401", status)
+			}
+			hub.process.WaitForOutput(t, `"caller":"`+markerCaller+`"`)
 
 			series := requestSeriesOf(t, hub.main)
+			exposition := metricsOf(t, hub.main)
 			var none int64
 			for key, count := range series {
 				if key[0] == credentialNone || key[0] == credentialNoneBrokerToken {
 					none += count
 				}
 			}
-			wantNone := int64(0)
+			requests := int64(len(hubEntranceRoutes) * len(hubEntranceCredentials))
+			wantNone, wantDirect, wantLines := int64(0), requests, 1
 			if row.open {
-				wantNone = int64(len(hubEntranceRoutes) * len(hubEntranceCredentials))
+				wantNone, wantDirect, wantLines = requests, 0, 0
 			}
 			if none != wantNone {
 				t.Errorf("envoy_listener_requests_total counts %d requests admitted with no credential, want %d: %v", none, wantNone, series)
 			}
 			if got := series[[2]string{credentialBroker, "/v1/sessions"}]; got != 2 {
 				t.Errorf("envoy_listener_requests_total counts %d broker requests to /v1/sessions, want 2: %v", got, series)
+			}
+			if got := counterSum(t, exposition, "envoy_listener_direct_refusals_total"); got != wantDirect {
+				t.Errorf("envoy_listener_direct_refusals_total counts %d refusals, want %d", got, wantDirect)
+			}
+			if got := counterSum(t, exposition, "envoy_listener_proxy_refusals_total"); got != requests+1 {
+				t.Errorf("envoy_listener_proxy_refusals_total counts %d refusals, want %d", got, requests+1)
+			}
+			lines := logRecordsOf(hub.process.Output.String(), refusedWithoutBrokerToken)
+			if len(lines) != wantLines {
+				t.Fatalf("%d lines %q, want %d for the one tailnet address in its minute: %v", len(lines), refusedWithoutBrokerToken, wantLines, lines)
+			}
+			for _, line := range lines {
+				assertRecordFields(t, line, map[string]any{
+					"path": hubEntranceRoutes[0].path, "presented": "none", "remote": hubEntranceCaller + ":40021",
+					"user_agent": "hub-entrance-test", "held": float64(0),
+				})
 			}
 		})
 	}
@@ -332,13 +406,7 @@ func TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential(t *testin
 		t.Fatalf("GET /v1/sessions for Host %s answered %d, want 421", marker, status)
 	}
 	hub.process.WaitForOutput(t, `"host":"`+marker+`"`)
-	var lines []map[string]any
-	for line := range strings.SplitSeq(hub.process.Output.String(), "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == openAdmittedMessage {
-			lines = append(lines, record)
-		}
-	}
+	lines := logRecordsOf(hub.process.Output.String(), openAdmittedMessage)
 	want := []map[string]any{
 		{"remote": hubEntranceCaller + ":40021", "user_agent": "first-caller/1"},
 		{"remote": hubEntranceSecond + ":40021", "user_agent": "second-caller/2"},

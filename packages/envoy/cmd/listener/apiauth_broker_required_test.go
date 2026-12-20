@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -162,5 +163,51 @@ func TestAdmissionWarningsKeepAMinuteForEachCaller(t *testing.T) {
 	for i, fields := range want {
 		fields["msg"], fields["credential"], fields["path"] = openAdmittedMessage, credentialNone, "/v1/sessions"
 		assertRecordFields(t, lines[i], fields)
+	}
+}
+
+// Addresses that each call twice inside their minute and never again leave nothing behind: two
+// minutes after an address's last line its window is dropped, and the admission it held is reported
+// in a line of its own, marked idle, so the warnings keep only the callers of the last minutes and
+// still account for every admission.
+func TestAdmissionWarningsForgetCallersThatLeft(t *testing.T) {
+	t.Parallel()
+	clock := time.Unix(0, 0)
+	warnings := newAdmissionWarnings(func() time.Time { return clock })
+	var logged logtest.Buffer
+	logger := logging.NewWithWriter("test-machine", &logged)
+	admit := func(remote string) {
+		request := bearerRequest("/v1/sessions", "")
+		request.RemoteAddr = remote
+		warnings.admitted(logger, credentialNone, "/v1/sessions", request)
+	}
+	const callers = 2000
+	for i := range callers {
+		remote := fmt.Sprintf("[fd00:1159::%x]:40000", i)
+		admit(remote)
+		admit(remote)
+	}
+	clock = clock.Add(10 * time.Minute)
+	admit("[fd00:1159::ffff:1]:40000")
+	if len(warnings.windows) != 1 {
+		t.Errorf("ten minutes after %d callers left, the warnings keep %d windows, want the one caller of this minute", callers, len(warnings.windows))
+	}
+	opened, idle, held := 0, 0, 0
+	for line := range strings.SplitSeq(strings.TrimSpace(logged.String()), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a line that is not JSON: %q", line)
+		}
+		if record["idle"] == true {
+			idle++
+		} else {
+			opened++
+		}
+		count, _ := record["held"].(float64)
+		held += int(count)
+	}
+	if opened != callers+1 || idle != callers || opened+held != 2*callers+1 {
+		t.Errorf("%d lines that each record an admission, %d idle lines and %d held admissions, want %d, %d and %d admissions in all",
+			opened, idle, held, callers+1, callers, 2*callers+1)
 	}
 }
