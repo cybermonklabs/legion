@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hooks",
+    srcs = [
+        "gohook.go",
+        "input.go",
+        "match.go",
+        "parse.go",
+        "run.go",
+        "spec.go",
+        "toolnames.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/hooks",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/procgroup",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "hooks_test",
+    srcs = ["hooks_test.go"],
+    # The hook fixture the tests run, named to them by its runfile path (hooks_test.go's fixture).
+    data = ["//packages/daemon/internal/agentsession/e2e/hookfixture"],  # keep
+    embed = [":hooks"],
+    env = {
+        "LEGION_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
+    },  # keep
+    deps = ["@com_github_google_uuid//:uuid"],
+)

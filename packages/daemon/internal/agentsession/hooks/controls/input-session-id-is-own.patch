@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/input.go
++++ b/packages/daemon/internal/agentsession/hooks/input.go
+@@ -76,7 +76,7 @@
+ // is always false: a turn's Stop hooks run once, at its first final reply.
+ func Input(ev Event, c InputCtx) []byte {
+ 	in := hookInput{
+-		SessionID:      c.Root.String(),
++		SessionID:      c.Session.String(),
+ 		AgentType:      c.Agent,
+ 		Cwd:            c.Cwd,
+ 		HookEventName:  ev,

@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/legion/harness_hooks.go
++++ b/packages/daemon/cmd/legion/harness_hooks.go
+@@ -155,7 +155,7 @@
+ 		return fail("%v", err)
+ 	}
+ 	if c.Verdict == hooks.VerdictDeny {
+-		return 2
++		return 0
+ 	}
+ 	return 0
+ }
