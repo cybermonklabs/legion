@@ -637,6 +637,7 @@ func mount(ctx *AppContext, mux api.RouteMux, set roles.Set) (*router, api.Backg
 	deps := ctx.apiDeps
 	deps.ProcessRoles = set
 	if !set.Has(roles.API) {
+		authWhoamiPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		return r, api.Register(mux, ctx.lifetime, deps)
 	}
 	// Every route the server itself answers writes one access-log line (accesslog.Handler), charged
