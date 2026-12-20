@@ -686,7 +686,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 		target = base
 	}
 	hAns, hLogs, before, after, hWindow := famMiscSendSettled(t, m.settler, target, "mixed-build/"+entry.ID+"/head", hReq)
-	hWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, hReq.Path, entry.Status, entry.Code, entry.Field)
+	hWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, hReq.Path, entry.Status, entry.Code, entry.Field)
 	famKeyedAssertHeadRefusal(t, "mixed-build/"+entry.ID+"/head", hWant, hReq.Method, hReq.SideTokens, hAns, hWindow, hLogs)
 	assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
 
@@ -1740,7 +1740,7 @@ func famMiscRunShadowed(t *testing.T, h *identifierRefusalsHarness, builders map
 		t.Errorf("H %s/%s: %s", entry.ID, form, failure)
 	}
 	assertIdentifierHeadRefusal(t, label+"/H",
-		identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, hReq.Path, target.Status, target.Code, target.Field), hReq.Method, hAns, hWindow)
+		identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, hReq.Path, target.Status, target.Code, target.Field), hReq.Method, hAns, hWindow)
 	famMiscAssertLeakControl(t, label+"/H", hReq)
 
 	wb := builds["W"]
