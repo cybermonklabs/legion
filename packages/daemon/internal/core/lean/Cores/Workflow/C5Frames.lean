@@ -220,6 +220,47 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place)
 
+/-- The places a group's decision or a member's start can send task `t`'s group to, from the input (CHECK's ruling of
+2026-12-20 03:49Z, the Targets form): where `t` stands at a group of joined steps, an event that decides it, reruns or
+starts its members (a report, its own pull request's event, a hand-off of its first member's start, an agent-available
+fact, a settle) enters it at a member of the group it stands at (a rerun or a start), past the group's last member (a
+pass), or at the place a return of a member reaches (`returnPlace` of the step the report or the group's record named,
+or of none). -/
+def GroupTarget (s : State) (e : Event) (t : Task) (q : Int64) : Prop :=
+  grouped t = true ∧
+    (e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAwaitAgent ∨ e.kind = EventAgentAvailable ∨
+      e.kind = EventSettle) ∧
+    (q ∈ groupOf t ∨ q = (groupOf t).getLastD t.«at» + 1 ∨
+      ∃ p ∈ groupOf t, ∃ x, (x = e.report.returnTo ∨ x = takenReturnTo t p ∨ x = 0) ∧
+        q = returnPlace (memberView t p) x)
+
+/-- An event enters a task at each active member of the group of joined steps it enters (CHECK's ruling of 2026-12-20
+03:49Z): a group from `q`, where the event enters the task at `q` by the rules (`EnteredByEvent`) or sends its group
+there (`GroupTarget`), is entered at every member from `q` on (`groupOf`). On a line that joins no step, `groupOf`
+from `q` is `q` alone, so a group entry is an entry by the rules (`groupEntry_no_joins`). -/
+def GroupEntry (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧ ∃ q, (EnteredByEvent s e task q ∨ GroupTarget s e t q) ∧
+    place ∈ groupOf { t with «at» := q }
+
+/-- On a state whose lines join no step, a group entry is an entry by the rules. -/
+theorem groupEntry_no_joins {s : State} {e : Event} {task : String} {place : Int64}
+    (hj : ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.together = false) (h : GroupEntry s e task place) :
+    EnteredByEvent s e task place := by
+  obtain ⟨t, ht, -, q, hq, hp⟩ := h
+  have hl : ∀ step ∈ ({ t with «at» := q } : Task).line, step.together = false := hj t ht
+  rw [groupOf_no_joins _ hl, List.mem_singleton] at hp
+  subst hp
+  rcases hq with hq | ⟨hg, -⟩
+  · exact hq
+  · rw [grouped_no_joins t (hj t ht)] at hg
+    exact absurd hg (by decide)
+
+/-- On a state whose lines join no step, an entry by the rules or of a group is an entry by the rules. -/
+theorem entered_of_no_joins {s : State} {e : Event} {task : String} {place : Int64}
+    (hj : ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.together = false)
+    (h : EnteredByEvent s e task place ∨ GroupEntry s e task place) : EnteredByEvent s e task place :=
+  h.elim id (groupEntry_no_joins hj)
+
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
 that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current

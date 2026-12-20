@@ -90,7 +90,8 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)
     · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
-    · exact not_entered _ _ (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
+    · exact not_entered _ _ (C5Frames.entered_of_no_joins (by decide +kernel)
+        (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hk (by decide)
