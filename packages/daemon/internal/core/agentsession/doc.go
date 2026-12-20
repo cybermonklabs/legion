@@ -56,8 +56,15 @@
 // that reply with Final false). A Reply with a Fault ends the turn with the fault's code. When the
 // last open call of a step gets its result, the turn ends done when one of the step's calls ends
 // the turn (ToolPlanned with EndsTurn; EndTurn names it in EndedBy), and calls the model again
-// otherwise. EndTurn lists every input the turn took: those of its StartTurn and each one a later
-// model call took.
+// otherwise.
+//
+// A turn's inputs. EndTurn lists the inputs that started the turn (State.Started) and those a
+// recorded model reply's request held (State.Taken), whatever the end code. An input a later model
+// call took whose reply never came (State.Joined; the driver aborts that call under a stop) is
+// listed too, so a cancel does not send its request again and a failed compaction does not loop.
+// It waits again only when the turn ends on its cost limit: it then starts the next turn as a
+// starting input, and so runs at most once more. A closing session lists nothing of it and keeps
+// it; the log holds it.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A call a before-tool hook refused ends with its

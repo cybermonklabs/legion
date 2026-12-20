@@ -15,10 +15,12 @@
       "Cores.AgentSession.Proofs",
       "Cores.AgentSession.Faults.AckNextSeq",
       "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
+      "Cores.AgentSession.Faults.CancelAppliedNeedsCancel",
       "Cores.AgentSession.Faults.CancelKillsNothing",
       "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
       "Cores.AgentSession.Faults.CompactSplits",
       "Cores.AgentSession.Faults.EndsTurnIgnored",
+      "Cores.AgentSession.Faults.ListsUnseenInput",
       "Cores.AgentSession.Faults.LimitKillsNothing",
       "Cores.AgentSession.Faults.NoLeaseCheck",
       "Cores.AgentSession.Faults.OpenedAtPlanned",
@@ -73,6 +75,11 @@
       "name": "AgentSession.limitKillsRunning",
       "module": "Cores.AgentSession.Proofs",
       "test": "TestLean_limitKillsRunning"
+    },
+    {
+      "name": "AgentSession.noLostInput",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noLostInput"
     },
     {
       "name": "AgentSession.state_get_put",
@@ -202,6 +209,38 @@
       "kind": "go",
       "test": "TestAcquireResumesNoEndedTurn",
       "refutes": "TestAcquireResumesNoEndedTurn"
+    },
+    {
+      "id": "lean-lists-unseen-input",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.ListsUnseenInput",
+      "refutes": "AgentSession.noLostInput",
+      "witness": "AgentSession.Faults.ListsUnseenInput.breaks_noLostInput",
+      "test": "TestLean_Faults_ListsUnseenInput_breaks",
+      "valid": "AgentSession.Faults.ListsUnseenInput.valid",
+      "valid_test": "TestLean_Faults_ListsUnseenInput_valid"
+    },
+    {
+      "id": "lean-cancel-applied-needs-cancel",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CancelAppliedNeedsCancel",
+      "refutes": "AgentSession.limitKillsRunning",
+      "witness": "AgentSession.Faults.CancelAppliedNeedsCancel.breaks_limitKillsRunning",
+      "test": "TestLean_Faults_CancelAppliedNeedsCancel_breaks",
+      "valid": "AgentSession.Faults.CancelAppliedNeedsCancel.valid",
+      "valid_test": "TestLean_Faults_CancelAppliedNeedsCancel_valid"
+    },
+    {
+      "id": "go-old-limit",
+      "kind": "go",
+      "test": "TestAcquireMatchesHolder",
+      "refutes": "TestAcquireMatchesHolder"
+    },
+    {
+      "id": "go-lists-joined",
+      "kind": "go",
+      "test": "TestNoInputLost",
+      "refutes": "TestNoInputLost"
     },
     {
       "id": "go-opened-at-planned",

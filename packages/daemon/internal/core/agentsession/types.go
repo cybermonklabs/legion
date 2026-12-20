@@ -194,9 +194,15 @@ type State struct {
 	// Calling is true from a CallModel until its Reply.
 	Calling bool
 	Cancel  CancelState
-	// Taken is every input the turn took: those of its StartTurn, then each input that joined it
-	// before a later model call.
+	// Started is every input that started the turn: its StartTurn lists them, and so does its end,
+	// whatever the code.
+	Started []int64
+	// Taken is every input of the turn that a recorded model reply's request held: the turn's end
+	// lists these too.
 	Taken []int64
+	// Joined is each input a later model call took whose reply never came. The turn's end lists
+	// them, unless it ends on its cost limit or the session is closing: then they wait again.
+	Joined []int64
 	// Waiting is each wake input no model call has taken yet: it joins the running turn at its
 	// next model call, or starts the next turn.
 	Waiting []int64
