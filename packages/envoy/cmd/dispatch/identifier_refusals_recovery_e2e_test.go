@@ -4572,6 +4572,30 @@ func recoveryOpenWindow(t *testing.T, stack *identifierRoleStack, label string) 
 	return recoveryCaptureEffects(t, stack, label)
 }
 
+// recoveryProcessLines reads what proc, a local W or H process serving the exercise's database,
+// has logged, for the database stack's settle (identifierRoleStack.servingLines).
+func recoveryProcessLines(proc *dispatchProcess) func(string) (string, error) {
+	return func(text string) (string, error) { return proc.Output.Lines(text), nil }
+}
+
+// recoveryLogFileLines reads each line holding text from path, the log of the recovery target's
+// Dispatch process, which runs in the image's own container and writes its output there.
+func recoveryLogFileLines(path string) func(string) (string, error) {
+	return func(text string) (string, error) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read the recovery target's log: %w", err)
+		}
+		var lines strings.Builder
+		for line := range strings.Lines(string(raw)) {
+			if strings.Contains(line, text) {
+				lines.WriteString(line)
+			}
+		}
+		return lines.String(), nil
+	}
+}
+
 // recoveryRegistryRow is one row of server_processes: its instance, its commit, and how long before
 // the database's now() it last beat.
 type recoveryRegistryRow struct {
@@ -4721,6 +4745,8 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	if !t.Run("phase-1-seed-w", func(t *testing.T) {
 		wProc := recoveryStartLocalDispatch(t, dbURL, in.WarningBin, in, false)
 		defer recoveryStopLocalDispatch(t, wProc, "W")
+		dbStack.servingOutput = recoveryProcessLines(wProc)
+		defer func() { dbStack.servingOutput = nil }()
 		wHealth := verifyDispatchProcessHealth(t, "W", wProc, in.WarningSHA)
 		t.Logf("W ready: commit=%s schema_version=%d", wHealth.Commit, wHealth.SchemaVersion)
 
@@ -4935,6 +4961,8 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		recording.target("H", "seed-and-reference")
 		hProc := recoveryStartLocalDispatch(t, dbURL, in.HeadBin, in, false)
 		defer recoveryStopLocalDispatch(t, hProc, "H")
+		dbStack.servingOutput = recoveryProcessLines(hProc)
+		defer func() { dbStack.servingOutput = nil }()
 		hHealth := verifyDispatchProcessHealth(t, "H", hProc, in.HeadSHA)
 		t.Logf("H ready: commit=%s schema_version=%d", hHealth.Commit, hHealth.SchemaVersion)
 
@@ -5292,6 +5320,8 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	startupBefore := recoveryReadStartupSnapshot(t, pool, "before "+in.targetLabel()+" starts")
 
 	recording.target(in.targetLabel(), "recovery")
+	rLogPath := filepath.Join(in.CoordDir, "recovery-dispatch.log")
+	dbStack.servingOutput = recoveryLogFileLines(rLogPath)
 	versionsRC, versionsOut, health, starts := recoveryStartSidecarAndCheckVersions(t, dbURL, in, client)
 	report.VersionsExitCode = versionsRC
 	report.VersionsOutputSHA256 = recoverySHA256Bytes([]byte(versionsOut))
@@ -5306,8 +5336,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	// theirs lands in this check rather than in a recovery window.
 	dbStack.quiesce(t, "after "+in.targetLabel()+" startup")
 	recoveryJudgeStartup(t, in, &report, startupBefore, recoveryReadStartupSnapshot(t, pool, "after "+in.targetLabel()+" startup"))
-
-	rLogPath := filepath.Join(in.CoordDir, "recovery-dispatch.log")
 
 	var negSample struct {
 		ready  bool
