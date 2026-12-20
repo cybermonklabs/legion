@@ -396,13 +396,14 @@ theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : 
   try rfl
 
 /-- Rule 2, the return: where the attestation gate holds nothing, the group's return is one return of the task, to
-`groupReturnTarget`, carrying every member's report (`groupReportsOf`). -/
+`groupReturnTarget`, carrying every member's report (`groupReportsOf`), its own run end a failed member's
+(`failedOwn`). -/
 theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (h : (returnGroupAttested st ti reports).1 = false) :
     returnGroup st ti reports =
       let t := st.s.tasks.getD ti default
       let target := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
-      let ended := endGroupRuns st t reports (carriedOf reports true) target
+      let ended := endGroupRuns st t reports (failedOwn reports (carriedOf reports true)) target
       { returnWork
           { { ended.1 with s.tasks := putTask ended.1.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } } with
             carry := groupReportsOf reports }
@@ -411,6 +412,22 @@ theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport
   unfold returnGroup
   simp only [h, Bool.false_eq_true, ↓reduceIte]
   try rfl
+
+/-- Rule 2, each run ends with its own report: where a member failed, the member whose run the return ends failed as
+its own (`failedOwn`) failed, whatever report the return carries. -/
+theorem failedOwn_failed (reports : List MemberReport) (carried : MemberReport)
+    (hf : reports.any (!·.passed) = true) : (failedOwn reports carried).passed = false := by
+  unfold failedOwn
+  cases hc : carried.passed
+  · simp [hc]
+  · simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases hfind : reports.find? (fun m => !m.passed) with
+    | some m =>
+      have := List.find?_some hfind
+      simpa using this
+    | none =>
+      obtain ⟨m, hm, hmf⟩ := List.any_eq_true.mp hf
+      exact absurd hmf (by simpa using List.find?_eq_none.mp hfind m hm)
 
 /-- The step a failed member `m` names for the group's return: the step the group keeps for a member that is no
 reviewer where it keeps one, `fallback` for every other (`groupReturnTarget`). -/

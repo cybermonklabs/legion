@@ -1033,10 +1033,19 @@ def returnGroupAttested (st : Stepping) (ti : Nat) (reports : List MemberReport)
       let t := { returned.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }
       (true, endMembersHeld t reports { returned with s.tasks := putTask returned.s.tasks ti t })
 
+/-- Go's `failedOwn`: the member whose run's end a group's return makes its own (`endGroupRuns`), which the return
+ends failed: `carried` where it failed, else the first member that failed. The report the return carries may be of a
+member that passed, where no failed member's row stands (`carriedOf`); that member's run still ends passed. -/
+def failedOwn (reports : List MemberReport) (carried : MemberReport) : MemberReport :=
+  if !carried.passed then carried
+  else match reports.find? (fun m => !m.passed) with
+    | some m => m
+    | none => carried
+
 /-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
 failed, to the earliest step a failed member names, carrying every member's report; on an attesting plan, a failed
 member that failed inputs it attests returns those inputs instead and the task is held for attestation
-(`returnGroupAttested`). -/
+(`returnGroupAttested`). The return's own run end is a failed member's (`failedOwn`). -/
 def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping :=
   let held := returnGroupAttested st ti reports
   if held.1 then held.2 else
@@ -1045,7 +1054,7 @@ def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepp
   let carried := carriedOf reports true
   let handoff := carriedReport carried
   let reason := rejectionOf reports
-  let ended := endGroupRuns st t reports carried earliest
+  let ended := endGroupRuns st t reports (failedOwn reports carried) earliest
   let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } }
   let st := returnWork { st with carry := groupReportsOf reports } ti earliest handoff reason ended.2.1 ended.2.2
   { st with carry := [] }

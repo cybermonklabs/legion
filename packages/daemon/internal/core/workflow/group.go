@@ -691,12 +691,13 @@ func namesReturn(m memberReport) bool {
 }
 
 // endGroupRuns tells the owner each member's step finished, in place order, and ends each member's
-// run but carried's: passed, or failed and returned to target where it failed. The end of carried's
-// run is the move's own (worked), and so is the notice of the group's last member (ended), which the
-// move tells after the start it makes, as any move tells the step it ended, so the owner hears the
-// steps' ends in place order and the last of them names what the move named, the acceptance's pull
-// requests among them (the engine's endNotices).
-func (st *stepping) endGroupRuns(t Task, reports []memberReport, carried memberReport, target int64) (ended Notice, worked StepRecord) {
+// run but own's: passed, or failed and returned to target where it failed. The end of own's run is
+// the move's own (worked): the carried member on a pass, a failed member on a return (failedOwn).
+// So is the notice of the group's last member (ended), which the move tells after the start it
+// makes, as any move tells the step it ended, so the owner hears the steps' ends in place order
+// and the last of them names what the move named, the acceptance's pull requests among them (the
+// engine's endNotices).
+func (st *stepping) endGroupRuns(t Task, reports []memberReport, own memberReport, target int64) (ended Notice, worked StepRecord) {
 	for i, m := range reports {
 		notice, run := endingOf(st.s, memberView(t, m.place), m.step.Phase, m.row, m.entry)
 		if i == len(reports)-1 {
@@ -704,7 +705,7 @@ func (st *stepping) endGroupRuns(t Task, reports []memberReport, carried memberR
 		} else {
 			st.tellEnded(notice)
 		}
-		if m.place == carried.place {
+		if m.place == own.place {
 			worked = run
 			continue
 		}
@@ -809,12 +810,28 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 	carried := carriedOf(reports, true)
 	handoff := carriedReport(carried)
 	reason := rejectionOf(reports)
-	ended, worked := st.endGroupRuns(t, reports, carried, earliest)
+	ended, worked := st.endGroupRuns(t, reports, failedOwn(reports, carried), earliest)
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)
 	st.returnWork(ti, earliest, handoff, reason, ended, worked)
 	st.carry = nil
+}
+
+// failedOwn is the member whose run's end a group's return makes its own (endGroupRuns, worked),
+// which the return ends failed: carried where it failed, else the first member that failed. The
+// report the return carries may be of a member that passed, where no failed member's row stands (a
+// request for changes on GitHub its reviewer has not completed, carriedOf), and that member's run
+// still ends passed, as each step's run ends with its own report (R25: each step reports on the
+// head, and the return carries every report).
+func failedOwn(reports []memberReport, carried memberReport) memberReport {
+	if !carried.passed {
+		return carried
+	}
+	if i := slices.IndexFunc(reports, func(m memberReport) bool { return !m.passed }); i >= 0 {
+		return reports[i]
+	}
+	return carried
 }
 
 // returnGroupAttested is the attestation gate of the group's return, on an attesting plan whose task
