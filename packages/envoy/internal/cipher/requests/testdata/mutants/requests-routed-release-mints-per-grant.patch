@@ -1,0 +1,21 @@
+# requests-routed-release-mints-per-grant: a routed App profile's release mints each account's part itself rather than serve it from
+# the scope tokens, so every release of every grant asks GitHub for a token of each account.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestRoutedReleaseHoldsOneScopeTokenPerAccount
+
+--- a/packages/envoy/internal/cipher/requests/scope_tokens.go
++++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
+@@ -171,9 +171,10 @@
+ 		part := accountPart(scope, account)
+ 		key, _ := scopeKeyOf(secretType, source, spend, part)
+ 		request := mintRequest(g.name, secretType, served, spend, part)
+-		token, taken, shared, err := m.scopeTokens.serve(ctx, key, names, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
+-			return mint(minting, request)
+-		})
++		// MUTANT: each routed release mints its own parts rather than serve them from the scope tokens.
++		_, _ = key, names
++		token, err := mint(ctx, request)
++		taken, shared := false, false
+ 		if errors.Is(err, secrets.ErrMintNoInstallation) {
+ 			uninstalled = append(uninstalled, err)
+ 			continue
