@@ -213,9 +213,9 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 //
 // The volume is read twice for the token: while the cache's first check of its history holds the
 // repository it copies the clone's files into, on the volume beside the clone, whose config is
-// where a token would sit; and again once that check has ended and removed it. The check is held
-// at its first git command on that repository (historyCheckHold), so that the first walk reads
-// that repository's config while it exists.
+// where a token would sit; and again once that check's directory is gone. The check is held at its
+// first git read of that repository (historyCheckHold), so that the first walk reads that
+// repository's config while it exists.
 func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -303,7 +303,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		_, err := os.Stat(check)
 		return errors.Is(err, fs.ErrNotExist)
 	})
-	holdsNoToken(t, v.root, "while the cache serves, once its history check has ended")
+	holdsNoToken(t, v.root, "while the cache serves, once its history check's directory is gone")
 
 	cancel()
 	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {
@@ -314,10 +314,9 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}
 }
 
-// historyCheckHold is a runner that holds the first command the cache's check of its history runs
-// on the repository it copies the clone's files into: a for-each-ref in a repo.git under a
-// directory named for repocache's historyCheckPrefix. It sends that directory on held, waits until
-// release is closed or the command's context ends, and then runs the command.
+// historyCheckHold is a runner that holds the cache's check of its history at its first git read of
+// the repository it copies the clone's files into, after git init --bare made that repository: the
+// for-each-ref in a repo.git under a directory named for repocache's historyCheckPrefix.
 type historyCheckHold struct {
 	workspace.Runner
 	first   *sync.Once

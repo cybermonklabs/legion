@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1365,22 +1364,14 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	}
 }
 
-// holdsNoToken fails when any file under dir contains the provisioning token. An entry removed
-// after the walk listed it, such as a file another process on the volume deletes meanwhile, holds
-// nothing.
+// holdsNoToken fails when any file under dir contains the provisioning token.
 func holdsNoToken(t *testing.T, dir, when string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) && path != dir {
-			return nil
-		}
 		if err != nil || !entry.Type().IsRegular() {
 			return err
 		}
 		body, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
