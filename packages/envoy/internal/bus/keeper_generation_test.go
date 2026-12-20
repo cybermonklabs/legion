@@ -56,13 +56,23 @@ func requireStored(t *testing.T, js nats.JetStreamContext, stored []uint64) {
 	}
 }
 
-// lowerRetentionDurable is the retention durable of the generation before this build's, with one
-// filter fewer than this build's, so every filter it has lies inside one of this build's.
+// lowerRetentionDurable is a retention durable of the generation before this build's, over the
+// subjects of the messages interestStreamOfGeneration publishes, each of which lies inside one of
+// this build's filters. Its filters are written out here rather than taken from this build's, so a
+// build whose own filters no longer cover them fails the tests that delete it.
 func lowerRetentionDurable() nats.ConsumerConfig {
-	lower := RetentionDurableConfig()
-	lower.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration-1)
-	lower.FilterSubjects = slices.DeleteFunc(lower.FilterSubjects, func(s string) bool { return s == "notifications.dispatch.>" })
-	return lower
+	return nats.ConsumerConfig{
+		Durable: fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration-1),
+		FilterSubjects: []string{
+			"notifications.agent.>",
+			"notifications.github.*.*.pr.>",
+			"notifications.team.>",
+			"notifications.legion.>",
+		},
+		AckPolicy:     nats.AckExplicitPolicy,
+		MaxDeliver:    -1,
+		DeliverPolicy: nats.DeliverAllPolicy,
+	}
 }
 
 // A start creates its generation's durable, then deletes the lower generation's, and every message
