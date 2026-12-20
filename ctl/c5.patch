@@ -1,0 +1,26 @@
+diff --git a/packages/dispatch/web/src/features/issue/sidebar/CodeGroup.tsx b/packages/dispatch/web/src/features/issue/sidebar/CodeGroup.tsx
+index 5f7d6e339117..03a9b3959da5 100644
+--- a/packages/dispatch/web/src/features/issue/sidebar/CodeGroup.tsx
++++ b/packages/dispatch/web/src/features/issue/sidebar/CodeGroup.tsx
+@@ -129,21 +129,6 @@ export function CodeGroup({
+       <SidebarRow label={SHARED_PROPERTY_LABELS.external_links}>
+         <LinkList label="links" links={otherLinks} max={listMax} name="links" />
+       </SidebarRow>
+-      <SidebarRow label={SHARED_PROPERTY_LABELS.repository}>
+-        {/* The row draws the label, so each of these draws its value alone (`inRow`): the
+-            repository as a control that says what it holds, and the components as chips. */}
+-        <RepoControl
+-          disabled={isClosed || saving}
+-          inRow
+-          issueKey={issue.key}
+-          parentKey={issue.parent ?? undefined}
+-          project={issue.project}
+-          projectsFreshness={EVENT_FRESH}
+-          repo={issue.repo}
+-          resolvedRepo={issue.resolved_repo}
+-          sayFailure={sayRepoFailure}
+-        />
+-      </SidebarRow>
+       <SidebarRow label={SHARED_PROPERTY_LABELS.components}>
+         <IssueComponentsLine inRow issue={issue} />
+       </SidebarRow>

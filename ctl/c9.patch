@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx b/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx
+index 9c55efe79b84..5e2b5d06c24b 100644
+--- a/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx
+@@ -49,7 +49,7 @@ export function IssueHeaderMenu({
+         // the three acts stand 8 px apart and overlap by nothing (Part 5, 22.3's hit targets):
+         // the ghost control's own box is 32 px wide around its one mark, and a square centred
+         // on it reached 6 px into Close issue's (step 9's review, fix 7).
+-        className={`${dsGhostControl} max-md:w-9 max-md:justify-center`}
++        className={`${dsGhostControl} !h-10 max-md:w-9 max-md:justify-center`}
+         onClick={() => setOpen((was) => !was)}
+         ref={trigger}
+         title="More"

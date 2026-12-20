@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.tsx b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+index 293ad064b02c..a9fcfda27aba 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+@@ -337,15 +337,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+   // opens an editor in it (the "⋯" menu's Set the parent).
+   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+   const [sidebarOpen, setSidebarOpen] = useState(false);
+-  const marginSidebar = useMarginSidebarBox();
++  const marginSidebar = useMarginSidebarBox() === undefined ? null : null;
+   // The margin's own code is fetched after the first paint, and the box it offers this page's
+   // sidebar comes with it (`useMarginSidebarComing`). Until then the page draws no sidebar at
+   // all: one drawn in the page's own column now is one the margin takes into its own the moment
+   // that code lands, and every property moves with it - the approval's state, Approve and
+   // Request changes among them (row 26 of Verification).
+   const marginSidebarComing = useMarginSidebarComing();
+-  const desktopLayout = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
+-  const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
++  const desktopLayout = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY) && false;
++  const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY) && false;
+   // Whether the page folds the sidebar's groups to one line under the header, from 761 to 1279
+   // px (`SidebarFold`). A sidebar the page has not drawn yet is folded nowhere.
+   const foldsSidebar =

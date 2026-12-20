@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue/IssueHeader.tsx b/packages/dispatch/web/src/features/issue/IssueHeader.tsx
+index 586c41d2417c..d3e9accdd4dc 100644
+--- a/packages/dispatch/web/src/features/issue/IssueHeader.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueHeader.tsx
+@@ -614,7 +614,7 @@ export function IssueHeader({
+                   stop and the keys for this press; a key handler here would make the heading a
+                   second control. */}
+               <h1
+-                className={`break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
++                className={`break-words rounded-md border px-1 text-[22px] leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
+                   isClosed ? "" : `cursor-text ${borderStrongHover}`
+                 }`}
+                 id={titleId}

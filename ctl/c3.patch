@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue/HeaderTree.tsx b/packages/dispatch/web/src/features/issue/HeaderTree.tsx
+index 84236fec9861..9244a5622660 100644
+--- a/packages/dispatch/web/src/features/issue/HeaderTree.tsx
++++ b/packages/dispatch/web/src/features/issue/HeaderTree.tsx
+@@ -56,7 +56,7 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
+               there and the issue's own key was drawn over its parent's cut key
+               (`header-481-today-390x844-whole-1.png`). The title it would draw is said in the
+               link's name alone at that width, so the key is all the link takes. */}
+-          <span className="min-w-0 truncate max-md:shrink-0" data-header-ancestor="">
++          <span className="min-w-0 break-words max-md:shrink-0" data-header-ancestor="">
+             <Link
+               className={`dispatch-inline-link hover:underline ${linkHoverText}`}
+               title={

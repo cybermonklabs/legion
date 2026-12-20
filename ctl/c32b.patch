@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue/sidebar/WhereItSitsGroup.tsx b/packages/dispatch/web/src/features/issue/sidebar/WhereItSitsGroup.tsx
+index 077177124807..40ffbed2b694 100644
+--- a/packages/dispatch/web/src/features/issue/sidebar/WhereItSitsGroup.tsx
++++ b/packages/dispatch/web/src/features/issue/sidebar/WhereItSitsGroup.tsx
+@@ -184,7 +184,7 @@ export function WhereItSitsGroup({
+           then "+N" (the design's Part 2, 11.2; root R13, "what blocks it and what it blocks
+           with each blocker's title"). */}
+       <SidebarRow label={SHARED_PROPERTY_LABELS.blocked_by}>
+-        {blockedBy === undefined ? (
++        {blockedBy === undefined || true ? (
+           <IssueKeyList
+             issueKeys={issue.blocked_by ?? []}
+             label="blockers"

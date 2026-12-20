@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue/sidebar/LabelsGroup.tsx b/packages/dispatch/web/src/features/issue/sidebar/LabelsGroup.tsx
+index 64d8c69610e4..c4fd13cc5767 100644
+--- a/packages/dispatch/web/src/features/issue/sidebar/LabelsGroup.tsx
++++ b/packages/dispatch/web/src/features/issue/sidebar/LabelsGroup.tsx
+@@ -34,7 +34,7 @@ export function LabelsGroup({
+           // by that name (`slots/sidebar.tsx`).
+           issueKey={issue.key}
+           labels={issue.labels ?? []}
+-          onSave={labels.save}
++          onSave={async () => undefined}
+           project={issue.project}
+           saving={labels.saving}
+         />

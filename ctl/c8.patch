@@ -1,0 +1,19 @@
+diff --git a/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx b/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx
+index 9c55efe79b84..7f99aeceddd9 100644
+--- a/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueHeaderMenu.tsx
+@@ -71,14 +71,6 @@ export function IssueHeaderMenu({
+             Agents following <span className={textMutedOnSurface}>{agentsFollowing}</span>
+           </button>
+         )}
+-        <button
+-          className={item}
+-          disabled={setParentDisabled}
+-          onClick={choose(onSetParent)}
+-          type="button"
+-        >
+-          Set the parent
+-        </button>
+         <span className="flex items-center justify-between gap-2 px-2">
+           Copy reference
+           <CopyRefButton route={{ key: issueKey, kind: "issue" }} />

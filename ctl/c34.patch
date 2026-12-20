@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue/sidebar/ReviewGroup.tsx b/packages/dispatch/web/src/features/issue/sidebar/ReviewGroup.tsx
+index 6a36f65f1ce5..f61ac143c302 100644
+--- a/packages/dispatch/web/src/features/issue/sidebar/ReviewGroup.tsx
++++ b/packages/dispatch/web/src/features/issue/sidebar/ReviewGroup.tsx
+@@ -288,7 +288,7 @@ export function ReviewGroup({
+   const typeLanded = useTypeLanded(reviewBox, afterTheBody);
+   const approval = documentArtifact?.approval;
+   const showApprovalActions =
+-    approval !== undefined && (approval.state !== "draft" || approvalRequestOpen);
++    approval !== undefined && (approval.state === "awaiting" || approval.state === "stale");
+   return (
+     <SidebarGroup id={REVIEW_GROUP_ID} title="Review">
+       <div

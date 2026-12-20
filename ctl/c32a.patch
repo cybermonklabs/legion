@@ -1,0 +1,22 @@
+diff --git a/packages/dispatch/web/src/features/issue/BlockedByControl.tsx b/packages/dispatch/web/src/features/issue/BlockedByControl.tsx
+index 69edcc0cc41a..31bf30498117 100644
+--- a/packages/dispatch/web/src/features/issue/BlockedByControl.tsx
++++ b/packages/dispatch/web/src/features/issue/BlockedByControl.tsx
+@@ -96,7 +96,7 @@ export function IssueKeyLine({
+   // Inside `NoTooltips` each text carries one of the page's two marks (R21): the issue's key
+   // and its title are the issue's own words, its status word is the page's.
+   const page = usePageWords();
+-  const title = issue === undefined ? "" : ` ${statusText(issue.status)} ${issue.title}`;
++  const title = "";
+   return (
+     // The issue is a link of the one control height, its status icon and its key (the design's
+     // Part 5, 21.2 rules 1, 3 and 5: 28 px with a mouse, 36 px with a finger, with its 44 px press
+@@ -118,7 +118,7 @@ export function IssueKeyLine({
+           {issueKey}
+         </span>
+       </Link>
+-      {issue === undefined ? null : (
++      {issue === undefined || true ? null : (
+         <span className="min-w-0 py-1 text-sm leading-5 [overflow-wrap:anywhere]">
+           <span className={`mr-2 text-xs ${textMutedOnSurface}`} {...page?.pageChrome}>
+             {statusText(issue.status)}

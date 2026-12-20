@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/margin-slot.tsx b/packages/dispatch/web/src/features/issue-page/margin-slot.tsx
+index 52975b22374e..6dd935f6e0ac 100644
+--- a/packages/dispatch/web/src/features/issue-page/margin-slot.tsx
++++ b/packages/dispatch/web/src/features/issue-page/margin-slot.tsx
+@@ -207,7 +207,8 @@ export function MarginSlotProvider({
+ /** The margin's column box for today's issue page's sidebar, or null where the margin keeps no
+  *  column: the page then places the sidebar in its own column (`IssuePage`). */
+ export function useMarginSidebarBox(): HTMLElement | null {
+-  return useContext(MarginSidebarBoxContext);
++  void useContext(MarginSidebarBoxContext);
++  return null;
+ }
+ 
+ /** The ref the margin's column puts on the box it offers today's issue page's sidebar. */
