@@ -72,11 +72,17 @@ var unreadMembers = []unreadMember{
 	{"GET /api/v2/asks", []string{"as_of"}, "the moment the list was read, which each read takes from its own clock"},
 }
 
-// unreadHeaders is every header the comparison leaves out of every answer, with the reason. A
-// served answer carries both, where TestADeltaRowReadsAsItsWholeRow's recorder carries neither.
-var unreadHeaders = []struct{ name, reason string }{
-	{"Date", "the moment the process wrote the answer, which each answer takes from its process's own clock"},
-	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member"},
+// unreadHeaders is every header whose value the comparison leaves out of every answer, with the
+// reason. A served answer carries both, where TestADeltaRowReadsAsItsWholeRow's recorder carries
+// neither. Where presence is set, the comparison still holds whether each answer carries the
+// header: a Content-Length beside a chunked answer is a fact of the header that the body cannot
+// hold.
+var unreadHeaders = []struct {
+	name, reason string
+	presence     bool
+}{
+	{"Date", "the moment the process wrote the answer, which each answer takes from its process's own clock", false},
+	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
 // readingBuilds is which builds gave the two readings a comparison holds: the base, which is the
@@ -99,7 +105,8 @@ var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 // answerDifference says how other differs from base, two answers of one read of route, and is
 // empty when it does not, with the JSON pointer of each addition it found (readingBuilds). base is
 // the previous release's answer, or the earlier of two answers of one build. It holds the status;
-// every header but unreadHeaders, its presence and its values, but an ETag by its presence alone:
+// every header, its presence and its values, but the value of each of unreadHeaders, whose
+// presence it holds where that entry says so, and an ETag by its presence alone:
 // both answers carry one or neither does, and its value is each build's own validator; and the
 // body, byte for byte where base is not JSON, and where it is, decoded and compared but for route's
 // unreadMembers (versionJSONDifference). No header is an addition.
@@ -110,6 +117,17 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 	}
 	baseHeader, otherHeader := base.header.Clone(), other.header.Clone()
 	for _, unread := range unreadHeaders {
+		if unread.presence {
+			name := http.CanonicalHeaderKey(unread.name)
+			_, inBase := baseHeader[name]
+			_, inOther := otherHeader[name]
+			switch {
+			case inBase && !inOther:
+				return fmt.Sprintf("it carries no header %s, where the manifest's answer carries one", name), nil
+			case inOther && !inBase:
+				return fmt.Sprintf("it carries the header %s, which the manifest's answer does not", name), nil
+			}
+		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
 	}

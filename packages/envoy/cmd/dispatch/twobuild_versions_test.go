@@ -10,11 +10,14 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -404,17 +407,58 @@ func (d *servedDocument) reads() []versionRead {
 	return reads
 }
 
-// readThrough reads a versionRead through p as the test's login, with Dispatch-Trees: 1 where the
-// read asks for the trees, and keeps the answer as sent.
+// readBackClient sends the read-back's reads. Its transport asks for no compression, so the test
+// sends Accept-Encoding itself: a transport that asks for gzip decodes the answer and drops its
+// Content-Encoding and Content-Length, which the comparison holds. Its transport is a clone of the
+// default made before TestMain runs, as dispatchTestClient's is.
+var readBackClient = &http.Client{Transport: func() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	return transport
+}()}
+
+// readThrough reads a versionRead through p as the test's login, asking for gzip as a client does,
+// with Dispatch-Trees: 1 where the read asks for the trees. It keeps the status and headers as
+// sent, and the body decoded from its Content-Encoding.
 func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
 	return func(read versionRead) versionAnswer {
 		t.Helper()
-		header := asUser(dispatchTestLogin)
-		if read.trees {
-			header.Set("Dispatch-Trees", "1")
+		request, err := http.NewRequest(http.MethodGet, p.url(read.target), nil)
+		if err != nil {
+			t.Fatalf("GET %s: %v", read.target, err)
 		}
-		answer := p.send(t, http.MethodGet, read.target, "", header)
-		return versionAnswer{status: answer.status, header: answer.header, body: answer.body}
+		request.Header.Set("Content-Type", "application/json")
+		for name, values := range asUser(dispatchTestLogin) {
+			request.Header[name] = values
+		}
+		request.Header.Set("Accept-Encoding", "gzip")
+		if read.trees {
+			request.Header.Set("Dispatch-Trees", "1")
+		}
+		response, err := readBackClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET %s: %v", read.target, err)
+		}
+		defer response.Body.Close()
+		sent, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("GET %s: read the answer: %v", read.target, err)
+		}
+		body := sent
+		switch encoding := response.Header.Get("Content-Encoding"); encoding {
+		case "":
+		case "gzip":
+			reader, err := gzip.NewReader(bytes.NewReader(sent))
+			if err != nil {
+				t.Fatalf("GET %s: the answer says Content-Encoding gzip: %v", read.target, err)
+			}
+			if body, err = io.ReadAll(reader); err != nil {
+				t.Fatalf("GET %s: decode the gzipped answer: %v", read.target, err)
+			}
+		default:
+			t.Fatalf("GET %s: the answer says Content-Encoding %q, which the read-back does not decode", read.target, encoding)
+		}
+		return versionAnswer{status: response.StatusCode, header: response.Header, body: body}
 	}
 }
 
@@ -676,9 +720,11 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
 // its boot started has run, every answer of this build equals the manifest: its status; every
-// header, its presence and its values, but those a server makes again on each read (unreadHeaders)
-// and an ETag's value, since both builds send an ETag or neither does and its value is each build's
-// own validator; and its body, but the members a server makes again on each read (unreadMembers)
+// header as the server sent it (readThrough), Content-Encoding and Vary among them, its presence
+// and its values, but the values of those a server makes again on each read (unreadHeaders), of
+// which Content-Length's presence is held, and an ETag's value, since both builds send an ETag or
+// neither does and its value is each build's own validator; and its body, decoded from its
+// Content-Encoding, but the members a server makes again on each read (unreadMembers)
 // and each member the previous release does not send, an addition a deployed client ignores, which
 // the test names in its output and does not compare. So does every answer of the previous build,
 // which still serves beside it, where a member one answer holds and the other lacks differs; each
@@ -924,12 +970,31 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		})
 	}
 
+	t.Run("control: this build's gzipped answer with no Content-Encoding fails the comparison, naming the header, its version and route", func(t *testing.T) {
+		at := slices.IndexFunc(reads, func(read versionRead) bool {
+			line, _ := manifest.difference(read, currentReading, acrossBuilds)
+			return manifest.answers[read.key()].header.Get("Content-Encoding") == "gzip" && line == ""
+		})
+		if at < 0 {
+			t.Fatal("the control needs a read the previous build answered gzipped and this build's answer equals, and the manifest holds none")
+		}
+		read := reads[at]
+		changed := currentReading.withAnswer(read, func(answer *versionAnswer) { answer.header.Del("Content-Encoding") })
+		if line, _ := manifest.difference(read, changed, acrossBuilds); !strings.HasPrefix(line, read.subject+", "+read.String()+": ") || !strings.Contains(line, "Content-Encoding") {
+			t.Errorf("this build's gzipped answer to %s, %s, with no Content-Encoding, fails the comparison with %q; want a line naming that version, route and header", read.subject, read, line)
+		}
+	})
+
 	routes := map[string]bool{}
+	gzipped := 0
 	for _, read := range reads {
 		routes[read.route] = true
+		if manifest.answers[read.key()].header.Get("Content-Encoding") == "gzip" {
+			gzipped++
+		}
 	}
-	t.Logf("the previous build, commit %s, answered %d reads (%d answered 200 at the present, %d at the cut %s) of %d versions; the %s and the previous build beside it were held to them on these %d routes:\n%s",
-		builds.build.commit, len(reads), present, atCut, world.cut, len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
+	t.Logf("the previous build, commit %s, answered %d reads (%d answered 200 at the present, %d at the cut %s; %d answered gzipped) of %d versions; the %s and the previous build beside it were held to them on these %d routes:\n%s",
+		builds.build.commit, len(reads), present, atCut, world.cut, gzipped, len(facts), builds.currentName(), len(routes), strings.Join(slices.Sorted(maps.Keys(routes)), "\n"))
 }
 
 // ───── each build reads every version the other writes ──────────────────────
