@@ -749,7 +749,18 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	// The ask's own references are read from the text its refs rows hold, before the edit and
+	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
+	// nothing for one a block holds, whose text this edit wrote into the document itself
+	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
+	// read from the document's block index (refs.AskBlockHeld).
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	indexed := refs.AskIndexedText(ask, held)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,
+		indexed.Before(previous.Question), indexed.Question)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
@@ -757,7 +768,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	// them at the edited_at the queued update writes, which the row above carries already, queue
 	// the index after that update and after the question's reconciliation just queued, and name
 	// what they moved beside the rest.
-	askChanges, err = s.queueAskParts(ctx, ledger, ask, nil, editedAt, true, askChanges)
+	askChanges, err = s.queueAskParts(ctx, ledger, ask, indexed, nil, editedAt, true, askChanges)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
@@ -1387,8 +1398,12 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 }
 
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
-// ask.* event payloads, it carries WaitingOn for an open ask.
+// ask.* event payloads, it carries WaitingOn for an open ask. An ask its request's caller does not
+// read (hidesID) answers pgx.ErrNoRows, as an id no ask has, reading nothing.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+	if hidesID(ctx, id) {
+		return model.Ask{}, pgx.ErrNoRows
+	}
 	var openedEventID *int64
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
 		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`

@@ -102,11 +102,19 @@ func (s *server) queueLoggedEventOn(
 // will belong to (refs.PendingAskDocument): no read of that row can answer it yet, and the two
 // readers between them read it once, for the first of the two texts that names a question block
 // and not at all for an ask whose texts name none. Both resolve the short ids for the ask's
-// author (refs.NewReader).
+// author (refs.NewReader). What of the ask's text its own references are read from is
+// refs.AskIndexedText's: its question, and nothing for an ask a document block holds, whose
+// question the document's own index holds.
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
+	held, err := refs.AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
+	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document)
+	indexed := refs.AskIndexedText(ask, held)
+	located := reader.Mentions(indexed.Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -116,7 +124,7 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	}
 	// The question's reconciliation is queued before the parts, so the parts' statements settle
 	// the ask's row of the forms queue (questionReconciled).
-	return s.queueAskParts(ctx, ledger, ask, document, ask.CreatedAt, true, changes)
+	return s.queueAskParts(ctx, ledger, ask, indexed, document, ask.CreatedAt, true, changes)
 }
 
 // queueEditedReferences reconciles fromKind/fromID's references in the route's two phases for an

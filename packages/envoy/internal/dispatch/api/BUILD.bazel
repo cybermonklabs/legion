@@ -1,6 +1,10 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
+
+# gazelle:build_tags basebuild
 
 go_library(
     name = "api",
@@ -36,6 +40,7 @@ go_library(
         "ask_snooze.go",
         "ask_transitions.go",
         "asks.go",
+        "attestations.go",
         "authorities_v2.go",
         "batch_settings.go",
         "block_containers.go",
@@ -64,6 +69,7 @@ go_library(
         "comment_queries.go",
         "conditional_reads.go",
         "constraint_routes.go",
+        "context_end_hook.go",
         "coverage.go",
         "covered_repositories.go",
         "credential_requests.go",
@@ -192,6 +198,7 @@ go_library(
         "merge_bot_tell.go",
         "merge_bot_tree_checks.go",
         "merge_window_decisions.go",
+        "merge_window_labels.go",
         "merge_window_tail.go",
         "message_corrections.go",
         "message_delivery.go",
@@ -624,6 +631,8 @@ go_library(
         "route_api_v2_issues_{key}_artifacts+post.go",
         "route_api_v2_issues_{key}_asks+get.go",
         "route_api_v2_issues_{key}_asks+post.go",
+        "route_api_v2_issues_{key}_attestations+get.go",
+        "route_api_v2_issues_{key}_attestations_{generation}_{task}_{attester}_{place}+put.go",
         "route_api_v2_issues_{key}_checks+get.go",
         "route_api_v2_issues_{key}_claim+delete.go",
         "route_api_v2_issues_{key}_claim+put.go",
@@ -691,6 +700,7 @@ go_library(
         "route_api_v2_merge-bot_staging+get.go",
         "route_api_v2_merge-bot_tree-checks+get.go",
         "route_api_v2_merge-window_decisions+get.go",
+        "route_api_v2_merge-window_labels+get.go",
         "route_api_v2_messages_{id}+delete.go",
         "route_api_v2_messages_{id}+get.go",
         "route_api_v2_messages_{id}+patch.go",
@@ -754,6 +764,7 @@ go_library(
         "route_api_v2_source-maps_{file}+get.go",
         "route_api_v2_users+get.go",
         "route_api_v2_words+get.go",
+        "route_api_v2_workflow-changes+get.go",
         "routes_shapes.go",
         "routes_table.go",
         "routes_versions.go",
@@ -772,6 +783,7 @@ go_library(
         "search_records_read.go",
         "search_records_sweep.go",
         "search_request.go",
+        "seen_target.go",
         "server.go",
         "server_comments_state.go",
         "server_delivery_state.go",
@@ -815,6 +827,7 @@ go_library(
         "thread_followers.go",
         "thread_logins.go",
         "thread_pages.go",
+        "tristate.go",
         "unguarded_replacements.go",
         "unread_replies.go",
         "v1_successor.go",
@@ -832,6 +845,7 @@ go_library(
         "v2_refusals.go",
         "v2_role_holders.go",
         "v2_threads.go",
+        "workflow_changes.go",
         "write_advice.go",
         "write_queue.go",
         "write_recipients.go",
@@ -934,6 +948,7 @@ go_library(
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
@@ -965,10 +980,9 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# The two walks of the list of terms whose plain build counts each walk's statements in the counted
+# test binary api_counted_walk_binary (spec_form_terms_counted_test.go): they run in
+# api_norace_counted_test, in the sandbox.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -1021,6 +1035,7 @@ go_test(
         "agent_states_test.go",
         "agent_stream_history_test.go",
         "agent_stream_replay_bound_test.go",
+        "agent_token_mint_test.go",
         "agent_tokens_p0_test.go",
         "agent_tokens_test.go",
         "agents_known_test.go",
@@ -1098,6 +1113,8 @@ go_test(
         "ask_asked_of_test.go",
         "ask_block_drop_test.go",
         "ask_block_edit_settlement_test.go",
+        "ask_block_left_test.go",
+        "ask_block_mention_test.go",
         "ask_blocks_test.go",
         "ask_close_authority_test.go",
         "ask_decline_test.go",
@@ -1120,6 +1137,7 @@ go_test(
         "ask_turn_test.go",
         "ask_wording_test.go",
         "asks_test.go",
+        "attestations_test.go",
         "attribute_text_trees_test.go",
         "audited_reads_test.go",
         "author_only_kinds_test.go",
@@ -1183,6 +1201,7 @@ go_test(
         "closed_settlement_reopen_left_block_test.go",
         "closed_settlement_run_test.go",
         "closed_settlement_test.go",
+        "code_key_mention_test.go",
         "collaborators_parity_cases_test.go",
         "collaborators_parity_test.go",
         "comment_actions_id_input_test.go",
@@ -1543,6 +1562,7 @@ go_test(
         "meaning_vectors_fill_test.go",
         "meaning_vectors_indexes_test.go",
         "meaning_vectors_owner_repair_test.go",
+        "mention_edges_test.go",
         "merge_bot_groups_test.go",
         "merge_bot_journal_test.go",
         "merge_bot_rank_test.go",
@@ -1555,6 +1575,7 @@ go_test(
         "merge_bot_tell_test.go",
         "merge_bot_unknown_tell_test.go",
         "merge_window_decisions_test.go",
+        "merge_window_labels_test.go",
         "message_accept_test.go",
         "message_attempt_bounds_test.go",
         "message_command_outcome_aside_test.go",
@@ -1672,6 +1693,7 @@ go_test(
         "priority_speed_test.go",
         "priority_speed_timing_test.go",
         "priority_test.go",
+        "private_project_ask_writes_test.go",
         "private_project_cascade_test.go",
         "private_project_document_credentials_test.go",
         "private_project_document_owner_kind_test.go",
@@ -1882,6 +1904,7 @@ go_test(
         "routes_v2_tour_steps_test.go",
         "routes_v2_tour_test.go",
         "routes_v2_tour_threads_test.go",
+        "routes_v2_tour_workflow_changes_test.go",
         "routes_versions_test.go",
         "schema_repair_test.go",
         "schema_test.go",
@@ -1917,6 +1940,9 @@ go_test(
         "search_coverage_test.go",
         "search_deleted_post_test.go",
         "search_embed_beside_read_test.go",
+        "search_embed_budget_test.go",
+        "search_embed_calls_test.go",
+        "search_embed_wait_bound_test.go",
         "search_headline_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
@@ -1940,6 +1966,7 @@ go_test(
         "search_project_access_plan_test.go",
         "search_project_access_test.go",
         "search_reach_test.go",
+        "search_reading_test.go",
         "search_record_test.go",
         "search_records_callers_test.go",
         "search_records_read_test.go",
@@ -1947,6 +1974,7 @@ go_test(
         "search_results_route_test.go",
         "search_round_trips_test.go",
         "search_scan_work_mem_test.go",
+        "search_snippet_parts_test.go",
         "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
@@ -1959,6 +1987,7 @@ go_test(
         "search_text_versions_test.go",
         "search_trigger_shape_test.go",
         "search_vector_limit_test.go",
+        "seen_target_test.go",
         "send_request_keys_test.go",
         "send_resolved_delivery_test.go",
         "served_origins_proof_test.go",
@@ -1991,6 +2020,7 @@ go_test(
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
+        "sqlstate_sites_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
         "steps_capture_test.go",
@@ -2026,6 +2056,7 @@ go_test(
         "thread_pages_test.go",
         "thread_read_project_lock_test.go",
         "tree_depth_test.go",
+        "tristate_test.go",
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
@@ -2068,6 +2099,7 @@ go_test(
         "who_waits_test.go",
         "whoami_origins_test.go",
         "whole_text_row_rollout_test.go",
+        "workflow_changes_test.go",
         "write_advice_approval_test.go",
         "write_advice_count_test.go",
         "write_advice_declined_asks_test.go",
@@ -2340,6 +2372,7 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -2584,9 +2617,44 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: each
-# builds a counted test binary with the declared go and module proxy (spec_form_terms_counted_test.go)
-# in the tree of the module's files (source_tree). Its data replaces api_test's.
+# The source files the counted test binary is built from (bazel/go/srcs.bzl): those of this
+# package's tests and of every package of this repository they import, 4,396 files. A file of
+# packages/envoy that no Go build reads, such as its README or a BUILD file, is not one of them, so
+# an edit to it builds no new binary.
+# keep
+go_srcs(
+    name = "api_counted_walk_srcs",
+    testonly = True,
+    deps = [":api_test"],
+)
+
+# The counted test binary of the walks of the list of terms (NORACE_COUNTED): this package's test
+# binary with coverage counters in the packages spec_form_terms_counted_test.go's
+# countedWalkPackages names, built by one action (bazel/go/coverage_binary.bzl) from
+# api_counted_walk_srcs and //:go_work. Bazel keeps it until one of them changes. The walks built
+# it in the test until run 50632657562: from nothing on every run, 1,191 packages inside the part's
+# 480 s deadline, while Bazel counted the test as one CPU; beside go_vet_linux in that run's
+# test-arm64 (8) it was still linking when the deadline stopped the part.
+go_coverage_test_binary(
+    name = "api_counted_walk_binary",
+    testonly = True,
+    srcs = [
+        ":api_counted_walk_srcs",
+        "//:go_work",
+    ],
+    coverpkg = [
+        "github.com/sjawhar/envoy/internal/dispatch/api",
+        "slices",
+        "sort",
+        "maps",
+    ],
+)
+
+# The walks of the list of terms in the plain build (NORACE_COUNTED), on api_test's Postgres: they
+# run api_counted_walk_binary, which DISPATCH_COUNTED_WALK_BINARY names. Its data, the binary alone
+# beside the test files and pins every part holds, replaces api_test's: the walks read no file of the
+# module at run time (the store's migrations are embedded), so an edit to one that no Go build reads
+# leaves the test's result cached. Its env replaces api_test's.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -2595,15 +2663,14 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = [
-        "//packages/envoy:tree",
-    ],
+    data = [":api_counted_walk_binary"],
     deadline = 480,
+    env = {
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
+        # api_test's: the mergewindow harness's git runs in repositories of the test's own.
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
     tags = ["resources:memory:7500"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner.

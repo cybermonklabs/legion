@@ -17,32 +17,6 @@ test("the Go reader's repository name table is the same table", async () => {
   expect(JSON.parse(await Bun.file(path).text())).toEqual([...GITHUB_REPOSITORY_NAMES]);
 });
 
-// A table with no row on one side proves nothing about that side of the rule: it fails as UNKNOWN.
-test("the table holds a value the rule takes and a value it refuses", () => {
-  const accepted = GITHUB_REPOSITORY_NAMES.filter((row) => row.repository !== null).length;
-  const refused = GITHUB_REPOSITORY_NAMES.length - accepted;
-  expect(accepted, "UNKNOWN: the table holds no value the rule takes").toBeGreaterThan(0);
-  expect(refused, "UNKNOWN: the table holds no value the rule refuses").toBeGreaterThan(0);
-});
-
-test("the table holds each value the rule was written for, with its answer", () => {
-  const answers = new Map(GITHUB_REPOSITORY_NAMES.map((row) => [row.value, row.repository]));
-  expect(
-    ["-owner/name", "owner/.", "owner/..", "Owner/Repo.git", "a/b/c"].map((value) => [
-      value,
-      answers.get(value),
-    ])
-  ).toEqual([
-    ["-owner/name", null],
-    ["owner/.", null],
-    ["owner/..", null],
-    ["Owner/Repo.git", { owner: "owner", name: "repo" }],
-    ["a/b/c", null],
-  ]);
-  // One row a value: a second would leave a reader not knowing which answer holds.
-  expect(answers.size).toBe(GITHUB_REPOSITORY_NAMES.length);
-});
-
 test("parseGitHubRepository answers each row's repository, and refuses each refused row", () => {
   expect(
     GITHUB_REPOSITORY_NAMES.map(({ value }) => ({

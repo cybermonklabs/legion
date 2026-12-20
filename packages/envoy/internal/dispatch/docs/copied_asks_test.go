@@ -335,7 +335,7 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 // (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
 // whose latest version holds the block is a copy, and one holding another block is not. Nor is one
 // holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
-// the id but not askOpenerMark.
+// the id but not pmdoc.WaitingOpenerMark.
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -691,7 +691,11 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
 	ask.EditedAt = askTimestamp(&editedAt)
-	changes, writeRefs, err := planAskReferences(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, service.origins), ask.ID, ask.Question)
+	// That release indexed a block ask's question as the ask's own edge, so the plan reads the
+	// ask as one no block holds (refs.AskIndexedText), which writes the question's references.
+	earlier := ask
+	earlier.BlockID = nil
+	changes, writeRefs, err := planAskReferences(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, service.origins), earlier, refs.AskIndexedText(earlier, false))
 	if err != nil {
 		t.Fatalf("plan the reworded question's references: %v", err)
 	}
