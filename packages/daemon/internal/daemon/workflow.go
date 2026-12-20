@@ -149,7 +149,17 @@ type workflowRuntime struct {
 	// then — the outbox's boot sweep finds every row written before it ran. The engine's read of a
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
-	catchUps   *catchUpPacing
+	// gatewayClassLane is the boot's own outbox runner of the gateway-class lane alone
+	// (startGatewayClassLane), which runs from before the boot's listing, before the roots'
+	// catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
+	// before the boot started it. The records' wake of a row of that lane reaches it (wakeOutbox),
+	// and the outbox attach builds leaves the lane to it.
+	// stopGatewayClassLane ends it and waits for it to return (stop). stopLaunchMarks ends the
+	// drainer of the launches' words (launchMarks.bind) and waits for it, nil where none was bound.
+	gatewayClassLane     atomic.Pointer[outbox]
+	stopGatewayClassLane func()
+	stopLaunchMarks      func()
+	catchUps             *catchUpPacing
 	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
 	// final totals (readTotals): plan.totalsClock, which run sets before any fact applies. nil, in
 	// a runtime a test builds by hand, is the wall clock.
