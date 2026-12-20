@@ -132,10 +132,12 @@ func TestTargetCheckResultsAtAPullRequestHead(t *testing.T) {
 				row.arrange(t, r)
 			}
 			check := r.check(t)
-			assertTargetCI(t, check, row.state, row.ciCase, row.stands)
+			// No check-run page is read for a target check; this comes before the state, which a
+			// read of check runs would also get wrong, so the failure names the read.
 			if r.fake.allReads() != 0 {
 				t.Fatalf("the read of a target check listed %d pages of check runs", r.fake.allReads())
 			}
+			assertTargetCI(t, check, row.state, row.ciCase, row.stands)
 			for _, private := range []string{targetProject + "-42", "owner/repo#37"} {
 				if strings.Contains(check.CI.Line, private) {
 					t.Errorf("the line names %q: %s", private, check.CI.Line)
