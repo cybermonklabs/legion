@@ -835,7 +835,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 			require_code_owner_review = excluded.require_code_owner_review,
 			require_last_push_approval = excluded.require_last_push_approval,
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
-			required_reviewers = excluded.required_reviewers, reviews_read = true, complete_read_at = excluded.complete_read_at,
+			required_reviewers = excluded.required_reviewers, reviews_read = true, complete_read_at = excluded.complete_read_at, repair_passes = 0,
 			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead)

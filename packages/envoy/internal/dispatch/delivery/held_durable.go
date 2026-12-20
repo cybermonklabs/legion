@@ -252,6 +252,12 @@ type heldDurable struct {
 	// (Intake.recordTipCreateGap), and a take-over it fails does not go on. Nil for the job intake
 	// and for a held durable outside this package.
 	createdAtTip func(ctx context.Context) error
+	// missed, when not nil, is told of each fall of the durable's NumPending by more than a
+	// delivery takes (intakeDelivery.checkMissed): missed messages left the stream undelivered
+	// between the deliveries at stream sequences after and at. It runs on the subscription's
+	// callback and must not block it. The delivery intake records a gap of the merge window's events
+	// there (Intake.recordMissedGap); nil for the job intake.
+	missed func(missed, after, at uint64)
 
 	// hold is the durable's hold while this intake holds it.
 	hold *duty.Hold

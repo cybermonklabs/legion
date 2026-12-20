@@ -13,10 +13,11 @@ package delivery
 // read began before a gap of the window's stream was recorded (merge_window_event_gaps). A gap is
 // recorded where events may have been lost before the window applied them: the delivery durable
 // created again at the stream's next message with no start of its own (Intake.recordTipCreateGap),
-// the stream created again, an outage past the stream's MaxAge, and a malformed or undecodable
-// envelope of the repository (parkWindowEvent, Intake.windowUndecodable). A purge of the stream is
-// none of them: the server moves the durable's floor past what it purged and leaves no trace a
-// read of the durable or the stream can see.
+// the stream created again, an outage past the stream's MaxAge, a malformed or undecodable
+// envelope of the repository (parkWindowEvent, Intake.windowUndecodable), and a fall of the
+// durable's NumPending by more than a delivery takes, which a purge, an expiry or a loss makes
+// (intakeDelivery.checkMissed, Intake.recordMissedGap). A loss none of these shows is bounded by
+// the slow reconcile, a complete read of each repository once an hour (windowColdReadPeriods).
 
 import (
 	"context"
@@ -44,6 +45,15 @@ const windowRepairReads = 40
 // before the repair pass records a gap: the oldest message the durable has not been handed could
 // age out of the stream in that margin.
 const windowGapAgeMargin = time.Hour
+
+// windowColdReadPeriods and windowColdReadAge bound how long an event lost without a trace (one no
+// gap records) can leave the window's state wrong: the slow reconcile reads a repository whole at
+// the repair pass that comes an hour of periods after its last complete read, or, where passes
+// were missed, at the first pass after an hour by the database's clock.
+const (
+	windowColdReadPeriods = int(time.Hour / WindowReconcileInterval)
+	windowColdReadAge     = time.Hour
+)
 
 // WindowEventState is the delivery durable, which carries the window's events, as one read of it
 // and of its stream answers (WindowEventFeed): whether its holder is bound and every message the
@@ -154,14 +164,18 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// windowColdStartOwed is whether full owes a cold start: no complete read of it is recorded, or a
-// gap of the window's stream was recorded after its last complete read began.
+// windowColdStartOwed is whether full owes a cold start: no complete read of it is recorded, a gap
+// of the window's stream was recorded after its last complete read began, or the slow reconcile is
+// due, windowColdReadPeriods periods (its repair passes, merge_window_repositories.repair_passes)
+// or windowColdReadAge by the database's clock after its last complete read began.
 func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
 	var cold bool
 	err := r.pool.QueryRow(ctx, `
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
-			from merge_window_repositories w where w.repo = $1), true)`, full).Scan(&cold)
+				or w.repair_passes + 1 >= $2
+				or w.complete_read_at <= clock_timestamp() - $3::interval
+			from merge_window_repositories w where w.repo = $1), true)`, full, windowColdReadPeriods, windowColdReadAge).Scan(&cold)
 	return cold, err
 }
 
@@ -320,7 +334,8 @@ func (r *WindowReconcile) repairRepository(ctx context.Context, full string, cau
 			required_checks = $4, read_at = coalesce($6, read_at), required_check_apps = $7::jsonb, merge_queue = $8,
 			required_approving_review_count = $9, require_code_owner_review = $10, require_last_push_approval = $11,
 			required_review_thread_resolution = $12, required_reviewers = $13, reviews_read = true,
-			code_owners_owed = case when $14 and base_sha = $5 then false else code_owners_owed end
+			code_owners_owed = case when $14 and base_sha = $5 then false else code_owners_owed end,
+			repair_passes = repair_passes + 1
 		where repo = $1`,
 		full, queue.branch, queue.base, rules.required, prior, readAt, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead)

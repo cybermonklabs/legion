@@ -155,6 +155,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.heldDurable.missed = in.recordMissedGap
 	return in
 }
 
@@ -172,6 +173,31 @@ func (in *Intake) recordTipCreateGap(ctx context.Context) error {
 		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
 		"the delivery durable was created at the stream's next message with no start of its own")
 	return err
+}
+
+// windowMissedGapWait bounds the write of a gap the delivery's NumPending showed
+// (recordMissedGap), which runs off the subscription's callback.
+const windowMissedGapWait = 10 * time.Second
+
+// recordMissedGap records a gap of the merge window's events where the delivery durable lost
+// missed messages between its deliveries at stream sequences after and at (intakeDelivery.
+// checkMissed): a purge, an expiry or a loss took messages its filters held before it delivered
+// them, which may be window events, so each repository owes a cold start. It writes on a goroutine
+// of its own, under windowMissedGapWait, so the subscription's callback does not wait on the
+// database, and logs the loss at ERROR whether or not the write succeeds: a write that fails
+// leaves the loss to the slow reconcile (windowColdReadAge). With no window it records nothing.
+func (in *Intake) recordMissedGap(missed, after, at uint64) {
+	if len(in.windowRepos) == 0 {
+		return
+	}
+	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), windowMissedGapWait)
+		defer cancel()
+		err := recordWindowGap(ctx, in.pool, "", reason)
+		in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; each merge window repository owes a cold start",
+			"missed", missed, "after", after, "at", at, "gap_recorded", err == nil, "error", err)
+	}()
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
