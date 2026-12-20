@@ -9,7 +9,7 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
-Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); merge groups run reached checks and Bazel's cache answers unchanged inputs.
+Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); the merge bot's staging push of each group and an authorized train ([the `group` route](ci-job-targets.md#routes-and-events)) run reached checks, as a merge group does after a rollback to GitHub's merge queue, and Bazel's cache answers unchanged inputs.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).

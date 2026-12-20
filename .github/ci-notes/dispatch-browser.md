@@ -197,8 +197,9 @@ The selection's spec files are written in one place, the `references)` arm of
 Where they run. Each is a target of its own, `//packages/dispatch:e2e_references_shard_<n>`,
 tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
 selects these shards when the graph reaches them, as it does the pull-request lane's shards; a
-scheduled full run selects all three lanes. Merge groups and trains select the full lane instead of
-the pull-request and references shards, because its projects cover those rows. A manual-main full
+scheduled full run selects all three lanes. The merge bot's staging push and trains select the full
+lane instead of the pull-request and references shards, because its projects cover those rows, and
+so does a merge group after a rollback to GitHub's merge queue. A manual-main full
 dispatch also excludes those two lanes. A failed reference row fails its leg, and ci-ok's browser
 row accounting reads its rows under the `references` lane
 ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets
@@ -1217,7 +1218,7 @@ The project sets `retries: 0`.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
 The script names its blob report `report-alone-chromium-layout.zip` and its row count `rows/alone-chromium-layout.txt`, the files ci-ok's browser row accounting owes a project target (`packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts`).
 
-In ci.yaml every merge group, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)), and pull requests leave it out: it carries `slow`, since it runs longer than the ten minutes after which a suite leaves pull requests ([slow tests and placements](ci-job-targets.md#slow-tests-and-placements); [its reading](#layout-budget)).
+In ci.yaml every run of the `group` route (the merge bot's staging push, an authorized train, and a merge group only after a rollback to GitHub's merge queue), every daily run and every named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)), and pull requests leave it out: it carries `slow`, since it runs longer than the ten minutes after which a suite leaves pull requests ([slow tests and placements](ci-job-targets.md#slow-tests-and-placements); [its reading](#layout-budget)).
 `.github/ci/test-times.json` holds that reading as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
 `exclusive` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
