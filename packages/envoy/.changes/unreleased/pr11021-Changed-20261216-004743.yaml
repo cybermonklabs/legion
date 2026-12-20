@@ -12,4 +12,4 @@ body: |-
   a second delete changes nothing.
 time: 2026-12-16T00:47:43.779883383Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

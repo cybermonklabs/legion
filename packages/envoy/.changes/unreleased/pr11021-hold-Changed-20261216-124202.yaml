@@ -17,4 +17,4 @@ body: |-
   from commit to release, and each held message's whole wait from its offer to its release.
 time: 2026-12-16T12:42:02Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

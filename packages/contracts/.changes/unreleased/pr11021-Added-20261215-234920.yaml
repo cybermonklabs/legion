@@ -8,4 +8,4 @@ body: |-
   generated into Go.
 time: 2026-12-15T23:49:20.454759517Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

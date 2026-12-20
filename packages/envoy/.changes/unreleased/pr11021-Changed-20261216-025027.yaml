@@ -10,4 +10,4 @@ body: |-
   those writes lists both codes in its `x-refusal-codes`.
 time: 2026-12-16T02:50:27.280400428Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

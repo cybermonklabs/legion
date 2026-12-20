@@ -9,4 +9,4 @@ body: |-
   made from a read before a delete and a restore gets `409 DOCUMENT_DELETED_SINCE_READ`.
 time: 2026-12-19T15:11:03Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

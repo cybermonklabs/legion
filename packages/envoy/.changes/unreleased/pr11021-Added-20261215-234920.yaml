@@ -11,4 +11,4 @@ body: |-
   a write whose bound ended during its commit, which may stand until a read shows whether it does.
 time: 2026-12-15T23:49:20.454759517Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

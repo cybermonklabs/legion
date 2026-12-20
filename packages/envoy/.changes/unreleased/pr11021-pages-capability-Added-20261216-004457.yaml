@@ -7,4 +7,4 @@ body: |-
   `409 EARLIER_PAGE_REFUSED`. The live socket and the deployment check name no capability.
 time: 2026-12-16T00:44:57Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

@@ -21,4 +21,4 @@ body: |-
   verdicts.
 time: 2026-12-17T19:08:41.000000000Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

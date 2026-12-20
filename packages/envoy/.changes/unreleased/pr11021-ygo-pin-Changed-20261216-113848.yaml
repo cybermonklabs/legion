@@ -21,4 +21,4 @@ body: |-
   changes because `v1.55.1-legion.28` requires the same modules as `v1.55.1-legion.20`.
 time: 2026-12-16T11:38:48Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

@@ -12,4 +12,4 @@ body: |-
   Postgres without either the probe does not start, and `editors.durable_note` says which.
 time: 2026-12-19T05:49:47Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

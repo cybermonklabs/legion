@@ -10,4 +10,4 @@ body: |-
   conversation holds no document, takes its own body, `JsonAgentArtifactUpload`, without it.
 time: 2026-12-16T11:52:34.710359822Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

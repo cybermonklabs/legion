@@ -14,4 +14,4 @@ body: |-
   rewords it, for the count of the document its block is in.
 time: 2026-12-16T11:52:34.710359822Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

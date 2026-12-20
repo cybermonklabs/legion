@@ -16,4 +16,4 @@ body: |-
   connection of its own. **Discard** and **Apply to this document** are the only ways an entry goes.
 time: 2026-12-16T08:36:05.000000000Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021

@@ -13,4 +13,4 @@ body: |-
   content write after its request is read and before its transaction takes a lock.
 time: 2026-12-16T11:52:34.710359822Z
 custom:
-    Issue: INFRA-9179
+    Issue: pr11021
