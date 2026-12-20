@@ -271,14 +271,13 @@ func (d deadlineTB) Deadline() (time.Time, bool) { return d.at, true }
 // that the short deadline alone does not fail the wait.
 //
 // No verdict reads how long a call took. A ready cluster can lose its meta leader on a loaded
-// machine, and the election after can outlast the few seconds the passing call has, so that call
-// is asked again, each time once AwaitReady under the test's own deadline has seen the cluster
-// ready, until one passes within the test's give-up: an AwaitReady that a short deadline alone
-// fails never passes. The failing call's bound is read from the end its failure names, which must
-// come before the deadline it was given.
+// machine and need the passing call asked again, which the body explains beside the until call.
+// The failing call's bound is read from the end its failure names: that end must come before the
+// deadline the call was given, and no earlier than short/2 before it, the earliest the test's
+// deadline gives (testDeadline is halfway to the deadline when little is left).
 func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	t.Parallel()
-	const left = 6 * time.Second
+	const short = 6 * time.Second
 	cluster := StartCluster(t, 3)
 	await := func(at time.Time) string {
 		recorder := deadlineTB{&fatalRecorder{TB: t}, at}
@@ -287,15 +286,15 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 			defer close(done)
 			cluster.AwaitReady(recorder)
 		}()
-		<-done
+		receive(t, boundOf(t), "the control's AwaitReady goroutine to return", done)
 		return recorder.message
 	}
 	// Ask the passing call again whenever it fails, as one whose meta leader was lost can, each time
 	// once AwaitReady under the test's own deadline has seen the cluster ready again, until one passes
-	// within the test's give-up (until, bounded by boundOf). An AwaitReady a short deadline alone
-	// fails never passes, so the row fails at that give-up; being parallel, it fails there alone.
+	// within the test's give-up (until, bounded by boundOf). An AwaitReady a deadline only seconds
+	// away alone fails never passes, so the row fails at that give-up; being parallel, it fails there alone.
 	until(t, boundOf(t), "a call on a ready cluster to pass under a deadline a few seconds away", func() (string, bool) {
-		message := await(time.Now().Add(left))
+		message := await(time.Now().Add(short))
 		if message != "" {
 			cluster.AwaitReady(t)
 		}
@@ -307,7 +306,7 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 		server.Stop(t)
 	}
 	cluster.Servers[0].Start(t)
-	at := time.Now().Add(left)
+	at := time.Now().Add(short)
 	message := await(at)
 	if !strings.Contains(message, "short of the test binary's deadline") || !strings.Contains(message, "meta group") {
 		t.Fatalf("control: a cluster with no meta leader answered %q; want the wait to fail short of the test binary's deadline, naming the meta group's state", message)
@@ -316,18 +315,20 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("control: %v", err)
 	}
-	if !named.Before(at) {
-		t.Fatalf("control: the failing wait named its end %s, want one before the deadline it was given, %s", named.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	if named.After(at) {
+		t.Fatalf("control: the failing wait named its end %s, want one no later than the deadline it was given, %s", named.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	// Nor an end too early for a ready cluster to pass: boundOf runs no earlier than at-left, so
-	// its end is no earlier than at-left/2. A fixed bound shorter than that would fail here.
-	if earliest := at.Add(-left / 2); named.Before(earliest) {
+	// Nor an end read from a fixed span shorter than the test's deadline gives: testDeadline is
+	// halfway to the deadline here (little is left), so the end is no earlier than short/2 before
+	// at. A fixed span shorter than short/2 would be named earlier and fail here; one in
+	// [short/2, short) still passes, as it did before, so this bounds only the fixed-span mistake.
+	if earliest := at.Add(-short / 2); named.Before(earliest) {
 		t.Fatalf("control: the failing wait named its end %s, want one no earlier than %s, which the test's deadline gives", named.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano))
 	}
 }
 
-// namedEnd is the end a wait's failure (waitEnd.gaveUp) names: the moment between the last " at "
-// and ", short of the test binary's deadline".
+// namedEnd is the end a wait's failure (waitEnd.gaveUp) names: the RFC3339Nano moment
+// (waitEnd.String) between the last " at " and ", short of the test binary's deadline".
 func namedEnd(message string) (time.Time, error) {
 	before, _, found := strings.Cut(message, ", short of the test binary's deadline")
 	if !found {
@@ -337,7 +338,12 @@ func namedEnd(message string) (time.Time, error) {
 	if at < 0 {
 		return time.Time{}, fmt.Errorf("the failure %q names no end", message)
 	}
-	return time.Parse(time.RFC3339Nano, before[at+len(" at "):])
+	text := before[at+len(" at "):]
+	end, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("the failure %q names an end %q that is not an RFC3339Nano time (waitEnd.String): %w", message, text, err)
+	}
+	return end, nil
 }
 
 // The cluster is not ready while a member has made no reply wildcard, nor while another member's

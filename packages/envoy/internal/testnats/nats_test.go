@@ -360,6 +360,10 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+// recordsOwnFailure marks fatalRecorder as a selfRecorder: its Fatalf records the message, so
+// gaveUp need not copy it to stderr.
+func (f *fatalRecorder) recordsOwnFailure() {}
+
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	if timed, ok := f.TB.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()

@@ -978,7 +978,9 @@ const unbounded = time.Duration(math.MaxInt64)
 const startMargin = 30 * time.Second
 
 // testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's
-// deadline, or halfway to it, as startMargin says, and never when t names no deadline (bounded
+// deadline, or halfway to it when less than twice startMargin is left (as startMargin says), or
+// the deadline itself once it has already passed, never after it, so a stall before the wait
+// begins cannot push the give-up past the deadline, and never when t names no deadline (bounded
 // false), so the wait lasts as long as the binary does. It reads the wall clock.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
@@ -993,7 +995,7 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	if deadline, bounded = timed.Deadline(); !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-min(startMargin, time.Until(deadline)/2)), true
+	return deadline.Add(-min(startMargin, max(time.Until(deadline), 0)/2)), true
 }
 
 // waitEnd is where a wait of a test on a server's own fact ends (testDeadline), read once, as the
@@ -1082,10 +1084,17 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 	return zero
 }
 
+// selfRecorder is a testing.TB that records a Fatalf of its own instead of printing it
+// (fatalRecorder), so gaveUp need not copy the message to stderr: a control that fails such a
+// handle on each poll (TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline does, through
+// AwaitReady) would otherwise write one stderr line per poll.
+type selfRecorder interface{ recordsOwnFailure() }
+
 // gaveUp fails t for a wait whose end, b, has come: "testnats: <test>: gave up waiting for <what>
 // at <b>, short of the test binary's deadline (testDeadline)", with "; last read: <reading>" for a
 // wait that has a reading, as one line. It writes the text to stderr first, as the shared wait
-// writes its own, since go test's alarm panics without printing a running test's log.
+// writes its own, since go test's alarm panics without printing a running test's log, unless t
+// records its own failure (selfRecorder), which reads the message itself and needs no stderr copy.
 func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Helper()
 	text := fmt.Sprintf("testnats: %s: gave up waiting for %s at %s, short of the test binary's deadline (testDeadline)", t.Name(), what, b)
@@ -1093,7 +1102,9 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 		text += "; last read: " + reading
 	}
 	text = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(text)
-	_, _ = os.Stderr.WriteString(text + "\n")
+	if _, ok := t.(selfRecorder); !ok {
+		_, _ = os.Stderr.WriteString(text + "\n")
+	}
 	t.Fatalf("%s", text)
 }
 
