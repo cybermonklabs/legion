@@ -1609,8 +1609,11 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
       name: /#7 Keep the title when checks vanish/,
     });
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
-    expect(within(link).getByText("open")).toBeDefined();
-    expect(within(link).getByText("checks: unavailable")).toBeDefined();
+    // The state and the checks are chips beside the link, which is words of its line.
+    const line = link.parentElement;
+    if (line === null) throw new Error("the pull request link has no line");
+    expect(within(line).getByText("open")).toBeDefined();
+    expect(within(line).getByText("checks: unavailable")).toBeDefined();
     expect(link).toHaveAttribute("title", "owner/repository#7: Keep the title when checks vanish");
   } finally {
     view.unmount();
@@ -1675,8 +1678,11 @@ test("IssuePage lists a pull request stored as kind url under Pull requests with
     const link = await within(pullRequests).findByRole("link", {
       name: /#7 Link sent with no kind/,
     });
-    expect(within(link).getByText("open")).toBeDefined();
-    expect(await within(link).findByText("checks: success")).toBeDefined();
+    // The state and the checks are chips beside the link, which is words of its line.
+    const line = link.parentElement;
+    if (line === null) throw new Error("the pull request link has no line");
+    expect(within(line).getByText("open")).toBeDefined();
+    expect(await within(line).findByText("checks: success")).toBeDefined();
     const links = sidebarRow(details, "Links");
     expect(within(links).getByRole("link", { name: /example\.com\/design-notes/ })).toHaveAttribute(
       "href",
@@ -3342,6 +3348,8 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
   const scrollIntoView = Element.prototype.scrollIntoView;
   // The Dashboard the press opens reads the checks' results for its tiles.
   const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
+  // And the targets of the references its list draws, which this row does not read.
+  const targets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(this);
   };
@@ -3360,6 +3368,7 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
   } finally {
     Element.prototype.scrollIntoView = scrollIntoView;
     results.mockRestore();
+    targets.mockRestore();
     view.unmount();
     restore();
   }
@@ -4649,14 +4658,14 @@ test("IssuePage's foot says Referenced by with the issue's own count, and lists 
     expect(getReferences).not.toHaveBeenCalled();
     await user.click(control);
     const references = await screen.findByRole("region", { name: "Referenced by" });
-    // The list counts both, the issue's own comment among them, which the new page's outline
-    // holds instead and its list leaves out.
+    // The list holds both, the issue's own comment among them, which the new page's outline holds
+    // instead and its list leaves out. Its control names the count, so the list draws no heading.
     await waitFor(() =>
-      expect(within(references).getByRole("heading")).toHaveTextContent("Referenced by (2)")
+      expect(
+        references.querySelector('a[href*="22222222-2222-4222-8222-222222222222"]')
+      ).not.toBeNull()
     );
-    expect(
-      references.querySelector('a[href*="22222222-2222-4222-8222-222222222222"]')
-    ).not.toBeNull();
+    expect(references.querySelector('a[href*="/issues/OPS-2"]')).not.toBeNull();
   } finally {
     view.unmount();
     getReferences.mockRestore();

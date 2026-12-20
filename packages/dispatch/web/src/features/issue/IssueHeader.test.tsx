@@ -1172,7 +1172,10 @@ test.each([
       });
       expect(primaryLink.getAttribute("href")).toBe(url(primary));
       expect(within(primaryLink).getByText(`Live pull ${primary}`, { exact: true })).toBeVisible();
-      expect(within(primaryLink).getByText("open", { exact: true })).toBeVisible();
+      // The link is words of the head's line; its state is a chip beside it, not inside it.
+      const pullLine = primaryLink.parentElement;
+      if (pullLine === null) throw new Error("the pull request link has no line");
+      expect(within(pullLine).getByText("open", { exact: true })).toBeVisible();
       const others = linked.filter((number) => number !== primary);
       for (const number of new Set([primary, ...linked])) {
         const links = document.querySelectorAll(`a[href="${url(number)}"]`);
