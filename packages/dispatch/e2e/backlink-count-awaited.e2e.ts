@@ -15,6 +15,7 @@ import type { Request } from "@playwright/test";
 
 import { AWAITED_SAVE_ROWS, awaitedSaveCases } from "./awaited-saves";
 import { soloRuns, TURNS_TEST_TIMEOUT_MS, turnsFromEnvironment } from "./awaited-turns";
+import { installFocusLog } from "./diag-focus";
 import { AWAITED_ACTS } from "./backlink-count-awaited-acts";
 import {
   expectReadLimits,
@@ -84,6 +85,7 @@ test.describe("awaited saves", () => {
         // What the page has in flight, from before it loads anything, so an act's `after` can wait
         // for the page to go quiet (`removeUpload`).
         const traffic = { quietFor: watchInFlight(page) };
+        await installFocusLog(page);
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);

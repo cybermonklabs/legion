@@ -1516,11 +1516,19 @@ export function landOnRow(
   // the row - a script's focus, which is no act of the reader's - it stays there, as it would
   // have had it moved just after the landing.
   const from = document.activeElement;
+  diagFocus({ from: diagDescribe(from), row: diagDescribe(row), type: "landOnRow" });
   const frame = requestAnimationFrame(() => {
     landing.abort();
-    if (!row.isConnected) return;
+    if (!row.isConnected) {
+      diagFocus({ row: diagDescribe(row), type: "landOnRow-frame", verdict: "row gone" });
+      return;
+    }
     const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) {
+      diagFocus({ now: diagDescribe(now), row: diagDescribe(row), type: "landOnRow-frame", verdict: "focus moved" });
+      return;
+    }
+    diagFocus({ now: diagDescribe(now), row: diagDescribe(row), type: "landOnRow-frame", verdict: "focuses" });
     focusForFollowing(acts, row, { preventScroll: true });
     if (row.contains(document.activeElement)) landed?.();
     bringOnScreen(row);
@@ -1528,6 +1536,17 @@ export function landOnRow(
   });
   landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
   return landing;
+}
+
+/** Diagnostic only: an entry in the focus log the e2e init script installs, where it does. */
+function diagFocus(entry: Record<string, unknown>): void {
+  const push: unknown = Reflect.get(window, "__diagFocusPush");
+  if (typeof push === "function") push({ ...entry, stack: (new Error().stack ?? "").split("\n").slice(2, 14).map((line) => line.trim()).join(" | ") });
+}
+
+function diagDescribe(target: unknown): unknown {
+  const describe: unknown = Reflect.get(window, "__diagDescribe");
+  return typeof describe === "function" ? describe(target) : null;
 }
 
 /** Holds `row` on screen (`holdOnScreen`) and ends the hold of the row `held` held before, so
