@@ -1,0 +1,354 @@
+{
+  "installation": { "id": 171974194, "account": "theorem-labs" },
+  "app": 5341305,
+  "streams": [
+    {
+      "name": "A on the day before",
+      "program": "dispatch",
+      "deployment": "dispatch",
+      "project": "",
+      "process": "dispatch-7c9d-a0/1",
+      "started": "2026-12-17T09:00:00Z",
+      "scope": "installation",
+      "first": "2026-12-17T10:30:30Z",
+      "minutes": 1,
+      "callers": ["idle_caller", "planted_caller"]
+    },
+    {
+      "name": "B on the day before",
+      "program": "legion-daemon",
+      "deployment": "box-b",
+      "project": "PUBLIC",
+      "process": "box-b/6",
+      "started": "2026-12-17T09:00:00Z",
+      "scope": "installation",
+      "first": "2026-12-17T10:30:40Z",
+      "minutes": 1,
+      "callers": ["token_mint", "workflow_reads"]
+    },
+    {
+      "name": "C on the day before",
+      "program": "broker",
+      "deployment": "envoy-broker",
+      "project": "",
+      "process": "envoy-broker-c0/1",
+      "started": "2026-12-17T09:00:00Z",
+      "scope": "installation",
+      "first": "2026-12-17T10:30:50Z",
+      "minutes": 1,
+      "callers": ["airlock:default", "broker_mint"]
+    },
+    {
+      "name": "A, the installation, every minute of the 3 hours: planted_caller calls in the first two, idle_caller never",
+      "program": "dispatch",
+      "deployment": "dispatch",
+      "project": "",
+      "process": "dispatch-7c9d-a1/1",
+      "started": "2026-12-18T09:55:00Z",
+      "scope": "installation",
+      "first": "2026-12-18T10:00:30Z",
+      "minutes": 180,
+      "callers": ["idle_caller", "planted_caller"],
+      "calls": [
+        {
+          "caller": "planted_caller",
+          "from": 0,
+          "to": 119,
+          "every": 1,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 2
+        },
+        {
+          "caller": "planted_caller",
+          "from": 0,
+          "to": 119,
+          "every": 15,
+          "resource": "graphql",
+          "status_class": "5xx",
+          "count": 1
+        }
+      ],
+      "windows": [
+        {
+          "minute": 0,
+          "resource": "core",
+          "limit": 15000,
+          "remaining": 14998,
+          "used": 2,
+          "reset": "2026-12-18T10:59:00Z"
+        },
+        {
+          "minute": 60,
+          "resource": "core",
+          "limit": 15000,
+          "remaining": 14880,
+          "used": 120,
+          "reset": "2026-12-18T11:59:00Z"
+        },
+        {
+          "minute": 60,
+          "resource": "graphql",
+          "limit": 12500,
+          "remaining": 12450,
+          "used": 50,
+          "reset": "2026-12-18T11:45:00Z"
+        },
+        {
+          "minute": 120,
+          "resource": "core",
+          "limit": 15000,
+          "remaining": 15000,
+          "used": 0,
+          "reset": "2026-12-18T12:59:00Z"
+        }
+      ]
+    },
+    {
+      "name": "A, the App's own key, every minute of the 3 hours: calls in the first two hours, none in the third",
+      "program": "dispatch",
+      "deployment": "dispatch",
+      "project": "",
+      "process": "dispatch-7c9d-a1/1",
+      "started": "2026-12-18T09:55:00Z",
+      "scope": "app",
+      "first": "2026-12-18T10:00:31Z",
+      "minutes": 180,
+      "callers": ["idle_caller", "planted_caller"],
+      "calls": [
+        {
+          "caller": "planted_caller",
+          "from": 0,
+          "to": 119,
+          "every": 1,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 1
+        }
+      ],
+      "windows": [
+        {
+          "minute": 0,
+          "resource": "core",
+          "limit": 5000,
+          "remaining": 4999,
+          "used": 1,
+          "reset": "2026-12-18T10:59:30Z"
+        },
+        {
+          "minute": 60,
+          "resource": "core",
+          "limit": 5000,
+          "remaining": 4940,
+          "used": 60,
+          "reset": "2026-12-18T11:59:30Z"
+        }
+      ]
+    },
+    {
+      "name": "B, the installation, the first hour only, with two holds of the installation and a free time between them; the first is moved later once, and calls refused under each",
+      "program": "legion-daemon",
+      "deployment": "box-b",
+      "project": "PUBLIC",
+      "process": "box-b/7",
+      "started": "2026-12-18T09:50:00Z",
+      "scope": "installation",
+      "first": "2026-12-18T10:00:40Z",
+      "minutes": 60,
+      "callers": ["token_mint", "workflow_reads"],
+      "calls": [
+        {
+          "caller": "workflow_reads",
+          "from": 0,
+          "to": 9,
+          "every": 1,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 1
+        },
+        {
+          "caller": "workflow_reads",
+          "from": 10,
+          "to": 11,
+          "every": 1,
+          "resource": "core",
+          "status_class": "refused",
+          "count": 2
+        },
+        {
+          "caller": "workflow_reads",
+          "from": 12,
+          "to": 12,
+          "every": 1,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 1
+        },
+        {
+          "caller": "workflow_reads",
+          "from": 13,
+          "to": 14,
+          "every": 1,
+          "resource": "core",
+          "status_class": "refused",
+          "count": 1
+        },
+        {
+          "caller": "workflow_reads",
+          "from": 15,
+          "to": 59,
+          "every": 1,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 1
+        }
+      ],
+      "windows": [
+        {
+          "minute": 0,
+          "resource": "core",
+          "limit": 15000,
+          "remaining": 14997,
+          "used": 3,
+          "reset": "2026-12-18T10:59:00Z"
+        }
+      ],
+      "holds": [
+        {
+          "minute": 10,
+          "hold_id": "installation:171974194@1797588605000",
+          "scope_kind": "installation",
+          "scope_id": "171974194",
+          "stops": "all",
+          "stops_name": "",
+          "started_at": "2026-12-18T10:10:05Z",
+          "until": "2026-12-18T10:12:00Z",
+          "cause": "secondary_limit",
+          "detail": "Retry-After: 115"
+        },
+        {
+          "minute": 11,
+          "hold_id": "installation:171974194@1797588605000",
+          "scope_kind": "installation",
+          "scope_id": "171974194",
+          "stops": "all",
+          "stops_name": "",
+          "started_at": "2026-12-18T10:10:05Z",
+          "until": "2026-12-18T10:12:30Z",
+          "cause": "secondary_limit",
+          "detail": "Retry-After: 50"
+        },
+        {
+          "minute": 13,
+          "hold_id": "installation:171974194@1797588790000",
+          "scope_kind": "installation",
+          "scope_id": "171974194",
+          "stops": "all",
+          "stops_name": "",
+          "started_at": "2026-12-18T10:13:10Z",
+          "until": "2026-12-18T10:15:00Z",
+          "cause": "primary_limit",
+          "detail": "x-ratelimit-remaining: 0"
+        }
+      ]
+    },
+    {
+      "name": "B, the App's own key, the first hour only, with a hold of the App that lasted 35 s and is in one message, and a mint refused under it",
+      "program": "legion-daemon",
+      "deployment": "box-b",
+      "project": "PUBLIC",
+      "process": "box-b/7",
+      "started": "2026-12-18T09:50:00Z",
+      "scope": "app",
+      "first": "2026-12-18T10:00:41Z",
+      "minutes": 60,
+      "callers": ["token_mint", "workflow_reads"],
+      "calls": [
+        {
+          "caller": "token_mint",
+          "from": 0,
+          "to": 59,
+          "every": 10,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 1
+        },
+        {
+          "caller": "token_mint",
+          "from": 21,
+          "to": 21,
+          "every": 1,
+          "resource": "core",
+          "status_class": "refused",
+          "count": 1
+        }
+      ],
+      "holds": [
+        {
+          "minute": 21,
+          "hold_id": "app:5341305/token_mint@1797589245000",
+          "scope_kind": "app",
+          "scope_id": "5341305",
+          "stops": "caller",
+          "stops_name": "token_mint",
+          "started_at": "2026-12-18T10:20:45Z",
+          "until": "2026-12-18T10:21:20Z",
+          "cause": "own_backoff",
+          "detail": "3 refusals in a row"
+        }
+      ]
+    },
+    {
+      "name": "C, the installation, every minute of the 3 hours, with seq 90 (11:29:50) removed between seq 89 and seq 91 and published on the retired CI subject alone",
+      "program": "broker",
+      "deployment": "envoy-broker",
+      "project": "",
+      "process": "envoy-broker-c1/1",
+      "started": "2026-12-18T09:40:00Z",
+      "scope": "installation",
+      "first": "2026-12-18T10:00:50Z",
+      "minutes": 180,
+      "callers": ["airlock:default", "broker_mint"],
+      "calls": [
+        {
+          "caller": "airlock:default",
+          "from": 0,
+          "to": 179,
+          "every": 1,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 2
+        },
+        {
+          "caller": "broker_mint",
+          "from": 0,
+          "to": 179,
+          "every": 30,
+          "resource": "core",
+          "status_class": "2xx",
+          "count": 1
+        }
+      ],
+      "windows": [
+        {
+          "minute": 0,
+          "resource": "core",
+          "limit": 15000,
+          "remaining": 14990,
+          "used": 10,
+          "reset": "2026-12-18T10:59:00Z"
+        },
+        {
+          "minute": 120,
+          "resource": "core",
+          "limit": 15000,
+          "remaining": 14800,
+          "used": 200,
+          "reset": "2026-12-18T12:59:00Z"
+        }
+      ],
+      "removed": [89],
+      "retired": [89]
+    }
+  ]
+}

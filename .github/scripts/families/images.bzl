@@ -310,7 +310,8 @@ def images_targets():
     # Job test-arm64: e2e.yaml's head-worker-image job, which dispatches the worker image's build of
     # the run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
     # captured answers under testdata/dispatch-worker-image. The script sources gh-read.sh and
-    # includes workflow-run-pages.jq.
+    # includes workflow-run-pages.jq; the harness titles its probe and release runs from
+    # worker-image.yaml's run-name, read with workflow_expressions.py.
     harness_test(
         name = "dispatch_worker_image_test",
         src = "dispatch-worker-image.test.sh",
@@ -319,11 +320,13 @@ def images_targets():
             "gh-read.sh",
             "test-lib.sh",
             "workflow-run-pages.jq",
+            "workflow_expressions.py",
             "testdata/gh-read/api-401.stderr",
             "testdata/gh-read/api-403.stderr",
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/api-410.stderr",
             "testdata/gh-read/api-502.stderr",
+            "//:github_workflows",
         ],
     )
 
