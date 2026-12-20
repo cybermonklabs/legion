@@ -28,8 +28,9 @@ import (
 // each pull request itself, at the head moved names where it names one. slow, when set, runs as
 // each REST read of a pull request arrives, outside the fake's lock: the place such a read takes its
 // time on the reconcile's clock. It counts the reads of the CODEOWNERS files and of each pull
-// request's files, by number and by repository and number, and fails a read of a team's members,
-// which the window never makes. Every repository answers the same pull requests.
+// request's files, by number and by repository and number, keeps the order of the files' reads
+// (listings), and fails a read of a team's members, which the window never makes. Every repository
+// answers the same pull requests.
 type codeOwnersGitHub struct {
 	mu                sync.Mutex
 	rules             []any
@@ -42,6 +43,7 @@ type codeOwnersGitHub struct {
 	filesRefused      map[int]bool
 	fileReads         map[int]int
 	listed            map[string]int // reads of each pull request's files, by "owner/repo#number"
+	listings          []int
 	listing           map[int][]byte
 	paged             map[int][]any
 	failOnce          map[int][]byte
@@ -168,6 +170,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		defer g.mu.Unlock()
 		g.fileReads[number]++
 		g.listed[fmt.Sprintf("%s/%s#%d", req.PathValue("owner"), req.PathValue("repo"), number)]++
+		g.listings = append(g.listings, number)
 		if g.filesRefused[number] {
 			w.WriteHeader(http.StatusForbidden)
 			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
@@ -240,6 +243,12 @@ func codeOwnersPass(t *testing.T, r *WindowReconcile) map[int]mergewindow.PullRe
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the pass failed: %v", err)
 	}
+	return codeOwnersSnapshot(t, r)
+}
+
+// codeOwnersSnapshot answers each pull request of the window's snapshot, by number.
+func codeOwnersSnapshot(t *testing.T, r *WindowReconcile) map[int]mergewindow.PullRequest {
+	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
@@ -249,6 +258,30 @@ func codeOwnersPass(t *testing.T, r *WindowReconcile) map[int]mergewindow.PullRe
 		pulls[p.Number] = p
 	}
 	return pulls
+}
+
+// codeOwnersListed answers the pull requests whose files g listed since it last answered, in the
+// order it listed them.
+func codeOwnersListed(g *codeOwnersGitHub) []int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	listed := g.listings
+	g.listings = nil
+	return listed
+}
+
+// stackedCodeOwnersReconcile is newCodeOwnersReconcile's reconcile with #9 open too, stacked on
+// stack-base, a branch no pull request of the window heads, whose stack's trunk is main.
+func stackedCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile {
+	t.Helper()
+	r := newCodeOwnersReconcile(t, g)
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 9, "stack-base")
+	stacked := windowTestPull(9, "stack-base")
+	stacked["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+	g.mu.Lock()
+	g.pulls = append(g.pulls, stacked)
+	g.mu.Unlock()
+	return r
 }
 
 // file is GitHub's listing of one changed file at path, renamed from previous where it is not "".
@@ -602,5 +635,123 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	}
 	if !strings.Contains(why, fmt.Sprint(githubapp.PollResponseLimit)) {
 		t.Fatalf("#9's files are recorded unread for %q; want the bound its page passed named", why)
+	}
+}
+
+// A pull request's recorded files answer only at the head and base branch its head row holds, so a
+// retarget, from the pull request's event or from the head row's repair after a read of the window
+// (headRow), leaves its code owners unread until its files are listed against the new base. A row
+// listed on a base the pull request returns to answers again: the list is the change against that
+// base's merge base at that head, which only a move of the base changes, and that waits for the
+// row's age (TestAnOldFilesRowWaitsForTheListingsLeft). Here #9 moves from stack-base to main and
+// back with no pass between, and the pass after lists nothing; then it moves to main, and the next
+// pass lists its files against main. It passes at the commit before this change, which kept rows
+// by head and base branch already.
+func TestARetargetListsAPullRequestsFilesAgain(t *testing.T) {
+	t.Parallel()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file("docs/a.md", "")}, 8: {file("docs/b.md", "")}, 9: {file("README.md", "")}}}
+	r := stackedCodeOwnersReconcile(t, g)
+	requireOwners(t, "the first pass", codeOwnersPass(t, r)[9], owned, nil, false)
+	codeOwnersListed(g)
+	retarget := func(base string) {
+		t.Helper()
+		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 9, HeadSHA: "head-9", HeadRef: "branch-9", BaseRef: base, State: "open"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retarget("main")
+	requireOwners(t, "#9 retargeted to main", codeOwnersSnapshot(t, r)[9], owned, nil, true)
+	retarget("stack-base")
+	requireOwners(t, "#9 retargeted back to stack-base", codeOwnersSnapshot(t, r)[9], owned, nil, false)
+	codeOwnersPass(t, r)
+	if got := codeOwnersListed(g); len(got) != 0 {
+		t.Fatalf("the pass after #9 returned to stack-base listed the files of %v; want none", got)
+	}
+	g.mu.Lock()
+	g.pulls[2]["baseRefName"], g.pulls[2]["stack"] = "main", nil
+	g.files[9] = append(g.files[9], file("skills/x/SKILL.md", ""))
+	g.mu.Unlock()
+	retarget("main")
+	requireOwners(t, "the pass after #9's retarget to main", codeOwnersPass(t, r)[9], owned, sjawharOwns("skills/x/SKILL.md"), false)
+	if got := codeOwnersListed(g); !slices.Equal(got, []int{9}) {
+		t.Fatalf("the pass after #9's retarget to main listed the files of %v; want #9's", got)
+	}
+}
+
+// A files row older than windowFilesMaxAge still answers for its head row, so the window judges its
+// code owners from it, but a pass lists its files again with the listings windowFileReads leaves
+// after every pull request whose files are not read at its head and base: a merge base that moved
+// under an unchanged head, by a forced push to the base or by the base taking in the head's
+// commits, is read within about that age, and no such listing waits for it. Here #7's row was read
+// seven hours ago, as one the release before this change wrote may have been, and #8 to #108, 101
+// pull requests whose files no listing recorded, are more than one pass's listings: the first pass
+// lists #8 to #107 and not #7, the second lists #108 and then #7, and the third lists nothing.
+// Fails at the commit before this change: no pass lists #7 again.
+func TestAnOldFilesRowWaitsForTheListingsLeft(t *testing.T) {
+	t.Parallel()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	last := 8 + windowFileReads
+	g.mu.Lock()
+	for n := 9; n <= last; n++ {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		g.pulls = append(g.pulls, windowTestPull(n, "main"))
+	}
+	g.mu.Unlock()
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		values ('acme/widgets', 7, 'head-7', 'main', '{skills/x/SKILL.md}', '', now() - interval '7 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	missing := make([]int, 0, windowFileReads)
+	for n := 8; n < last; n++ {
+		missing = append(missing, n)
+	}
+	for pass, want := range [][]int{missing, {last, 7}, nil} {
+		requireOwners(t, fmt.Sprintf("pass %d", pass+1), codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+		if got := codeOwnersListed(g); !slices.Equal(got, want) {
+			t.Fatalf("pass %d listed the files of %v; want %v", pass+1, got, want)
+		}
+	}
+}
+
+// Rows older than windowFilesMaxAge are listed again oldest first, and a younger row is not. Here,
+// after #7, #8 and #9 are listed, #7's read is made seven hours old, #8's eight and #9's five; the
+// window judges each from its row meanwhile, and the next pass lists #8, then #7. Fails at the
+// commit before this change: no pass lists a row again while its head and base stand.
+func TestOldFilesRowsAreListedAgainOldestFirst(t *testing.T) {
+	t.Parallel()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	paths := map[int]string{7: "skills/x/SKILL.md", 8: "skills/y/SKILL.md", 9: "skills/z/SKILL.md"}
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file(paths[7], "")}, 8: {file(paths[8], "")}, 9: {file(paths[9], "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 9, "main")
+	g.mu.Lock()
+	g.pulls = append(g.pulls, windowTestPull(9, "main"))
+	g.mu.Unlock()
+	codeOwnersPass(t, r)
+	if got := codeOwnersListed(g); !slices.Equal(got, []int{7, 8, 9}) {
+		t.Fatalf("the first pass listed the files of %v; want #7's, #8's and #9's", got)
+	}
+	if _, err := r.pool.Exec(t.Context(), `
+		update pull_request_window_files set read_at = now() - make_interval(hours => case number when 7 then 7 when 8 then 8 else 5 end)
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	pulls := codeOwnersSnapshot(t, r)
+	for n, path := range paths {
+		requireOwners(t, fmt.Sprintf("#%d while its row waits", n), pulls[n], owned, sjawharOwns(path), false)
+	}
+	codeOwnersPass(t, r)
+	if got := codeOwnersListed(g); !slices.Equal(got, []int{8, 7}) {
+		t.Fatalf("the pass after the rows aged listed the files of %v; want #8's, then #7's", got)
 	}
 }

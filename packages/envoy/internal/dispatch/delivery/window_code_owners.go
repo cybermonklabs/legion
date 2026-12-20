@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,6 +30,20 @@ var windowCodeOwnersPaths = [3]string{".github/CODEOWNERS", "CODEOWNERS", "docs/
 // a later pass, or the refresh that confirms its approval, reads them.
 const windowFileReads = 100
 
+// windowFilesMaxAge is how long a pull request's recorded files go before a complete pass lists
+// them again while its head and base branch stand (readCodeOwners). GitHub lists the files against
+// the merge base of the head and the base branch, which moves under an unchanged head when the
+// base is force-pushed (a stacked base rebased) or takes in the head's commits by an ordinary
+// merge; the row, keyed by head and base branch, stays the window's answer until it is this old.
+// Reading that move from GitHub's events is the merge window's event consumer's work (INFRA-3663,
+// section 5.1), not this read's. The base branch's head commit is no key: some 80 to 120 commits a
+// day on cybermonklabs/legion's main would list some 500 rows again several times an hour. Neither
+// are GitHub's counts of the change on the window's list read, which cost 4 to 7 s more for each
+// page of 100 pull requests GitHub has not computed them for. In production, from 01:30Z to 02:15Z
+// on 2026-12-20, the passes listed the files of 2 to 6 pull requests a pass, leaving some 94 of
+// windowFileReads, and legion's 530 or so rows within six hours take about 7.4 a pass.
+const windowFilesMaxAge = 6 * time.Hour
+
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
 // (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
 // "" where none exists. Unread says why it is no read, "" where it is one.
@@ -40,9 +55,11 @@ type WindowCodeOwners struct {
 // the CODEOWNERS file at base, the base's head this pass read, and records it whole or as unread;
 // a failed read keeps a whole read recorded at the same base, since the file there has not changed.
 // Then it reads the changed files of each pull request the window reads (ReadWindow) that has none
-// recorded at its head and base (readPullFiles), at most windowFileReads of them. A rate limit, or
-// the pass's deadline, ends the repository's read; any other failure leaves what it could not read
-// unread and goes on. It first forgets the files of each pull request that is no longer open,
+// recorded at its head and base (readPullFiles), and, with the reads those leave, of each whose
+// recorded files are older than windowFilesMaxAge by the database's clock, the oldest first, at most
+// windowFileReads in all; such a row answers for its head row until it is read again. A rate limit,
+// or the pass's deadline, ends the repository's read; any other failure leaves what it could not
+// read unread and goes on. It first forgets the files of each pull request that is no longer open,
 // whatever the rules.
 func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) error {
 	if _, err := r.pool.Exec(ctx, `
@@ -75,19 +92,31 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	if err != nil {
 		return err
 	}
-	reads := 0
+	now, err := r.windowClock(ctx)
+	if err != nil {
+		return err
+	}
+	var unread []PullRequestHead
+	var aged []WindowPullRequest
 	for _, p := range read.PullRequests {
-		if p.filesRead {
-			continue
+		switch {
+		case !p.filesRead:
+			unread = append(unread, p.Head)
+		case p.filesReadAt.Before(now.Add(-windowFilesMaxAge)):
+			aged = append(aged, p)
 		}
-		if reads == windowFileReads {
-			break
-		}
-		reads++
-		if err := r.readPullFiles(ctx, repo, p.Head); windowReadEnds(ctx, err) {
+	}
+	slices.SortStableFunc(aged, func(a, b WindowPullRequest) int { return a.filesReadAt.Compare(b.filesReadAt) })
+	oldest := make([]PullRequestHead, len(aged))
+	for i, p := range aged {
+		oldest[i] = p.Head
+	}
+	due := slices.Concat(unread, oldest)
+	for _, head := range due[:min(len(due), windowFileReads)] {
+		if err := r.readPullFiles(ctx, repo, head); windowReadEnds(ctx, err) {
 			return err
 		} else if err != nil {
-			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", p.Head.Number, "head", p.Head.HeadSHA, "error", err)
+			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", head.Number, "head", head.HeadSHA, "error", err)
 		}
 	}
 	return nil
@@ -257,8 +286,8 @@ func (r *WindowReconcile) readPullFiles(ctx context.Context, repo windowRepo, he
 
 // readWindowCodeOwners adds to read, readWindow's answer for repo, the reconcile's last read of
 // repo's code owners (WindowRead.CodeOwners, nil where none is recorded) and, to each of its pull
-// requests, the files recorded at its head row's head and base (WindowPullRequest.files), each in
-// a statement of its own, so it works on a transaction too.
+// requests, the files recorded at its head row's head and base and when they were recorded
+// (WindowPullRequest.files), each in a statement of its own, so it works on a transaction too.
 func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead, repo string) error {
 	var owners WindowCodeOwners
 	switch err := q.QueryRow(ctx, `select path, content, unread from merge_window_code_owners where repo = $1`, repo).
@@ -273,7 +302,7 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 		byNumber[p.Head.Number] = i
 	}
 	rows, err := q.Query(ctx, `
-		select f.number, f.files, f.unread from pull_request_window_files f
+		select f.number, f.files, f.unread, f.read_at from pull_request_window_files f
 		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			and h.head_sha = f.head_sha and h.base_ref = f.base_ref
 		where f.repo = $1`, repo)
@@ -283,10 +312,11 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 	var number int
 	var files []string
 	var unread string
-	_, err = pgx.ForEachRow(rows, []any{&number, &files, &unread}, func() error {
+	var readAt time.Time
+	_, err = pgx.ForEachRow(rows, []any{&number, &files, &unread, &readAt}, func() error {
 		if i, ok := byNumber[number]; ok {
 			p := &read.PullRequests[i]
-			p.files, p.filesUnread, p.filesRead = slices.Clone(files), unread, true
+			p.files, p.filesUnread, p.filesRead, p.filesReadAt = slices.Clone(files), unread, true, readAt
 		}
 		return nil
 	})

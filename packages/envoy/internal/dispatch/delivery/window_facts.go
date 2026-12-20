@@ -156,7 +156,8 @@ type WindowRepository struct {
 // the pull request by that issue where a read decided the row names none and no link's read is
 // owed (windowIssueKey), and ReadWindow's leaves it nil. files are its changed files as the
 // reconcile last read them at its head row's head and base, filesRead whether such a read is
-// recorded, and filesUnread why it is no read of them, "" where it is one (readWindowCodeOwners).
+// recorded, filesUnread why it is no read of them, "" where it is one, and filesReadAt when it was
+// recorded, by the database's clock (readWindowCodeOwners).
 type WindowPullRequest struct {
 	Head          PullRequestHead
 	LinkReadOwed  bool
@@ -169,6 +170,7 @@ type WindowPullRequest struct {
 	files         []string
 	filesRead     bool
 	filesUnread   string
+	filesReadAt   time.Time
 }
 
 // WindowRead is ReadWindow's answer: the repository's row (nil before the reconcile's first
