@@ -83,7 +83,7 @@ func observeArtifact(a *gh.Artifact) artifactObservation {
 		artifactRunObservation{w.ID, w.HeadSHA, w.RepositoryID, w.HeadRepositoryID}}
 }
 
-// artifact is the observed artifact as the reads that take GitHub's listing see it.
+// artifact rebuilds the listing fields that the collection's reads use.
 func (o *artifactObservation) artifact() gh.Artifact {
 	a := gh.Artifact{ID: o.ID, Name: o.Name, SizeInBytes: o.SizeInBytes, Expired: o.Expired, CreatedAt: o.CreatedAt, ExpiresAt: o.ExpiresAt, Digest: o.Digest}
 	a.WorkflowRun.ID, a.WorkflowRun.HeadSHA = o.WorkflowRun.ID, o.WorkflowRun.HeadSHA

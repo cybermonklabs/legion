@@ -45,7 +45,8 @@ type catalogSource struct {
 	Kind    string `json:"kind"`
 	Run     int64  `json:"run"`
 	Attempt int    `json:"attempt,omitempty"`
-	// Artifact is the report or leg artifact as GitHub listed it; a run source has none.
+	// Artifact is the report or leg artifact as GitHub listed it, less its run's branch name; a run
+	// source has none.
 	Artifact *artifactObservation `json:"artifact,omitempty"`
 }
 

@@ -16,8 +16,9 @@ import (
 	"testing"
 )
 
-// The live API names the source's branch and title in its run, its attempt and its artifact's
-// workflow_run; the retained invocation.json keeps every identity the source binds and neither.
+// The live API's run and attempt answers name the source's branch and title, and its artifact
+// listing's workflow_run names the branch; the retained invocation.json keeps every identity the
+// source binds and neither.
 func TestTheRetainedSourceObservationNamesNoBranchOrTitleOfItsRun(t *testing.T) {
 	const (
 		branch = "legion/ACME-1.secret-branch"

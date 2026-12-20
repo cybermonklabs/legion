@@ -1202,7 +1202,7 @@ func TestALegIsHeldOnlyByAReportTheIntervalRead(t *testing.T) {
 }
 
 // A pull request's run names its branch: the interval's rows keep it as the run's ref, and its
-// catalog, which keeps each report and leg artifact as GitHub listed it, does not.
+// catalog, which keeps each report and leg artifact, does not.
 func TestTheCatalogNamesNoBranchOfTheRunsItFound(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/ACME-1.secret-branch"
