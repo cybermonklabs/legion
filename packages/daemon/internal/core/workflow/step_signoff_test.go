@@ -318,3 +318,80 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 		}
 	}
 }
+
+// A task that needs the task the sign-off pass moved is joined again in the same settle (CHECK's
+// S4OnMain witness of 2026-12-20 11:55Z, Witnesses/SignOffSettleUnfixed; Main's ruling: the settle
+// runs the attestation settle and the sign-off pass until the pass moves nothing). On a plan that
+// attests, a implements nothing and needs nothing, its line a review then the owner's acceptance; it
+// runs at its acceptance, its review approved at h2, and the owner signed it off. b implements
+// nothing, needs a, its line one review; it passed, its join holding a at h1. The settle's first
+// attestation pass leaves b, since a still runs; the sign-off pass then passes a at h2, the accepted
+// review's head, so b's join no longer holds a's head, and b is joined again in the same settle. The
+// targeted re-settle of the moved tasks alone left b passed with a stale join until the next settle.
+// Its control: b's join already holds a at h2, so b stays passed, its join current.
+func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
+	t.Parallel()
+	start := func(aHead string) State {
+		return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
+			Tasks: []Task{
+				{ID: "a", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}, {Phase: Accepting, Role: Architect, Claim: owner, Owner: true}},
+					At: 2, State: TaskRunning},
+				{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
+					PassedHead: aHead, JoinedHead: aHead, JoinedInputs: []Input{{Key: "a", Head: aHead}}, JoinAttempt: 1},
+			},
+			Runs: []Run{
+				{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true},
+				{Task: "a", Place: 2, Role: Architect, Claim: owner},
+			},
+			Rows: []Row{
+				{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "h2", Completed: 150, Decision: ReviewDecision{State: DecisionApproved, Head: "h2"}},
+				{Task: "a", Place: 2, Role: Architect, Completed: 200},
+			}}
+	}
+	for _, c := range []struct {
+		name    string
+		aHead   string
+		rejoins bool
+	}{
+		{"b's join holds a at h1: the sign-off of a leaves it stale, and b is joined again", "h1", true},
+		{"control: b's join holds a at h2: it stays current, and b stays passed", "h2", false},
+	} {
+		s, effects := Step(start(c.aHead), NewSettle(300))
+		a, b := s.Tasks[0], s.Tasks[1]
+		if !stepsPassed(a) || a.PassedHead != "h2" {
+			t.Fatalf("%s: the settle left a %s at %d, passed at %q; want the sign-off pass to pass it at h2\n%s", c.name, a.State, a.At, a.PassedHead, encoded(effects))
+		}
+		stale := b.State == TaskPassed && !joinedCurrent(s.Tasks, b)
+		rejoined := b.Wait == WaitJoin && b.JoinAttempt == 2
+		if stale || rejoined != c.rejoins {
+			t.Fatalf("%s: after the settle b is %s at %d, waiting %q, join attempt %d, join current %v; want rejoined %v and never passed with a stale join\n%s",
+				c.name, b.State, b.At, b.Wait, b.JoinAttempt, joinedCurrent(s.Tasks, b), c.rejoins, encoded(effects))
+		}
+	}
+}
+
+// The rest of the fact settles b no more (CHECK's question (1) of 2026-12-20 11:55Z). The engine's
+// SettleFact settles each issue once per fact (run_end.go: the key goes into settled before its
+// Settle and is never handed to Settle again in that fact) and then hands on the freed agents
+// (CoreEvents.AgentAvailable). The core's agent_available event runs the agent's held starts only,
+// not the attestation settle. So a b left passed with a stale join, as the targeted re-settle left
+// it, stays so through the rest of the fact and waits for the next event that writes the issue.
+// This is why the settle itself must run until nothing moves.
+func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {
+	t.Parallel()
+	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100, RunningAgentsKnown: true,
+		Tasks: []Task{
+			{ID: "a", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}, {Phase: Accepting, Role: Architect, Claim: owner, Owner: true}},
+				At: 2, State: TaskPassed, PassedHead: "h2", JoinedHead: "h2"},
+			{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
+				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "a", Head: "h1"}}, JoinAttempt: 1},
+		}}
+	if joinedCurrent(s.Tasks, s.Tasks[1]) {
+		t.Fatalf("b's join is current before the event; the state is not the one the targeted re-settle left")
+	}
+	got, effects := Step(s, NewAgentAvailable(310, s.Generation))
+	if b := got.Tasks[1]; b.State != TaskPassed || b.Wait != "" || b.JoinAttempt != 1 {
+		t.Fatalf("agent_available changed b to %s waiting %q at join attempt %d; want it left as it was: only the settle joins again\n%s",
+			b.State, b.Wait, b.JoinAttempt, encoded(effects))
+	}
+}
