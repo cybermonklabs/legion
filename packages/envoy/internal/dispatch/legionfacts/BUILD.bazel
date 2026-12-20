@@ -51,6 +51,7 @@ go_test(
         "golden_parts_test.go",
         "held_backoff_test.go",
         "join_test.go",
+        "keep_inputs_test.go",
         "kept_bounds_test.go",
         "kept_farm_test.go",
         "later_page_loss_test.go",

@@ -1,9 +1,11 @@
 package legionfacts
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // keptBudget is the most rows the inputs one process keeps between its passes may hold
@@ -21,15 +23,21 @@ const keptBudget = 4_000_000
 // beyond its feeds (standing), which says whether a pass with every feed at its head has anything
 // to do (idlePass).
 //
-// The inputs are true only while no pass but this process's own came between: a feed's rows that
-// another process's pass read, the lease having moved there, said which issues moved, and this
-// process never heard them. Every pass that reads a page writes the cursor rows in the transaction
-// of its write (advanceCursors), so a page that finds them other than this process's last page
-// wrote them (judge) follows a pass of another process, or the reset of the logs (resetSinceRead),
-// and forgets everything it holds: the process reads each issue cold again, as a process that has
-// just started does. That is constraint 4 of dispatch://INFRA-4847's R9: the kept state is the
-// lease holder's alone and a process that takes the lease starts cold. An idle pass writes no
-// cursor row, so it leaves the other process's inputs as true as it found them.
+// The inputs are true only while no pass but this process's own moved an input: a feed's rows
+// that another process's pass read, the lease having moved there, said which issues moved, and
+// this process never heard them. Every pass that reads a page writes the cursor rows in the
+// transaction of its write (advanceCursors), so a page that finds them other than this process's
+// last page wrote them (judge) follows a pass of another process, or the reset of the logs
+// (resetSinceRead). It forgets everything it holds, and the process reads each issue cold again,
+// as a process that has just started does, unless the rows say that what came between moved no
+// input (quietSince): no event, no observation, no change of a pull request, and no project read
+// whole. That is constraint 4 of dispatch://INFRA-4847's R9, which keeps the kept state the lease
+// holder's alone so that no process computes from inputs another process's pass moved: a pass
+// that moved no input leaves every input as the holder kept it, and one that moved any makes it
+// forget them all. Two processes are woken by every commit, so the one that finds the
+// lease held runs the pass after the holder's page, which reads only the change rows that page's
+// own write appended, the facts rows' own; that pass leaves the holder's inputs warm. An idle pass
+// writes no cursor row, so it leaves them as true as it found them.
 //
 // The standing is not forgotten with the inputs: it is what the registry and the settings stood at
 // when that page judged every project's standing, which no other process's pass moves, and a pass
@@ -61,11 +69,19 @@ func newKeptInputs() *keptInputs {
 }
 
 // judge forgets everything this process keeps unless the cursor rows a page read (cursors, and
-// committed, whether any row stood at all) are the ones this process's last committed page wrote.
-func (k *keptInputs) judge(cursors feedCursors, committed bool) {
-	if k.wrote == nil || !committed || !sameCursors(*k.wrote, cursors) {
+// committed, whether any row stood at all) are the ones this process's last committed page wrote,
+// or the pages between the two moved no input (quietSince), which reads the change log between
+// the two change cursors where every other row says so. A failed read forgets everything too, and
+// answers its error.
+func (k *keptInputs) judge(ctx context.Context, q store.Queryer, cursors feedCursors, committed bool) error {
+	if k.wrote != nil && committed && sameCursors(*k.wrote, cursors) {
+		return nil
+	}
+	quiet, err := quietSince(ctx, q, k.wrote, cursors, committed)
+	if err != nil || !quiet {
 		k.forgetAll()
 	}
+	return err
 }
 
 // committed records the cursor rows a page's write left (advanceCursors), once the transaction

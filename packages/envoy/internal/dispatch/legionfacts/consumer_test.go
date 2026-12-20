@@ -1534,10 +1534,9 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 // passes after the other's passes have read the commit and the change rows its write appended. That
 // pass is idle and writes no cursor row, so the process that read the commit still finds the cursor
 // rows its own page wrote (keptInputs.judge), and its next computation of the tree it read holds
-// the tree's inputs: it sends no read of the tree's whole observations. A pass that stamped its
-// cursors there would make the other process forget every input
-// and read the tree cold. Where the other process runs the pass over the change rows instead, it
-// reads a page and the holder reads cold after it (pass's doc).
+// the tree's inputs: it sends no read of the tree's whole observations. Where the other process
+// runs the pass over the change rows instead, it reads a page that moves no input, and the holder
+// keeps its inputs across that page too (TestAProcessKeepsItsInputsAcrossAnotherProcesssPageThatMovedNothing).
 func TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm(t *testing.T) {
 	seeded := seed(t, 2)
 	holder := startConsumer(seeded, stampedTestBuild, seeded.now)

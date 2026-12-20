@@ -883,14 +883,18 @@ const lostMergesQuery = `
 
 // feedCursors is where the three feeds stand, the rows of issue_facts_cursor: the id of the last
 // event a committed page read, where the observations feed stands (observationCursor), and the
-// change cursor (delivery.ChangeCursor), which the lost-cursor rule judges; and rollAt, the roll
+// change cursor (delivery.ChangeCursor), which the lost-cursor rule judges; rollAt, the roll
 // row's at, the moment the last page that found two stamped builds serving at once computed at,
-// the zero time where no page has (legionProjects).
+// the zero time where no page has (legionProjects); and wholeReads, the roll row's position, how
+// many committed pages have read a project whole since the row was last written by a build that
+// does not count them (which writes 0), so a process can tell whether another process's page read
+// a project whole since its own last page (quietSince).
 type feedCursors struct {
 	events       int64
 	observations observationCursor
 	changes      delivery.ChangeCursor
 	rollAt       time.Time
+	wholeReads   int64
 }
 
 // observationCursor is where the observations feed stands, which two rows of issue_facts_cursor
@@ -911,9 +915,10 @@ type observationCursor struct {
 // events, where the observations feed stands (observationCursor), and the change cursor's seq,
 // when the change at it was recorded (At, nil for a position no change holds) and when a page
 // last read the change log to its end (ReadAt, the row's updated_at), which the lost-cursor rule
-// reads (delivery.CursorLost); and the moment the roll row holds. A cursor with no row stands at
-// 0, which is a feed this database has read nothing of. It answers false where no row exists at
-// all, a database no pass has committed on, which is what readPages reads its feeds' heads for.
+// reads (delivery.CursorLost); and the moment and the position the roll row holds (rollAt,
+// wholeReads). A cursor with no row stands at 0, which is a feed this database has read nothing
+// of. It answers false where no row exists at all, a database no pass has committed on, which is
+// what readPages reads its feeds' heads for.
 func readCursors(ctx context.Context, q store.Queryer) (feedCursors, bool, error) {
 	rows, err := q.Query(ctx, `select name, position, at, updated_at from issue_facts_cursor where name = any($1::text[])`, cursorRows)
 	if err != nil {
@@ -944,6 +949,7 @@ func readCursors(ctx context.Context, q store.Queryer) (feedCursors, bool, error
 		case changesCursor:
 			cursors.changes = delivery.ChangeCursor{Seq: position, At: at, ReadAt: stamped}
 		case rollCursor:
+			cursors.wholeReads = position
 			if at != nil {
 				cursors.rollAt = *at
 			}
@@ -961,11 +967,12 @@ func readCursors(ctx context.Context, q store.Queryer) (feedCursors, bool, error
 // holds it (observationCursor.stamped), and the cursor of the observations read ahead at the last
 // id this page read, with the moment it read them at (at) and stamped with that moment; the change
 // cursor at its seq with when the change there was recorded (At), stamped with its ReadAt, when a
-// page last read the change log to its end; and the roll row at no position, with the moment the
-// last page that found two stamped builds serving at once computed at (at, null where none has)
-// and stamped with ran, since it stands in no feed and CursorAge reads every row's stamp. A
-// cursor whose feed held nothing new keeps its position, and the events cursor and the cursor of
-// the observations read ahead take the new stamp: the pass covered the feed up to there. The
+// page last read the change log to its end; and the roll row at the count of the pages that read a
+// project whole (wholeReads), with the moment the last page that found two stamped builds serving
+// at once computed at (at, null where none has), and stamped with ran, since it stands in no feed
+// and CursorAge reads every row's stamp. A cursor whose feed held nothing new keeps its position,
+// and the events cursor and the cursor of the observations read ahead take the new stamp: the pass
+// covered the feed up to there. The
 // observations cursor's stamp moves only with a pass that ends holding no row, to the moment its
 // last page read the observations at (readPage), so while a row is held CursorAge grows with the
 // hold. The change cursor's stamp moves only with a read of the change log to its end
@@ -991,7 +998,7 @@ func advanceCursors(ctx context.Context, tx pgx.Tx, cursors feedCursors, ran tim
 		on conflict (name) do update
 		set position = excluded.position, at = excluded.at, updated_at = excluded.updated_at
 	`, cursorRows,
-		[]int64{cursors.events, cursors.observations.through, cursors.observations.ahead, cursors.changes.Seq, 0},
+		[]int64{cursors.events, cursors.observations.through, cursors.observations.ahead, cursors.changes.Seq, cursors.wholeReads},
 		[]*time.Time{nil, nil, &cursors.observations.aheadAt, cursors.changes.At, rollAt},
 		[]time.Time{ran, cursors.observations.stamped, cursors.observations.aheadAt, cursors.changes.ReadAt, ran})
 	if err != nil {
@@ -1056,7 +1063,52 @@ func sameCursors(a, b feedCursors) bool {
 		a.observations.through == b.observations.through && a.observations.ahead == b.observations.ahead &&
 		a.observations.aheadAt.Equal(b.observations.aheadAt) && a.observations.stamped.Equal(b.observations.stamped) &&
 		a.changes.Seq == b.changes.Seq && a.changes.ReadAt.Equal(b.changes.ReadAt) &&
-		sameMoment(a.changes.At, b.changes.At) && a.rollAt.Equal(b.rollAt)
+		sameMoment(a.changes.At, b.changes.At) && a.rollAt.Equal(b.rollAt) && a.wholeReads == b.wholeReads
+}
+
+// quietSince is whether the pages committed between wrote, the cursor rows this process's last
+// committed page left (keptInputs.wrote), and now, the rows as a page of this process reads them
+// again, moved no input a computation reads: no event and no observation, no change of a pull
+// request, and no project read whole. Those pages are another process's, since this process
+// would have recorded its own (keptInputs.committed), and what they moved is what each cursor
+// row says:
+//
+//   - the events cursor and both observations cursors stand where wrote left them, so they read
+//     no event and no observation; where wrote held an observation (ahead above through), the
+//     moment of the rows read ahead stands too, so no page read the held row as read;
+//   - the roll row's moment stands, so no page found two stamped builds serving at once, and its
+//     count of whole reads (wholeReads) stands, so no page read a project whole: a whole read is
+//     what a process makes when an input no feed names may have moved (legionProjects), and it
+//     forgets that project's inputs (computeProjectWork), so a whole read of another process's
+//     would leave this one holding inputs it never read again;
+//   - the change cursor stands at or after wrote's, and no change between the two is a pull
+//     request's, the one kind the consumer reads (readChangePage): the changes the pages read past
+//     are the facts rows' own and kinds no computation reads. A change log reset or pruned under
+//     wrote's cursor makes the page that reads past it judge the cursor lost (delivery.CursorLost)
+//     and read every project whole, which the count of whole reads says.
+//
+// The change log is read only where every other row says quiet and the change cursor moved, in
+// one statement of its primary key's range between the two positions. Where wrote is nil or no row
+// stood (committed false), nothing says what came between, and nothing is quiet.
+func quietSince(ctx context.Context, q store.Queryer, wrote *feedCursors, now feedCursors, committed bool) (bool, error) {
+	if wrote == nil || !committed {
+		return false, nil
+	}
+	held := wrote.observations.ahead != wrote.observations.through
+	if now.events != wrote.events || now.observations.through != wrote.observations.through ||
+		now.observations.ahead != wrote.observations.ahead || (held && !now.observations.aheadAt.Equal(wrote.observations.aheadAt)) ||
+		!now.rollAt.Equal(wrote.rollAt) || now.wholeReads != wrote.wholeReads || now.changes.Seq < wrote.changes.Seq {
+		return false, nil
+	}
+	if now.changes.Seq == wrote.changes.Seq {
+		return true, nil
+	}
+	var pulls bool
+	if err := q.QueryRow(ctx, `select exists (select from delivery_changes where seq > $1 and seq <= $2 and kind = $3)`,
+		wrote.changes.Seq, now.changes.Seq, delivery.ChangeKindPullRequest).Scan(&pulls); err != nil {
+		return false, fmt.Errorf("read the delivery changes between %d and %d: %w", wrote.changes.Seq, now.changes.Seq, err)
+	}
+	return !pulls, nil
 }
 
 // sameMoment is whether two moments a cursor can hold, nil for none, are one: both none, or the

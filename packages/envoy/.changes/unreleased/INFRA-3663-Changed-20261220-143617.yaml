@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A Dispatch process keeps the Legion facts inputs it holds of each issue across another process's
+  facts pass that moved no input: no event, no observation, no change of a pull request and no whole
+  read of a project, as the cursor rows that pass wrote say. Such a pass is the one the other process
+  runs after the holder's page to read the change rows of the facts that page wrote. A pass that
+  moved any input still makes the holder forget every input and read each issue again. The roll row
+  of the facts cursors now counts the pages that read a project whole in its position, which a build
+  before this one writes as 0.
+time: 2026-12-20T14:36:17Z
+custom:
+    Issue: INFRA-3663

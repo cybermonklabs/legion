@@ -418,8 +418,10 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // other process wrote, by which that process knows it still holds its issues' inputs
 // (keptInputs.judge). A page that changed rows appended their change rows to the change log, which
 // the next pass must read, so the pass after it reads a page and stamps the cursors, whichever
-// process runs it, and a process that did not run that pass reads cold after it. A workflow write
-// reaches each process's own workflow feed (WorkflowSignals), so both passes read a page.
+// process runs it; where the other process runs it, that page reads only those change rows and
+// moves no input, which the holder's next page reads from the cursor rows (quietSince), so the
+// holder keeps its inputs. A workflow write reaches each process's own workflow feed
+// (WorkflowSignals), so both passes read a page.
 //
 // Each pass writes two Info lines, from which its length and how long its events waited for the
 // cursor can be read: `dispatch: Legion facts pass started`, with started, before its horizon
@@ -668,7 +670,9 @@ func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 	if err != nil {
 		return nil, nextPage{}, err
 	}
-	deps.kept.judge(cursors, committed)
+	if err := deps.kept.judge(ctx, deps.Pool, cursors, committed); err != nil {
+		return nil, nextPage{line: pageLine{cursor: cursors.events}}, err
+	}
 	page, err := readPage(ctx, deps, sched, cursors, committed, safe, ran, unfed)
 	if err != nil {
 		return nil, nextPage{line: pageLine{cursor: cursors.events}}, err
@@ -903,8 +907,9 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 			observations: observationCursor{
 				through: read.observations.position, ahead: read.observations.ahead, aheadAt: now, stamped: stamped,
 			},
-			changes: delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
-			rollAt:  judged.rollAt,
+			changes:    delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
+			rollAt:     judged.rollAt,
+			wholeReads: wholeReads(cursors.wholeReads, computed),
 		},
 		now: now,
 		ran: ran,
@@ -979,6 +984,18 @@ type projectPass struct {
 	facts   ProjectWrite
 	filings FilingsWrite
 	taken   string
+}
+
+// wholeReads is the roll row's count of the pages that read a project whole (feedCursors'
+// wholeReads) once a page that computed computed commits: one more than from, where it stood when
+// the page read the cursors, where the page read any project whole, and from otherwise. The write
+// that records the whole read (markComputedWhole) and the cursors' write that records the count
+// share the page's transaction.
+func wholeReads(from int64, computed []projectPass) int64 {
+	if slices.ContainsFunc(computed, func(one projectPass) bool { return one.facts.Whole }) {
+		return from + 1
+	}
+	return from
 }
 
 // computeProjectWork computes the rows and the filings one project owes and answers them as the
