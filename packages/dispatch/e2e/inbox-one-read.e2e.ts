@@ -381,9 +381,7 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     // Opening the ask has settled: every read it set off has gone out, and none did. A tick of
     // the shell's polls that falls in the window is no read of the ask's (`SHELL_POLLS`).
     await expectLoadSettled(traffic);
-    expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual(
-      []
-    );
+    expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
   } finally {
     await context.close();
   }
