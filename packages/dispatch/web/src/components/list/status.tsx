@@ -187,13 +187,20 @@ export function StatusWord({
 }
 
 /** A collapsed board column's vertical status words. */
-export function StatusRail({ status }: { status: IssueStatus }): ReactNode {
+export function StatusRail({
+  elementTiming,
+  status,
+}: {
+  elementTiming?: string;
+  status: IssueStatus;
+}): ReactNode {
   return (
     <span
       className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
       data-list-part="status"
       data-list-form="rail"
       style={{ writingMode: "vertical-rl" }}
+      {...{ elementtiming: elementTiming }}
     >
       {statusLabel(status)}
     </span>
