@@ -251,7 +251,7 @@ func TestTheStoreCensusAnswersADeclaredNewerSpecVersionAsUnknownContent(t *testi
 			if err != nil {
 				t.Fatalf("begin the write of the ask's node: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(ask, "CORE", nil, writer, at)}, []graphstore.Tuple{{
 				FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleAnswerState,
 				ToKind: graphstore.KindValue, ToID: asks.StateAnswered,
