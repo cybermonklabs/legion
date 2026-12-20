@@ -41,8 +41,9 @@ def twoTesterSteps : State :=
     tasks := [{ (default : Task) with id := "a", line, «at» := 4, state := TaskRunning }],
     runs := [runOf 1 Planner "LEG-7/planner" 1, runOf 2 Implementer "LEG-7/implementer" 1, runOf 3 Tester "LEG-7/tester" 1,
       runOf 4 Tester "LEG-7/tester" 2],
-    rows := [{ (default : Row) with task := "a", place := 3, role := Tester, claim := "LEG-7/tester", commit := "h2",
-      verdict := VerdictPass, completed := 150 }] }
+    rows := [{ (default : Row) with
+      task := "a", place := 3, role := Tester, claim := "LEG-7/tester", commit := "h2", verdict := VerdictPass,
+      completed := 150 }] }
 
 def pass (key : String) (entry : Int64) : Report :=
   { (default : Report) with
