@@ -554,19 +554,7 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The two cross-build targets run it under `e2e/own-network.sh`, in a network namespace of its own: on a machine where other containers start and stop, each one changes the host's addresses, Chromium then fails the page's waiting script downloads with `net::ERR_NETWORK_CHANGED`, and the page reloads itself under a row.
-A run by hand on such a machine does the same: `e2e/own-network.sh bun run e2e:multiprocess -- cross-build.multiprocess`.
-
-The namespace holds its loopback and one veth pair, and no address of the host's reaches it.
-It has no route off the machine and no DNS: the loopback carries every IP connection the rows make, where the harness's servers, its proxy and Chromium talk.
-The targets need nothing more, since Bazel hands them the built server and B's build is prepared before the namespace is made.
-A run by hand that builds the server itself (`e2e/run-server.sh` runs `go build` when `DISPATCH_E2E_SERVER_BIN` is unset) builds it in the namespace too, so its Go modules must already be in the module cache; one `go build ./cmd/dispatch` from `packages/envoy` on the host fills it.
-The veth pair is there because Chromium reads `navigator.onLine` as false with no link but the loopback; one end holds the fixed address `192.0.2.1/24` and neither end has an IPv6 address, so no address in the namespace changes.
-Each stack's Postgres is reached through a Unix socket, and Docker through its local Unix socket, which a network namespace does not change; a `DOCKER_HOST` on the host's TCP loopback would not reach the daemon from the namespace.
-Before the command the script prints the namespace it made, the caller's and each address in it, as lines that begin `own-network.sh:`, so a target's `test.log` shows, above its rows' results, the namespace they ran in.
-The script makes the namespace as the user who runs it, with util-linux's `unshare` (2.36 or later, for `--map-user`) and iproute2's `ip`, so the host must allow unprivileged user namespaces.
-While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
-Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
+The two cross-build targets run it on the machine's own network, as every run does: each Chromium of the run preloads `e2e/chromium-netlink.c` (`projects`, "The Playwright configuration"), so a container that starts or stops elsewhere on the machine fails none of the pages' requests with `net::ERR_NETWORK_CHANGED`, and no page reloads itself under a row.
 
 The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
 
@@ -2560,6 +2548,13 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
+Before any of that, in every run, it builds the library every Chromium preloads (`projects`
+below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
+which this user alone reads and no other run names; the teardown removes it. A machine without
+`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
+builds and removes nothing, and stops there only if it cannot read that file:
+`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
+`cc`, and mounts it into the container read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
@@ -2588,3 +2583,14 @@ and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStu
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
 Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+
+Every project that runs Chromium launches it with e2e/chromium-netlink.c preloaded
+(`LD_PRELOAD`; `heldFromHostNetwork` and `chromiumLaunch`, e2e/chromium-network.ts). Chromium
+reads the host's addresses and links through a NETLINK_ROUTE socket and, at each change, fails
+every request still waiting for a connection with `net::ERR_NETWORK_CHANGED`; on a machine where
+other containers start and stop, a page that kept ten requests queued met that error 34 to 64
+times in 8 s, and a row then failed as its page's navigation failed, or as its page reloaded
+itself after a script failed to download. The library refuses Chromium that one socket, so
+Chromium reads no change of the host's network, which the suite, all on 127.0.0.1, has no use
+for. A spec that sets Chromium's `launchOptions` itself sets them through `chromiumLaunch`, since
+its own replace its project's. Firefox and WebKit take nothing of it.
