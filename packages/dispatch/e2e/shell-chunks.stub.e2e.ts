@@ -64,8 +64,11 @@ async function settled(page: Page): Promise<void> {
   }
 }
 
+// The row takes its `scene` for what the fixture does with it: the sign-in and the recording
+// (`stub/stub-test.ts`). A row that takes none loads the page signed out and replays nothing.
 test("a route with no margin and no Markdown fetches neither the margin's chunks nor the Markdown engine's @pr", async ({
   page,
+  scene: _recording,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const sent = requestsOf(page);
