@@ -140,7 +140,8 @@
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "Cores.Workflow.Witnesses.SignOffSettleUnfixed"
+      "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "Cores.Workflow.Faults.SignOffNoResettle"
     ],
     "archive": "Cores.Workflow.Link"
   },
