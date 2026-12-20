@@ -1,0 +1,6 @@
+# The rates file the replay's tests read (TestEveryClassOfTheIntakeRatesFileReadsItsBodies).
+filegroup(
+    name = "rates",
+    srcs = ["rates-e1-intake.json"],
+    visibility = ["//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__"],
+)
