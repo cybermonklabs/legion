@@ -25,7 +25,8 @@
 //     issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
 //   - PullRequest, Linked, Implementer: for a report or a pull request event, the task's pull request
 //     as the engine's completion reads it, every review and merge-state field of it, its check line
-//     (Engine.HeadChecks) and working copy (Engine.WorkingCopyArg); the open linked pull requests
+//     (Engine.HeadChecks), working copy (Engine.WorkingCopyArg) and review_on_github
+//     (Engine.CommentReviews); the open linked pull requests
 //     (Engine.LinkedPullRequests), whose changed decisions Save writes (Engine.PutLinkedDecision),
 //     and, where the step told the round stuck, each stored approval with no head the record read
 //     as set aside, which a step that told nothing leaves to Engine.SettleSetAsideRound; the task's
