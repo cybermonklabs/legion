@@ -3603,7 +3603,7 @@ function composerThread(ys: readonly InboxRow[], draft: string) {
   const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
   const mocks = [
     mockAskReads(ys),
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
     createComment,
   ];
   return {

@@ -52,6 +52,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../web/src/theme/shell-classes";
 import { decodePaintPNG, type PaintImage } from "./acceptance/inbox-thread-parity-compare";
+import { chromiumLaunch } from "./chromium-network";
 import { PAINT_BROWSER_FLAGS, PAINT_FRAME_INTERVAL_MS } from "./inbox-thread-parity-snapshot";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -2889,7 +2890,7 @@ function expectMovedIntoView(chromium: string, observed: MoveObservation, name: 
 test("fact 7: an element painted out of view that the page's layout moves into view is presented in the frame its entering-view record falls in, which holds the paint of the element whose insertion moved it; a move whose frame paints no element, or a reader's scroll, leaves that frame no entry", async ({
   browser,
 }, testInfo) => {
-  const controlled = await chromium.launch({ args: [...PAINT_BROWSER_FLAGS] });
+  const controlled = await chromium.launch(chromiumLaunch({ args: [...PAINT_BROWSER_FLAGS] }));
   try {
     const credited: Record<string, MoveObservation> = {};
     for (const moveCase of MOVE_CREDITED_CASES)
@@ -2958,7 +2959,7 @@ test("fact 7: an element painted out of view that the page's layout moves into v
 test("fact 7, a picture: a picture's load that moves an element painted above the column's view down into view paints in the frame of that element's entering-view record, with the column's scroll anchoring off as the Inbox's columns set it, and the element keeps its place with anchoring on", async ({
   browser,
 }, testInfo) => {
-  const controlled = await chromium.launch({ args: [...PAINT_BROWSER_FLAGS] });
+  const controlled = await chromium.launch(chromiumLaunch({ args: [...PAINT_BROWSER_FLAGS] }));
   const load = (anchoring: "auto" | "none"): MoveCase => ({
     body: `<img id="picture" alt="" style="display: block" elementtiming="fact7-picture" src="/fact7-picture.png">${MOVED_REPLY}<div style="height: 1200px"></div>`,
     inserted: [],

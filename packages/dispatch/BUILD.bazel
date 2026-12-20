@@ -807,6 +807,10 @@ _EVERY_BROWSER_SPEC = glob(["e2e/**/*.e2e.ts"])
 # and one that no target runs and that is not here, each fail loading (e2e/population.bzl).
 _ON_DEMAND_SPECS = {
     "e2e/ask-card-pictures.e2e.ts": "the ask card's 25 pictures, taken only where a run names the ask-card-pictures project (e2e/configurations.ts)",
+    "e2e/inbox-ask-view-moves.multiprocess.e2e.ts": "the ask view's moves, run only where a command sets INBOX_ASK_MOVES (e2e/acceptance/inbox-open-press.md)",
+    "e2e/inbox-open-forced.multiprocess.e2e.ts": "the forced Inbox opens, run only where a command sets INBOX_OPEN_FORCED=on (e2e/README.md)",
+    "e2e/inbox-open-press.multiprocess.e2e.ts": "the Inbox open press, run only by e2e/acceptance/inbox-open-press.sh, which sets INBOX_OPEN_PRESS_OUT",
+    "e2e/inbox-thread-old-client.multiprocess.e2e.ts": "the old client against the candidate server, run only by the two-build command of e2e/acceptance/inbox-open-press.md, which supplies the frozen base build as B",
     "e2e/issue-page-view-ack.e2e.ts": "the view-switch timings, run only where a run names the chromium-view-ack-timing project (e2e/configurations.ts)",
 }
 
@@ -1191,7 +1195,9 @@ test_suite(
 # e2e/playwright.config.ts runs the two-process witness file only under
 # DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
 # only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
-# runs does either.
+# runs does either. The Inbox open's four two-process specs skip themselves unless an acceptance
+# command sets their variables, which none of its runs does, so they are on demand
+# (_ON_DEMAND_SPECS).
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -1206,6 +1212,10 @@ step_test(
             "e2e/concurrent-witness.multiprocess.e2e.ts",
             "e2e/github-account-link.multiprocess.e2e.ts",
             "e2e/github-snippet-cache.multiprocess.e2e.ts",
+            "e2e/inbox-ask-view-moves.multiprocess.e2e.ts",
+            "e2e/inbox-open-forced.multiprocess.e2e.ts",
+            "e2e/inbox-open-press.multiprocess.e2e.ts",
+            "e2e/inbox-thread-old-client.multiprocess.e2e.ts",
         ],
     ),
     directory = "packages/dispatch",

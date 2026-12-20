@@ -187,7 +187,7 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 
 // TestNoMigrationSpellsWhoWaits holds the module's .sql files to the one spelling of the rule for
 // which person an ask waits on: no .sql file of the module spells it at all. The code-rule
-// analyzer askedofexpr (internal/lint/askedofexpr) holds the module's Go to it: the seven reads that
+// analyzer askedofexpr (internal/lint/askedofexpr) holds the module's Go to it: the eight reads that
 // name a person name the one constant, askedOfPersonExpression, and the rule and the join it
 // reads are spelled once, in ask_rows.go. A migration is SQL Postgres runs as it stands - a view,
 // a function, a backfill - so a copy of the rule there, the two-step `coalesce(a.asked_of,

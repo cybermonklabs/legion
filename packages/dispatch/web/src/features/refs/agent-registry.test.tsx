@@ -284,7 +284,7 @@ const CountedReader = memo(function CountedReader({
   return null;
 });
 
-test("a name added to the set draws again only the readers of the chunk it joins: a reader naming nobody and a reader of another chunk draw nothing again", async () => {
+test("a name added to the set sends the grown chunk's read and draws no reader again, of that chunk, of another or of nobody; a later reader of that chunk's view reads it as it stands now", async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const listed = ids.map((id) => session(id));
   const view = page(() => listed);
@@ -316,7 +316,7 @@ test("a name added to the set draws again only the readers of the chunk it joins
     expect(view.states.mock.calls.at(-1)?.[0]).toEqual(["s-100", "s-101"]);
     expect(draws.get("nobody")).toBe(before.get("nobody"));
     expect(draws.get("first chunk")).toBe(before.get("first chunk"));
-    expect(draws.get("last chunk")).toBeGreaterThan(before.get("last chunk") ?? 0);
+    expect(draws.get("last chunk")).toBe(before.get("last chunk"));
     // A later reader of that chunk's view reads the chunk as it stands now, not as it stood.
     expect(registryOf(view.client).page.chunksOf(namesValues({ sessions: ["s-100"] }))).toEqual([
       namesValues({ sessions: ["s-100", "s-101"] }),
