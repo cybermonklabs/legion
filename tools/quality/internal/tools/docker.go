@@ -38,7 +38,7 @@ func dockerRun(ctx context.Context, dir string, args ...string) (output, error) 
 func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Duration, args ...string) (output, error) {
 	cancelledAt := make(chan time.Time, 1)
 	stopObservation := context.AfterFunc(ctx, func() { cancelledAt <- time.Now() })
-	defer stopObservation()
+	stopObservation()
 	out, err := command(ctx, dir, nil, "docker", append([]string{"run", "--rm", "--name", name}, args...)...)
 	if ctxErr := ctx.Err(); ctxErr == nil || !errors.Is(err, ctxErr) {
 		return out, err
