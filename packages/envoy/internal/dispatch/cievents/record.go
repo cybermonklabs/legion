@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,16 +14,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The reasons a Gap gives (plan D5). This build's record holds check runs alone; the suites' gaps
-// come with their tables (W2-E2).
+// The reasons a Gap gives (plan D5).
 const (
 	// GapUnresolved: two completed states of the run differ and no read answer has settled them.
 	GapUnresolved = "unresolved"
-	// GapBodyOmitted: the lane carried a delivery of the run as a marker, its body left out, and no
-	// read answer since has read the run.
+	// GapBodyOmitted: the lane carried a delivery of the run or suite as a marker, its body left
+	// out, and no read answer since has read it.
 	GapBodyOmitted = "body_omitted"
-	// GapGone: GitHub answered 404 or 410 to a read of the run itself.
+	// GapGone: GitHub answered 404 or 410 to a read of the run or suite itself.
 	GapGone = "gone"
+	// GapSuiteMissing: a stored run names a suite the record does not hold, while a completed
+	// workflow-run attempt of that suite is stored.
+	GapSuiteMissing = "suite_missing"
+	// GapSuiteRunning: a stored run names a suite the record does not hold, and no completed
+	// workflow-run attempt of that suite is stored: GitHub sends a GitHub Actions suite's
+	// check_suite only once it completes, so this gap is normal while the suite runs (plan D15's
+	// running-suite gap).
+	GapSuiteRunning = "suite_running"
+	// GapNoWorkflowRun: a GitHub Actions suite with no workflow-run attempt whose check_suite_id is
+	// its id.
+	GapNoWorkflowRun = "no_workflow_run"
+	// GapAttemptMissing: a GitHub Actions suite whose attempts do not run from 1 without a hole.
+	GapAttemptMissing = "attempt_missing"
+	// GapSuiteShort: a suite whose current completion counts more runs of its newest attempt than
+	// the record holds (ShortOf).
+	GapSuiteShort = "suite_short"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -35,13 +51,48 @@ type Gap struct {
 }
 
 // Head is the CI record of one head (lower(repo), sha): every run the record holds a state of,
-// ordered by check-run id; Known, whether the record holds any row of the head; Missing, its gaps;
-// and Generation, the stream sequence of the newest stream position among its rows, epoch first.
+// ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
+// its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
+// filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
+// Known, whether the record holds any row of the head; Missing, its gaps; and Generation, the stream
+// sequence of the newest stream position among its rows, epoch first.
 type Head struct {
 	Runs       []cievidence.CheckRun
+	Suites     []Suite
+	Placed     map[int64]int
 	Known      bool
 	Missing    []Gap
 	Generation uint64
+}
+
+// Suite is one check suite as the record holds it (plan D4): the fields check_suite owns; its
+// newest attempt, the highest run_attempt of the workflow-run attempts whose own check_suite_id is
+// its id (1 with none held); CompletedAttempt, the newest attempt the record held when it stored the
+// suite's completed state (0 while it is not stored completed); and Workflow, the facts its workflow
+// run's attempts give, nil for a suite no attempt names (a suite of another App).
+type Suite struct {
+	ID, AppID                                   int64
+	AppSlug, Status, Conclusion, HeadBranch     string
+	LatestRuns, NewestAttempt, CompletedAttempt int
+	ListsPullRequest                            bool
+	UpdatedAt                                   time.Time
+	Workflow                                    *Workflow
+}
+
+// Workflow is what a suite's workflow-run attempts say of it: the newest attempt's workflow file,
+// event and run id, and the attempts, oldest first, the newest 100.
+type Workflow struct {
+	Path, Event string
+	RunID       int64
+	Attempts    []Attempt
+}
+
+// Attempt is one attempt of a suite's workflow run: its number, its first start (zero where none is
+// stored), and whether it is stored completed.
+type Attempt struct {
+	Number    int
+	StartedAt time.Time
+	Completed bool
 }
 
 // Whole reports whether no gap touches any name of the head.
@@ -71,6 +122,70 @@ func (h Head) holds(name string, suiteID int64) bool {
 	})
 }
 
+// CurrentCompletion reports whether s is stored completed by its newest attempt n (plan D5). For
+// n = 1 a completion always is. For n > 1 it is where its updated_at is after attempt n's
+// run_started_at; where the two are the same second, or the start is not stored, lane order
+// decides: the completion is current only where the intake stored it after attempt n's row
+// (CompletedAttempt >= n) and no run placed in attempt n started or completed after its updated_at.
+// A completion that is not current is an earlier attempt's, and the suite reads as running.
+func CurrentCompletion(s Suite, h Head) bool {
+	if s.Status != statusCompleted {
+		return false
+	}
+	n := s.NewestAttempt
+	if n <= 1 {
+		return true
+	}
+	if start := s.attemptStart(n); !start.IsZero() {
+		switch {
+		case s.UpdatedAt.After(start):
+			return true
+		case s.UpdatedAt.Before(start):
+			return false
+		}
+	}
+	if s.CompletedAttempt < n {
+		return false
+	}
+	for _, run := range h.Runs {
+		if run.CheckSuiteID == s.ID && h.Placed[run.ID] == n && (run.StartedAt.After(s.UpdatedAt) || run.CompletedAt.After(s.UpdatedAt)) {
+			return false
+		}
+	}
+	return true
+}
+
+// attemptStart is attempt n's first start, zero where the record holds none.
+func (s Suite) attemptStart(n int) time.Time {
+	if s.Workflow == nil {
+		return time.Time{}
+	}
+	for _, attempt := range s.Workflow.Attempts {
+		if attempt.Number == n {
+			return attempt.StartedAt
+		}
+	}
+	return time.Time{}
+}
+
+// ShortOf reports whether a completed suite holds fewer check-run ids of its newest attempt than its
+// latest_check_runs_count (plan D5, decision 5): for attempt 1 every held id of the suite counts
+// (every held id of a suite of another App, which has no attempts); for a later attempt n only the
+// ids Placed in attempt n. Names play no part. A completion that is not current (CurrentCompletion)
+// reads as running: ShortOf is false.
+func ShortOf(s Suite, h Head) bool {
+	if !CurrentCompletion(s, h) {
+		return false
+	}
+	held := 0
+	for _, run := range h.Runs {
+		if run.CheckSuiteID == s.ID && (s.NewestAttempt <= 1 || h.Placed[run.ID] == s.NewestAttempt) {
+			held++
+		}
+	}
+	return held < s.LatestRuns
+}
+
 // headRows reads every row of a head (plan D4) in two arms, each read through an index of its own:
 // the rows under repo's spelling, without case (ci_check_runs_head), and the rows under another
 // spelling whose repository id a row of repo's spelling names (ci_check_runs_repository_head), so
@@ -83,41 +198,63 @@ const headRows = `select ` + runColumns + ` from ci_check_runs where lower(repo)
 		order by lower(repo), head_sha limit 1)
 	order by check_run_id`
 
-// Read is the CI record of repo (owner/name) at the commit sha. Missing names each run the
-// record holds unresolved, stored from a marker with no read since (body omitted), or gone: a run
-// of known name touches its own name; a gone run touches every name of its suite; a run the record
-// knows no name or suite of touches every name.
+// headSuites reads the suites of a head: each its runs name ($3), through the key, and each stored
+// under repo's spelling at the commit (ci_check_suites_head).
+const headSuites = `select ` + suiteColumns + ` from ci_check_suites
+	where check_suite_id = any($3) or (lower(repo) = lower($1) and head_sha = $2) order by check_suite_id`
+
+// suiteAttempts reads the workflow-run attempts whose own check_suite_id is one of $1
+// (ci_workflow_runs_suite).
+const suiteAttempts = `select ` + attemptColumns + ` from ci_workflow_runs where check_suite_id = any($1)
+	order by check_suite_id, run_attempt, run_id`
+
+// runPlacements reads the attempt each of the runs $1 is placed in: its ci_workflow_jobs row's
+// run_attempt, else the attempt a filter=latest listing answer placed it in (listed_attempt).
+const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_attempt)::integer
+	from ci_check_runs r left join ci_workflow_jobs j on j.job_id = r.check_run_id
+	where r.check_run_id = any($1) and coalesce(j.run_attempt, r.listed_attempt) is not null`
+
+// Read is the CI record of repo (owner/name) at the commit sha (plan D5): its runs, suites and
+// placements, and Missing, every gap:
+//
+//   - a run the record holds unresolved, stored from a marker with no read since (body omitted),
+//     or gone: a run of known name touches its own name; a gone run touches every name of its
+//     suite; a run the record knows no name or suite of touches every name;
+//   - a stored run names a suite the record does not hold (GapSuiteRunning while no completed
+//     workflow-run attempt of the suite is stored, else GapSuiteMissing);
+//   - a GitHub Actions suite with no workflow-run attempt, or whose attempts do not run from 1
+//     without a hole (the run keeps its newest 100, so a suite holding 100 counts from its oldest);
+//   - a suite short of its runs (ShortOf);
+//   - a suite stored from a marker with no read since, or gone.
+//
+// A suite's gap touches its suite's names and every name the record does not hold at the head.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
-	rows, err := q.Query(ctx, headRows, repo, sha)
-	if err != nil {
-		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
-	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (runRow, error) {
-		var r runRow
-		return r, row.Scan(r.scanTargets()...)
-	})
+	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
 	}
 	var head Head
-	var newestEpoch, newestSeq int64
+	var newest position
 	var gone []runRow
+	var runIDs, named []int64
 	for i := range held {
 		r := &held[i]
 		head.Known = true
-		if !positionAfter(newestEpoch, newestSeq, r.StreamEpoch, r.StreamSeq) {
-			newestEpoch, newestSeq = r.StreamEpoch, r.StreamSeq
-		}
-		named := r.Status != ""
-		if named {
+		newest.see(r.StreamEpoch, r.StreamSeq)
+		runIDs = append(runIDs, r.ID)
+		isNamed := r.Status != ""
+		if isNamed {
 			head.Runs = append(head.Runs, r.checkRun())
+			if r.CheckSuiteID != 0 {
+				named = append(named, r.CheckSuiteID)
+			}
 		}
 		if r.Unresolved {
 			head.Missing = append(head.Missing, Gap{SuiteID: r.CheckSuiteID, Name: r.Name, Reason: GapUnresolved})
 		}
 		if r.BodyOmitted {
 			gap := Gap{Reason: GapBodyOmitted}
-			if named {
+			if isNamed {
 				gap.SuiteID, gap.Name = r.CheckSuiteID, r.Name
 			}
 			head.Missing = append(head.Missing, gap)
@@ -129,8 +266,169 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	for _, r := range gone {
 		head.Missing = append(head.Missing, head.goneGaps(r)...)
 	}
-	head.Generation = uint64(newestSeq)
+	slices.Sort(named)
+	named = slices.Compact(named)
+	if err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest); err != nil {
+		return Head{}, fmt.Errorf("cievents: read the suites of %s@%s: %w", repo, sha, err)
+	}
+	head.Generation = uint64(newest.seq)
 	return head, nil
+}
+
+// readSuites reads the suites of the head, their attempts and its runs' placements, and adds the
+// suites' gaps (Read). named are the suite ids its named runs name, sorted.
+func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string, named, runIDs []int64, newest *position) error {
+	suites, err := collect(ctx, q, headSuites, func(r *suiteRow) []any { return r.scanTargets() }, repo, sha, named)
+	if err != nil {
+		return err
+	}
+	ids := slices.Clone(named)
+	for i := range suites {
+		ids = append(ids, suites[i].ID)
+	}
+	slices.Sort(ids)
+	attempts, err := collect(ctx, q, suiteAttempts, func(r *attemptRow) []any { return r.scanTargets() }, slices.Compact(ids))
+	if err != nil {
+		return err
+	}
+	if h.Placed, err = placements(ctx, q, runIDs); err != nil {
+		return err
+	}
+	bySuite := map[int64][]attemptRow{}
+	for _, a := range attempts {
+		h.Known = true
+		newest.see(a.StreamEpoch, a.StreamSeq)
+		bySuite[a.CheckSuiteID] = append(bySuite[a.CheckSuiteID], a)
+	}
+	stored := map[int64]bool{}
+	var marks []Gap
+	for i := range suites {
+		r := &suites[i]
+		h.Known = true
+		stored[r.ID] = true
+		newest.see(r.StreamEpoch, r.StreamSeq)
+		if r.BodyOmitted {
+			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapBodyOmitted})
+		}
+		if r.Gone {
+			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone})
+		}
+		if r.Status != "" {
+			h.Suites = append(h.Suites, r.suite(bySuite[r.ID]))
+		}
+	}
+	for _, id := range named {
+		if stored[id] {
+			continue
+		}
+		reason := GapSuiteRunning
+		if slices.ContainsFunc(bySuite[id], func(a attemptRow) bool { return a.Status == statusCompleted }) {
+			reason = GapSuiteMissing
+		}
+		h.Missing = append(h.Missing, Gap{SuiteID: id, Reason: reason})
+	}
+	for _, s := range h.Suites {
+		if strconv.FormatInt(s.AppID, 10) == contracts.GithubActionsAppID {
+			if reason := attemptsGap(s.Workflow); reason != "" {
+				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: reason})
+			}
+		}
+		if ShortOf(s, *h) {
+			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteShort})
+		}
+	}
+	h.Missing = append(h.Missing, marks...)
+	return nil
+}
+
+// attemptsGap is the gap of a GitHub Actions suite's attempts, "" where they are whole: none
+// (GapNoWorkflowRun), or numbers that do not run from 1 without a hole (GapAttemptMissing). A run
+// keeps its newest maxAttempts attempts, so a suite holding that many counts from its oldest.
+func attemptsGap(w *Workflow) string {
+	if w == nil || len(w.Attempts) == 0 {
+		return GapNoWorkflowRun
+	}
+	first := w.Attempts[0].Number
+	if first != 1 && len(w.Attempts) < maxAttempts {
+		return GapAttemptMissing
+	}
+	for i, attempt := range w.Attempts {
+		if attempt.Number != first+i {
+			return GapAttemptMissing
+		}
+	}
+	return ""
+}
+
+// suite is the row as the reader serves it, with the attempts whose own check_suite_id is its id,
+// sorted by number.
+func (r *suiteRow) suite(attempts []attemptRow) Suite {
+	s := Suite{
+		ID: r.ID, AppID: r.AppID, AppSlug: r.AppSlug, Status: r.Status, Conclusion: r.Conclusion, HeadBranch: r.HeadBranch,
+		LatestRuns: int(r.LatestRuns), NewestAttempt: 1, ListsPullRequest: r.ListsPullRequest, UpdatedAt: r.UpdatedAt.UTC(),
+	}
+	if r.CompletedAttempt != nil {
+		s.CompletedAttempt = int(*r.CompletedAttempt)
+	}
+	if len(attempts) == 0 {
+		return s
+	}
+	w := &Workflow{}
+	for _, a := range attempts {
+		number := int(a.Attempt)
+		if n := len(w.Attempts); n > 0 && w.Attempts[n-1].Number == number {
+			continue
+		}
+		w.Attempts = append(w.Attempts, Attempt{Number: number, StartedAt: utc(a.RunStartedAt), Completed: a.Status == statusCompleted})
+	}
+	w.Attempts = w.Attempts[max(len(w.Attempts)-maxAttempts, 0):]
+	newest := attempts[len(attempts)-1]
+	w.Path, w.Event, w.RunID = newest.Path, newest.Event, newest.RunID
+	s.NewestAttempt, s.Workflow = int(newest.Attempt), w
+	return s
+}
+
+// placements reads the attempt each of runIDs is placed in (runPlacements).
+func placements(ctx context.Context, q store.Queryer, runIDs []int64) (map[int64]int, error) {
+	placed := map[int64]int{}
+	if len(runIDs) == 0 {
+		return placed, nil
+	}
+	rows, err := q.Query(ctx, runPlacements, runIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var attempt int32
+		if err := rows.Scan(&id, &attempt); err != nil {
+			return nil, err
+		}
+		placed[id] = int(attempt)
+	}
+	return placed, rows.Err()
+}
+
+// collect reads every row query answers into T through targets.
+func collect[T any](ctx context.Context, q store.Queryer, query string, targets func(*T) []any, args ...any) ([]T, error) {
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) {
+		var r T
+		return r, row.Scan(targets(&r)...)
+	})
+}
+
+// position is the newest stream position Read has seen, epoch first.
+type position struct{ epoch, seq int64 }
+
+func (p *position) see(epoch, seq int64) {
+	if !positionAfter(p.epoch, p.seq, epoch, seq) {
+		p.epoch, p.seq = epoch, seq
+	}
 }
 
 // goneGaps are the gaps of r, a gone run: one for each name of its suite the head holds, or one
@@ -154,23 +452,40 @@ func (h Head) goneGaps(r runRow) []Gap {
 
 // RecordParkedRead records a repair answer the intake parked as a read of the object it names, so it
 // counts as a read for the repair's wait (plan D6, D7): the object's read_at (the answer's read
-// time, or publishedAt where it names none), read_status 0 and read_phase, where this build holds
-// the kind's table (check_run alone in this build) and the record holds the object. A newer read
-// already recorded stays. It writes nothing for a replay, which reads nothing, for a kind whose table
-// this build lacks, or for an object the record does not hold (a stub row records such a read from
-// W2-E4 on).
+// time, or publishedAt where it names none), read_status 0 and read_phase, where the record holds
+// the object: a check run or a check suite by its id, a workflow run's attempt by the run's id and
+// the answer's attempt (the newest attempt held where the answer names none). A newer read already
+// recorded stays. It writes nothing for a replay, which reads nothing, for a kind with no table in
+// this build, or for an object the record does not hold (a stub row records such a read from W2-E4
+// on).
 func RecordParkedRead(ctx context.Context, tx pgx.Tx, r *contracts.CIRepair, publishedAt time.Time) error {
-	if r == nil || !r.IsRead() || r.Kind != contracts.GithubCheckRun || r.ObjectID <= 0 {
+	if r == nil || !r.IsRead() || r.ObjectID <= 0 {
 		return nil
 	}
 	readAt := r.ReadAt
 	if readAt.IsZero() {
 		readAt = publishedAt
 	}
-	if _, err := tx.Exec(ctx, `update ci_check_runs set read_at = $2, read_status = 0, read_phase = $3
-		where check_run_id = $1 and (read_at is null or read_at <= $2)`,
-		r.ObjectID, readAt, nullText(clean(r.Phase))); err != nil {
-		return fmt.Errorf("cievents: record the parked read of check run %d: %w", r.ObjectID, err)
+	var statement string
+	args := []any{r.ObjectID, readAt, nullText(clean(r.Phase))}
+	switch r.Kind {
+	case contracts.GithubCheckRun:
+		statement = `update ci_check_runs set read_at = $2, read_status = 0, read_phase = $3
+			where check_run_id = $1 and (read_at is null or read_at <= $2)`
+	case contracts.GithubCheckSuite:
+		statement = `update ci_check_suites set read_at = $2, read_status = 0, read_phase = $3
+			where check_suite_id = $1 and (read_at is null or read_at <= $2)`
+	case contracts.GithubWorkflowRun:
+		statement = `update ci_workflow_runs set read_at = $2, read_status = 0, read_phase = $3
+			where run_id = $1 and run_attempt = coalesce(nullif($4::integer, 0),
+				(select max(run_attempt) from ci_workflow_runs where run_id = $1))
+			and (read_at is null or read_at <= $2)`
+		args = append(args, r.Attempt)
+	default:
+		return nil
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return fmt.Errorf("cievents: record the parked read of %s %d: %w", r.Kind, r.ObjectID, err)
 	}
 	return nil
 }

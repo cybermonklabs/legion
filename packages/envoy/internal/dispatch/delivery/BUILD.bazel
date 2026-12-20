@@ -148,6 +148,7 @@ go_test(
         "ci_event_intake_refuse_test.go",
         "ci_event_intake_replay_test.go",
         "ci_event_intake_rig_test.go",
+        "ci_event_intake_suites_test.go",
         "ci_event_intake_watch_test.go",
         "ci_merged_heads_test.go",
         "ci_record_marks_test.go",
