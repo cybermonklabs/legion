@@ -136,12 +136,7 @@ func (s *server) claimFreshSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, _, refusal := (&Recoveries{server: s, machine: target.machine}).FreshSession(target.request.Context(), target.token, target.by)
-	if answer.result == nil {
-		s.writeRecoveryRefusal(w, target.request, refusal)
-		return
-	}
-	_, notRestarted, effect, ok := s.serveFreshRecovery(w, target.request, target.machine, target.token, *answer.result)
+	_, notRestarted, effect, ok := s.serveFreshSession(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
 	}
@@ -184,17 +179,30 @@ func outcomeOf(started bool) freshOutcome {
 	return freshLeft
 }
 
+// serveFreshSession runs the fresh session of m's claim for a route and answers its refusal itself;
+// ok is false once it has.
+func (s *server) serveFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+	by supervise.SuspendSource) (int, string, freshOutcome, bool) {
+	answer, _, refusal := (&Recoveries{server: s, machine: m}).FreshSession(r.Context(), token, by)
+	if answer.result == nil {
+		s.writeRecoveryRefusal(w, r, refusal)
+		return 0, "", freshStarted, false
+	}
+	return s.serveFreshRecovery(w, r, m, token, *answer.result)
+}
+
 func (s *server) serveFreshRecovery(w http.ResponseWriter, r *http.Request, m *supervise.Machine,
 	token claim.Token, result freshRecovery) (int, string, freshOutcome, bool) {
-	if result.stopErr != nil {
+	if result.outcome == freshStopped {
+		stop := result.oldOperation
 		if at, below := s.readsTheStopAsAFailure(r); below {
-			s.operationFailure(w, r, result.stopBy, result.stopStep.request, token, result.stopErr)
+			s.operationFailure(w, r, stop.by, stop.request, token, stop.err)
 			s.log.Info(servedTheStopAsAFailure, "caller", r.RemoteAddr, "pod", at.pod,
 				"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
-				"claim", token, "request", result.stopStep.request, "served", servedTheRefusedStep)
+				"claim", token, "request", stop.request, "served", servedTheRefusedStep)
 			return 0, "", freshStopped, false
 		}
-		return result.status, notStartedAgain(token, m.View().State, result.stopStep.step, result.stopErr), freshStopped, true
+		return result.status, result.refusedNote(token, m.View().State), freshStopped, true
 	}
 	status, note, _, ok := s.serveRecoveryStart(w, r, m, token, result.recoveryStart)
 	return status, note, result.outcome, ok
@@ -231,13 +239,11 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) 
 	return holds, err
 }
 
-// recoveryMovedRefusal answers a claim that moved while its state was being read.
 func recoveryMovedRefusal(token claim.Token, op agentAction) *Refusal {
 	return recoveryConflict(claimUnsettled, "%s moved while the request was made, and nothing of it changed. %s. %s",
 		token, op.reaches, askAgainLater)
 }
 
-// makeHeldSuspensionRefusal names the holder and the caller's reachable states.
 func makeHeldSuspensionRefusal(token claim.Token, state supervise.ClaimState, role claim.Role, op agentAction, hold error) *Refusal {
 	code := claimUnsettled
 	if state == supervise.StateWorking {
@@ -358,9 +364,6 @@ var (
 	}
 )
 
-// servedTheStopAsAFailure is logged when an older caller receives the refused step.
-// The test reads the same strings
-// (TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefore).
 const (
 	servedTheStopAsAFailure = "api: answered a fresh session to the caller's plugin contract"
 	servedTheRefusedStep    = "the failure of the refused step, which contract 103 answered, in place of the 200 with phaseNotRestarted that contract 104 answers"

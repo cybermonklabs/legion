@@ -1010,14 +1010,8 @@ func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string)
 	return true
 }
 
-// stopRefusal is that refusal's sentence, and empty while the daemon runs. stopped writes it as its
-// own 503 answer, and every other caller hands it back up, where it is answered as a 503 as well
-// (the callers of startUnderWayContext, and the recovery effects' Refusal: compactEffect,
-// suspendFreshEffect, retryStartEffect), except where a fresh session has already changed the
-// claim: one that left the claim's session behind names it in its 200's note
-// (startRefusedAfterForget), and one that started the claim names it as why nothing restarted the
-// claim's phase (restartWorkedPhase). The log line is written here, so a request refused by the
-// stop is logged once whichever caller gives it.
+// stopRefusal is that refusal's sentence, and empty while the daemon runs. The log line is written
+// here, so a request refused by the stop is logged once whichever caller gives it.
 func (s *server) stopRefusal(request string) string {
 	if s.stopping.Err() == nil {
 		return ""
@@ -1031,7 +1025,7 @@ func (s *server) stopRefusal(request string) string {
 // start — a resume or a retry the controller asks for, the operator's resume, retry, spawn or
 // delivery — waits for the resume, and nothing of the claim changes. The compaction and the fresh
 // session meet the same refusal in the recovery effects (compactEffect, freshSessionEffect, through
-// pauseRefusal). The pause flag decides (pause.Service.Paused), as it decides every launch the
+// claimPauseRefusal). The pause flag decides (pause.Service.Paused), as it decides every launch the
 // machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
 // suspension, an issue's status and the daemon's own status are not turns, and no caller of this
 // asks of them. A claim of another project's issue, which the operator's spawn makes under the

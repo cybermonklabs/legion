@@ -566,12 +566,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 		// Whether the claim started again is not this door's line to write: the one Info line
 		// it logs names the request and nothing it did (operatorDone), and freshSessionEffect logs
 		// its own Warn where it stopped the claim and did not start it.
-		answer, _, refusal := (&Recoveries{server: s, machine: m}).FreshSession(r.Context(), token, supervise.SuspendedByOperator)
-		if answer.result == nil {
-			s.writeRecoveryRefusal(w, r, refusal)
-			return
-		}
-		status, notRestarted, _, ok = s.serveFreshRecovery(w, r, m, token, *answer.result)
+		status, notRestarted, _, ok = s.serveFreshSession(w, r, m, token, supervise.SuspendedByOperator)
 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
 		return
 	} else {
@@ -859,10 +854,10 @@ func operationRefusalValue(request string, token claim.Token, err error) *Refusa
 	var refused *supervise.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		return &Refusal{Status: http.StatusConflict, Message: refused.Error(), sentenceOnly: true}
+		return &Refusal{Status: http.StatusConflict, Message: refused.Error()}
 	case errors.Is(err, supervise.ErrStepLeft):
-		return &Refusal{Status: http.StatusConflict, sentenceOnly: true, Message: fmt.Sprintf(
+		return &Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
 			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err)}
 	}
-	return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf("%s %s: %v", request, token, err)}
+	return &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("%s %s: %v", request, token, err)}
 }

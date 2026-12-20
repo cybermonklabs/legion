@@ -31,15 +31,6 @@ import (
 // failed to launch — every failed agent in turn, with `legion claims retry --failed` — once the
 // cause is gone.
 //
-// The session is the claim's own either way: this start relaunches the recorded one, or a new one
-// once supervise's Machine.forgetSession has dropped it. A caller that wants a new session forgets
-// it before calling here (freshSessionEffect), which is also what reaches an agent this start
-// refuses. forgot is the session that caller left behind, and "" for the plain retry and for a
-// claim that recorded none. Once a session is forgotten the claim has changed, so a start refused
-// after it is answered as what the request did and not as a refusal of it
-// (startRefusedAfterForget). by is who asks — the operator or the controller — which the machine's
-// retry names (retryStartEffect).
-//
 // A restart whose start waits for the issue's admission slot started nothing: started is false,
 // and the sentence names the wait (slotWait.stays), for a caller at claimStartContract or above
 // (waitNamed). Every other start that ran reports started.

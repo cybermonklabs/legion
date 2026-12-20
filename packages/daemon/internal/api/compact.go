@@ -169,7 +169,6 @@ func boundReason(text string) string {
 // (compactNotRunningRefusal, compactDeadControllerRefusal).
 const overADeadProcess = "stored working over a process that is no longer running"
 
-// compactNotRunningRefusal names what starts a claim that has no session to compact.
 func compactNotRunningRefusal(token claim.Token, doing string, c supervise.Claim, hold error) *Refusal {
 	if _, heldBy, lifts, held := holdSentences(token, hold); held {
 		return recoveryConflict(claimNotRunning, "%s is %s, so it runs no Oh My Pi session to compact; it is %s. %s",
@@ -179,7 +178,6 @@ func compactNotRunningRefusal(token claim.Token, doing string, c supervise.Claim
 		token, doing, startsAgainName(c.Role))
 }
 
-// compactDeadControllerRefusal names the operator's actions for a dead controller process.
 func compactDeadControllerRefusal(token claim.Token) *Refusal {
 	return recoveryConflict(claimNotRunning,
 		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, and does not resume one an operator suspended, so the operator starts it again now: `legion claims suspend --claim %s`, then `legion claims resume --claim %s`",

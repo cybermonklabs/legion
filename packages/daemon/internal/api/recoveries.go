@@ -12,16 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Refusal describes a recovery that could not complete.
-// AfterStop reports that the recovery stopped the claim before it was refused.
+// Refusal describes a recovery that could not complete. Code is empty where the refusal is its
+// Message alone. AfterStop reports that the recovery stopped the claim before it was refused.
 type Refusal struct {
 	Status    int
 	Code      string
 	Message   string
 	AfterStop bool
 
-	pause        *PauseFailure
-	sentenceOnly bool
+	pause *PauseFailure
 }
 
 // Recoveries runs claim recovery operations for daemon code that holds no HTTP request; the routes
@@ -41,11 +40,17 @@ func NewRecoveries(opts Options) (*Recoveries, error) {
 	return &Recoveries{server: newServer(opts)}, nil
 }
 
-func (r *Recoveries) machineFor(token claim.Token) (*supervise.Machine, bool) {
-	if r.machine != nil {
-		return r.machine, true
+// target is the machine of token, and ctx with the claim-role catalogue the server gives every
+// request, so a caller's context need not carry it.
+func (r *Recoveries) target(ctx context.Context, token claim.Token) (context.Context, *supervise.Machine, *Refusal) {
+	m := r.machine
+	if m == nil {
+		var ok bool
+		if m, ok = r.server.supervisor.Machine(token); !ok {
+			return ctx, nil, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
+		}
 	}
-	return r.server.supervisor.Machine(token)
+	return pods.WithClaimRoles(ctx, r.server.roleCatalogue), m, nil
 }
 
 func recoveryConflict(code, format string, args ...any) *Refusal {
@@ -56,11 +61,24 @@ func (s *server) writeRecoveryRefusal(w http.ResponseWriter, r *http.Request, re
 	switch {
 	case refusal.pause != nil:
 		s.writeAnswer(w, r, AnswerRefusal, refusal.Status, *refusal.pause)
-	case refusal.sentenceOnly:
+	case refusal.Code == "":
 		s.refuse(w, r, refusal.Status, refusal.Message)
 	default:
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 	}
+}
+
+// claimPauseRefusal is refusedWhilePaused's refusal of c's agent as a value, for the recovery
+// effects: nil for the controller's claim and while the project runs.
+func (s *server) claimPauseRefusal(ctx context.Context, request string, c supervise.Claim) *Refusal {
+	if claim.IsController(c.Role, c.Issue, c.Tree) {
+		return nil
+	}
+	body := s.pauseRefusal(ctx, request, string(c.Token), "a paused project starts no turn of a role but the controller's", "claim", c.Token)
+	if body == nil {
+		return nil
+	}
+	return &Refusal{Status: http.StatusConflict, Code: body.Code, Message: body.Error, pause: body}
 }
 
 func (s *server) recoveryWorkingRefusal(ctx context.Context, m *supervise.Machine, token claim.Token,
@@ -96,7 +114,7 @@ func (s *server) recoveryWorkingRefusal(ctx context.Context, m *supervise.Machin
 		return recoveryConflict(claimUnsettled, "%s is stored working and records no process for the daemon to read, so nothing says whether a turn of it is running, and nothing of the claim changed. %s. %s", token, op.reaches, askAgainLater)
 	default:
 		s.logFailure("api: the read of a claim's process gave an answer no refusal decides", "claim", token, "read", string(read))
-		return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf(
+		return &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf(
 			"the read of %s's process answered %q, which this daemon has no answer for; nothing of the claim changed", token, read)}
 	}
 }
@@ -127,14 +145,13 @@ func (s *server) compactStateRefusal(ctx context.Context, m *supervise.Machine, 
 	}
 }
 
-// Compact compacts the named claim's session and returns the refusal, if any. ctx gets the
-// claim-role catalogue the server gives every request, so a caller's context need not carry it.
+// Compact compacts the named claim's session and returns the refusal, if any.
 func (r *Recoveries) Compact(ctx context.Context, token claim.Token, by supervise.SuspendSource) (CompactResponse, *Refusal) {
-	m, ok := r.machineFor(token)
-	if !ok {
-		return CompactResponse{}, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
+	ctx, m, refusal := r.target(ctx, token)
+	if refusal != nil {
+		return CompactResponse{}, refusal
 	}
-	return r.server.compactEffect(pods.WithClaimRoles(ctx, r.server.roleCatalogue), m, token, by)
+	return r.server.compactEffect(ctx, m, token, by)
 }
 
 // compactEffect is the one compaction: the claim's Oh My Pi session is compacted, and then the
@@ -161,20 +178,15 @@ func (s *server) compactEffect(ctx context.Context, m *supervise.Machine, token 
 				token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName)
 		}
 	}
-	requestContext := ctx
-	ctx, decided := s.decisionContext(ctx, token)
+	decision, decided := s.decisionContext(ctx, token)
 	defer decided()
 	if stopping := s.stopRefusal("compact"); stopping != "" {
-		return CompactResponse{}, &Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true}
+		return CompactResponse{}, &Refusal{Status: http.StatusServiceUnavailable, Message: stopping}
 	}
-	c := m.View().Claim
-	if !claim.IsController(c.Role, c.Issue, c.Tree) {
-		if body := s.pauseRefusal(requestContext, "compact", string(c.Token),
-			"a paused project starts no turn of a role but the controller's", "claim", c.Token); body != nil {
-			return CompactResponse{}, &Refusal{Status: http.StatusConflict, Code: body.Code, Message: body.Error, pause: body}
-		}
+	if refusal := s.claimPauseRefusal(ctx, "compact", m.View().Claim); refusal != nil {
+		return CompactResponse{}, refusal
 	}
-	switch err := m.Compact(ctx, compactInstructions); {
+	switch err := m.Compact(decision, compactInstructions); {
 	case err == nil:
 		return CompactResponse{Compacted: true}, nil
 	case errors.Is(err, supervise.ErrCompactInstructions):
@@ -197,7 +209,7 @@ func (s *server) compactEffect(ctx context.Context, m *supervise.Machine, token 
 	default:
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) {
-			return CompactResponse{}, s.compactStateRefusal(ctx, m, token, refused.State, m.View(), by)
+			return CompactResponse{}, s.compactStateRefusal(decision, m, token, refused.State, m.View(), by)
 		}
 		reason := boundReason(runtime.RefusalReason(err))
 		if reason == "" {
@@ -228,7 +240,7 @@ func (s *server) suspendFreshEffect(ctx context.Context, m *supervise.Machine, t
 	decision, decided := s.decisionContext(ctx, token)
 	if stopping := s.stopRefusal("suspend"); stopping != "" {
 		decided()
-		return &Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true}
+		return &Refusal{Status: http.StatusServiceUnavailable, Message: stopping}
 	}
 	// A held suspension could stop a later turn after this request reports a refusal.
 	err := m.Handle(decision, supervise.RequestSuspend{Claim: token, Reason: freshSessionReason, By: by, NeverHold: true})
@@ -238,7 +250,7 @@ func (s *server) suspendFreshEffect(ctx context.Context, m *supervise.Machine, t
 	case errors.As(err, &refused) && refused.State == supervise.StateWorking:
 		return s.suspensionWorkingRefusal(ctx, m, token, m.View(), by)
 	case holdRefusal(err):
-		return s.holdRefusal(token, freshSessionOp, by, err, nothingChanged)
+		return s.refusalOfHold(token, freshSessionOp, by, err, nothingChanged)
 	case err != nil:
 		return s.operationRefusal(by, "suspend", token, err)
 	default:
@@ -264,27 +276,21 @@ type recoveryOperation struct {
 	err     error
 }
 
-func (s *server) operationRefusedAfterForget(m *supervise.Machine, token claim.Token, forgot string,
-	by supervise.SuspendSource, request string, err error) recoveryStart {
+func (s *server) operationRefusedAfterForget(token claim.Token, forgot string, by supervise.SuspendSource,
+	request string, err error) recoveryStart {
 	if forgot == "" {
 		return recoveryStart{refusal: s.operationRefusal(by, request, token, err)}
 	}
-	result := s.startRefusedAfterForget(m, token, forgot, err.Error(), operationRefusalValue(request, token, err))
+	result := startRefusedAfterForget(forgot, err.Error(), operationRefusalValue(request, token, err))
 	result.oldOperation = &recoveryOperation{by: by, request: request, err: err}
 	return result
 }
 
-func (s *server) startRefusedAfterForget(m *supervise.Machine, token claim.Token, forgot, message string,
-	refusal *Refusal) recoveryStart {
+func startRefusedAfterForget(forgot, message string, refusal *Refusal) recoveryStart {
 	if forgot == "" {
 		return recoveryStart{refusal: refusal}
 	}
-	state := m.View().State
-	return recoveryStart{
-		status:     http.StatusOK,
-		note:       refusedAfterForgetNote(token, forgot, message, state),
-		oldRefusal: refusal, forgot: forgot, refusalText: message,
-	}
+	return recoveryStart{status: http.StatusOK, oldRefusal: refusal, forgot: forgot, refusalText: message}
 }
 
 func refusedAfterForgetNote(token claim.Token, forgot, message string, state supervise.ClaimState) string {
@@ -292,14 +298,23 @@ func refusedAfterForgetNote(token claim.Token, forgot, message string, state sup
 		token, forgot, message, state, showsItsState)
 }
 
+// retryStartEffect is the start retryStart answers, which the fresh session runs as well. The
+// session is the claim's own either way: this start relaunches the recorded one, or a new one once
+// supervise's Machine.forgetSession has dropped it. A caller that wants a new session forgets it
+// before calling here (freshSessionEffect), which is also what reaches an agent this start
+// refuses. forgot is the session that caller left behind, and "" for the plain retry and for a
+// claim that recorded none. Once a session is forgotten the claim has changed, so a start refused
+// after it is answered as what the request did and not as a refusal of it
+// (startRefusedAfterForget). by is who asks — the operator or the controller — which the machine's
+// retry names (supervise.RequestAskedRetry.By).
 func (s *server) retryStartEffect(ctx context.Context, m *supervise.Machine, token claim.Token,
 	fresh bool, forgot string, by supervise.SuspendSource) recoveryStart {
 	c := m.Claim()
 	if supervise.FailedOrRetired(c.State) {
 		if isPhaseWorker(c.Role) {
-			decision, done := s.decisionContext(ctx, token)
+			decision, decided := s.decisionContext(ctx, token)
 			err := m.ForgetLaunchFailures(decision, string(by))
-			done()
+			decided()
 			if err != nil {
 				return recoveryStart{refusal: s.operationRefusal(by, "retry", token, failedAfterTheForget(err, token, forgot))}
 			}
@@ -307,9 +322,9 @@ func (s *server) retryStartEffect(ctx context.Context, m *supervise.Machine, tok
 		if status, refusal, waits, restarted := s.restartWorkedPhase(ctx, token, c, fresh); restarted {
 			switch {
 			case refusal != "" && status == http.StatusInternalServerError:
-				return recoveryStart{refusal: &Refusal{Status: status, Message: refusal + leftBehind(token, forgot), sentenceOnly: true}}
+				return recoveryStart{refusal: &Refusal{Status: status, Message: refusal + leftBehind(token, forgot)}}
 			case refusal != "":
-				return s.startRefusedAfterForget(m, token, forgot, refusal, &Refusal{Status: status, Message: refusal, sentenceOnly: true})
+				return startRefusedAfterForget(forgot, refusal, &Refusal{Status: status, Message: refusal})
 			case waits != nil:
 				return recoveryStart{status: status, note: waits.stays(token, c.State, forgot), waiting: true}
 			default:
@@ -321,14 +336,13 @@ func (s *server) retryStartEffect(ctx context.Context, m *supervise.Machine, tok
 		supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
 	switch {
 	case stopping != "":
-		return s.startRefusedAfterForget(m, token, forgot, stopping,
-			&Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true})
+		return startRefusedAfterForget(forgot, stopping, &Refusal{Status: http.StatusServiceUnavailable, Message: stopping})
 	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
 		return recoveryStart{status: http.StatusAccepted, started: true}
 	case err != nil && !refusedByTheMachine(err):
 		return recoveryStart{refusal: s.operationRefusal(by, "retry", token, failedAfterTheForget(err, token, forgot))}
 	case err != nil:
-		return s.operationRefusedAfterForget(m, token, forgot, by, "retry", err)
+		return s.operationRefusedAfterForget(token, forgot, by, "retry", err)
 	default:
 		return recoveryStart{status: http.StatusOK, started: true}
 	}
@@ -338,36 +352,44 @@ type freshRecovery struct {
 	recoveryStart
 	outcome  freshOutcome
 	stopStep refusedStep
-	stopErr  error
-	stopBy   supervise.SuspendSource
 }
 
-// FreshSession leaves the claim's recorded session and starts it again. ctx gets the claim-role
-// catalogue the server gives every request, as Compact's does.
-func (r *Recoveries) FreshSession(ctx context.Context, token claim.Token, by supervise.SuspendSource) (FreshSessionResponse, bool, *Refusal) {
-	m, ok := r.machineFor(token)
-	if !ok {
-		return FreshSessionResponse{}, false, &Refusal{Status: http.StatusNotFound, Code: "NO_CLAIM", Message: "no claim " + string(token)}
+// refusedNote is the phaseNotRestarted sentence of a fresh session refused after it changed the
+// claim (oldRefusal), with the state the claim stands in now.
+func (r freshRecovery) refusedNote(token claim.Token, state supervise.ClaimState) string {
+	if r.outcome == freshStopped {
+		return notStartedAgain(token, state, r.stopStep.step, r.oldOperation.err)
 	}
-	result := r.server.freshSessionEffect(pods.WithClaimRoles(ctx, r.server.roleCatalogue), m, token, by)
+	return refusedAfterForgetNote(token, r.forgot, r.refusalText, state)
+}
+
+// FreshSession leaves the claim's recorded session and starts it again.
+func (r *Recoveries) FreshSession(ctx context.Context, token claim.Token, by supervise.SuspendSource) (FreshSessionResponse, bool, *Refusal) {
+	ctx, m, refusal := r.target(ctx, token)
+	if refusal != nil {
+		return FreshSessionResponse{}, false, refusal
+	}
+	result := r.server.freshSessionEffect(ctx, m, token, by)
 	response := FreshSessionResponse{PhaseNotRestarted: result.note, result: &result}
 	if result.refusal != nil {
 		return response, false, result.refusal
 	}
 	if result.oldRefusal != nil {
+		response.PhaseNotRestarted = result.refusedNote(token, m.View().State)
 		return response, false, result.oldRefusal
 	}
 	return response, result.started, nil
 }
 
-func (s *server) stoppedFresh(m *supervise.Machine, token claim.Token, by supervise.SuspendSource,
-	step refusedStep, err error, detail ...any) freshRecovery {
+func (s *server) stoppedFresh(token claim.Token, by supervise.SuspendSource, step refusedStep, err error,
+	detail ...any) freshRecovery {
 	s.log.Warn(step.warning, append(append([]any{"claim", token}, detail...), "error", err)...)
 	refusal := operationRefusalValue(step.request, token, err)
 	refusal.AfterStop = true
 	return freshRecovery{
-		recoveryStart: recoveryStart{status: http.StatusOK, note: notStartedAgain(token, m.View().State, step.step, err), oldRefusal: refusal},
-		outcome:       freshStopped, stopStep: step, stopErr: err, stopBy: by,
+		recoveryStart: recoveryStart{status: http.StatusOK, oldRefusal: refusal,
+			oldOperation: &recoveryOperation{by: by, request: step.request, err: err}},
+		outcome: freshStopped, stopStep: step,
 	}
 }
 
@@ -378,12 +400,8 @@ func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, t
 			"%s is the project's controller: %s is what starts it — it launches a queued controller, resumes one the daemon suspended, and retries one that failed or retired — so the controller is left to that keeper, whatever state it is in, and no fresh session is run on it here",
 			token, controllerKeeperName)}}
 	}
-	if !claim.IsController(c.Role, c.Issue, c.Tree) {
-		if body := s.pauseRefusal(ctx, "fresh session", string(c.Token),
-			"a paused project starts no turn of a role but the controller's", "claim", c.Token); body != nil {
-			return freshRecovery{recoveryStart: recoveryStart{refusal: &Refusal{
-				Status: http.StatusConflict, Code: body.Code, Message: body.Error, pause: body}}}
-		}
+	if refusal := s.claimPauseRefusal(ctx, "fresh session", c); refusal != nil {
+		return freshRecovery{recoveryStart: recoveryStart{refusal: refusal}}
 	}
 	view := m.View()
 	stopped := false
@@ -393,7 +411,7 @@ func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, t
 	case view.SuspensionHeld:
 		return freshRecovery{recoveryStart: recoveryStart{refusal: makeHeldSuspensionRefusal(token, c.State, c.Role, freshSessionOp, hold)}}
 	case hold != nil:
-		return freshRecovery{recoveryStart: recoveryStart{refusal: s.holdRefusal(token, freshSessionOp, by, hold, nothingChanged)}}
+		return freshRecovery{recoveryStart: recoveryStart{refusal: s.refusalOfHold(token, freshSessionOp, by, hold, nothingChanged)}}
 	case storedWorking(c.State):
 		if refusal := s.recoveryWorkingRefusal(ctx, m, token, view, freshSessionOp); refusal != nil {
 			return freshRecovery{recoveryStart: recoveryStart{refusal: refusal}}
@@ -417,11 +435,11 @@ func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, t
 		case holdRefusal(err):
 			s.log.Warn("api: a suspension above the caller took the agent over before the fresh session's forget, which kept its session",
 				"claim", token, "session", session, "stopped", stopped, "error", err)
-			refusal := s.holdRefusal(token, freshSessionOp, by, err, outcome)
+			refusal := s.refusalOfHold(token, freshSessionOp, by, err, outcome)
 			refusal.AfterStop = stopped
 			return freshRecovery{recoveryStart: recoveryStart{refusal: refusal}}
 		case err != nil && stopped:
-			return s.stoppedFresh(m, token, by, forgetAfterTheStop, err, "session", session)
+			return s.stoppedFresh(token, by, forgetAfterTheStop, err, "session", session)
 		case err != nil:
 			return freshRecovery{recoveryStart: recoveryStart{refusal: s.operationRefusal(by, "forget-session", token, err)}}
 		}
@@ -445,21 +463,21 @@ func (s *server) freshSessionEffect(ctx context.Context, m *supervise.Machine, t
 	switch {
 	case stopping != "" && stopped:
 		return freshRecovery{recoveryStart: recoveryStart{refusal: &Refusal{Status: http.StatusServiceUnavailable,
-			Message: stopping, sentenceOnly: true, AfterStop: true}}}
+			Message: stopping, AfterStop: true}}}
 	case stopping != "":
-		return freshRecovery{recoveryStart: s.startRefusedAfterForget(m, token, forgot, stopping,
-			&Refusal{Status: http.StatusServiceUnavailable, Message: stopping, sentenceOnly: true}), outcome: freshLeft}
+		return freshRecovery{recoveryStart: startRefusedAfterForget(forgot, stopping,
+			&Refusal{Status: http.StatusServiceUnavailable, Message: stopping}), outcome: freshLeft}
 	case err != nil && stopped:
-		return s.stoppedFresh(m, token, by, resumeAfterTheStop, err, "state", m.View().State)
+		return s.stoppedFresh(token, by, resumeAfterTheStop, err, "state", m.View().State)
 	case holdRefusal(err):
 		_, heldBy, lifts, _ := holdSentences(token, err)
-		return freshRecovery{recoveryStart: s.startRefusedAfterForget(m, token, forgot, "it is "+heldBy+". "+lifts,
-			s.holdRefusal(token, freshSessionOp, by, err, outcome)), outcome: freshLeft}
+		return freshRecovery{recoveryStart: startRefusedAfterForget(forgot, "it is "+heldBy+". "+lifts,
+			s.refusalOfHold(token, freshSessionOp, by, err, outcome)), outcome: freshLeft}
 	case err != nil && !refusedByTheMachine(err):
 		return freshRecovery{recoveryStart: recoveryStart{refusal: s.operationRefusal(by, "resume", token,
 			failedAfterTheForget(err, token, forgot))}, outcome: freshLeft}
 	case err != nil:
-		return freshRecovery{recoveryStart: s.operationRefusedAfterForget(m, token, forgot, by, "resume", err), outcome: freshLeft}
+		return freshRecovery{recoveryStart: s.operationRefusedAfterForget(token, forgot, by, "resume", err), outcome: freshLeft}
 	}
 	result := freshRecovery{recoveryStart: recoveryStart{status: http.StatusOK, started: true}, outcome: freshStarted}
 	if underWay {
