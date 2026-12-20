@@ -1,5 +1,5 @@
 {
- "base_commit": "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
+ "base_commit": "8e79a10179f1c7ecc5bdb72e02010c3f33810ec3",
  "sites": [
   {
    "table": "artifacts",
@@ -444,7 +444,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/server.go:3139",
+   "pos": "internal/dispatch/api/server.go:3156",
    "rule": "keyed",
    "keys": [
     "key"
@@ -654,7 +654,7 @@
   },
   {
    "table": "people",
-   "pos": "internal/dispatch/store/peoplestore/people.go:260",
+   "pos": "internal/dispatch/store/peoplestore/people.go:247",
    "rule": "keyed",
    "keys": [
     "email"
@@ -662,7 +662,7 @@
   },
   {
    "table": "people",
-   "pos": "internal/dispatch/store/peoplestore/people.go:247",
+   "pos": "internal/dispatch/store/peoplestore/people.go:260",
    "rule": "keyed",
    "keys": [
     "email"
@@ -767,6 +767,22 @@
    ]
   },
   {
+   "table": "user_sessions",
+   "pos": "internal/dispatch/store/peoplestore/sessions.go:84",
+   "rule": "keyed",
+   "keys": [
+    "login"
+   ]
+  },
+  {
+   "table": "people",
+   "pos": "internal/dispatch/store/peoplestore/people.go:268",
+   "rule": "keyed",
+   "keys": [
+    "email"
+   ]
+  },
+  {
    "table": "people",
    "pos": "internal/dispatch/store/peoplestore/people.go:345",
    "rule": "keyed",
@@ -785,22 +801,6 @@
   {
    "table": "people",
    "pos": "internal/dispatch/store/peoplestore/people.go:358",
-   "rule": "keyed",
-   "keys": [
-    "email"
-   ]
-  },
-  {
-   "table": "user_sessions",
-   "pos": "internal/dispatch/store/peoplestore/sessions.go:84",
-   "rule": "keyed",
-   "keys": [
-    "login"
-   ]
-  },
-  {
-   "table": "people",
-   "pos": "internal/dispatch/store/peoplestore/people.go:268",
    "rule": "keyed",
    "keys": [
     "email"
@@ -1134,7 +1134,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/graphstore/read.go:83",
+   "pos": "internal/dispatch/graphstore/read.go:86",
    "rule": "keyed",
    "keys": [
     "to_id",
@@ -1268,7 +1268,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/graphstore/read.go:254",
+   "pos": "internal/dispatch/graphstore/read.go:257",
    "rule": "keyed",
    "keys": [
     "id",
@@ -1287,7 +1287,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/graphstore/read.go:330",
+   "pos": "internal/dispatch/graphstore/read.go:333",
    "rule": "matched",
    "match": {
     "kind": [
@@ -1297,7 +1297,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/graphstore/read.go:330",
+   "pos": "internal/dispatch/graphstore/read.go:333",
    "rule": "whole"
   },
   {
@@ -2154,14 +2154,6 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/docs/mutation.go:3363",
-   "rule": "keyed",
-   "keys": [
-    "artifact_id"
-   ]
-  },
-  {
-   "table": "doc_updates",
    "pos": "internal/dispatch/docs/mutation.go:3390",
    "rule": "keyed",
    "keys": [
@@ -2169,8 +2161,16 @@
    ]
   },
   {
+   "table": "doc_updates",
+   "pos": "internal/dispatch/docs/mutation.go:3417",
+   "rule": "keyed",
+   "keys": [
+    "artifact_id"
+   ]
+  },
+  {
    "table": "artifacts",
-   "pos": "internal/dispatch/docs/service.go:818",
+   "pos": "internal/dispatch/docs/service.go:826",
    "rule": "keyed",
    "keys": [
     "id"
@@ -2178,7 +2178,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/docs/service.go:827",
+   "pos": "internal/dispatch/docs/service.go:835",
    "rule": "keyed",
    "keys": [
     "id"
@@ -2186,7 +2186,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/docs/service.go:827",
+   "pos": "internal/dispatch/docs/service.go:835",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2194,7 +2194,7 @@
   },
   {
    "table": "artifact_retirements",
-   "pos": "internal/dispatch/docs/service.go:827",
+   "pos": "internal/dispatch/docs/service.go:835",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2202,7 +2202,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/docs/service.go:834",
+   "pos": "internal/dispatch/docs/service.go:842",
    "rule": "keyed",
    "keys": [
     "key"
@@ -2210,7 +2210,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/docs/service.go:834",
+   "pos": "internal/dispatch/docs/service.go:842",
    "rule": "keyed",
    "keys": [
     "id"
@@ -2218,7 +2218,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/docs/service.go:834",
+   "pos": "internal/dispatch/docs/service.go:842",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2226,7 +2226,7 @@
   },
   {
    "table": "artifact_retirements",
-   "pos": "internal/dispatch/docs/service.go:834",
+   "pos": "internal/dispatch/docs/service.go:842",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2274,7 +2274,7 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/docs/rebuild.go:425",
+   "pos": "internal/dispatch/docs/rebuild.go:429",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2404,7 +2404,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/docs/service.go:4062",
+   "pos": "internal/dispatch/docs/service.go:4076",
    "rule": "keyed",
    "keys": [
     "id"
@@ -2417,7 +2417,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/docs/service.go:4062",
+   "pos": "internal/dispatch/docs/service.go:4076",
    "rule": "keyed",
    "keys": [
     "key"
@@ -2425,7 +2425,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/docs/service.go:4062",
+   "pos": "internal/dispatch/docs/service.go:4076",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2433,7 +2433,7 @@
   },
   {
    "table": "doc_updates",
-   "pos": "internal/dispatch/docs/service.go:2639",
+   "pos": "internal/dispatch/docs/service.go:2647",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2449,7 +2449,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/docs/mutation.go:1587",
+   "pos": "internal/dispatch/docs/mutation.go:1605",
    "rule": "keyed",
    "keys": [
     "block_artifact_id"
@@ -2462,7 +2462,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/docs/mutation.go:1587",
+   "pos": "internal/dispatch/docs/mutation.go:1605",
    "rule": "keyed",
    "keys": [
     "id"
@@ -2470,7 +2470,7 @@
   },
   {
    "table": "document_blocks",
-   "pos": "internal/dispatch/docs/mutation.go:1587",
+   "pos": "internal/dispatch/docs/mutation.go:1605",
    "rule": "keyed",
    "keys": [
     "artifact_id",
@@ -2509,7 +2509,7 @@
   },
   {
    "table": "doc_checkpoints",
-   "pos": "internal/dispatch/docs/mutation.go:3571",
+   "pos": "internal/dispatch/docs/mutation.go:3598",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2517,7 +2517,7 @@
   },
   {
    "table": "doc_updates",
-   "pos": "internal/dispatch/docs/mutation.go:3571",
+   "pos": "internal/dispatch/docs/mutation.go:3598",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2771,7 +2771,7 @@
   },
   {
    "table": "doc_updates",
-   "pos": "internal/dispatch/docs/service.go:2655",
+   "pos": "internal/dispatch/docs/service.go:2663",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2779,7 +2779,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/docs/service.go:2655",
+   "pos": "internal/dispatch/docs/service.go:2663",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2787,7 +2787,7 @@
   },
   {
    "table": "doc_retired_clients",
-   "pos": "internal/dispatch/docs/upload_rebuild.go:85",
+   "pos": "internal/dispatch/docs/upload_rebuild.go:93",
    "rule": "conflict",
    "inserted": {
     "artifact_id": {
@@ -2850,7 +2850,7 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/docs/mutation.go:3597",
+   "pos": "internal/dispatch/docs/mutation.go:3624",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -2881,7 +2881,7 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/docs/mutation.go:2327",
+   "pos": "internal/dispatch/docs/mutation.go:2345",
    "rule": "keyed",
    "keys": [
     "artifact_id",
@@ -3106,7 +3106,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/docs/mutation.go:879",
+   "pos": "internal/dispatch/docs/mutation.go:897",
    "rule": "keyed",
    "keys": [
     "id"
@@ -3218,7 +3218,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/docs/mutation.go:1499",
+   "pos": "internal/dispatch/docs/mutation.go:1517",
    "rule": "keyed",
    "keys": [
     "block_artifact_id"
@@ -4297,7 +4297,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/refs/held_document_blocks.go:202",
+   "pos": "internal/dispatch/refs/held_document_blocks.go:206",
    "rule": "keyed",
    "keys": [
     "to_id"
@@ -4316,7 +4316,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/held_document_blocks.go:202",
+   "pos": "internal/dispatch/refs/held_document_blocks.go:206",
    "rule": "matched",
    "match": {
     "kind": [
@@ -4326,7 +4326,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/refs/held_document_blocks.go:202",
+   "pos": "internal/dispatch/refs/held_document_blocks.go:206",
    "rule": "matched",
    "match": {
     "from_kind": [
@@ -7063,7 +7063,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/refs/backlink_counts.go:523",
+   "pos": "internal/dispatch/refs/backlink_counts.go:527",
    "rule": "whole"
   },
   {
@@ -7185,7 +7185,7 @@
   },
   {
    "table": "refs",
-   "pos": "internal/dispatch/refs/backlink_counts.go:872",
+   "pos": "internal/dispatch/refs/backlink_counts.go:876",
    "rule": "keyed",
    "keys": [
     "from_kind"
@@ -7224,7 +7224,7 @@
   },
   {
    "table": "block_refs",
-   "pos": "internal/dispatch/refs/backlink_counts.go:957",
+   "pos": "internal/dispatch/refs/backlink_counts.go:961",
    "rule": "keyed",
    "keys": [
     "to_id"
@@ -7240,7 +7240,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/backlink_counts.go:957",
+   "pos": "internal/dispatch/refs/backlink_counts.go:961",
    "rule": "matched",
    "match": {
     "kind": [
@@ -7250,7 +7250,7 @@
   },
   {
    "table": "block_refs",
-   "pos": "internal/dispatch/refs/backlink_counts.go:957",
+   "pos": "internal/dispatch/refs/backlink_counts.go:961",
    "rule": "matched",
    "match": {
     "node_kind": [
@@ -7263,7 +7263,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/backlink_counts.go:445",
+   "pos": "internal/dispatch/refs/backlink_counts.go:449",
    "rule": "keyed",
    "keys": [
     "id",
@@ -7656,7 +7656,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/refs/graph.go:630",
+   "pos": "internal/dispatch/refs/graph.go:638",
    "rule": "keyed",
    "keys": [
     "ref_key"
@@ -7664,7 +7664,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/refs/graph.go:653",
+   "pos": "internal/dispatch/refs/graph.go:661",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7672,7 +7672,7 @@
   },
   {
    "table": "block_refs",
-   "pos": "internal/dispatch/refs/graph.go:653",
+   "pos": "internal/dispatch/refs/graph.go:661",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -7680,7 +7680,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/graph.go:667",
+   "pos": "internal/dispatch/refs/graph.go:675",
    "rule": "keyed",
    "keys": [
     "kind"
@@ -7688,7 +7688,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/refs/graph.go:667",
+   "pos": "internal/dispatch/refs/graph.go:675",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7696,7 +7696,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/graph.go:667",
+   "pos": "internal/dispatch/refs/graph.go:675",
    "rule": "keyed",
    "keys": [
     "id",
@@ -7705,7 +7705,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/graph.go:676",
+   "pos": "internal/dispatch/refs/graph.go:684",
    "rule": "keyed",
    "keys": [
     "kind"
@@ -7713,7 +7713,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/refs/graph.go:676",
+   "pos": "internal/dispatch/refs/graph.go:684",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7721,7 +7721,7 @@
   },
   {
    "table": "graph_nodes",
-   "pos": "internal/dispatch/refs/graph.go:676",
+   "pos": "internal/dispatch/refs/graph.go:684",
    "rule": "keyed",
    "keys": [
     "id",
@@ -7730,12 +7730,12 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/refs/graph.go:695",
+   "pos": "internal/dispatch/refs/graph.go:703",
    "rule": "whole-unclassified"
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/refs/graph.go:701",
+   "pos": "internal/dispatch/refs/graph.go:709",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7743,7 +7743,7 @@
   },
   {
    "table": "comment_blocks",
-   "pos": "internal/dispatch/refs/graph.go:701",
+   "pos": "internal/dispatch/refs/graph.go:709",
    "rule": "keyed",
    "keys": [
     "node_id"
@@ -7751,7 +7751,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/refs/graph.go:625",
+   "pos": "internal/dispatch/refs/graph.go:633",
    "rule": "whole"
   },
   {
@@ -8434,21 +8434,6 @@
    ]
   },
   {
-   "table": "graph_tuples",
-   "pos": "internal/dispatch/refs/interaction_nodes.go:121",
-   "rule": "keyed",
-   "keys": [
-    "from_id",
-    "from_kind",
-    "kind"
-   ],
-   "match": {
-    "to_kind": [
-     "value"
-    ]
-   }
-  },
-  {
    "table": "going_requests",
    "pos": "internal/dispatch/refs/interaction_nodes.go:121",
    "rule": "whole"
@@ -8488,6 +8473,21 @@
    ]
   },
   {
+   "table": "graph_tuples",
+   "pos": "internal/dispatch/refs/interaction_nodes.go:121",
+   "rule": "keyed",
+   "keys": [
+    "from_id",
+    "from_kind",
+    "kind"
+   ],
+   "match": {
+    "to_kind": [
+     "value"
+    ]
+   }
+  },
+  {
    "table": "going_requests",
    "pos": "internal/dispatch/graphstore/interaction.go:64",
    "rule": "keyed",
@@ -8521,12 +8521,12 @@
   },
   {
    "table": "broadcasts",
-   "pos": "internal/dispatch/api/broadcasts.go:696",
+   "pos": "internal/dispatch/api/broadcasts.go:703",
    "rule": "whole"
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/broadcasts.go:696",
+   "pos": "internal/dispatch/api/broadcasts.go:703",
    "rule": "keyed",
    "keys": [
     "broadcast_id"
@@ -8534,7 +8534,7 @@
   },
   {
    "table": "message_deliveries",
-   "pos": "internal/dispatch/api/broadcasts.go:696",
+   "pos": "internal/dispatch/api/broadcasts.go:703",
    "rule": "keyed",
    "keys": [
     "message_id"
@@ -8542,7 +8542,7 @@
   },
   {
    "table": "broadcasts",
-   "pos": "internal/dispatch/api/broadcasts.go:775",
+   "pos": "internal/dispatch/api/broadcasts.go:782",
    "rule": "keyed",
    "keys": [
     "id"
@@ -8550,7 +8550,7 @@
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/broadcasts.go:803",
+   "pos": "internal/dispatch/api/broadcasts.go:810",
    "rule": "keyed",
    "keys": [
     "broadcast_id"
@@ -10562,7 +10562,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/handoff_bodies.go:125",
+   "pos": "internal/dispatch/api/handoff_bodies.go:128",
    "rule": "keyed",
    "keys": [
     "key"
@@ -10570,7 +10570,7 @@
   },
   {
    "table": "handoffs",
-   "pos": "internal/dispatch/api/handoff_bodies.go:128",
+   "pos": "internal/dispatch/api/handoff_bodies.go:131",
    "rule": "keyed",
    "keys": [
     "id",
@@ -10651,7 +10651,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:661",
+   "pos": "internal/dispatch/workflowstore/read.go:666",
    "rule": "keyed",
    "keys": [
     "to_id"
@@ -10670,7 +10670,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:661",
+   "pos": "internal/dispatch/workflowstore/read.go:666",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -10684,7 +10684,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:661",
+   "pos": "internal/dispatch/workflowstore/read.go:666",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -10693,7 +10693,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:673",
+   "pos": "internal/dispatch/workflowstore/read.go:678",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -10707,7 +10707,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:673",
+   "pos": "internal/dispatch/workflowstore/read.go:678",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -11434,7 +11434,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/steps.go:446",
+   "pos": "internal/dispatch/api/steps.go:460",
    "rule": "keyed",
    "keys": [
     "key"
@@ -11442,7 +11442,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:182",
+   "pos": "internal/dispatch/workflowstore/read.go:187",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -11463,7 +11463,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/read.go:182",
+   "pos": "internal/dispatch/workflowstore/read.go:187",
    "rule": "keyed",
    "keys": [
     "id",
@@ -11472,7 +11472,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:141",
+   "pos": "internal/dispatch/workflowstore/read.go:146",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -11493,7 +11493,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/read.go:141",
+   "pos": "internal/dispatch/workflowstore/read.go:146",
    "rule": "keyed",
    "keys": [
     "id",
@@ -11502,7 +11502,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:141",
+   "pos": "internal/dispatch/workflowstore/read.go:146",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -11516,7 +11516,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:141",
+   "pos": "internal/dispatch/workflowstore/read.go:146",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -11569,6 +11569,22 @@
    "rule": "whole"
   },
   {
+   "table": "document_indexed_versions",
+   "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
+   "rule": "keyed",
+   "keys": [
+    "artifact_id"
+   ]
+  },
+  {
+   "table": "document_block_texts",
+   "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
+   "rule": "keyed",
+   "keys": [
+    "artifact_id"
+   ]
+  },
+  {
    "table": "document_blocks",
    "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
    "rule": "keyed",
@@ -11586,22 +11602,6 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
-   "rule": "keyed",
-   "keys": [
-    "artifact_id"
-   ]
-  },
-  {
-   "table": "document_indexed_versions",
-   "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
-   "rule": "keyed",
-   "keys": [
-    "artifact_id"
-   ]
-  },
-  {
-   "table": "document_block_texts",
    "pos": "internal/dispatch/refs/reasoning_nodes.go:556",
    "rule": "keyed",
    "keys": [
@@ -11728,6 +11728,14 @@
    "rule": "whole"
   },
   {
+   "table": "document_blocks",
+   "pos": "internal/dispatch/refs/reasoning_nodes.go:451",
+   "rule": "keyed",
+   "keys": [
+    "node_id"
+   ]
+  },
+  {
    "table": "artifact_retirements",
    "pos": "internal/dispatch/refs/reasoning_nodes.go:451",
    "rule": "keyed",
@@ -11741,14 +11749,6 @@
    "rule": "keyed",
    "keys": [
     "artifact_id"
-   ]
-  },
-  {
-   "table": "document_blocks",
-   "pos": "internal/dispatch/refs/reasoning_nodes.go:451",
-   "rule": "keyed",
-   "keys": [
-    "node_id"
    ]
   },
   {
@@ -13564,7 +13564,7 @@
   },
   {
    "table": "merge_window_code_owners",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:257",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:406",
    "rule": "keyed",
    "keys": [
     "repo"
@@ -13572,7 +13572,7 @@
   },
   {
    "table": "pull_request_window_files",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:268",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:417",
    "rule": "keyed",
    "keys": [
     "base_ref",
@@ -13583,7 +13583,7 @@
   },
   {
    "table": "pull_request_heads",
-   "pos": "internal/dispatch/delivery/window_code_owners.go:268",
+   "pos": "internal/dispatch/delivery/window_code_owners.go:417",
    "rule": "keyed",
    "keys": [
     "base_ref",
@@ -14325,7 +14325,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/workflowstore/read.go:316",
+   "pos": "internal/dispatch/workflowstore/read.go:321",
    "rule": "keyed",
    "keys": [
     "project_key"
@@ -14338,7 +14338,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:316",
+   "pos": "internal/dispatch/workflowstore/read.go:321",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -14356,7 +14356,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/read.go:316",
+   "pos": "internal/dispatch/workflowstore/read.go:321",
    "rule": "keyed",
    "keys": [
     "id",
@@ -14365,7 +14365,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:316",
+   "pos": "internal/dispatch/workflowstore/read.go:321",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -14387,7 +14387,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:316",
+   "pos": "internal/dispatch/workflowstore/read.go:321",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -14397,7 +14397,7 @@
   },
   {
    "table": "workflow_tuples",
-   "pos": "internal/dispatch/workflowstore/read.go:316",
+   "pos": "internal/dispatch/workflowstore/read.go:321",
    "rule": "keyed",
    "keys": [
     "from_id",
@@ -14691,7 +14691,7 @@
   },
   {
    "table": "embeddings_project_key_backfill",
-   "pos": "internal/dispatch/api/search.go:3583",
+   "pos": "internal/dispatch/api/search.go:3589",
    "rule": "whole"
   },
   {
@@ -14882,7 +14882,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/refs/graph.go:1041",
+   "pos": "internal/dispatch/refs/graph.go:1049",
    "rule": "keyed",
    "keys": [
     "id"
@@ -14890,7 +14890,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/refs/graph.go:1041",
+   "pos": "internal/dispatch/refs/graph.go:1049",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -14898,7 +14898,7 @@
   },
   {
    "table": "document_blocks",
-   "pos": "internal/dispatch/refs/graph.go:1041",
+   "pos": "internal/dispatch/refs/graph.go:1049",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -14906,7 +14906,7 @@
   },
   {
    "table": "document_indexed_versions",
-   "pos": "internal/dispatch/refs/graph.go:1041",
+   "pos": "internal/dispatch/refs/graph.go:1049",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -14914,7 +14914,7 @@
   },
   {
    "table": "document_block_texts",
-   "pos": "internal/dispatch/refs/graph.go:1041",
+   "pos": "internal/dispatch/refs/graph.go:1049",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -14922,7 +14922,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/refs/graph.go:1047",
+   "pos": "internal/dispatch/refs/graph.go:1055",
    "rule": "whole"
   },
   {
@@ -15471,7 +15471,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search.go:3157",
+   "pos": "internal/dispatch/api/search.go:3161",
    "rule": "keyed",
    "keys": [
     "id"
@@ -15479,7 +15479,7 @@
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/search.go:3157",
+   "pos": "internal/dispatch/api/search.go:3161",
    "rule": "keyed",
    "keys": [
     "id"
@@ -15752,32 +15752,32 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search.go:567",
+   "pos": "internal/dispatch/api/search.go:568",
    "rule": "whole-unclassified"
   },
   {
    "table": "document_block_texts",
-   "pos": "internal/dispatch/api/search.go:567",
+   "pos": "internal/dispatch/api/search.go:568",
    "rule": "whole-unclassified"
   },
   {
    "table": "comment_block_texts",
-   "pos": "internal/dispatch/api/search.go:567",
+   "pos": "internal/dispatch/api/search.go:568",
    "rule": "whole-unclassified"
   },
   {
    "table": "ask_block_texts",
-   "pos": "internal/dispatch/api/search.go:567",
+   "pos": "internal/dispatch/api/search.go:568",
    "rule": "whole-unclassified"
   },
   {
    "table": "message_blocks",
-   "pos": "internal/dispatch/api/search.go:567",
+   "pos": "internal/dispatch/api/search.go:568",
    "rule": "whole-unclassified"
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/api/search.go:560",
+   "pos": "internal/dispatch/api/search.go:561",
    "rule": "whole"
   },
   {
@@ -16109,72 +16109,72 @@
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:1688",
+   "pos": "internal/dispatch/api/search.go:1690",
    "rule": "whole-unclassified"
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search.go:1688",
+   "pos": "internal/dispatch/api/search.go:1690",
    "rule": "whole-unclassified"
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:1688",
+   "pos": "internal/dispatch/api/search.go:1690",
    "rule": "whole-unclassified"
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search.go:1688",
+   "pos": "internal/dispatch/api/search.go:1690",
    "rule": "whole-unclassified"
   },
   {
    "table": "document_search",
-   "pos": "internal/dispatch/api/search.go:1688",
+   "pos": "internal/dispatch/api/search.go:1690",
    "rule": "whole-unclassified"
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/api/search.go:1688",
+   "pos": "internal/dispatch/api/search.go:1690",
    "rule": "whole-unclassified"
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:1717",
+   "pos": "internal/dispatch/api/search.go:1719",
    "rule": "whole-unclassified"
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/search.go:1717",
+   "pos": "internal/dispatch/api/search.go:1719",
    "rule": "whole-unclassified"
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:1717",
+   "pos": "internal/dispatch/api/search.go:1719",
    "rule": "whole-unclassified"
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search.go:1717",
+   "pos": "internal/dispatch/api/search.go:1719",
    "rule": "whole-unclassified"
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search.go:1717",
+   "pos": "internal/dispatch/api/search.go:1719",
    "rule": "whole-unclassified"
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:1732",
+   "pos": "internal/dispatch/api/search.go:1734",
    "rule": "whole-unclassified"
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/search.go:1732",
+   "pos": "internal/dispatch/api/search.go:1734",
    "rule": "whole-unclassified"
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:1732",
+   "pos": "internal/dispatch/api/search.go:1734",
    "rule": "whole-unclassified"
   },
   {
@@ -16721,22 +16721,22 @@
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:2156",
+   "pos": "internal/dispatch/api/search.go:2158",
    "rule": "whole-unclassified"
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:2156",
+   "pos": "internal/dispatch/api/search.go:2158",
    "rule": "whole-unclassified"
   },
   {
    "table": "embeddings_project_key_backfill",
-   "pos": "internal/dispatch/api/search.go:2156",
+   "pos": "internal/dispatch/api/search.go:2158",
    "rule": "whole-unclassified"
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:2320",
+   "pos": "internal/dispatch/api/search.go:2324",
    "rule": "keyed",
    "keys": [
     "model"
@@ -16749,7 +16749,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search.go:2320",
+   "pos": "internal/dispatch/api/search.go:2324",
    "rule": "keyed",
    "keys": [
     "id"
@@ -16757,7 +16757,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:2320",
+   "pos": "internal/dispatch/api/search.go:2324",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16765,7 +16765,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search.go:2320",
+   "pos": "internal/dispatch/api/search.go:2324",
    "rule": "keyed",
    "keys": [
     "id"
@@ -16773,7 +16773,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search.go:2320",
+   "pos": "internal/dispatch/api/search.go:2324",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16781,7 +16781,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/api/search.go:2327",
+   "pos": "internal/dispatch/api/search.go:2331",
    "rule": "whole"
   },
   {
@@ -16810,7 +16810,7 @@
   },
   {
    "table": "graph_tuples",
-   "pos": "internal/dispatch/api/search.go:1971",
+   "pos": "internal/dispatch/api/search.go:1973",
    "rule": "whole"
   },
   {
@@ -16845,17 +16845,17 @@
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:2226",
+   "pos": "internal/dispatch/api/search.go:2228",
    "rule": "whole-unclassified"
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:2226",
+   "pos": "internal/dispatch/api/search.go:2228",
    "rule": "whole-unclassified"
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:2361",
+   "pos": "internal/dispatch/api/search.go:2365",
    "rule": "keyed",
    "keys": [
     "model"
@@ -16868,7 +16868,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search.go:2361",
+   "pos": "internal/dispatch/api/search.go:2365",
    "rule": "keyed",
    "keys": [
     "id"
@@ -16876,17 +16876,17 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search.go:2361",
+   "pos": "internal/dispatch/api/search.go:2365",
    "rule": "whole"
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search.go:2361",
+   "pos": "internal/dispatch/api/search.go:2365",
    "rule": "whole"
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search.go:2361",
+   "pos": "internal/dispatch/api/search.go:2365",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16902,7 +16902,7 @@
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:2069",
+   "pos": "internal/dispatch/api/search.go:2071",
    "rule": "whole-unclassified"
   },
   {
@@ -16915,7 +16915,7 @@
   },
   {
    "table": "embeddings",
-   "pos": "internal/dispatch/api/search.go:2059",
+   "pos": "internal/dispatch/api/search.go:2061",
    "rule": "matched",
    "match": {
     "kind": [
@@ -17899,7 +17899,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/v2_asks.go:1068",
+   "pos": "internal/dispatch/api/v2_asks.go:1078",
    "rule": "whole"
   },
   {
@@ -17967,7 +17967,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/v2_issues.go:465",
+   "pos": "internal/dispatch/api/v2_issues.go:466",
    "rule": "keyed",
    "keys": [
     "id"
@@ -17975,7 +17975,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/api/v2_issues.go:465",
+   "pos": "internal/dispatch/api/v2_issues.go:466",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -17983,7 +17983,7 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/api/v2_issues.go:465",
+   "pos": "internal/dispatch/api/v2_issues.go:466",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -17991,7 +17991,7 @@
   },
   {
    "table": "artifact_retirements",
-   "pos": "internal/dispatch/api/v2_issues.go:465",
+   "pos": "internal/dispatch/api/v2_issues.go:466",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -17999,7 +17999,7 @@
   },
   {
    "table": "artifact_version_counts",
-   "pos": "internal/dispatch/api/v2_issues.go:465",
+   "pos": "internal/dispatch/api/v2_issues.go:466",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -18421,7 +18421,7 @@
   },
   {
    "table": "events",
-   "pos": "internal/dispatch/api/comment_delivery.go:1626",
+   "pos": "internal/dispatch/api/comment_delivery.go:1625",
    "rule": "keyed",
    "keys": [
     "payload.id"
@@ -18434,7 +18434,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/comment_delivery.go:1626",
+   "pos": "internal/dispatch/api/comment_delivery.go:1625",
    "rule": "keyed",
    "keys": [
     "key"
@@ -18442,7 +18442,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/comment_delivery.go:1626",
+   "pos": "internal/dispatch/api/comment_delivery.go:1625",
    "rule": "keyed",
    "keys": [
     "id"
@@ -19141,7 +19141,7 @@
   },
   {
    "table": "github_rate_limits",
-   "pos": "internal/dispatch/githubapp/ratelimit/ratelimit.go:177",
+   "pos": "internal/dispatch/githubapp/ratelimit/ratelimit.go:187",
    "rule": "keyed",
    "keys": [
     "scope"
@@ -19149,7 +19149,7 @@
   },
   {
    "table": "github_rate_limits",
-   "pos": "internal/dispatch/githubapp/ratelimit/ratelimit.go:115",
+   "pos": "internal/dispatch/githubapp/ratelimit/ratelimit.go:126",
    "rule": "keyed",
    "keys": [
     "scope"
@@ -19157,7 +19157,7 @@
   },
   {
    "table": "github_rate_limits",
-   "pos": "internal/dispatch/githubapp/ratelimit/ratelimit.go:76",
+   "pos": "internal/dispatch/githubapp/ratelimit/ratelimit.go:87",
    "rule": "keyed",
    "keys": [
     "scope"
@@ -20419,7 +20419,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/ask_asked_of.go:117",
+   "pos": "internal/dispatch/api/ask_asked_of.go:123",
    "rule": "keyed",
    "keys": [
     "id"
@@ -20427,7 +20427,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/ask_asked_of.go:117",
+   "pos": "internal/dispatch/api/ask_asked_of.go:123",
    "rule": "keyed",
    "keys": [
     "key"
@@ -20435,7 +20435,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/ask_asked_of.go:117",
+   "pos": "internal/dispatch/api/ask_asked_of.go:123",
    "rule": "keyed",
    "keys": [
     "id"
@@ -20443,7 +20443,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/ask_asked_of.go:117",
+   "pos": "internal/dispatch/api/ask_asked_of.go:123",
    "rule": "keyed",
    "keys": [
     "key"
@@ -20451,7 +20451,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/ask_asked_of.go:138",
+   "pos": "internal/dispatch/api/ask_asked_of.go:144",
    "rule": "keyed",
    "keys": [
     "id"
@@ -21115,7 +21115,7 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/api/server.go:3218",
+   "pos": "internal/dispatch/api/server.go:3235",
    "rule": "keyed",
    "keys": [
     "artifact_id",
@@ -21808,7 +21808,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/docs/mutation.go:2421",
+   "pos": "internal/dispatch/docs/mutation.go:2439",
    "rule": "keyed",
    "keys": [
     "anchor.artifact_id",
@@ -21817,7 +21817,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/docs/mutation.go:2421",
+   "pos": "internal/dispatch/docs/mutation.go:2439",
    "rule": "keyed",
    "keys": [
     "anchor.mark_id"
@@ -21825,7 +21825,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/docs/mutation.go:2442",
+   "pos": "internal/dispatch/docs/mutation.go:2460",
    "rule": "keyed",
    "keys": [
     "anchor.artifact_id",
@@ -21834,7 +21834,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/docs/mutation.go:2442",
+   "pos": "internal/dispatch/docs/mutation.go:2460",
    "rule": "keyed",
    "keys": [
     "anchor.mark_id"
@@ -21842,7 +21842,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/ask_transitions.go:723",
+   "pos": "internal/dispatch/api/ask_transitions.go:745",
    "rule": "keyed",
    "keys": [
     "id"
@@ -21850,7 +21850,7 @@
   },
   {
    "table": "events",
-   "pos": "internal/dispatch/api/ask_transitions.go:723",
+   "pos": "internal/dispatch/api/ask_transitions.go:745",
    "rule": "keyed",
    "keys": [
     "payload.id"
@@ -21866,7 +21866,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/ask_transitions.go:820",
+   "pos": "internal/dispatch/api/ask_transitions.go:842",
    "rule": "keyed",
    "keys": [
     "id"
@@ -21874,7 +21874,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/ask_transitions.go:820",
+   "pos": "internal/dispatch/api/ask_transitions.go:842",
    "rule": "keyed",
    "keys": [
     "id"
@@ -21882,12 +21882,12 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/ask_transitions.go:820",
+   "pos": "internal/dispatch/api/ask_transitions.go:842",
    "rule": "whole"
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/ask_transitions.go:820",
+   "pos": "internal/dispatch/api/ask_transitions.go:842",
    "rule": "keyed",
    "keys": [
     "issue_key"
@@ -21895,7 +21895,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/api/ask_transitions.go:820",
+   "pos": "internal/dispatch/api/ask_transitions.go:842",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -21953,7 +21953,7 @@
   },
   {
    "table": "comment_mentions",
-   "pos": "internal/dispatch/api/comment_delivery.go:1740",
+   "pos": "internal/dispatch/api/comment_delivery.go:1739",
    "rule": "keyed",
    "keys": [
     "comment_id"
@@ -21961,7 +21961,7 @@
   },
   {
    "table": "comment_mentions",
-   "pos": "internal/dispatch/api/comment_delivery.go:672",
+   "pos": "internal/dispatch/api/comment_delivery.go:671",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -21970,7 +21970,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:681",
+   "pos": "internal/dispatch/api/comment_delivery.go:680",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -21980,7 +21980,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:681",
+   "pos": "internal/dispatch/api/comment_delivery.go:680",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -21989,7 +21989,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:681",
+   "pos": "internal/dispatch/api/comment_delivery.go:680",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -22004,7 +22004,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:721",
+   "pos": "internal/dispatch/api/comment_delivery.go:720",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -22018,7 +22018,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:1031",
+   "pos": "internal/dispatch/api/comment_delivery.go:1030",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22034,7 +22034,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:1328",
+   "pos": "internal/dispatch/api/comment_delivery.go:1327",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22050,7 +22050,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:1515",
+   "pos": "internal/dispatch/api/comment_delivery.go:1514",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -22064,7 +22064,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:784",
+   "pos": "internal/dispatch/api/comment_delivery.go:783",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22079,7 +22079,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:760",
+   "pos": "internal/dispatch/api/comment_delivery.go:759",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22089,7 +22089,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:598",
+   "pos": "internal/dispatch/api/comment_delivery.go:597",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -22098,7 +22098,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:911",
+   "pos": "internal/dispatch/api/comment_delivery.go:910",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22113,7 +22113,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:911",
+   "pos": "internal/dispatch/api/comment_delivery.go:910",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -22128,7 +22128,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:922",
+   "pos": "internal/dispatch/api/comment_delivery.go:921",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22138,7 +22138,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:843",
+   "pos": "internal/dispatch/api/comment_delivery.go:842",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22154,7 +22154,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:856",
+   "pos": "internal/dispatch/api/comment_delivery.go:855",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22164,7 +22164,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:1071",
+   "pos": "internal/dispatch/api/comment_delivery.go:1070",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22180,7 +22180,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/model/model.go:3720",
+   "pos": "internal/dispatch/model/model.go:3729",
    "rule": "keyed",
    "keys": [
     "comment_id",
@@ -22234,7 +22234,7 @@
   },
   {
    "table": "comment_mentions",
-   "pos": "internal/dispatch/api/comment_delivery.go:1957",
+   "pos": "internal/dispatch/api/comment_delivery.go:1956",
    "rule": "keyed",
    "keys": [
     "comment_id"
@@ -22242,7 +22242,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:1957",
+   "pos": "internal/dispatch/api/comment_delivery.go:1956",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22252,7 +22252,7 @@
   },
   {
    "table": "comment_mentions",
-   "pos": "internal/dispatch/api/comment_delivery.go:2018",
+   "pos": "internal/dispatch/api/comment_delivery.go:2017",
    "rule": "keyed",
    "keys": [
     "comment_id"
@@ -22260,7 +22260,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:2070",
+   "pos": "internal/dispatch/api/comment_delivery.go:2069",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22270,7 +22270,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:2083",
+   "pos": "internal/dispatch/api/comment_delivery.go:2082",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22285,7 +22285,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:2134",
+   "pos": "internal/dispatch/api/comment_delivery.go:2133",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -22295,7 +22295,7 @@
   },
   {
    "table": "comment_deliveries",
-   "pos": "internal/dispatch/api/comment_delivery.go:2238",
+   "pos": "internal/dispatch/api/comment_delivery.go:2237",
    "rule": "keyed",
    "keys": [
     "attempt",
@@ -24136,7 +24136,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/read.go:241",
+   "pos": "internal/dispatch/workflowstore/read.go:246",
    "rule": "keyed",
    "keys": [
     "id"
@@ -24149,7 +24149,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/steps.go:411",
+   "pos": "internal/dispatch/api/steps.go:425",
    "rule": "keyed",
    "keys": [
     "key"
@@ -24157,7 +24157,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/write.go:211",
+   "pos": "internal/dispatch/workflowstore/write.go:212",
    "rule": "keyed",
    "keys": [
     "id",
@@ -24166,7 +24166,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/write.go:226",
+   "pos": "internal/dispatch/workflowstore/write.go:227",
    "rule": "keyed",
    "keys": [
     "id",
@@ -24175,7 +24175,7 @@
   },
   {
    "table": "workflow_nodes",
-   "pos": "internal/dispatch/workflowstore/write.go:289",
+   "pos": "internal/dispatch/workflowstore/write.go:290",
    "rule": "keyed",
    "keys": [
     "id",
@@ -24285,7 +24285,7 @@
   },
   {
    "table": "check_results",
-   "pos": "internal/dispatch/api/v2_issues.go:1294",
+   "pos": "internal/dispatch/api/v2_issues.go:1295",
    "rule": "keyed",
    "keys": [
     "id"
@@ -24293,7 +24293,7 @@
   },
   {
    "table": "check_results",
-   "pos": "internal/dispatch/api/v2_issues.go:1251",
+   "pos": "internal/dispatch/api/v2_issues.go:1252",
    "rule": "keyed",
    "keys": [
     "id"
@@ -31152,6 +31152,117 @@
    108
   ],
   "GET /api/v1/artifacts/_test/rooms": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   23,
+   24,
+   25,
+   26,
+   27,
+   28,
+   29,
+   30,
+   31,
+   32,
+   33,
+   34,
+   35,
+   36,
+   37,
+   38,
+   39,
+   40,
+   41,
+   42,
+   43,
+   44,
+   45,
+   46,
+   47,
+   48,
+   49,
+   50,
+   51,
+   52,
+   53,
+   54,
+   55,
+   56,
+   57,
+   58,
+   59,
+   60,
+   61,
+   62,
+   63,
+   64,
+   65,
+   66,
+   67,
+   68,
+   69,
+   70,
+   71,
+   72,
+   73,
+   74,
+   75,
+   76,
+   77,
+   78,
+   79,
+   80,
+   81,
+   82,
+   83,
+   84,
+   85,
+   86,
+   87,
+   88,
+   89,
+   90,
+   91,
+   92,
+   93,
+   94,
+   95,
+   96,
+   97,
+   98,
+   99,
+   100,
+   101,
+   102,
+   103,
+   104,
+   105,
+   106,
+   107,
+   108
+  ],
+  "GET /api/v1/artifacts/_test/schema-rechecks": [
    0,
    1,
    2,
@@ -84033,120 +84144,6 @@
    106,
    107,
    108
-  ],
-  "POST /api/v1/artifacts/_test/schema-recheck": [
-   0,
-   1,
-   2,
-   3,
-   4,
-   5,
-   6,
-   7,
-   8,
-   9,
-   10,
-   11,
-   12,
-   13,
-   14,
-   15,
-   16,
-   17,
-   18,
-   19,
-   20,
-   21,
-   22,
-   23,
-   24,
-   25,
-   26,
-   27,
-   28,
-   29,
-   30,
-   31,
-   32,
-   33,
-   34,
-   35,
-   36,
-   37,
-   38,
-   39,
-   40,
-   41,
-   42,
-   43,
-   44,
-   45,
-   46,
-   47,
-   48,
-   49,
-   50,
-   51,
-   52,
-   53,
-   54,
-   55,
-   56,
-   57,
-   58,
-   59,
-   60,
-   61,
-   62,
-   63,
-   64,
-   65,
-   66,
-   67,
-   68,
-   69,
-   70,
-   71,
-   72,
-   73,
-   74,
-   75,
-   76,
-   77,
-   78,
-   79,
-   80,
-   81,
-   82,
-   83,
-   84,
-   85,
-   86,
-   87,
-   88,
-   89,
-   90,
-   91,
-   92,
-   93,
-   94,
-   95,
-   96,
-   97,
-   98,
-   99,
-   100,
-   101,
-   102,
-   103,
-   104,
-   105,
-   106,
-   107,
-   108,
-   315,
-   316,
-   317
   ],
   "POST /api/v1/artifacts/{id}/_test/block-cut": [
    0,
