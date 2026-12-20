@@ -393,10 +393,19 @@ theorem join_releases (s : State) (i : Nat) (head : String) (inputs : List Input
 
 /-- **M6**: once the task waited for is finished, and neither waits for a verifying nor verifies, no wait on it stands:
 only `WaitsFor.verifyingAttester` leads to a finished task (`waitsFor_finished`), and its wait ends with the verifying
-(M10, LEGION's (B')). -/
+(M10). The premise on `u` is LEGION's (B') (2026-12-20 00:57:40Z): a finished task a verifying holds keeps that edge
+until the verifying ends, so this is weaker than M6's text before (B'), which `waitsOn_releases_noHold` keeps where no
+verifying holds any task. -/
 theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true)
     (hv : ¬ (u.wait = WaitVerifying ∨ u.state = TaskVerifying)) : ¬ WaitsFor s t u :=
   fun h => hv (waitsFor_finished h hu)
+
+/-- **M6 where no verifying holds a task**: M6's text before LEGION's (B'), word for word, once no task verifies and no
+task's wait names a verifying. "No task verifies" alone does not give it: a held wait the settle has not yet rewritten
+keeps `WaitsFor.verifyingAttester` (`Close.Residue.stale_hold_keeps_wait`). -/
+theorem waitsOn_releases_noHold {s : State} {t u : Task} (hu : Finished u = true)
+    (hcalm : ∀ x ∈ s.tasks, x.state ≠ TaskVerifying ∧ x.wait ≠ WaitVerifying) : ¬ WaitsFor s t u :=
+  fun h => (waitsFor_finished h hu).elim (hcalm u h.mem).2 (hcalm u h.mem).1
 
 /-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
 once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
@@ -750,6 +759,10 @@ info: 'Workflow.Progress.join_releases' depends on axioms: [propext, Classical.c
 info: 'Workflow.Progress.waitsOn_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms waitsOn_releases
+/--
+info: 'Workflow.Progress.waitsOn_releases_noHold' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms waitsOn_releases_noHold
 /--
 info: 'Workflow.Progress.needsWait_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

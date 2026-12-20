@@ -311,6 +311,22 @@ theorem verifying_edge_only (reaches : Notice → Prop) (h : NextMove reaches ve
   · exact absurd hv (by decide +kernel)
   · exact ⟨y, hy, z, hw, hF, waitsFor_finished hw hF⟩
 
+/-- `u` of `verifyingStale` once its verifying ended: done, its wait still naming the verifying. -/
+def staleHoldMerge : Task := { verMerge with state := TaskDone, wait := WaitVerifying }
+
+/-- `verifyingStale` with no task verifying and `u`'s held wait not yet rewritten. -/
+def staleHold : State := { verifyingStale with tasks := [passedInput, staleHoldMerge] }
+
+/-- **"No task verifies" alone does not release a held wait** (why `Progress.waitsOn_releases_noHold` also reads every
+task's wait): no task of `staleHold` verifies, `u` is finished, and `t` still waits for it through
+`WaitsFor.verifyingAttester`, as `u`'s wait names a verifying. -/
+theorem stale_hold_keeps_wait :
+    (staleHold.tasks.any fun v => v.state == TaskVerifying) = false ∧ Finished staleHoldMerge = true ∧
+      WaitsFor staleHold passedInput staleHoldMerge :=
+  ⟨by decide +kernel, by decide +kernel,
+    WaitsFor.verifyingAttester (x := "t") (by simp [staleHold]) (by decide +kernel) (by decide +kernel)
+      AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)⟩
+
 /-! ## The verifying's hold of a passed attester: its reason recorded -/
 
 /-- The planted faults below are the states the copy's settle left before (B'): a passed attester that the verifying
@@ -466,6 +482,8 @@ theorem w_control :
 #guard_msgs in #print axioms verifying_moves
 /-- info: 'Workflow.Progress.Close.Residue.verifying_edge_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms verifying_edge_only
+/-- info: 'Workflow.Progress.Close.Residue.stale_hold_keeps_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms stale_hold_keeps_wait
 /-- info: 'Workflow.Progress.Close.Residue.w1_staleJoin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms w1_staleJoin
 /-- info: 'Workflow.Progress.Close.Residue.w1_unrecorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
