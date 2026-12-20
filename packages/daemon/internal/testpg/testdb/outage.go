@@ -28,12 +28,13 @@ type OutageProxy struct {
 	silent atomic.Bool
 }
 
-// Outage is dsn's Postgres reached through a TCP proxy on 127.0.0.1 that does with the n-th
-// connection it accepts what plan[n] says, and forwards every connection after the plan's last,
-// until Silence. Its DSN is dsn at the proxy's address with sslmode=disable: under pgx's default,
-// prefer, one connection attempt can open a TLS connection and then a plain one, and a test that
-// plans its connections counts one connection to each. The proxy and every connection through it
-// close when the test ends, and a connection it accepts after that is closed at once.
+// Outage is dsn's Postgres reached through a TCP proxy on a loopback address of its own
+// (testport.LoopbackIP) that does with the n-th connection it accepts what plan[n] says, and
+// forwards every connection after the plan's last, until Silence. Its DSN is dsn at the proxy's
+// address with sslmode=disable: under pgx's default, prefer, one connection attempt can open a TLS
+// connection and then a plain one, and a test that plans its connections counts one connection to
+// each. The proxy and every connection through it close when the test ends, and a connection it
+// accepts after that is closed at once.
 func Outage(t testing.TB, dsn string, plan ...Connection) *OutageProxy {
 	t.Helper()
 	listener, upstream, through := listenProxy(t, dsn, "the outage Postgres proxy", true)

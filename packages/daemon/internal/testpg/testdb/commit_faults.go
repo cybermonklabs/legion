@@ -28,8 +28,8 @@ const (
 	CutAfterCommitRefusing                // CutAfterCommit, with Refuse(true) taking effect before the client's connection closes
 )
 
-// CommitFaults is dsn through a TCP proxy on 127.0.0.1 that passes the Postgres protocol unchanged
-// until a fault is armed.
+// CommitFaults is dsn through a TCP proxy on a loopback address of its own (testport.LoopbackIP)
+// that passes the Postgres protocol unchanged until a fault is armed.
 //
 // An armed fault applies once, to the next Query message whose text, trimmed and in lower case, is
 // `commit`, on a connection whose transaction has sent SQL containing the fault's match since its
