@@ -76,6 +76,15 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	}()
 	stopDeadline := stopClock.Now().Add(tuningFor(t).stopBudget)
 	stopClock.AwaitArmedAt(t, "the holder's stop deadline, armed as its Run's context ended", stopDeadline)
+	// The deadline is armed as Run's context ends, before the stop drains. A give-up at the
+	// deadline before NATS has taken the drain would have its hand-back withheld (mayHandBack), so
+	// the clock moves only once the drain is taken, the order the real stop budget gives.
+	delivery := subscribedDelivery(holder.intake)
+	waitFor(t, func() bool {
+		delivery.mu.Lock()
+		defer delivery.mu.Unlock()
+		return delivery.handBackAllowed
+	}, func() string { return "the holder's stop never had NATS take its drain: " + consumerState(publisher) })
 	stopClock.Set(stopDeadline)
 	testwait.Receive(t, "the holder's stop to give up its handler and hand its message back", stopped)
 
