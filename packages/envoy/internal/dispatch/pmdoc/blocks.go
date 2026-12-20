@@ -125,8 +125,24 @@ func (d ValidDocument) DeleteBlock(blockID string) (*Node, error) {
 }
 
 // ErrKeptBlocksDoNotFit is a delete whose kept blocks (DeleteBlockKeeping) cannot stand where the
-// block it deletes stood.
+// block it deletes stood (KeptBlocksDoNotFitError).
 var ErrKeptBlocksDoNotFit = errors.New("the blocks kept from the deleted block cannot stand where it stood")
+
+// KeptBlocksDoNotFitError is a delete's ErrKeptBlocksDoNotFit, beside why the kept blocks cannot
+// stand where the deleted block stood: the content rule they break there, or the schema's refusal
+// of the tree they leave (ErrSchema). StandsInside reports whether one of them stands only inside
+// the block that held it, after that block's own content (AdmitsAfterContent): a reading of a
+// decision or an ask, which stands nowhere outside such a block.
+type KeptBlocksDoNotFitError struct {
+	StandsInside bool
+	err          error
+}
+
+func (e *KeptBlocksDoNotFitError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrKeptBlocksDoNotFit, e.err)
+}
+
+func (e *KeptBlocksDoNotFitError) Unwrap() []error { return []error{ErrKeptBlocksDoNotFit, e.err} }
 
 // DeleteBlockKeeping is DeleteBlock, except that the blocks inside the deleted block that held
 // does not name stay where it stood. held is the ids the delete removes: the block's and those of
@@ -135,7 +151,7 @@ var ErrKeptBlocksDoNotFit = errors.New("the blocks kept from the deleted block c
 // wrote into a typed block - which a delete of the block holding it now does not name
 // (keptBlocks). A nil held keeps nothing, as DeleteBlock does. The tree it returns is a new one,
 // which it validates: kept blocks that cannot stand where the block stood are
-// ErrKeptBlocksDoNotFit, beside the rule they break.
+// ErrKeptBlocksDoNotFit, beside the rule they break (KeptBlocksDoNotFitError).
 func (d ValidDocument) DeleteBlockKeeping(blockID string, held map[string]struct{}) (*Node, error) {
 	return d.deleteBlock("DeleteBlockKeeping", blockID, held)
 }
@@ -150,7 +166,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
 	out := cloneNode(d.doc)
-	kept := keptBlocks(nodeAtPath(out, path), held)
+	kept, standsInside := keptBlocks(nodeAtPath(out, path), held)
 	if len(kept) == 0 {
 		removeAtPath(out, path)
 	} else {
@@ -161,7 +177,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		// are: a paragraph an insert wrote into a decision's last reading, kept by a delete of that
 		// reading, would stand after the decision's other reading.
 		if rule, broken := IntroducedContentBreak(parent, func() []*Node { return children }); broken != "" {
-			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, keptBreak(parent, index, kept, rule, broken))
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: keptBreak(parent, index, kept, rule, broken)}
 		}
 		parent.Children = children
 	}
@@ -170,7 +186,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	}
 	if err := out.Validate(); err != nil {
 		if len(kept) > 0 {
-			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, err)
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: err}
 		}
 		return nil, err
 	}
@@ -186,17 +202,17 @@ func keptBreak(parent *Node, index int, kept []*Node, rule BlockContentRule, bro
 }
 
 // keptBlocks is what stands in node's place when node, a block held names, is deleted: every
-// block inside it that held does not name, whole and in document order. A list holding such
-// blocks stays a list, and a list item whose kept blocks open with a paragraph stays an item, each
-// under a new id and holding those blocks alone, so kept items stay items; a list item whose kept
-// blocks are lists alone gives way to their items, as DeleteTextblock hoists a nested list; any
-// other block gives way to the blocks it holds. A block carrying no id is node's own, and a nil
-// held keeps nothing.
-func keptBlocks(node *Node, held map[string]struct{}) []*Node {
+// block inside it that held does not name, whole and in document order, and whether one of them
+// stands only inside the block holding it, after that block's own content (AdmitsAfterContent).
+// A list holding such blocks stays a list, and a list item whose kept blocks open with a
+// paragraph stays an item, each under a new id and holding those blocks alone, so kept items stay
+// items; a list item whose kept blocks are lists alone gives way to their items, as
+// DeleteTextblock hoists a nested list; any other block gives way to the blocks it holds. A block
+// carrying no id is node's own, and a nil held keeps nothing.
+func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInside bool) {
 	if held == nil {
-		return nil
+		return nil, false
 	}
-	var kept []*Node
 	for _, child := range node.Children {
 		if isInlineNodeType(child.Type) {
 			continue
@@ -204,26 +220,29 @@ func keptBlocks(node *Node, held map[string]struct{}) []*Node {
 		if id, ok := storedBlockID(child); ok {
 			if _, own := held[id]; !own {
 				kept = append(kept, child)
+				standsInside = standsInside || AdmitsAfterContent(node.Type, child.Type)
 				continue
 			}
 		}
-		kept = append(kept, keptBlocks(child, held)...)
+		inner, inside := keptBlocks(child, held)
+		kept = append(kept, inner...)
+		standsInside = standsInside || inside
 	}
 	switch {
 	case len(kept) == 0:
-		return nil
+		return nil, standsInside
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
 		shell.SetID(mintBlockID())
-		return []*Node{shell}
+		return []*Node{shell}, standsInside
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
 		for _, list := range kept {
 			items = append(items, list.Children...)
 		}
-		return items
+		return items, standsInside
 	}
-	return kept
+	return kept, standsInside
 }
 
 // TableIndexError describes a row or column index that cannot be applied to a
@@ -769,12 +788,12 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		}
 		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}
-	boundary, holderPath, err := d.boundary("MoveBlock", target, after, false)
+	boundary, err := d.boundary("MoveBlock", target, after, false)
 	if err != nil {
 		return nil, err
 	}
 	out := cloneNode(doc)
-	holder := nodeAtPath(out, holderPath)
+	holder := nodeAtPath(out, boundary.path)
 	// The anchor is the child of holder whose range holds target, which the boundary stands before
 	// or after. It is found again by identity once the block is out, since that removal can shift
 	// it: the block may have stood before it in holder, or in a list or quote the removal empties.
@@ -788,8 +807,8 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return out, nil
 	}
 	var top *Node
-	if len(holderPath) > 0 {
-		top = out.Children[holderPath[0]]
+	if len(boundary.path) > 0 {
+		top = out.Children[boundary.path[0]]
 	}
 	// left is the document-level block the block leaves where a list item holds it there: once the
 	// block is out, that item, or the list that gives the item up, can be written tight.

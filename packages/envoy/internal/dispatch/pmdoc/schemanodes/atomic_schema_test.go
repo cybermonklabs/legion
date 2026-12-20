@@ -5,14 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,21 +24,15 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// serverDir holds the server's source: none of its files may register the schema channel as a
-// notification handler, and together they build one schemanodes.Installer, whose OnSwitch closes
-// the document sockets. serverWakeFile is the startup stage that registers the schema channel.
-const (
-	serverDir      = "../../../../cmd/dispatch"
-	serverWakeFile = serverDir + "/startup_wakes.go"
-)
-
 // TestTheInstalledSchemaIsOneAtomicValue proves the installed schema is one immutable value
 // behind one pointer: it is reinstalled from the store while many goroutines read it, every
-// reader sees a whole value, the reinstall runs on a goroutine of its own rather than in a
-// notification handler, a read that fails leaves the installed value and is made again, a value
-// that fails validation leaves the process on the schema it has and is read again after the retry
-// interval, and a store above this build's version is installed at this build's own version, with
-// the elements it reads and nothing else.
+// reader sees a whole value, a read that fails leaves the installed value and is made again, a
+// value that fails validation leaves the process on the schema it has and is read again after the
+// retry interval, and a store above this build's version is installed at this build's own
+// version, with the elements it reads and nothing else. That the reinstall runs on a goroutine of
+// its own rather than in a notification handler (this package's one registration is a Wake, and
+// the server's is RegisterWake's), and that the server's installer closes its document sockets on
+// a switch, is the code-rule analyzer schemawake's (internal/lint/schemawake).
 func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -51,9 +40,6 @@ func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
 	// The installed schema is process-wide. The hook puts back the one this binary booted
 	// with once the test is over.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
-
-	requireTheRegistrationIsAWake(t)
-	requireTheServerClosesItsSocketsOnASwitch(t)
 
 	built := pmdoc.BuiltSchemaVersion()
 	if built < 2 {
@@ -64,144 +50,6 @@ func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
 	requireAFailedReadKeepsTheValueAndIsMadeAgain(t, ctx)
 	requireARefusedValueKeepsTheValueAndIsReadAgain(t, ctx, pool, built)
 	requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t, ctx, pool, built)
-}
-
-// requireTheRegistrationIsAWake reads the registration the server makes. A reinstall reads the
-// store, which blocks, and a Hub.Handle handler runs on the hub's own goroutine and must not
-// block, so the schema channel is registered with Wake and this package registers no handler at
-// all.
-func requireTheRegistrationIsAWake(t *testing.T) {
-	t.Helper()
-	fileSet := token.NewFileSet()
-	packages, err := parser.ParseDir(fileSet, ".", func(entry os.FileInfo) bool {
-		return !strings.HasSuffix(entry.Name(), "_test.go")
-	}, 0)
-	if err != nil {
-		t.Fatalf("read this package's own source: %v", err)
-	}
-	wakes, handles := 0, 0
-	for _, parsed := range packages {
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			call, isCall := node.(*ast.CallExpr)
-			if !isCall {
-				return true
-			}
-			selector, named := call.Fun.(*ast.SelectorExpr)
-			if !named {
-				return true
-			}
-			switch selector.Sel.Name {
-			case "Wake":
-				wakes++
-			case "Handle":
-				handles++
-			}
-			return true
-		})
-	}
-	if wakes != 1 || handles != 0 {
-		t.Errorf("this package makes %d Wake and %d Handle registrations, want one Wake and no Handle: a reinstall reads the store and a handler must not block", wakes, handles)
-	}
-
-	wake, err := os.ReadFile(serverWakeFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", serverWakeFile, err)
-	}
-	if !strings.Contains(string(wake), "schemanodes.RegisterWake(listenerHub)") {
-		t.Errorf("%s does not register the schema channel through schemanodes.RegisterWake", serverWakeFile)
-	}
-	paths, err := filepath.Glob(filepath.Join(serverDir, "*.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		server, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		source := string(server)
-		for _, handler := range []string{"Handle(schemanodes.Channel", "Handle(\"" + Channel + "\""} {
-			if strings.Contains(source, handler) {
-				t.Errorf("%s registers the schema channel as a notification handler (%s); the reinstall would then run on the hub's goroutine", path, handler)
-			}
-		}
-	}
-}
-
-// requireTheServerClosesItsSocketsOnASwitch reads every schemanodes.Installer the server's source
-// builds and fails unless it builds one, whose OnSwitch closes the document sockets
-// (docs.Service.CloseDocumentSockets). The hook firing is proved below, on the reads that move the
-// schema; this is what makes that firing a close of the sockets a browser admitted on the schema
-// the process no longer serves.
-func requireTheServerClosesItsSocketsOnASwitch(t *testing.T) {
-	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(serverDir, "*.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fileSet := token.NewFileSet()
-	installers, closing := 0, 0
-	var found []string
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(fileSet, path, nil, 0)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			literal, isLiteral := node.(*ast.CompositeLit)
-			if !isLiteral {
-				return true
-			}
-			named, isNamed := literal.Type.(*ast.SelectorExpr)
-			if !isNamed || named.Sel.Name != "Installer" {
-				return true
-			}
-			if from, isIdent := named.X.(*ast.Ident); !isIdent || from.Name != "schemanodes" {
-				return true
-			}
-			installers++
-			closes := false
-			for _, element := range literal.Elts {
-				field, isField := element.(*ast.KeyValueExpr)
-				if !isField {
-					continue
-				}
-				if key, isIdent := field.Key.(*ast.Ident); !isIdent || key.Name != "OnSwitch" {
-					continue
-				}
-				ast.Inspect(field.Value, func(inner ast.Node) bool {
-					if call, isCall := inner.(*ast.CallExpr); isCall {
-						if selector, isSelector := call.Fun.(*ast.SelectorExpr); isSelector && selector.Sel.Name == "CloseDocumentSockets" {
-							closing++
-							closes = true
-						}
-					}
-					return true
-				})
-			}
-			where := fmt.Sprintf("%s:%d", filepath.Base(path), fileSet.Position(literal.Pos()).Line)
-			if closes {
-				found = append(found, where+", which closes the document sockets on a switch")
-			} else {
-				found = append(found, where+", which does not close them")
-			}
-			return true
-		})
-	}
-	if installers != 1 || closing != 1 {
-		listed := "none"
-		if len(found) > 0 {
-			listed = strings.Join(found, "; ")
-		}
-		t.Errorf("%s builds %d schemanodes.Installer values, %d of them with an OnSwitch that calls CloseDocumentSockets; want one installer that closes the document sockets when the schema it serves moves. Installers found: %s",
-			serverDir, installers, closing, listed)
-	}
 }
 
 // requireReadersSeeWholeValues flips the store between two schemas that must agree - the older
