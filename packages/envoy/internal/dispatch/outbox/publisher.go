@@ -1341,11 +1341,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
-		ownerTopic := item.item.Topic
-		d.add(ownerTopic, "publish owner topic", ownerTopic)
-		// A row without a stored project still reaches its legacy issue topic.
-		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+		for _, subject := range OwnerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
@@ -1926,6 +1922,25 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 	return delivered
 }
 
+// Envelope is the envelope the outbox publishes event under on its owner subjects (envelope),
+// slug naming the document of a document's event. A reader of the bus that must be handed what
+// the outbox sends, the event store's tests (internal/dispatch/telemetry), builds it here rather
+// than copy the outbox's rule.
+func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
+	return envelope(event, slug)
+}
+
+// OwnerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
+func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+	}
+	return []string{item.Topic}
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
@@ -2006,6 +2021,10 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	return item, nil
 }
 
+// deliveryRankCutoverSummary names the one rule in the human-readable summary of each envelope
+// the outbox publishes for a delivery-rank cutover event (payloadSummary).
+const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
+
 func payloadSummary(event model.Event, slug string) string {
 	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
@@ -2031,6 +2050,10 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = payloadString(event.Payload, "body")
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
 		detail = payloadString(event.Payload, "body")
+	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
+		// The delivery-rank cutover's event carries the project row as every project.updated does,
+		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		detail = deliveryRankCutoverSummary
 	}
 	owner := ""
 	if event.ArtifactID != nil {

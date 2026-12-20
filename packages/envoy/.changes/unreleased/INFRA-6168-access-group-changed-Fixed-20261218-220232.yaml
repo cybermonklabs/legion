@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An event feed's `exclude_types` reads `access_group.changed`, the event each write of an access
+  group appends; before, it answered 400 `INVALID_QUERY`, since the list of event types Dispatch
+  writes lacked it. A page sent a live `access_group.changed` reads it as a change of who may see
+  a project and reads its question maps again, and a page sent a live
+  `github_repository.invalidated` refreshes no read; before, the page offered a reload for either.
+time: 2026-12-18T22:02:32.557245871Z
+custom:
+    Issue: INFRA-6168

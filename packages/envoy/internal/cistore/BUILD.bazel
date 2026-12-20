@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "ci_ok_end_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
@@ -98,6 +99,7 @@ go_test(
     ],
     embed = [":cistore"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",

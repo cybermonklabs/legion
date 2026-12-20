@@ -3,19 +3,19 @@
 The change base is the commit a change lands onto. CI names it in LEGION_BASE_SHA, which
 .github/scripts/ci-leg.sh exports to every Bazel command of a test leg from the targets job's
 base.txt; for a run outside GitHub Actions that has no base, it exports the no-base fact
-CI_COMPARISON_KIND=none in its place (.github/ci-notes/ci-job-targets.md#the-comparison-base). A
-repository rule sees the whole of Bazel's client environment, so a developer names a base the same
-way, `LEGION_BASE_SHA=<commit> bazel test <target>` (or --repo_env=LEGION_BASE_SHA=<commit>), and
-Bazel fetches the repository again whenever either variable changes.
+CI_COMPARISON_KIND=none in its place. A repository rule sees the whole of Bazel's client
+environment, so a developer names a base the same way, `LEGION_BASE_SHA=<commit> bazel test
+<target>` (or --repo_env=LEGION_BASE_SHA=<commit>), and Bazel fetches the repository again
+whenever either variable changes.
 
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
              local run that names no base or a job that runs no test (the targets job's
              bazel-diff, the repository-cache fill);
-  paths      the paths it reads, one a line;
-  files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, which
-             bazel/change-base.sh reads from the checkout's objects, or from its origin where the
-             checkout lacks the commit;
+  paths      the paths it reads, one a line: a file's, or a directory's, which ends in /;
+  files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
+             each file below a directory's path, which bazel/change-base.sh reads from the
+             checkout's objects, or from its origin where the checkout lacks the commit;
 and one target, :base, whose file is state and whose runfiles hold paths and files/. None of them
 holds the base's commit id: a test's key holds the bytes it compares, so a new base that holds the
 same bytes leaves the key, and the cached result, as they were.
@@ -62,7 +62,7 @@ def _change_base_impl(rctx):
 change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
-        "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares."),
+        "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
         "_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },

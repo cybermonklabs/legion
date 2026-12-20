@@ -91,7 +91,7 @@ func newStartMergedRig(t *testing.T, merge record.Merge) *startMergedRig {
 		}
 	}
 	rig.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
-		records: records, tokens: roleTokens{}, project: "legion", githubAPI: url, now: time.Now}
+		records: records, tokens: roleTokens{}, project: "legion", githubAPI: url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return rig
 }
 
