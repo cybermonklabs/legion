@@ -5283,7 +5283,6 @@ theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).
       · refine hdone.trans ?_
         show DoneEvery x.1.s.tasks (putTask (queueAttestationRead x.1 st.s _).s.tasks x.2 _)
         rw [queueAttestationRead_tasks]
-        rw [show st.s.tasks.getD x.2 default = x.1.s.tasks.getD x.2 default from (hkeep x.2 (Nat.le_refl _)).symm]
         exact doneEvery_set_done _ _ (by rw [hkeep x.2 (Nat.le_refl _)]; exact hp)
       · show (putTask (queueAttestationRead x.1 st.s _).s.tasks x.2 _).getD i default = _
         rw [putTask, getD_set_ne_proof (by omega), queueAttestationRead_tasks]
@@ -5784,28 +5783,29 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
     rw [hti]
     split
     · exact ⟨_, rfl, hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))⟩
-    · rename_i hg2
-      have hr : ((finishAttested st).s.tasks.getD n default).state = TaskRunning := by
-        by_cases hq : ((finishAttested st).s.tasks.getD n default).state = TaskRunning
-        · exact hq
-        · exact absurd (by simp [hq]) hg2
-      have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
-        rcases hkeep n (Nat.le_refl n) with e | ⟨hp, -⟩
-        · exact e
-        · rw [hr] at hp
-          exact absurd hp (by decide)
-      have hnv : (x.s.tasks.getD n default).state ≠ TaskVerifying := by
-        rw [hxn, hr]
-        decide
-      split
+    · split
       · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
-      · split
+      · rename_i hcont
+        -- the pass that may move the task: it runs and waits for its attestation
+        have hr : ((finishAttested st).s.tasks.getD n default).state = TaskRunning := by
+          by_cases hq : ((finishAttested st).s.tasks.getD n default).state = TaskRunning
+          · exact hq
+          · exact absurd (by simp [hq]) hcont
+        have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
+          rcases hkeep n (Nat.le_refl n) with e | ⟨hp, -⟩
+          · exact e
+          · rw [hr] at hp
+            exact absurd hp (by decide)
+        have hnv : (x.s.tasks.getD n default).state ≠ TaskVerifying := by
+          rw [hxn, hr]
+          decide
+        split
         · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
         · split
           · exact ⟨_, rfl, hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))⟩
           · split
             · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
-            · exact ⟨_, rfl, hframe _ (moveOn_frame x n _ _ _ hxl hxN).1
+            · exact ⟨_, rfl, hframe _ (SettleFrame.moveOn_frame x n _ _ _ hxl hxN).1
                 (hS.step (keeps_moveOn i x n _ _ _ hnv))⟩
 
 
