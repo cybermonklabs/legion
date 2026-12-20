@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -287,7 +288,6 @@ type ancestryRace struct {
 	meet          string
 	moves         []unreadPair
 	settlesMidway bool
-	after         func(t *testing.T, rig *ancestryRig)
 }
 
 // ancestrySchedule is one order in which a race's two transactions settle and commit.
@@ -354,6 +354,35 @@ func ancestryRaces() []ancestryRace {
 	}
 	answer := func(name, parent string) ancestryWrite {
 		return func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error { return rig.answer(ctx, tx, name, parent) }
+	}
+	// readByID is carol's read by id of the reply called name, under s1 (frozen state.go statement).
+	readByID := func(name string) ancestryWrite {
+		return func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id(name)})
+			if err == nil && tag.RowsAffected() != 1 {
+				err = fmt.Errorf("the read by id of %s wrote %d rows, want 1", name, tag.RowsAffected())
+			}
+			return err
+		}
+	}
+	// The issue thread R -> N, with s1's replies X and Y under carol's N, and carol's direct
+	// message D to s1, in another stripe than R.
+	issueThreadIDs := func(t *testing.T, rig *ancestryRig) { rig.ascending(t, rig.differentStripes(t), "R", "D") }
+	issueThread := func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
+		_, err := runner.Exec(ctx, frozenInsertMessage, rig.id("R"), listseed.BigIssue, personActorJSON("carol"),
+			"An issue thread's root.", nil, nil, nil, nil, nil, rig.at)
+		return errors.Join(err,
+			rig.follow(ctx, runner, "N", "carol", "R"),
+			rig.answer(ctx, runner, "X", "N"),
+			rig.answer(ctx, runner, "Y", "N"),
+			rig.root(ctx, runner, "D", "carol", "s1"),
+		)
+	}
+	issueThreadMoved := func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error {
+		if err := rig.exec(ctx, tx, ancestryReparent, "N", "D"); err != nil {
+			return err
+		}
+		return rig.exec(ctx, tx, ancestryDelete, "R")
 	}
 	// The cycle A -> B -> C -> A: B is carol's direct message to s1, A her reply under it and C
 	// s1's reply under A, before B is moved under C. A is the least of the three, in another
@@ -433,16 +462,10 @@ func ancestryRaces() []ancestryRace {
 				return errors.Join(rig.root(ctx, runner, "R", "carol", "s1"), rig.answer(ctx, runner, "M", "R"),
 					rig.answer(ctx, runner, "R1", "R"))
 			},
-			first: statement(ancestryRetarget, "R"),
-			second: func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error {
-				tag, err := tx.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")})
-				if err == nil && tag.RowsAffected() != 1 {
-					err = fmt.Errorf("the read by id wrote %d rows, want 1", tag.RowsAffected())
-				}
-				return err
-			},
-			meet:  "R",
-			moves: []unreadPair{carolS1, carolS2},
+			first:  statement(ancestryRetarget, "R"),
+			second: readByID("M"),
+			meet:   "R",
+			moves:  []unreadPair{carolS1, carolS2},
 		},
 		{
 			name: "a person's reply and a session's reply under it inserted in one transaction, against their direct message moved to another session",
@@ -457,8 +480,6 @@ func ancestryRaces() []ancestryRace {
 			moves: []unreadPair{carolS1, carolS2},
 		},
 		{
-			// user_agent_reply_read declares no foreign key (0067), so the read row of a deleted
-			// reply stays, and counts for nothing.
 			name: "a reply read by id deleted, against its direct message moved to another session",
 			setup: func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
 				if err := errors.Join(rig.root(ctx, runner, "R", "carol", "s1"), rig.answer(ctx, runner, "M", "R"),
@@ -472,16 +493,47 @@ func ancestryRaces() []ancestryRace {
 			second: statement(ancestryDelete, "M"),
 			meet:   "R",
 			moves:  []unreadPair{carolS1, carolS2},
-			after: func(t *testing.T, rig *ancestryRig) {
-				var rows int
-				if err := rig.database.Pool.QueryRow(context.Background(),
-					`select count(*) from user_agent_reply_read where login = 'carol' and reply_id = $1::uuid`, rig.id("M")).Scan(&rows); err != nil {
-					t.Fatalf("read the deleted reply's read row: %v", err)
+		},
+		{
+			// The read-by-id row goes as the end-to-end reset deletes it, and the reply counts as
+			// unread again under whichever session its root then names.
+			name: "a reply's read-by-id row deleted, against its direct message moved to another session",
+			setup: func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
+				if err := errors.Join(rig.root(ctx, runner, "R", "carol", "s1"), rig.answer(ctx, runner, "M", "R"),
+					rig.answer(ctx, runner, "R1", "R")); err != nil {
+					return err
 				}
-				if rows != 1 {
-					t.Errorf("user_agent_reply_read holds %d rows for the deleted reply, want its 1", rows)
-				}
+				_, err := runner.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id("M")})
+				return err
 			},
+			first:  statement(ancestryRetarget, "R"),
+			second: statement(`delete from user_agent_reply_read where login = 'carol' and reply_id = $1::uuid`, "M"),
+			meet:   "R",
+			moves:  []unreadPair{carolS1, carolS2},
+		},
+		{
+			// R is an issue thread's root, which counts for no pair. Its delete still saves its
+			// first old parent, or the old view's climb from N, moved off it in the same
+			// transaction, would end at no root and guard nothing, while a writer under N resolves
+			// R from the committed chain. An insert under N is no contender:
+			// user_agent_thread_dismissed_clear (20261105093507) takes R `for key share`, so the
+			// insert and R's delete wait on each other's transaction.
+			name:   "a reply moved off an issue thread's root under a direct message and the root deleted, against a session's reply under the moved reply deleted",
+			ids:    issueThreadIDs,
+			setup:  issueThread,
+			first:  issueThreadMoved,
+			second: statement(ancestryDelete, "X"),
+			meet:   "R",
+			moves:  []unreadPair{carolS1},
+		},
+		{
+			name:   "a reply moved off an issue thread's root under a direct message and the root deleted, against a read by id of a session's reply under the moved reply",
+			ids:    issueThreadIDs,
+			setup:  issueThread,
+			first:  issueThreadMoved,
+			second: readByID("X"),
+			meet:   "R",
+			moves:  []unreadPair{carolS1},
 		},
 		{
 			name:   "a member of a cycle made a direct message, against a session's reply inserted under the cycle's least id",
@@ -632,9 +684,6 @@ func TestTheKeptUnreadCountFollowsAnAncestryChangeBesideAWriteUnderIt(t *testing
 					requireMoved(t, before, liveUnread(t, rig.database), sameCount, race.moves)
 					requirePairsCounted(t, rig.database.Pool, what, race.moves)
 					requireUnreadKept(t, rig.database, what)
-					if race.after != nil {
-						race.after(t, rig)
-					}
 				})
 			}
 		})
@@ -710,11 +759,52 @@ func TestASavedOldParentFindsTheCycleAnotherTransactionClosed(t *testing.T) {
 	}
 }
 
-// TestUnreadGuardsAndDebtRollBackWithTheirSavepoint: a direct message's move settled inside a
-// savepoint takes guards, and the rollback to that savepoint gives them back with the move, its
-// debt and the kept rows it wrote; a reply owed inside another savepoint and rolled back before any
-// settlement is owed no more; and each later settlement of the transaction settles what was owed
-// since the one before it.
+// unreadDebt is what a transaction owes user_agent_unread, read through tx: its owed pairs, its
+// seeds and its saved old parents (kept_values_owed_ready), with the kept rows it sees, each row as
+// text, in a fixed order.
+type unreadDebt struct{ pairs, seeds, parents, kept []string }
+
+func readUnreadDebt(t *testing.T, tx pgx.Tx) unreadDebt {
+	t.Helper()
+	read := func(what, statement string) []string {
+		var rows []string
+		if err := tx.QueryRow(context.Background(), statement).Scan(&rows); err != nil {
+			t.Fatalf("read the transaction's %s: %v", what, err)
+		}
+		return rows
+	}
+	return unreadDebt{
+		pairs: read("owed pairs", `
+			select coalesce(array_agg(o.login || '/' || o.session_id order by o.login, o.session_id), '{}')
+			  from pg_temp.user_agent_unread_owed o`),
+		seeds: read("seeds", `
+			select coalesce(array_agg(format('%s %s %s %s', s.seed, s.reader, s.exclusive_guard, s.old_view)
+			                          order by s.seed, s.reader, s.exclusive_guard, s.old_view), '{}')
+			  from pg_temp.user_agent_unread_seeds s`),
+		parents: read("saved old parents", `
+			select coalesce(array_agg(format('%s %s %s', p.node, p.parent, p.inserted) order by p.node), '{}')
+			  from pg_temp.user_agent_unread_parents p`),
+		kept: read("kept rows", `
+			select coalesce(array_agg(format('%s/%s=%s', k.login, k.session_id, k.unread) order by k.login, k.session_id), '{}')
+			  from user_agent_unread k`),
+	}
+}
+
+// requireDebt holds got to want, after what.
+func requireDebt(t *testing.T, what string, got, want unreadDebt) {
+	t.Helper()
+	if !slices.Equal(got.pairs, want.pairs) || !slices.Equal(got.seeds, want.seeds) ||
+		!slices.Equal(got.parents, want.parents) || !slices.Equal(got.kept, want.kept) {
+		t.Errorf("after %s, the transaction owes and keeps %+v, want %+v", what, got, want)
+	}
+}
+
+// TestUnreadGuardsAndDebtRollBackWithTheirSavepoint: a transaction owes a pair, a seed and a saved
+// parent; a direct message's move settled inside a savepoint takes guards and settles that debt,
+// and the rollback to the savepoint gives back the guards, the move, the kept rows it wrote and
+// the debt as it stood before the savepoint; a reply owed inside another savepoint and rolled back
+// before any settlement leaves that debt as it was; and each later settlement of the transaction
+// settles what was owed since the one before it.
 func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -725,6 +815,16 @@ func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 	before := liveUnread(t, rig.database)
 	pairs := []unreadPair{{"carol", "s1"}, {"carol", "s2"}}
 	tx := beginRowTx(t, rig.database)
+	if _, err := tx.Exec(ctx, frozenReadMark, "dave", "s1", rig.at); err != nil {
+		t.Fatalf("write dave's read mark: %v", err)
+	}
+	if err := rig.answer(ctx, tx, "D0", "R"); err != nil {
+		t.Fatalf("write a reply: %v", err)
+	}
+	owed := readUnreadDebt(t, tx)
+	if len(owed.pairs) == 0 || len(owed.seeds) == 0 || len(owed.parents) == 0 {
+		t.Fatalf("a read mark and a reply owe %+v, want a pair, a seed and a saved parent", owed)
+	}
 	execAll(t, tx, "open the savepoint of the move", `savepoint moved`)
 	if err := rig.exec(ctx, tx, ancestryRetarget, "R"); err != nil {
 		t.Fatalf("move R to s2: %v", err)
@@ -733,16 +833,20 @@ func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 	if held := guardsHeld(t, tx); held == 0 {
 		t.Errorf("the settlement of a direct message's move holds no guard")
 	}
+	if settledDebt := readUnreadDebt(t, tx); len(settledDebt.pairs) != 0 || len(settledDebt.seeds) != 0 {
+		t.Errorf("the settlement inside the savepoint left %+v owed, want no pair and no seed", settledDebt)
+	}
 	execAll(t, tx, "roll the move back", `rollback to savepoint moved`)
 	if held := guardsHeld(t, tx); held != 0 {
 		t.Errorf("%d guards of the rolled-back settlement outlived its savepoint", held)
 	}
-	requirePairsCounted(t, tx, "the rollback of a settled move to its savepoint", pairs)
+	requireDebt(t, "the rollback of a settled move to its savepoint", readUnreadDebt(t, tx), owed)
 	execAll(t, tx, "open the savepoint of a reply", `savepoint replied`)
 	if err := rig.answer(ctx, tx, "D1", "R"); err != nil {
 		t.Fatalf("write a reply: %v", err)
 	}
 	execAll(t, tx, "roll the reply back", `rollback to savepoint replied`)
+	requireDebt(t, "the rollback of an owed reply to its savepoint", readUnreadDebt(t, tx), owed)
 	if err := rig.answer(ctx, tx, "D2", "R"); err != nil {
 		t.Fatalf("write a reply: %v", err)
 	}

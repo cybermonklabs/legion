@@ -20,7 +20,7 @@ import (
 // unread_counter_test.go holds user_agent_unread, each person's count of each session's replies
 // they have not read, to the walk the base counts them with (unreadDirectRepliesCTE, as
 // userAgentStatesQuery counts it; frozenUnreadDirectRepliesCTE, list_pages_test.go), after each
-// writer of the walk's inputs (dispatch://INFRA-7293, plan task 1; task 5 builds the counter). As
+// writer of the walk's inputs. As
 // agents_projection_test.go says of its two tables, the file names the counter in SQL text and
 // calls its fill (store.Store.FillUserAgentUnread) in the one row that races it, so on the base
 // tree every row's write runs and its comparison fails naming the table the base has not, once
@@ -730,7 +730,7 @@ func counterRaceRows() []counterRow {
 // of the older build, a rollback, two replies at once and the fill among them, every person's kept
 // count of every session's unread replies is what the base's walk answers
 // (frozenUnreadDirectRepliesCTE, counted as userAgentStatesQuery counts it), with a row only where
-// the count is above zero (plan task 1; task 5 builds the table, its triggers and its fill).
+// the count is above zero.
 func TestTheKeptUnreadCountEqualsTheWalkAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	t.Run(asOfCorpusDeriveRowName, func(t *testing.T) {

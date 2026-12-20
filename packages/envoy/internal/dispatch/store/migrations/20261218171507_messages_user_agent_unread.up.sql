@@ -2,18 +2,18 @@
 --
 -- Keeps 20261218171506's user_agent_unread in step with messages (dispatch://INFRA-7293): each
 -- reply inserted, whoever wrote it, each update of created_at, author, in_reply_to, target or
--- issue_key, each delete of a direct root or a reply, and a truncate, whose statement trigger takes
--- priority_members_lock before it clears the table, as kept_values_settle does before its first
--- kept row (20261218171501).
+-- issue_key, each delete, and a truncate, whose statement trigger takes priority_members_lock
+-- before it clears the table, as kept_values_settle does before its first kept row
+-- (20261218171501).
 -- Triggers rather than writes in Go handlers for 20261218171502's reason: pods of the release
 -- before this one write messages during a rolling deploy, the end-to-end seed updates created_at
 -- and deletes messages directly, and tests insert rows in bare SQL.
 --
--- Each row write fires two triggers with one `when` condition, as 20261218171502's do: the
--- immediate one records what the row owes in the transaction's owed sets (kept_values_owed_ready),
--- and the one deferred to the commit settles them (kept_values_settle), so its guards and kept
--- rows are taken after every lock the transaction's statements took, and a statement that writes
--- many rows of one thread owes it one count. A row owes:
+-- Each row write fires two triggers on one condition, as 20261218171502's do: the immediate one
+-- records what the row owes in the transaction's owed sets (kept_values_owed_ready), and the one
+-- deferred to the commit settles them (kept_values_settle), so its guards and kept rows are taken
+-- after every lock the transaction's statements took, and a statement that writes many rows of
+-- one thread owes it one count. A row owes:
 --
 --   - for an update or a delete, the pair its old row counted for, resolved at the statement
 --     (user_agent_unread_pair_of);
@@ -36,9 +36,12 @@
 -- changes climbs in the old view to itself: one more exclusive guard than its chain needs, never
 -- one fewer.
 --
--- Every deleted reply fires, whoever wrote it, not only a session's: in_reply_to's foreign key
--- (0013, no action) lets a message go only with its descendants or once they are moved, and the
--- settle climbs through each deleted message by its saved old parent.
+-- Every delete fires, whatever the message: in_reply_to's foreign key (0013, no action) lets a
+-- message go only with its descendants or once they are moved, and the settle climbs in the old
+-- view through each message the transaction deleted by its saved old parent. A root that counts
+-- for no pair, such as an issue thread's, saves one too: a reply moved off it in the same
+-- transaction climbs through it, and without the saved row the climb would end at no root and
+-- guard nothing, while a writer under that reply resolves the root from the committed chain.
 --
 -- Functions and triggers alone, in a migration of their own, so its transaction locks messages
 -- alone: create trigger takes SHARE ROW EXCLUSIVE on messages under pgmigrate.LockTimeout and
@@ -107,15 +110,11 @@ create constraint trigger user_agent_unread_message_updated_settled after update
   execute function kept_values_settle();
 
 create trigger user_agent_unread_message_deleted_owed after delete on messages
-  for each row when ((old.in_reply_to is null and old.issue_key is null and old.target like 'session:%' and old.author->>'kind' = 'user')
-                     or old.in_reply_to is not null)
-  execute function user_agent_unread_messages_owed();
+  for each row execute function user_agent_unread_messages_owed();
 
 create constraint trigger user_agent_unread_message_deleted_settled after delete on messages
   deferrable initially deferred
-  for each row when ((old.in_reply_to is null and old.issue_key is null and old.target like 'session:%' and old.author->>'kind' = 'user')
-                     or old.in_reply_to is not null)
-  execute function kept_values_settle();
+  for each row execute function kept_values_settle();
 
 create trigger user_agent_unread_messages_truncated after truncate on messages
   for each statement execute function user_agent_unread_messages_truncated();

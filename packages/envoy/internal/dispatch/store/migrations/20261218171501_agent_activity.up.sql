@@ -290,9 +290,9 @@ $$;
 -- a seed's chain reaches, or, where it runs into a cycle of in_reply_to, the least id among the
 -- cycle's own members (user_agent_unread_root_of). A change of ancestry takes its guards
 -- exclusive; a reply's insert, an update of created_at alone and a read by id take theirs shared,
--- so they do not wait on each other through the guards and still serialise on the kept pair row,
--- as before. A stripe needed both ways is taken once, exclusive. A transaction that owes no seed
--- takes no guard.
+-- so they do not wait on each other through the guards and still serialise on the kept pair row.
+-- A stripe needed both ways is taken once, exclusive. A transaction that owes no seed takes no
+-- guard.
 --
 -- A change of ancestry also guards its old representative: the root or cycle its message's chain
 -- reached before the transaction, which the settle finds by climbing from the message in the old
@@ -312,22 +312,13 @@ $$;
 -- served bulk write, such as marking thousands of threads read (markInboxReadThreads), would
 -- otherwise take one lock per root.
 --
--- The guards are taken in a block of their own (begin … exception), whose rollback gives back that
--- attempt's guards and keeps the settle's local variables. Each attempt takes the whole set it
--- knows, in ascending order, empty at first, and then runs discovery (user_agent_unread_discovered)
--- as a statement of its own, volatile, so it reads a snapshot taken once the guards are held,
--- whether or not the settle waited for one: a change can commit between this transaction's
--- statement and its settle without the settle ever waiting. Where discovery names a stripe the set
--- lacks, or needs one exclusive that the set holds shared, the settle takes the larger set again,
--- after the block raises its own SQLSTATE and rolls back where the attempt held any guard; it never
--- raises a stripe it holds in place. The set only grows, each stripe entering once and becoming
--- exclusive once, so it is stable within 512 expansions. Then the guards stay held to the commit,
--- and the settle counts the pairs owed at the statements and the pairs of the roots the last
--- discovery found, and takes no row of messages under the guards. A snapshot per statement is READ
--- COMMITTED's: under another isolation the discovery would miss a change committed while the
--- settle waited, so a settle owing seeds refuses it with SQLSTATE 55000
--- (object_not_in_prerequisite_state, as priority_members_recompute does). The fill
--- (user_agent_unread_fill_batch) counts pairs alone and takes no guard.
+-- user_agent_unread_guard (20261218171506) takes the guards, in the settle's one call of it right
+-- after priority_members_lock and before the first kept row, and says how: it takes the whole set
+-- of stripes in ascending order and discovers the roots again under them, in a snapshot taken once
+-- they are held, until the set is stable, and refuses any isolation but READ COMMITTED. Then the
+-- guards stay held to the commit, and the settle counts the pairs owed at the statements and the
+-- pairs of the roots the guard's last discovery found. The fill (user_agent_unread_fill_batch)
+-- counts pairs alone and takes no guard.
 --
 -- A stripe an earlier settle of the same transaction took shared stays held, and a later need of
 -- it exclusive asks PostgreSQL to raise it in place, under PostgreSQL's own deadlock detection.
@@ -350,22 +341,15 @@ $$;
 -- the read counts the row again at its own commit, under the same lock. A session with no row is
 -- counted whole, since the row it lacks may be one the fill owes.
 --
--- user_agent_unread_refresh and user_agent_unread_discovered are 20261218171506's: until
+-- user_agent_unread_guard and user_agent_unread_refresh are 20261218171506's: until
 -- 20261218171507 creates the first trigger that owes a pair or a seed, those sets stay empty and
 -- the settle calls neither.
 create function kept_values_settle() returns trigger language plpgsql as $$
 declare
   owed record;
   active timestamptz;
-  guard_class constant integer := pg_catalog.hashtext('dispatch-user-agent-unread-roots');
-  held_stripes integer[] := '{}';
-  held_exclusive boolean[] := '{}';
-  next_stripes integer[];
-  next_exclusive boolean[];
-  found_logins text[] := '{}';
-  found_sessions text[] := '{}';
-  stripe_index integer;
-  holding boolean;
+  guarded_logins text[] := '{}';
+  guarded_sessions text[] := '{}';
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') <> 'on' then
     return null;
@@ -374,53 +358,8 @@ begin
   perform public.priority_members_lock_shared();
   perform 1 from pg_temp.user_agent_unread_seeds limit 1;
   if found then
-    if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
-      raise exception
-        'kept_values_settle settles a write of messages or user_agent_reply_read only under READ COMMITTED isolation (got %): under a fixed snapshot its discovery would miss a change committed while it waited on a guard',
-        pg_catalog.current_setting('transaction_isolation')
-        using errcode = 'object_not_in_prerequisite_state';
-    end if;
-    loop
-      begin
-        for stripe_index in 1 .. pg_catalog.cardinality(held_stripes) loop
-          if held_exclusive[stripe_index] then
-            perform pg_catalog.pg_advisory_xact_lock(guard_class, held_stripes[stripe_index]);
-          else
-            perform pg_catalog.pg_advisory_xact_lock_shared(guard_class, held_stripes[stripe_index]);
-          end if;
-        end loop;
-        with fresh as materialized (
-          select d.guard_stripe, d.guard_exclusive, d.owed_login, d.owed_session
-            from public.user_agent_unread_discovered() d
-        ), merged as (
-          select wanted.stripe, bool_or(wanted.exclusive_guard) as exclusive_guard
-            from (
-              select held.stripe, held.exclusive_guard
-                from unnest(held_stripes, held_exclusive) as held(stripe, exclusive_guard)
-              union all
-              select fresh.guard_stripe, fresh.guard_exclusive from fresh
-            ) wanted
-           group by wanted.stripe
-        ), counted as (
-          select distinct fresh.owed_login, fresh.owed_session from fresh where fresh.owed_login is not null
-        )
-        select coalesce((select array_agg(merged.stripe order by merged.stripe) from merged), '{}'),
-               coalesce((select array_agg(merged.exclusive_guard order by merged.stripe) from merged), '{}'),
-               coalesce((select array_agg(counted.owed_login order by counted.owed_login, counted.owed_session) from counted), '{}'),
-               coalesce((select array_agg(counted.owed_session order by counted.owed_login, counted.owed_session) from counted), '{}')
-          into next_stripes, next_exclusive, found_logins, found_sessions;
-        exit when next_stripes = held_stripes and next_exclusive = held_exclusive;
-        holding := pg_catalog.cardinality(held_stripes) > 0;
-        held_stripes := next_stripes;
-        held_exclusive := next_exclusive;
-        if holding then
-          raise exception 'the ancestry guards grew' using errcode = 'UAG01';
-        end if;
-      exception when sqlstate 'UAG01' then
-        null;
-      end;
-    end loop;
-    delete from pg_temp.user_agent_unread_seeds;
+    select g.found_logins, g.found_sessions into guarded_logins, guarded_sessions
+      from public.user_agent_unread_guard() g;
   end if;
   for owed in
     with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted)
@@ -444,7 +383,7 @@ begin
     select taken.login, taken.session_id from taken
     union
     select discovered.login, discovered.session_id
-      from unnest(found_logins, found_sessions) as discovered(login, session_id)
+      from unnest(guarded_logins, guarded_sessions) as discovered(login, session_id)
     order by 1, 2
   loop
     perform user_agent_unread_refresh(array[owed.login], array[owed.session_id]);

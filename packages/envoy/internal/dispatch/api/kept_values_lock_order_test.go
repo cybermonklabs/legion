@@ -24,10 +24,10 @@ import (
 // breaks would answer 500.
 //
 // Each round makes the two commits meet: a third transaction holds what the first commit needs
-// first (the kept row the first transaction's first write moves, or priority_members_lock, which
-// each settlement takes before its guards), the first commit queues behind it, the second commit
-// takes what it can and queues too, and the hold ends. A commit that locked in the order its
-// writes came would then hold what the other waits for while it waits for the other's.
+// first (the kept row the first transaction's first write moves, or the guard stripes both
+// settlements need), the first commit queues behind it, the second commit takes what it can and
+// queues too, and the hold ends. A commit that locked in the order its writes came would then hold
+// what the other waits for while it waits for the other's.
 
 // lockOrderRounds is how many rounds each test runs, every one of which must end with both
 // transactions committed.
@@ -66,14 +66,18 @@ func commitBehind(t *testing.T, database *store.Store, holder pgx.Tx, what strin
 	return answered
 }
 
-// commitInOppositeOrders is one round: holder holds the kept row that first's first write moves.
-// It commits first and then second behind it (commitBehind), ends the hold, and answers how many
-// of the two commits Postgres broke as a deadlock. Any other failure fails t.
-func commitInOppositeOrders(t *testing.T, database *store.Store, holder pgx.Tx, round int, first, second lockOrderWrite) int {
+// commitInOppositeOrders is one round: holder holds what first's commit needs first. It commits
+// first and then second behind it (commitBehind), runs queued, where not nil, while both wait,
+// ends the hold, and answers how many of the two commits Postgres broke as a deadlock. Any other
+// failure fails t.
+func commitInOppositeOrders(t *testing.T, database *store.Store, holder pgx.Tx, round int, first, second lockOrderWrite, queued func(t *testing.T, holder pgx.Tx)) int {
 	t.Helper()
 	commits := []<-chan error{
 		commitBehind(t, database, holder, fmt.Sprintf("round %d's first transaction", round), first),
 		commitBehind(t, database, holder, fmt.Sprintf("round %d's second transaction", round), second),
+	}
+	if queued != nil {
+		queued(t, holder)
 	}
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("end round %d's hold: %v", round, err)
@@ -138,7 +142,7 @@ func TestTwoClosesWithdrawingTwoSessionsAsksInOppositeOrdersBothCommit(t *testin
 		holder := holdKeptRow(t, database, sessions[0]+"'s agent_activity row",
 			`select 1 from agent_activity where session_id = $1 for update`, sessions[0])
 		if commitInOppositeOrders(t, database, holder, round,
-			withdraw(a[2*round], b[2*round]), withdraw(b[2*round+1], a[2*round+1])) > 0 {
+			withdraw(a[2*round], b[2*round]), withdraw(b[2*round+1], a[2*round+1]), nil) > 0 {
 			deadlocked++
 		}
 	}
@@ -172,7 +176,7 @@ func TestTwoRepliesToTwoPeopleInOppositeOrdersBothCommit(t *testing.T) {
 		holder := holdKeptRow(t, rig.database, "alice's user_agent_unread row for s1",
 			`select 1 from user_agent_unread where login = 'alice' and session_id = $1 for update`, counterSession)
 		if commitInOppositeOrders(t, rig.database, holder, round,
-			reply(at, rig.aliceRoot.ID, rig.bobRoot.ID), reply(at, rig.bobRoot.ID, rig.aliceRoot.ID)) > 0 {
+			reply(at, rig.aliceRoot.ID, rig.bobRoot.ID), reply(at, rig.bobRoot.ID, rig.aliceRoot.ID), nil) > 0 {
 			deadlocked++
 		}
 	}
@@ -188,7 +192,9 @@ func TestTwoRepliesToTwoPeopleInOppositeOrdersBothCommit(t *testing.T) {
 // holds what the walk answers. Each settlement takes the guard of the message it moves exclusive
 // and the guard of the one it replies under shared (kept_values_settle), the two in different
 // stripes, so the two settlements want both stripes in opposite modes; taken in one order of
-// their stripes, neither holds one the other waits for while it waits for the other's.
+// their stripes, neither holds one the other waits for while it waits for the other's. The round's
+// hold is both stripes, taken exclusive, so both settlements are seen queued on a guard before it
+// ends and they take the stripes at once.
 func TestTwoTransactionsMovingAndReplyingInTwoThreadsInOppositeOrdersBothCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,6 +206,7 @@ func TestTwoTransactionsMovingAndReplyingInTwoThreadsInOppositeOrdersBothCommit(
 	); err != nil {
 		t.Fatalf("set up the threads: %v", err)
 	}
+	stripes := []int{rig.stripe(t, rig.id("carol's")), rig.stripe(t, rig.id("dave's"))}
 	targets := []string{"session:s2", "session:" + counterSession}
 	moveAndReply := func(round int, moved, answered string) lockOrderWrite {
 		return func(ctx context.Context, tx pgx.Tx) error {
@@ -209,12 +216,28 @@ func TestTwoTransactionsMovingAndReplyingInTwoThreadsInOppositeOrdersBothCommit(
 			return rig.answer(ctx, tx, fmt.Sprintf("round %d's answer to %s", round, answered), answered)
 		}
 	}
+	onGuards := func(t *testing.T, holder pgx.Tx) {
+		t.Helper()
+		var waiting int
+		if err := holder.QueryRow(ctx, `
+			select count(*) from pg_locks
+			where not granted and locktype = 'advisory' and objsubid = 2 and classid = hashtext($1)::oid
+			  and pg_backend_pid() = any(pg_blocking_pids(pid))`, unreadGuardClass).Scan(&waiting); err != nil {
+			t.Fatalf("read the settlements waiting on the held guards: %v", err)
+		}
+		if waiting != 2 {
+			t.Fatalf("%d settlements wait on the held guards, want both", waiting)
+		}
+	}
 	deadlocked := 0
 	for round := range lockOrderRounds {
 		holder := beginRowTx(t, rig.database)
-		execAll(t, holder, "hold priority_members_lock", `select public.priority_members_lock()`)
+		if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), $2), pg_advisory_xact_lock(hashtext($1), $3)`,
+			unreadGuardClass, stripes[0], stripes[1]); err != nil {
+			t.Fatalf("hold the two threads' guards: %v", err)
+		}
 		if commitInOppositeOrders(t, rig.database, holder, round,
-			moveAndReply(round, "carol's", "dave's"), moveAndReply(round, "dave's", "carol's")) > 0 {
+			moveAndReply(round, "carol's", "dave's"), moveAndReply(round, "dave's", "carol's"), onGuards) > 0 {
 			deadlocked++
 		}
 	}
