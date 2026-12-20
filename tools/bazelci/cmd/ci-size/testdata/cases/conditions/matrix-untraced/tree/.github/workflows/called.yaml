@@ -1,0 +1,25 @@
+on:
+  workflow_call:
+    inputs:
+      held:
+        type: boolean
+      extra:
+        type: string
+      copy:
+        type: number
+jobs:
+  held:
+    if: inputs.held
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo held
+  extra:
+    if: inputs.extra == 'x'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo extra
+  copy:
+    if: inputs.copy == 1
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo copy

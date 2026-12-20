@@ -1,0 +1,4 @@
+exit 0
+PASS	ci.yaml:suite>called.yaml:copy	(matrix.copy == 1)	-
+REVIEW	ci.yaml:suite>called.yaml:extra	(matrix.extra == 'x')	reads matrix.extra, a matrix value whose expression the trace does not follow
+REVIEW	ci.yaml:suite>called.yaml:held	matrix.config.held	reads matrix.config.held, a matrix value whose expression the trace does not follow

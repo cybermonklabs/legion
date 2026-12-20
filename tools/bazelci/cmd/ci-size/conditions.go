@@ -13,7 +13,9 @@ import (
 
 // R1's trace: each `if:` of ci.yaml and of each workflow it calls, with each input read as the
 // expression the calling job passes, each env value as the expression of the nearest env: that
-// sets it, and each key of a computed matrix as the matrix's expression, until nothing changes.
+// sets it, and each key of a computed matrix as the matrix's expression, until nothing changes. A
+// condition that reads a matrix value holding an expression the trace does not put in, such as
+// one nested in an object-valued entry, is REVIEW at least: the trace cannot vouch for it.
 
 // reviewedConditions are the forms R1 allows, each matched as a whole: decide whether a job runs
 // at all, never which tests it runs.
@@ -71,9 +73,11 @@ func condition(v any) string {
 
 // scope is what a traced condition reads its references from.
 type scope struct {
-	inputs map[string]string // nil for ci.yaml, whose inputs are the event's
-	envs   []map[string]any
-	matrix map[string]string // key to expression; "*" to the whole context's, which a key not listed reads
+	inputs         map[string]string // nil for ci.yaml, whose inputs are the event's
+	envs           []map[string]any
+	matrix         map[string]string   // key to expression; "*" to the whole context's, which a key not listed reads
+	untracedKeys   map[string]bool     // matrix keys whose values hold an expression the trace does not put in; "*" for every key
+	untracedInputs map[string][]string // inputs whose passed expression reads such a matrix value: those reads
 }
 
 func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
@@ -92,11 +96,12 @@ func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
 	return "", nil, false
 }
 
-// pass is what the passes of one trace share: each key of a computed matrix read, and the caller
-// expressions put in for an input, which the caller already traced in its own scope, so that a
-// later pass leaves them as they are.
+// pass is what the passes of one trace share: each key of a computed matrix read, each read of a
+// matrix value the trace does not follow, and the caller expressions put in for an input, which
+// the caller already traced in its own scope, so that a later pass leaves them as they are.
 type pass struct {
 	matrixHit []string
+	untraced  []string
 	final     map[actionlint.ExprNode]bool
 }
 
@@ -115,6 +120,7 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 				if with == "" {
 					with = "''"
 				}
+				ps.untraced = append(ps.untraced, sc.untracedInputs[props[0]]...)
 			}
 		case "env":
 			for _, e := range sc.envs {
@@ -128,10 +134,17 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 				}
 			}
 		case "matrix":
+			untraced := sc.untracedKeys[props[0]] || sc.untracedKeys["*"]
+			if untraced {
+				ps.untraced = append(ps.untraced, "matrix."+strings.Join(props, "."))
+			}
 			if e, ok := sc.matrix[props[0]]; ok {
 				with, found = e, true
 			} else if e, ok := sc.matrix["*"]; ok {
 				with, found = "("+e+")."+props[0], true
+			} else if untraced {
+				// The chain's receivers are this same read, shorter: one record of it is enough.
+				return n, false
 			}
 			if found {
 				ps.matrixHit = append(ps.matrixHit, "matrix."+props[0])
@@ -185,7 +198,7 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 	return n, false
 }
 
-func (sc scope) trace(src string) (actionlint.ExprNode, []string, error) {
+func (sc scope) trace(src string) (actionlint.ExprNode, *pass, error) {
 	n, err := parseExpr(src)
 	if err != nil {
 		return nil, nil, err
@@ -198,7 +211,7 @@ func (sc scope) trace(src string) (actionlint.ExprNode, []string, error) {
 		}
 		n = next
 	}
-	return n, ps.matrixHit, nil
+	return n, ps, nil
 }
 
 func exprString(n actionlint.ExprNode) string {
@@ -401,11 +414,65 @@ func matrixScope(job map[string]any) map[string]string {
 	return out
 }
 
+// untracedKeys gives the keys of a job's matrix whose values hold an expression that matrixScope
+// does not give: one nested in an axis's list or objects, or in an include entry. "*" stands for
+// every key where include is itself an expression, since its entries can set any key.
+func untracedKeys(job map[string]any) map[string]bool {
+	out := map[string]bool{}
+	for k, v := range ciruns.Map(ciruns.Map(job["strategy"])["matrix"]) {
+		switch k = strings.ToLower(k); k {
+		case "exclude":
+		case "include":
+			list, isList := v.([]any)
+			if !isList && holdsExpr(v) {
+				out["*"] = true
+			}
+			for _, e := range list {
+				entry, isMap := e.(map[string]any)
+				if !isMap && holdsExpr(e) {
+					out["*"] = true
+				}
+				for ek, ev := range entry {
+					if holdsExpr(ev) {
+						out[strings.ToLower(ek)] = true
+					}
+				}
+			}
+		default:
+			if _, isStr := v.(string); !isStr && holdsExpr(v) {
+				out[k] = true
+			}
+		}
+	}
+	return out
+}
+
+// holdsExpr says whether a YAML value holds ${{ }} anywhere in it.
+func holdsExpr(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, "${{")
+	case []any:
+		for _, e := range x {
+			if holdsExpr(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, e := range x {
+			if holdsExpr(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // conditions traces every `if:` of ci.yaml and of the workflows it calls, through each call.
 func conditions(g *ciruns.Graph) []traced {
 	var out []traced
-	var walk func(file string, inputs map[string]string, place string, seen map[string]bool)
-	walk = func(file string, inputs map[string]string, place string, seen map[string]bool) {
+	var walk func(file string, inputs map[string]string, untraced map[string][]string, place string, seen map[string]bool)
+	walk = func(file string, inputs map[string]string, untraced map[string][]string, place string, seen map[string]bool) {
 		if seen[file] || !g.Tracked[file] {
 			return
 		}
@@ -430,7 +497,8 @@ func conditions(g *ciruns.Graph) []traced {
 				continue
 			}
 			jenv := ciruns.Map(job["env"])
-			sc := scope{inputs: inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job)}
+			sc := scope{inputs: inputs, envs: []map[string]any{jenv, wenv}, matrix: matrixScope(job),
+				untracedKeys: untracedKeys(job), untracedInputs: untraced}
 			where := place + path.Base(file) + ":" + id
 			if v, ok := job["if"]; ok {
 				out = append(out, judgeOne(sc, condition(v), where, id))
@@ -454,19 +522,22 @@ func conditions(g *ciruns.Graph) []traced {
 			}
 			if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
 				passed := map[string]string{}
+				reads := map[string][]string{}
 				for k, v := range ciruns.Map(job["with"]) {
-					n, _, err := sc.trace(bare(v))
+					k = strings.ToLower(k)
+					n, ps, err := sc.trace(bare(v))
 					if err == nil {
-						passed[strings.ToLower(k)] = exprString(n)
+						passed[k] = exprString(n)
+						reads[k] = dedupe(ps.untraced)
 					} else {
-						passed[strings.ToLower(k)] = bare(v)
+						passed[k] = bare(v)
 					}
 				}
-				walk(strings.SplitN(u[2:], "@", 2)[0], passed, where+">", seen)
+				walk(strings.SplitN(u[2:], "@", 2)[0], passed, reads, where+">", seen)
 			}
 		}
 	}
-	walk(".github/workflows/ci.yaml", nil, "", map[string]bool{})
+	walk(".github/workflows/ci.yaml", nil, nil, "", map[string]bool{})
 	return out
 }
 
@@ -479,22 +550,25 @@ func copySet(m map[string]bool, add string) map[string]bool {
 }
 
 func judgeOne(sc scope, raw, where, job string) traced {
-	n, hits, err := sc.trace(raw)
+	n, ps, err := sc.trace(raw)
 	if err != nil {
 		return traced{tag: "FAIL", place: where, text: raw, reason: "does not parse: " + err.Error()}
 	}
 	fails, reviews := judge(n, job)
+	for _, read := range dedupe(ps.untraced) {
+		reviews = append(reviews, read+", a matrix value whose expression the trace does not follow")
+	}
 	t := traced{place: where, text: exprString(n)}
 	switch {
 	case len(fails) > 0:
 		t.tag = "FAIL"
 		t.reason = strings.Join(fails, "; ")
-		if len(hits) > 0 {
+		if len(ps.matrixHit) > 0 {
 			plain := sc
 			plain.matrix = nil
 			if m, _, err := plain.trace(raw); err == nil {
 				if f, _ := judge(m, job); len(f) == 0 {
-					t.reason = strings.Join(dedupe(hits), ", ") + " of a computed matrix: " + t.reason
+					t.reason = strings.Join(dedupe(ps.matrixHit), ", ") + " of a computed matrix: " + t.reason
 				}
 			}
 		}

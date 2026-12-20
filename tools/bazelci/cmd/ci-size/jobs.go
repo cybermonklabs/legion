@@ -181,14 +181,19 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
 		values, fixed := matrixLegs(job, sc, event, combo)
 		n, computed := len(values), false
-		if !fixed {
+		switch {
+		case !fixed:
 			n, computed = c.declaredLegs(id, event)
+		case n == 0:
+			// R5's count is an upper bound, and whether GitHub lists a job for a matrix with no
+			// leg is not known: it counts as one leg whose values are unknown.
+			n = 1
 		}
 		switch {
 		case called == "":
 			total += n
-		case !fixed:
-			// No file fixes the legs' values, so matrix.<key> stays a reference: a called job whose
+		case len(values) == 0:
+			// No leg's values are known, so matrix.<key> stays a reference: a called job whose
 			// condition reads it is unresolved.
 			k, u := c.call(called, job, sc, event, combo, outer)
 			unresolved = append(unresolved, u...)

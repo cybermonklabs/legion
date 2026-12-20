@@ -64,6 +64,7 @@ func TestMatrixPositions(t *testing.T) {
 		matrix string // the calling job's strategy.matrix, flush left
 		with   string // its with:, flush left; the leg where empty
 		called string // the called workflow; calledLeg where empty
+		steps  bool   // the job runs a step itself and calls no workflow
 		want   string
 	}{
 		{name: "axis-literal", matrix: "leg: " + legs11, want: "pull_request\t11"},
@@ -94,8 +95,14 @@ func TestMatrixPositions(t *testing.T) {
 		// An unresolved position goes to CI_LARGEST_LEGS like an unresolved axis: the declared
 		// count, with the legs' values unknown.
 		{name: "include-unresolved-declared", env: "CI_LARGEST_LEGS: '{\"suite\": 11}'", matrix: "include: ${{ fromJSON(vars.LEGS) }}", called: calledOnce, want: "pull_request\t11"},
-		// A matrix that resolves to no leg starts no job: GitHub fails it before any runner.
-		{name: "include-resolves-empty", matrix: "include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{\"leg\":1}]') }}", called: calledOnce, want: "pull_request\t0"},
+		// A matrix with no leg counts as one leg whose values are unknown: R5's count is an upper
+		// bound, and whether GitHub lists a job for such a matrix is not known.
+		{name: "include-resolves-empty", matrix: "include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{\"leg\":1}]') }}", called: calledOnce, want: "pull_request\t1"},
+		{name: "include-resolves-empty-read", matrix: "include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{\"leg\":1}]') }}", want: "pull_request\tUNRESOLVED\tcheck"},
+		{name: "axis-resolves-empty", matrix: "leg: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[1]') }}", called: calledOnce, want: "pull_request\t1"},
+		{name: "exclude-all", matrix: "leg: [1, 2]\nexclude: [{leg: 1}, {leg: 2}]", called: calledOnce, want: "pull_request\t1"},
+		{name: "matrix-empty", matrix: "{}", called: calledOnce, want: "pull_request\t1"},
+		{name: "matrix-empty-steps", matrix: "{}", steps: true, want: "pull_request\t1"},
 
 		{name: "include-only-json", matrix: "include: ${{ fromJSON('" + include11 + "') }}", called: calledOnce, want: "pull_request\t11"},
 		{
@@ -140,8 +147,12 @@ jobs:
 			if r.env != "" {
 				ci += "env:\n" + indent(r.env, "  ")
 			}
-			ci += "jobs:\n  suite:\n    strategy:\n      matrix:\n" + indent(r.matrix, "        ") +
-				"    uses: ./.github/workflows/called.yaml\n    with:\n" + indent(with, "      ")
+			ci += "jobs:\n  suite:\n    strategy:\n      matrix:\n" + indent(r.matrix, "        ")
+			if r.steps {
+				ci += "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo suite\n"
+			} else {
+				ci += "    uses: ./.github/workflows/called.yaml\n    with:\n" + indent(with, "      ")
+			}
 			lines, refused := countJobs(ciruns.NewGraph(memTree{ciYAML: ci, ".github/workflows/called.yaml": called}))
 			if len(refused) > 0 {
 				t.Fatalf("refused: %v\n%s", refused, ci)

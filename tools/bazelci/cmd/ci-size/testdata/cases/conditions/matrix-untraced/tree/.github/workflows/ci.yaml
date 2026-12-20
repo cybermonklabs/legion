@@ -1,0 +1,15 @@
+on: pull_request
+jobs:
+  suite:
+    strategy:
+      matrix:
+        copy: [1, 2]
+        config:
+          - held: ${{ contains(github.event.pull_request.labels.*.name, 'held') }}
+        include:
+          - extra: ${{ github.event.label.name }}
+    uses: ./.github/workflows/called.yaml
+    with:
+      held: ${{ matrix.config.held }}
+      extra: ${{ matrix.extra }}
+      copy: ${{ matrix.copy }}
