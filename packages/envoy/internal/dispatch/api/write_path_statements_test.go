@@ -45,7 +45,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
 		"create-title":   {45, 68},
-		"create-spec":    {50, 85},
+		"create-spec":    {49, 84},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},

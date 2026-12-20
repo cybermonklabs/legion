@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os/exec"
@@ -127,15 +128,35 @@ func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
 	require.Equal(t, 503, code)
 	require.Equal(t, listenerwire.HealthDegraded, health.Status)
 	require.Contains(t, health.Error, "accepting")
-	time.Sleep(time.Until(signalled.Add(2 * time.Second)))
-	require.Equal(t, 200, intaketest.Send(t, intaketest.SlackRequest(t, public+"/webhook/slack", slack, time.Now())))
-	time.Sleep(time.Until(signalled.Add(6 * time.Second)))
-	client := &http.Client{Timeout: time.Second}
-	response, err := client.Get(public + "/webhook/github")
-	if response != nil {
-		response.Body.Close()
+	// Out of readiness the receiver keeps storing signed deliveries on new connections for five
+	// seconds, then closes its public listener. Each new connection carries one until one is
+	// refused: each before it is stored, the last of them near the five-second mark, and the
+	// refused one comes before the sixth second.
+	fresh := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	type attempt struct {
+		began  time.Time
+		status int
+		err    error
 	}
-	require.Error(t, err, "new connection after five seconds was accepted")
+	var stored []time.Time
+	refused := testwait.Until(t, "receiver to refuse a new connection", func() (attempt, bool) {
+		began := time.Now()
+		response, err := fresh.Do(intaketest.SlackRequest(t, public+"/webhook/slack", slack, began))
+		if err != nil {
+			return attempt{began: began, err: err}, true
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return attempt{began: began, status: response.StatusCode}, true
+		}
+		stored = append(stored, began)
+		return attempt{}, false
+	})
+	require.Error(t, refused.err, "a signed delivery out of readiness got %d", refused.status)
+	require.NotEmpty(t, stored, "no signed delivery was stored out of readiness")
+	require.Greater(t, stored[len(stored)-1].Sub(signalled), 4500*time.Millisecond, "the public listener closed before the five-second pre-stop ended")
+	require.Less(t, refused.began.Sub(signalled), 6*time.Second, "a new connection was accepted after the five-second pre-stop")
 	process.WaitExit(t, "graceful shutdown")
 	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 	require.Less(t, time.Since(signalled), 13*time.Second)
