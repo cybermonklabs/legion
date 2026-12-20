@@ -1,6 +1,7 @@
 /** @stack real Priority controls and card writes reach the server and are read back. */
 import {
   answerAsk,
+  createComment,
   createIssue,
   getAsk,
   patchIssue,
@@ -54,6 +55,7 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
   const decision = await seedSurface("decision block", { title: "Priority on a decision" });
   const answered = await seedSurface("decision block", { title: "Priority on an answered decision" });
   await answerAsk(answered.askId, { expected_edited_at: null, selected: ["Run it first"] }, { login: "alice" });
+  await createComment(answered.issueKey, { ask_id: answered.askId, body: "The decision is ready." }, agent);
   await patchIssue(answered.issueKey, { priority: 0, status: "done" });
   const thread = await seedSurface("reply thread", { title: "Priority on a thread" });
   const approvalIssue = await createIssue({ assignee: "alice", project: "DEMO", spec: "# Approval\n\nThe review is ready.\n", title: "Priority on an approval" });
@@ -67,8 +69,10 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
     for (const item of [
       { id: question.askId, key: question.issueKey, kind: "question", where: "inbox" },
       { id: decision.askId, key: decision.issueKey, kind: "decision", where: "block" },
+      { id: decision.askId, key: decision.issueKey, kind: "decision", where: "inbox" },
       { id: approval.ask.id, key: approvalIssue.key, kind: "approval", where: "inbox" },
       { id: answered.askId, key: answered.issueKey, kind: "answered decision on a done P0 issue", where: "thread" },
+      { id: answered.askId, key: answered.issueKey, kind: "answered decision on a done P0 issue", where: "reply" },
       { id: thread.askId, key: thread.issueKey, kind: "reply thread", where: "reply" },
     ] as const) {
       let frame: Locator;
