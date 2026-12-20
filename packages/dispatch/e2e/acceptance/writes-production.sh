@@ -5,20 +5,19 @@
 #
 # Inputs: ROUTES, `;`-separated `METHOD route-template` pairs, each route as the access log's
 # `route` field writes it (`POST /api/v1/issues;PATCH /api/v1/issues/{key}`); CALLER, `all` or
-# `user` (a signed-in person, the line's `caller_kind=user`); one window, either FROM and TO, or
+# `user` (a signed-in person, the line's `caller_kind` `user`); one window, either FROM and TO, or
 # MERGE_SHA and HOURS; LOGGING_PROJECT, the project that holds the deployment's container logs;
 # MIN_N, the fewest lines a verdict reads (default 200); LOGGING_NAMESPACE, the Kubernetes
 # namespace of the deployment (default `dispatch`; lib.sh's container_log reads it). LOG_FILE,
 # for writes-production.test.sh only, is read in place of `gcloud logging read`: the log entries
-# of the window, of any route, each a line `<timestamp>\t<insertId>\t<text>` as
-# `gcloud logging read --format='value(timestamp,insertId,textPayload)'` writes it.
+# of the window, of any route, as `gcloud logging read --format=json` writes them.
 #
 # The window: FROM and TO, each UTC to the second (YYYY-MM-DDTHH:MM:SSZ), read as
 # FROM <= timestamp < TO. Or MERGE_SHA and HOURS: /healthz's `fleet_commit` at DISPATCH_URL must
 # carry MERGE_SHA by GitHub's compare (`identical` or `ahead`), and the window is the HOURS from
 # the moment production began to serve a build that carries it, counted across every later build
-# that carries it too. The server writes `msg="dispatch: every live server process serves one
-# build; announced it"` with the build's `commit` when every live server process serves one build
+# that carries it too. The server writes the line `dispatch: every live server process serves one
+# build; announced it` with the build's `commit` when every live server process serves one build
 # (packages/envoy/internal/dispatch/startup/started.go). The look reads every such line since
 # MERGE_SHA was committed, newest first, and the window starts at the oldest of the unbroken run
 # of them, back from the newest, whose commits carry MERGE_SHA: a deploy of a later build that
@@ -31,14 +30,15 @@
 # 2026-12-18 each wrote 1,885 lines of 1,884 entries, a different entry twice each time), so the
 # look counts each entry, by its timestamp and insertId, once.
 #
-# A line counts for a route where its head, the first ` msg="dispatch: request" method=M route=R
-# path=` of it, names that method and route exactly, and, for CALLER=user, the `caller_kind`
-# right after its path is `user`. Its timings are the last run of ` status=S elapsed_ms=E bytes=B
-# db_ms=D db_calls=C db_wait_ms=W` in it once every quoted value is blanked: a client writes text
-# that can hold such a run only in a quoted value (its user agent, before the handler's run; its
-# Dispatch-Web-Build header, written as `web_build` after it), since the log quotes every value
-# that holds a space, an `=` or a quote. A percentile is the value at rank ceil(q n) of the n
-# values in ascending order. Every line counts, whatever its status.
+# A line counts for a route where it is an access line (its `message` is `dispatch: request`) whose
+# `method` and `route` are that method and route exactly, and, for CALLER=user, whose `caller_kind`
+# is `user`. Its timings are its `status`, `elapsed_ms`, `db_ms` and `db_calls`. Each line is read
+# in either form a build of the server writes it (dispatch-lines.jq's `fields`), since production
+# holds an earlier build's text lines and this tree's JSON lines through a rollout and after a
+# rollback. A field a client writes, as its user agent or its Dispatch-Web-Build header
+# (`web_build`), is one quoted value of the text form, so `key=value` inside it is not read as a
+# field of the line. A percentile is the value at rank ceil(q n) of the n values in ascending
+# order. Every line counts, whatever its status.
 #
 # Output, one line per route:
 #   <M> <route> caller=<c> from=<t> to=<t> n=<n> ok=<pct> p50=<ms> p95=<ms> p99=<ms>
@@ -121,8 +121,8 @@ carried() {
 # FLEET_SINCE where FLEET_COMMIT carries it; else NOW.
 # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
 carried_since() {
-  local merged time text commit whole fraction
-  local msg='msg="dispatch: every live server process serves one build; announced it"'
+  local merged time commit whole fraction
+  local message='dispatch: every live server process serves one build; announced it'
   local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
   since_s=0 since_by=''
   if ! merged="$(gh api "repos/cybermonklabs/legion/commits/$merge" --jq .commit.committer.date \
@@ -132,14 +132,14 @@ carried_since() {
   fi
   [[ "$merged" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
     cannot_measure "GitHub answered $merged as the time $merge was committed, not a time"
-  container_log --order=desc --format='value(timestamp,textPayload)' "textPayload:\"${msg//\"/\\\"}\"" \
-    "timestamp>=\"$merged\""
-  mv "$work/log" "$work/announcements"
-  while IFS=$'\t' read -r time text; do
-    text=" $text "
-    [[ "$text" == *" $msg "* && "$text" =~ \ commit=([0-9a-f]{40})\  ]] ||
-      cannot_measure "an announcement of production's build names no commit: $time$text"
-    commit="${BASH_REMATCH[1]}"
+  container_log --order=desc --format=json \
+    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")" "timestamp>=\"$merged\""
+  jq -r --arg message "$message" "$entry_fields"'.[] | fields as $f | select($f.message == $message)
+    | [.timestamp, $f.commit] | record' "$work/log" >"$work/announcements" 2>"$work/jq" ||
+    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+  while IFS=$'\x1f' read -r time commit; do
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] ||
+      cannot_measure "an announcement of production's build names no commit: $time"
     carried "$commit"
     [[ "$carried" == yes ]] || break
     [[ "$time" =~ $entry_time ]] ||
@@ -212,55 +212,35 @@ if [[ -z "${LOG_FILE:-}" ]] && (($(now) < to_s)); then
   exit 3
 fi
 
-# route_lines M R: the timings of each entry of route R by method M in $work/log, each entry a
-# line `<timestamp>\t<insertId>\t<text>` and counted once, into $work/timings as
-# `status elapsed_ms db_ms db_calls`, one line each. A line that is not an entry, or an entry of
-# the route without its run of timings, ends the look, which cannot measure.
-# shellcheck disable=SC2016 # the awk program names awk variables, not shell ones
+# route_lines M R: the timings of each entry of route R by method M in $work/log, the entries as
+# `gcloud logging read --format=json` writes them, each counted once by its timestamp and
+# insertId, into $work/timings as `status elapsed_ms db_ms db_calls`, one line each. An answer that
+# is no list of entries, an entry without its timestamp and insertId, or an entry of the route
+# without its timings ends the look, which cannot measure.
+# shellcheck disable=SC2016 # the jq and awk programs name their own variables, not shell ones
 route_lines() {
-  awk -v method="$1" -v route="$2" -v caller="$kind" -v bad="$work/bad" '
-    BEGIN {
-      head = " msg=\"dispatch: request\" method="
-      want = method " route=" route " path="
-      run = " status=[0-9]+ elapsed_ms=[0-9]+ bytes=[0-9]+ db_ms=[0-9]+ db_calls=[0-9]+ db_wait_ms=[0-9]+"
+  jq -r --arg method "$1" --arg route "$2" --arg caller "$kind" "$entry_fields"'.[]
+    | if (.timestamp | type) != "string" or (.insertId | type) != "string" then
+        ["not an entry (an object with its timestamp and insertId)", (tojson | .[:300])]
+      else
+        fields as $f
+        | select($f.message == "dispatch: request" and $f.method == $method and $f.route == $route
+          and ($caller == "all" or $f.caller_kind == $caller))
+        | ["entry", .timestamp, .insertId, $f.status, $f.elapsed_ms, $f.db_ms, $f.db_calls,
+          (.textPayload // (.jsonPayload | tojson))]
+      end
+    | record' "$work/log" >"$work/entries" 2>"$work/jq" ||
+    cannot_measure "the log of $1 $2 is no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+  awk -F $'\x1f' -v method="$1" -v route="$2" -v bad="$work/bad" '
+    $1 != "entry" { print $1 ": " $2 > bad; exit 1 }
+    ($2 FS $3) in seen { next }
+    { seen[$2 FS $3] = 1 }
+    $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/ || $7 !~ /^[0-9]+$/ {
+      print "a line of " method " " route " lacks one of its timings (status, elapsed_ms, db_ms, db_calls): " $8 > bad
+      exit 1
     }
-    {
-      first = index($0, "\t")
-      second = first ? index(substr($0, first + 1), "\t") : 0
-      if (second == 0) {
-        print "not an entry (timestamp, insertId and text, tab-separated): " $0 > bad
-        exit 1
-      }
-      entry = substr($0, 1, first + second - 1)
-      text = substr($0, first + second + 1)
-      if (entry in seen) next
-      seen[entry] = 1
-      at = index(text, head)
-      if (at == 0) next
-      rest = substr(text, at + length(head))
-      if (substr(rest, 1, length(want)) != want) next
-      if (caller != "all") {
-        rest = substr(rest, length(want) + 1)
-        sub(/^[^ ]*/, "", rest)
-        if (substr(rest, 1, length(" caller_kind=" caller " ")) != " caller_kind=" caller " ") next
-      }
-      last = ""
-      line = text
-      # Every quoted value blanked: a run a client wrote inside one is not the handler run.
-      gsub(/"([^"\\]|\\.)*"/, "\"\"", line)
-      while (match(line, run)) {
-        last = substr(line, RSTART, RLENGTH)
-        line = substr(line, RSTART + RLENGTH)
-      }
-      if (last == "") {
-        print "a line of " method " " route " holds no run of its timings: " text > bad
-        exit 1
-      }
-      split(last, field, /[ =]/)
-      # field: "" status S elapsed_ms E bytes B db_ms D db_calls C db_wait_ms W
-      print field[3], field[5], field[9], field[11]
-    }
-  ' "$work/log" >"$work/timings" || {
+    { print $4, $5, $6, $7 }
+  ' "$work/entries" >"$work/timings" || {
     [[ -s "$work/bad" ]] || cannot_measure "awk failed reading the log entries of $1 $2"
     cannot_measure "$(head -c 600 "$work/bad")"
   }
@@ -282,11 +262,12 @@ for i in "${!methods[@]}"; do
   if [[ -n "${LOG_FILE:-}" ]]; then
     cp "$LOG_FILE" "$work/log"
   else
-    # access_log's read, with each entry's timestamp and insertId before its text.
-    terms=("textPayload:\"msg=\\\"dispatch: request\\\"\"" "textPayload:\"method=$method route=$route \""
+    # access_log's read, each term in both forms, with each entry's timestamp and insertId.
+    terms=('(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'
+      "(textPayload:\"method=$method route=$route \" OR (jsonPayload.method=\"$method\" AND jsonPayload.route=\"$route\"))"
       "timestamp>=\"$from\"" "timestamp<\"$to\"")
-    [[ "$kind" == all ]] || terms+=("textPayload:\"caller_kind=$kind \"")
-    container_log --format='value(timestamp,insertId,textPayload)' "${terms[@]}"
+    [[ "$kind" == all ]] || terms+=("(textPayload:\"caller_kind=$kind \" OR jsonPayload.caller_kind=\"$kind\")")
+    container_log --format=json "${terms[@]}"
   fi
   route_lines "$method" "$route"
   n="$(awk 'END { print NR }' "$work/timings")"

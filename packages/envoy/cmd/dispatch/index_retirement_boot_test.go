@@ -110,7 +110,7 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	if err := maintenance.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	process.waitForLog(t, time.Minute, `msg="dispatch: retired the indexes this release no longer reads"`)
+	process.waitForLog(t, time.Minute, logLine("dispatch: retired the indexes this release no longer reads"))
 	if stands, _ := bootRetiredGraph(t, database); stands {
 		t.Fatal("after the removal's line embeddings_cosine stands; want it dropped")
 	}

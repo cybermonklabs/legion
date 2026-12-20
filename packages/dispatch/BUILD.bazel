@@ -1612,7 +1612,9 @@ harness_test(
     name = "writes_production_test",
     src = "e2e/acceptance/writes-production.test.sh",
     data = [
-        "e2e/acceptance/fixtures/writes-production-lines.txt",
+        "e2e/__tests__/fixtures/dispatch-cloud-lines.json",
+        "e2e/acceptance/dispatch-lines.jq",
+        "e2e/acceptance/fixtures/writes-production-entries.json",
         "e2e/acceptance/lib.sh",
         "e2e/acceptance/writes-production.sh",
     ],
@@ -1622,6 +1624,7 @@ harness_test(
     name = "near_copy_production_test",
     src = "e2e/acceptance/near-copy-production.test.sh",
     data = [
+        "e2e/acceptance/dispatch-lines.jq",
         "e2e/acceptance/lib.sh",
         "e2e/acceptance/near-copy-production.sh",
     ],

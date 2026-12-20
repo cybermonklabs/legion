@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
 # The test of writes-production.sh: each case runs the look on LOG_FILE, the log entries of
-# fixtures/writes-production-lines.txt (or a file of its own), or, for the MERGE_SHA window, on
-# stand-ins of `curl`, `gh` and `gcloud` first on PATH. It reaches nothing past the host, and holds
-# the look's exact stdout and exit code.
+# fixtures/writes-production-entries.json (or a file of its own), as `gcloud logging read
+# --format=json` writes them, or, for the MERGE_SHA window, on stand-ins of `curl`, `gh` and
+# `gcloud` first on PATH. It reaches nothing past the host, and holds the look's exact stdout and
+# exit code.
 #
-# The fixture holds, for POST /api/v1/issues/{key}/comments: an entry whose quoted user agent
-# carries `status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1` before the handler's
-# own run (status=201 elapsed_ms=3000 db_calls=60), so a look that reads the first run reads a p95
-# of 120 and passes; one entry written twice, as Cloud Logging's paged read can, so a look that
-# counts lines reads n=5; an entry of a session whose user agent carries ` caller_kind=user `; and
-# entries of other routes, one whose user agent carries the comment route's head.
+# The fixture holds earlier builds' text lines, for POST /api/v1/issues/{key}/comments: an entry
+# whose quoted user agent carries `status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1
+# db_wait_ms=1` before the handler's own fields (status=201 elapsed_ms=3000 db_calls=60), so a
+# look that reads the first run reads a p95 of 120 and passes; one entry written twice, as Cloud
+# Logging's paged read can, so a look that counts lines reads n=5; an entry of a session whose
+# user agent carries ` caller_kind=user `; and entries of other routes, one whose user agent
+# carries the comment route's head. This tree's JSON lines come from the captured server lines of
+# ../__tests__/fixtures/dispatch-cloud-lines.json, stored as Logging stores them (jsonPayload).
 #
 # Usage: bash packages/dispatch/e2e/acceptance/writes-production.test.sh
 
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly look="$here/writes-production.sh" lines="$here/fixtures/writes-production-lines.txt"
+readonly look="$here/writes-production.sh" lines="$here/fixtures/writes-production-entries.json"
+readonly cloud="$here/../__tests__/fixtures/dispatch-cloud-lines.json"
 scratch="$(mktemp -d)"
 readonly scratch
 trap 'rm -rf "$scratch"' EXIT
@@ -81,36 +85,53 @@ POST /api/v1/no-such-route caller=all $window n=0 ok=- p50=- p95=- p99=- db_call
 $comments caller=all $window n=4 ok=75.0 p50=80 p95=3000 p99=3000 db_calls_p50=37 db_calls_p95=60 db_share=0.69 verdict=OVER" \
   LOG_FILE="$lines" ROUTES="$read_mark;POST /api/v1/no-such-route;$comments" CALLER=all MIN_N=3
 
-# An entry of the route without its run of timings, and a line that is not an entry.
-head -n 1 "$lines" | sed 's/ status=201 .*//' >"$scratch/untimed.txt"
+# An entry of the route without its timings, and an entry without its timestamp and insertId.
+jq '[.[0] | .textPayload |= sub(" status=201 .*"; "")]' "$lines" >"$scratch/untimed.json"
 refused "an entry of the route without its timings cannot measure" \
-  "a line of $comments holds no run of its timings" \
-  LOG_FILE="$scratch/untimed.txt" ROUTES="$comments" CALLER=all FROM=2026-12-12T00:00:00Z \
+  "a line of $comments lacks one of its timings" \
+  LOG_FILE="$scratch/untimed.json" ROUTES="$comments" CALLER=all FROM=2026-12-12T00:00:00Z \
   TO=2026-12-13T00:00:00Z
-head -n 1 "$lines" | cut -f 3 >"$scratch/text-only.txt"
-refused "a line without its timestamp and insertId cannot measure" "not an entry" \
-  LOG_FILE="$scratch/text-only.txt" ROUTES="$comments" CALLER=all FROM=2026-12-12T00:00:00Z \
+jq '[.[0] | del(.timestamp, .insertId)]' "$lines" >"$scratch/text-only.json"
+refused "an entry without its timestamp and insertId cannot measure" "not an entry" \
+  LOG_FILE="$scratch/text-only.json" ROUTES="$comments" CALLER=all FROM=2026-12-12T00:00:00Z \
   TO=2026-12-13T00:00:00Z
 
 # A week of production holds hundreds of thousands of lines of a route: 100,000 entries, whose
 # sorted values pass a pipe's buffer many times over, with elapsed_ms and db_calls each 1 to
-# 100,000.
+# 100,000, every other one in the JSON form, as a log of a rollout holds both.
 awk -v route="${comments#POST }" 'BEGIN {
-  for (i = 1; i <= 100000; i++)
-    printf "2026-12-12T11:00:00.%09dZ\tbulk%011d\tlevel=INFO msg=\"dispatch: request\" method=POST route=%s path=/p caller_kind=session user_agent=e status=201 elapsed_ms=%d bytes=1 db_ms=0 db_calls=%d db_wait_ms=0\n", i, i, route, i, i
-}' >"$scratch/bulk.txt"
+  printf "["
+  for (i = 1; i <= 100000; i++) {
+    printf "%s{\"timestamp\":\"2026-12-12T11:00:00.%09dZ\",\"insertId\":\"bulk%011d\",", (i > 1 ? "," : ""), i, i
+    if (i % 2)
+      printf "\"textPayload\":\"level=INFO msg=\\\"dispatch: request\\\" method=POST route=%s path=/p caller_kind=session user_agent=e status=201 elapsed_ms=%d bytes=1 db_ms=0 db_calls=%d db_wait_ms=0\"}", route, i, i
+    else
+      printf "\"jsonPayload\":{\"message\":\"dispatch: request\",\"method\":\"POST\",\"route\":\"%s\",\"path\":\"/p\",\"caller_kind\":\"session\",\"user_agent\":\"e\",\"status\":201,\"elapsed_ms\":%d,\"bytes\":1,\"db_ms\":0,\"db_calls\":%d,\"db_wait_ms\":0}}", route, i, i
+  }
+  print "]"
+}' >"$scratch/bulk.json"
 case_ "a week's count of lines" 1 \
   "$comments caller=all $window n=100000 ok=100.0 p50=50000 p95=95000 p99=99000 db_calls_p50=50000 db_calls_p95=95000 db_share=0.00 verdict=OVER" \
-  LOG_FILE="$scratch/bulk.txt" ROUTES="$comments" CALLER=all
+  LOG_FILE="$scratch/bulk.json" ROUTES="$comments" CALLER=all
 
 # A field a client writes after the handler's timings: the browser's build, as any caller's
 # Dispatch-Web-Build header gives it, here carrying a run of timings of its own.
-printf '%s\t%s\t%s\n' 2026-12-12T12:00:00.000000000Z webbuild0000001 \
-  'level=INFO msg="dispatch: request" method=POST route=/api/v1/asks/{id}/answer path=/api/v1/asks/a1/answer caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=3000 bytes=500 db_ms=2700 db_calls=60 db_wait_ms=2 roster_wait_ms=0 web_build="x status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1"' \
-  >"$scratch/web-build.txt"
+jq -n --arg text 'level=INFO msg="dispatch: request" method=POST route=/api/v1/asks/{id}/answer path=/api/v1/asks/a1/answer caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=3000 bytes=500 db_ms=2700 db_calls=60 db_wait_ms=2 roster_wait_ms=0 web_build="x status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1"' \
+  '[{timestamp: "2026-12-12T12:00:00.000000000Z", insertId: "webbuild0000001", textPayload: $text}]' \
+  >"$scratch/web-build.json"
 case_ "a run of timings in a quoted field after the handler's is the client's" 1 \
   "POST /api/v1/asks/{id}/answer caller=user $window n=1 ok=100.0 p50=3000 p95=3000 p99=3000 db_calls_p50=60 db_calls_p95=60 db_share=0.90 verdict=OVER" \
-  LOG_FILE="$scratch/web-build.txt" ROUTES='POST /api/v1/asks/{id}/answer' CALLER=user MIN_N=1
+  LOG_FILE="$scratch/web-build.json" ROUTES='POST /api/v1/asks/{id}/answer' CALLER=user MIN_N=1
+
+# This tree's captured JSON access line (GET /api/v1/asks/{id}, a person, 404 in 10 ms with
+# db_ms 9 and db_calls 2) beside an earlier build's text line of the same route.
+jq --arg text 'time=2026-12-12T13:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/asks/{id} path=/api/v1/asks/a1 caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=30 bytes=41 db_ms=27 db_calls=4 db_wait_ms=0 roster_wait_ms=0' \
+  '[.[] | select(.jsonPayload.message == "dispatch: request")]
+    + [{timestamp: "2026-12-12T13:00:00.000000000Z", insertId: "earlierbuild001", textPayload: $text}]' \
+  "$cloud" >"$scratch/both-forms.json"
+case_ "a JSON line and a text line of one route count together" 0 \
+  "GET /api/v1/asks/{id} caller=user $window n=2 ok=50.0 p50=10 p95=30 p99=30 db_calls_p50=2 db_calls_p95=4 db_share=0.90 verdict=PASS" \
+  LOG_FILE="$scratch/both-forms.json" ROUTES='GET /api/v1/asks/{id}' CALLER=user MIN_N=2
 
 refused "CALLER is all or user" "CALLER is everyone, not all or user" \
   LOG_FILE="$lines" ROUTES="$comments" CALLER=everyone FROM=2026-12-12T00:00:00Z TO=2026-12-13T00:00:00Z
@@ -130,7 +151,8 @@ refused "a window that holds a second" "the window from 2026-12-13T00:00:00Z to 
 # `<commit> <status>` of $STAND_IN/compare (and fails for a commit it does not list), and the merge
 # commit's committer date from $STAND_IN/merged; `gcloud logging read` answers a read of the
 # fleet's announcements with $STAND_IN/announcements, newest first as the look asks, and any other
-# read with the fixture's entries, recording that read's filter in $STAND_IN/access.
+# read with the fixture's entries, recording that read's filter in $STAND_IN/access. Each answers
+# entries as `--format=json` writes them.
 mkdir -p "$scratch/bin"
 cat >"$scratch/bin/curl" <<'STAND_IN'
 #!/usr/bin/env bash
@@ -170,27 +192,34 @@ chmod +x "$scratch/bin/curl" "$scratch/bin/gh" "$scratch/bin/gcloud"
 readonly merge=4f1c2b9e8d7a6c5b4a39281706f5e4d3c2b1a090
 readonly c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222
 readonly c3=3333333333333333333333333333333333333333 c4=4444444444444444444444444444444444444444
-readonly announced='msg="dispatch: every live server process serves one build; announced it"'
+readonly announcement='dispatch: every live server process serves one build; announced it'
 now_s="$(date -u +%s)"
 readonly now_s
 # at DAYS: the time DAYS days before the test started, as Logging and the look write a time.
 at() { date -u -d "@$((now_s - $1 * 86400))" +%Y-%m-%dT%H:%M:%SZ; }
 
 # production NAME FLEET COMMIT:STATUS...: the stand-ins' directory for one case, the merge
-# committed 20 days ago, and each announcement a line `DAYS COMMIT` on stdin, newest first.
+# committed 20 days ago, and each announcement a line `DAYS COMMIT [json]` on stdin, newest first:
+# an earlier build's text line, or, with `json`, the captured JSON announcement of $cloud naming
+# COMMIT.
 production() {
-  local dir="$scratch/$1" pair days commit
+  local dir="$scratch/$1" pair days commit form time
   mkdir -p "$dir"
   printf '%s' "$2" >"$dir/fleet"
   shift 2
   : >"$dir/compare"
   for pair in "$@"; do printf '%s %s\n' "${pair%%:*}" "${pair#*:}" >>"$dir/compare"; done
   at 20 >"$dir/merged"
-  : >"$dir/announcements"
-  while read -r days commit; do
-    printf '%s\t%s\n' "$(at "$days" | sed 's/Z$/.250000000Z/')" \
-      "level=INFO $announced commit=$commit replicas=3" >>"$dir/announcements"
-  done
+  while read -r days commit form; do
+    time="$(at "$days" | sed 's/Z$/.250000000Z/')"
+    if [[ "$form" == json ]]; then
+      jq -c --arg message "$announcement" --arg time "$time" --arg commit "$commit" \
+        '.[] | select(.jsonPayload.message == $message) | .timestamp = $time | .jsonPayload.commit = $commit' "$cloud"
+    else
+      jq -n -c --arg time "$time" --arg text "level=INFO msg=\"$announcement\" commit=$commit replicas=3" \
+        '{timestamp: $time, insertId: ("announced " + $time), textPayload: $text}'
+    fi
+  done | jq -s . >"$dir/announcements"
 }
 
 # merge_case NAME DIR WANT-EXIT WANT-STDOUT VAR=VALUE...: runs the look on the stand-ins of DIR
@@ -210,24 +239,29 @@ merge_case() {
     "$want_code" "$(<"$scratch/out")" "$want" "$(<"$scratch/err")"
 }
 
-# read_back NAME DIR FROM TO: the case's one read of the access log was of FROM <= timestamp < TO.
+# read_back NAME DIR FROM TO: the case's one read of the access log was of FROM <= timestamp < TO,
+# and each of its terms names a line in either form.
 read_back() {
   local reads
   reads="$(cat "$scratch/$2/access" 2>/dev/null)" || reads=''
-  if [[ "$reads" == *"timestamp>=\"$3\" AND timestamp<\"$4\""* && "$(wc -l <"$scratch/$2/access")" == 1 ]]; then
+  if [[ "$reads" == *"timestamp>=\"$3\" AND timestamp<\"$4\""* && "$(wc -l <"$scratch/$2/access")" == 1 &&
+    "$reads" == *'(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'* &&
+    "$reads" == *"(textPayload:\"method=${read_mark% *} route=${read_mark#* } \" OR (jsonPayload.method=\"${read_mark% *}\" AND jsonPayload.route=\"${read_mark#* }\"))"* &&
+    "$reads" == *'(textPayload:"caller_kind=user " OR jsonPayload.caller_kind="user")'* ]]; then
     printf 'PASS: %s\n' "$1"
     return
   fi
   failed=1
-  printf 'FAIL: %s: the access log reads were:\n%s\n  want one of %s to %s\n' "$1" "${reads:-(none)}" "$3" "$4"
+  printf 'FAIL: %s: the access log reads were:\n%s\n  want one of %s to %s, each term in both forms\n' "$1" \
+    "${reads:-(none)}" "$3" "$4"
 }
 
-# Four builds announced since the merge, the oldest of the three that carry it 9 days ago: a
-# window of 168 hours from it ends 2 days ago, whatever the two later builds.
+# Four builds announced since the merge, the oldest of the three that carry it 9 days ago, in the
+# JSON form: a window of 168 hours from it ends 2 days ago, whatever the two later builds.
 production carried "$c4" "$c4:ahead" "$c3:ahead" "$c2:ahead" "$c1:behind" <<ANNOUNCEMENTS
 2 $c4
 5 $c3
-9 $c2
+9 $c2 json
 12 $c1
 ANNOUNCEMENTS
 start="$(date -u -d "@$((now_s - 9 * 86400 + 1))" +%Y-%m-%dT%H:%M:%SZ)"

@@ -292,7 +292,9 @@ drop_waits() {
   [ "$(scalar -c "select count(*) from pg_stat_activity where datname = current_database()
     and query like 'drop index concurrently%embeddings_cosine%' and pid in (select pid from pg_locks where not granted)")" != 0 ]
 }
-head_logged() { grep -q -- "$1" "$work/logs/head.log"; }
+# The head is this tree's server, which writes each line as one JSON object: dispatch_log_lines
+# reads that form by its message.
+head_logged() { [ -n "$(dispatch_log_lines "$work/logs/head.log" "$1")" ]; }
 
 begin prerequisites
 two_builds_prerequisites \
@@ -432,8 +434,10 @@ call POST "/api/v1/issues/$lexical_key/comments" "{\"body\":\"A write while the 
 past_documents head "$head_url"
 past_documents reader "$reader_url"
 graph_check
+# until_true discards a poll's output, so the jq definitions are read before the first poll.
+read_entry_fields
 until_true 420 "the retirement release to log its deferred attempt" \
-  head_logged 'msg="dispatch: the retirement of an index is deferred behind maintenance of its table'
+  head_logged 'dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later'
 waited=$((SECONDS - waits_at))
 note "the drop gave up after about ${waited}s behind the maintenance (pgmigrate.IndexBuildLockTimeout is 300s)"
 ((waited >= 240 && waited <= 400)) || fail "the drop gave up after ${waited}s; want about its 300s bound"
@@ -446,7 +450,7 @@ begin retirement
 sql -c "select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'retirement-proof-maintenance'" >/dev/null
 note "the maintenance session ended"
 until_true 150 "the retirement release to log the completed removal" \
-  head_logged 'msg="dispatch: retired the indexes this release no longer reads"'
+  head_logged 'dispatch: retired the indexes this release no longer reads'
 if [ "$control" = obsolete-graph-left ]; then
   sql -c "create index embeddings_cosine_ccold on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null"
   note "control obsolete-graph-left: built a copy of the graph that takes writes after the removal"
