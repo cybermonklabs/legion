@@ -858,6 +858,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	namesPriority := len(priorities) > 0 || unsetPriority
 	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
+	// A read of the plain list, unpinned and without route_status, reads priority= and advances=
+	// from priority_members and issue_resolved once the fill of each filter it names reads done
+	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
+	// (listingSource): its page, and its first page's key statement with continuation=true, whose
+	// filter terms are the list's own (dispatch://INFRA-7641/spec, "The first page's statements").
+	plainPage := !filters.Pinned && routeStatus == ""
+	stored := plainPage && (namesAdvances || namesPriority) &&
+		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
 	read := v2IssueListRead{
 		filters: filterSet, order: order, terms: v2IssueFilterTermsOf(filterSet.hasFilter(), namesPriority, namesAdvances, filters.Own),
 		common: common,
@@ -873,6 +881,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if !filterSet.hasFilter() {
 			read.filters.ProjectScan = len(projects) == 1
 			read.index = index && routeStatus == ""
+			read.stored = stored
+			read.windowed = filters.UpdatedFrom != nil || filters.UpdatedTo != nil || filters.ClosedFrom != nil || filters.ClosedTo != nil
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
@@ -892,15 +902,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
-	// A page of an unpinned request without route_status reads priority= and advances= from
-	// priority_members and issue_resolved once the fill of each filter it names reads done
-	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
-	// (listingSource). Such a page, and one whose filters test only the issue's own columns (open,
-	// the windows, label), counts its issues beside its page in one pass over them: a stored page's
-	// count in a statement of its own would walk the reader's chain a second time.
-	plainPage := !filters.Pinned && routeStatus == ""
-	stored := plainPage && (namesAdvances || namesPriority) &&
-		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	// A page whose filters test only the issue's own columns (open, the windows, label), or that
+	// reads the stored membership, counts its issues beside its page in one pass over them: a stored
+	// page's count in a statement of its own would walk the reader's chain a second time.
 	counted := plainPage && !index && parent == "" && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{

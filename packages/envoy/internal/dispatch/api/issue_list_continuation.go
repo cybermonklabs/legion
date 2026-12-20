@@ -142,38 +142,50 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, page.total, read.page))
 }
 
-// The transaction-local planner-pin statements that underPlanPins sends around a plain first
-// page's key statement (and its routes form under route_status). With enable_seqscan,
-// enable_bitmapscan and enable_sort off, Postgres reads issues_list_order or
-// issues_project_list_order by an index-only scan with no sort however many of the heap's pages
-// are not all-visible; without them, where many are not, it plans a sequential scan and an
-// external sort of the whole list, which is slower (dispatch://INFRA-7641/spec, "The key statement
-// reads through the list-order indexes, under plan pins").
+// The transaction-local settings around a first page's key statement (keyStatementSettings), each
+// written with set_config(name, value, true), the transaction-local function form of SET LOCAL, so
+// no session state is ever bound. Each statement that sets first reads the values it replaces in a
+// materialized term and keeps each in a placeholder setting of its own (dispatch.restore_<name>),
+// which its restore puts back right after the key statement, before keepIssueList or
+// readPageSummaries runs: the restore goes in the key statement's batch (sendKeyStatement), so it
+// cannot take the earlier values as parameters.
 //
-// Both statements use set_config(name, value, true), the transaction-local function form of
-// SET LOCAL, rather than SET/SET LOCAL/RESET, so no session state is ever bound.
-// issueContinuationPinPlanStatement reads the connection's current values in a materialized term
-// first so the values it answers are the ones before the set, then disables all three for the
-// transaction; issueContinuationRestorePlanStatement puts those exact three values back right after
-// the key statement, before keepIssueList or readPageSummaries runs.
+// issueKeyStatementPinsStatement turns enable_seqscan, enable_bitmapscan and enable_sort off (the
+// plan pins). With them Postgres reads issues_list_order or issues_project_list_order by an
+// index-only scan with no sort however many of the heap's pages are not all-visible; without them,
+// where many are not, it plans a sequential scan and an external sort of the whole list, which is
+// slower (dispatch://INFRA-7641/spec, "The key statement reads through the list-order indexes,
+// under plan pins"). issueKeyStatementWorkMemStatement sets work_mem to issueKeyStatementWorkMem
+// for a key statement whose planner may sort the list's matches: at the default 4 MB, the sort of
+// the 51,099 open issues at ten times spilled to disk.
 const (
-	issueContinuationPinPlanStatement = `with before as materialized (
+	issueKeyStatementPinsStatement = `with before as materialized (
 		select current_setting('enable_seqscan') as seqscan,
 		       current_setting('enable_bitmapscan') as bitmapscan,
 		       current_setting('enable_sort') as sort
 	)
-	select b.seqscan, b.bitmapscan, b.sort
-	from before b
-	cross join lateral (
-		select set_config('enable_seqscan', 'off', true),
-		       set_config('enable_bitmapscan', 'off', true),
-		       set_config('enable_sort', 'off', true)
-		where b.seqscan is not null
-	) as pinned`
+	select set_config('dispatch.restore_enable_seqscan', b.seqscan, true),
+	       set_config('dispatch.restore_enable_bitmapscan', b.bitmapscan, true),
+	       set_config('dispatch.restore_enable_sort', b.sort, true),
+	       set_config('enable_seqscan', 'off', true),
+	       set_config('enable_bitmapscan', 'off', true),
+	       set_config('enable_sort', 'off', true)
+	from before b`
 
-	issueContinuationRestorePlanStatement = `select set_config('enable_seqscan', $1, true),
-	       set_config('enable_bitmapscan', $2, true),
-	       set_config('enable_sort', $3, true)`
+	issueKeyStatementPinsRestoreStatement = `select set_config('enable_seqscan', current_setting('dispatch.restore_enable_seqscan'), true),
+	       set_config('enable_bitmapscan', current_setting('dispatch.restore_enable_bitmapscan'), true),
+	       set_config('enable_sort', current_setting('dispatch.restore_enable_sort'), true)`
+
+	issueKeyStatementWorkMem = "64MB"
+
+	issueKeyStatementWorkMemStatement = `with before as materialized (
+		select current_setting('work_mem') as work_mem
+	)
+	select set_config('dispatch.restore_work_mem', b.work_mem, true),
+	       set_config('work_mem', '` + issueKeyStatementWorkMem + `', true)
+	from before b`
+
+	issueKeyStatementWorkMemRestoreStatement = `select set_config('work_mem', current_setting('dispatch.restore_work_mem'), true)`
 )
 
 // issueContinuationAsyncCommitStatement is the first statement of a first page's transaction with
@@ -187,49 +199,84 @@ const (
 // they start again from a first page.
 const issueContinuationAsyncCommitStatement = `select set_config('synchronous_commit', 'off', true)`
 
-// keyStatementTakesPins reports whether read's key statement (or its routes form under
-// route_status) runs under issueContinuationPinPlanStatement and
-// issueContinuationRestorePlanStatement: true for a plain list (neither ancestor= nor key=), whose
-// key statement reads issues_list_order or issues_project_list_order in order with no sort; false
-// under ancestor= or key=, whose key statement starts from the tree or the named keys and sorts
-// that small set, where disabling sort could push the planner onto a full walk of the list-order
-// index instead.
-func keyStatementTakesPins(read v2IssueListRead) bool {
-	return !read.filters.Ancestor && !read.filters.Key
+// keyStatementSettings answers the statements that set and restore the settings read's key
+// statement (or its routes form under route_status) runs under, "" for none. The plan pins go
+// around the index form, which reads the list-order index alone, and around a list filtered by a
+// time window, which can keep most of the list and whose sort of most of it costs more than a walk
+// of the index in order that reads each issue's row. Any other key statement of the plain list
+// runs without them, with work_mem raised: its filter can need each issue's row, which a sequential
+// scan reads alike whatever share of the heap is all-visible, and the planner sorts only the
+// matches. Under ancestor= or key= the key statement starts from the tree or the named keys and
+// sorts that small set, where disabling sort could push the planner onto a full walk of the
+// list-order index instead, so it takes neither.
+func keyStatementSettings(read v2IssueListRead) (set, restore string) {
+	switch {
+	case read.filters.Ancestor || read.filters.Key:
+		return "", ""
+	case read.index || read.windowed:
+		return issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement
+	default:
+		return issueKeyStatementWorkMemStatement, issueKeyStatementWorkMemRestoreStatement
+	}
 }
 
-// underPlanPins runs keyStatement, which sends read's key statement on tx, between
-// issueContinuationPinPlanStatement and issueContinuationRestorePlanStatement where read's list
-// takes them (keyStatementTakesPins), so the planner reads the list-order index in order and no
-// other statement of the page runs under those pins, and alone where it does not.
-func underPlanPins(ctx context.Context, tx pgx.Tx, read v2IssueListRead, keyStatement func() error) error {
-	if !keyStatementTakesPins(read) {
-		return keyStatement()
+// sendKeyStatement sends read's key statement, text with arguments, on tx in one batch with the
+// statements around it: the transaction's synchronous_commit off
+// (issueContinuationAsyncCommitStatement), the settings it runs under (keyStatementSettings), the
+// key statement, whose results scan reads, and the settings' restore. So the first page reaches
+// its key statement's answer one round trip after its BEGIN, where each statement sent alone took
+// a round trip of its own.
+func sendKeyStatement(ctx context.Context, tx pgx.Tx, read v2IssueListRead, text string, arguments []any, scan func(pgx.BatchResults) error) error {
+	set, restore := keyStatementSettings(read)
+	batch := &pgx.Batch{}
+	batch.Queue(issueContinuationAsyncCommitStatement)
+	if set != "" {
+		batch.Queue(set)
 	}
-	var seqScan, bitmapScan, sort string
-	if err := tx.QueryRow(ctx, issueContinuationPinPlanStatement).Scan(&seqScan, &bitmapScan, &sort); err != nil {
+	batch.Queue(text, arguments...)
+	if restore != "" {
+		batch.Queue(restore)
+	}
+	results := tx.SendBatch(ctx, batch)
+	if err := readKeyStatementBatch(results, set != "", scan, restore != ""); err != nil {
+		_ = results.Close()
 		return err
 	}
-	if err := keyStatement(); err != nil {
+	return results.Close()
+}
+
+// readKeyStatementBatch reads sendKeyStatement's results in the order it queued them.
+func readKeyStatementBatch(results pgx.BatchResults, set bool, scan func(pgx.BatchResults) error, restore bool) error {
+	if _, err := results.Exec(); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, issueContinuationRestorePlanStatement, seqScan, bitmapScan, sort)
-	return err
+	if set {
+		if _, err := results.Exec(); err != nil {
+			return err
+		}
+	}
+	if err := scan(results); err != nil {
+		return err
+	}
+	if restore {
+		if _, err := results.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readContinuedFirstPage reads, on tx, the first page of read's list, reading the list once, and,
 // only where more keys stand than the page takes, keeps the list as row's continuation
 // (dispatch://INFRA-7641/spec, "The first page's statements"). It never runs the page statement of
-// the same list without continuation=true. Its first statement turns synchronous_commit off for the
-// transaction (issueContinuationAsyncCommitStatement). The key statement then keeps the list:
-// without route_status by itself (keepContinuedList), and with route_status through the roster
-// read before the transaction (keepRouteStatusList). Its last statement reads the page's items by
-// their keys (readPageSummaries), which the page answers in the kept order (inKeptOrder); a page
-// that holds no key reads none.
+// the same list without continuation=true. Its first statements, in the key statement's batch
+// (sendKeyStatement), turn synchronous_commit off for the transaction
+// (issueContinuationAsyncCommitStatement) and keep the list: without route_status by the key
+// statement itself (keepContinuedList), and with route_status through the roster read before the
+// transaction (keepRouteStatusList). Its last statement reads the page's items by their keys
+// (readPageSummaries), which the page answers in the kept order (inKeptOrder); a page that holds
+// no key reads none.
 func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, error) {
-	if _, err := tx.Exec(ctx, issueContinuationAsyncCommitStatement); err != nil {
-		return continuedFirstPage{}, err
-	}
 	var page continuedFirstPage
 	var pageKeys []string
 	var err error
@@ -256,9 +303,10 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 	return page, nil
 }
 
-// keepContinuedList runs, on tx, the key statement of read's list without route_status under the
-// pins it takes (underPlanPins): continuedText(false), the index form
-// issuePlainIndexContinuedV2Query where read.index holds, else issueContinuedListingV2Query. The
+// keepContinuedList runs, on tx, the key statement of read's list without route_status with the
+// statements around it (sendKeyStatement): continuedText(false), the index form
+// issuePlainIndexContinuedV2Query where read.index holds, the stored form
+// issueStoredContinuedV2Query where read.stored does, else issueContinuedListingV2Query. The
 // statement filters and orders the keys of the whole list into one array, reads no summary, keeps
 // the list as row's continuation where its count is above the page's limit, and answers the count,
 // the page's keys and the continuation's expires_at, nil where it kept none.
@@ -271,8 +319,8 @@ func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row
 	}
 	var page continuedFirstPage
 	var pageKeys []string
-	if err := underPlanPins(ctx, tx, read, func() error {
-		return tx.QueryRow(ctx, read.continuedText(false), arguments...).Scan(&page.total, &pageKeys, &page.expires)
+	if err := sendKeyStatement(ctx, tx, read, read.continuedText(false), arguments, func(results pgx.BatchResults) error {
+		return results.QueryRow().Scan(&page.total, &pageKeys, &page.expires)
 	}); err != nil {
 		return continuedFirstPage{}, nil, err
 	}
@@ -280,17 +328,20 @@ func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row
 }
 
 // keepRouteStatusList keeps, on tx, the list of read's route_status filter. The key statement's
-// routes form, continuedText(true), runs under the pins it takes (underPlanPins), answers the
-// candidates' keys and routes in the list's order and writes nothing; roster, read before the
+// routes form, continuedText(true), runs with the statements around it (sendKeyStatement), answers
+// the candidates' keys and routes in the list's order and writes nothing; roster, read before the
 // transaction, keeps the keys whose route stands in route_status (keptRouteCandidates); and where
 // more of them stand than the page takes, they go as one array to the statement that keeps them
 // as row's continuation (issueRouteStatusContinuedV2Query). It answers the count of kept keys, the
 // page's keys and the continuation's expires_at, nil where it kept none.
 func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, roster routeRoster, row issueContinuationRow) (continuedFirstPage, []string, error) {
 	var candidates []v2IssueRouteCandidate
-	if err := underPlanPins(ctx, tx, read, func() error {
-		var err error
-		candidates, err = scanIssueRouteCandidatesV2(ctx, tx, read.continuedText(true), read.arguments(true, 0, 0), false)
+	if err := sendKeyStatement(ctx, tx, read, read.continuedText(true), read.arguments(true, 0, 0), func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		if err != nil {
+			return err
+		}
+		candidates, err = collectIssueRouteCandidatesV2(rows, false)
 		return err
 	}); err != nil {
 		return continuedFirstPage{}, nil, err
@@ -325,11 +376,15 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 }
 
 // continuedText is the builder's key statement of read's filters in read's order, pinned or not,
-// in the index form where !routes && read.index (issuePlainIndexContinuedV2Query), or in the form
-// of the filter terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
+// in the index form where !routes && read.index (issuePlainIndexContinuedV2Query), in the stored
+// form where !routes && read.stored (issueStoredContinuedV2Query), or in the form of the filter
+// terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
 func (read v2IssueListRead) continuedText(routes bool) string {
-	if !routes && read.index {
+	switch {
+	case !routes && read.index:
 		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, index: true}]
+	case !routes && read.stored:
+		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, stored: true}]
 	}
 	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
 }
@@ -355,7 +410,26 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 	param := nextParameters(3)
 	limit := param()
 	return `with ` + issueContinuedFiltered("issues i", "", issueContinuedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
-		issueContinuedKeyWrite(param, limit, order)
+		issueContinuedKeyWrite(param, limit, order, false)
+}
+
+// issueStoredContinuedV2Query writes the key statement of a first page with continuation=true of
+// the plain list whose priority= or advances= the same list read without continuation=true reads
+// from the stored membership (v2IssueListRead.stored): `filtered` reads `issues i` under the
+// stored texts' terms (issueChainFilterTermsV2Stored) and arms (issuePlainStoredFilterArmsV2),
+// over one project where oneProject, as issuePlainListingV2Query's stored keys read it, so it keeps
+// the issues that list answers and walks no parent chain; then the keys' write
+// (issueContinuedKeyWrite).
+//
+// Parameters: $1 to $19 as issuePlainFiltersV2 binds them, then the page's limit and the row's id,
+// owner, route, path and filters (issueContinuationRow.arguments).
+func issueStoredContinuedV2Query(oneProject bool, order v2Order) string {
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	limit := param()
+	return `with recursive ` + issueChainFilterTermsV2Stored + `, ` +
+		issueContinuedFiltered("issues i", "", issueContinuedColumns, `where `+issuePlainProjectFilterV2(oneProject)+`
+		  and `+issuePlainStoredFilterArmsV2) + `, ` +
+		issueContinuedKeyWrite(param, limit, order, true)
 }
 
 // issueContinuedListingV2Query writes the key statement of a first page with continuation=true
@@ -407,7 +481,7 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 		return issueFilteredRoutesText(with, order)
 	}
 	limit := param()
-	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
 }
 
 // issueContinuedPlainTerms are the terms of the priority and advances filters that a key
@@ -466,9 +540,10 @@ func issueContinuedPlainFilters(oneProject bool, terms v2IssueFilterTerms) strin
 // issues table or a set the text starts from (aliased i), joined to the reader's pinned rows by
 // pinnedJoin, that the where clause filters keeps. It is `not materialized` so Postgres inlines it
 // into `listed` (reading issues_list_order or issues_project_list_order in order without a
-// temporary tuplestore) and into `continuation`'s `exists` over `projects` (stopping at one issue
-// per project). A key statement attaches no summary value to its rows, so it needs no read of the
-// matched issues back by their addresses as the list's page does (issueListFiltered).
+// temporary tuplestore) and, in the index form, into `continuation`'s `exists` over `projects`
+// (stopping at one issue per project). A key statement attaches no summary value to its rows, so
+// it needs no read of the matched issues back by their addresses as the list's page does
+// (issueListFiltered).
 func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {
 	return `filtered as not materialized (
 		select ` + columns + `
@@ -477,22 +552,31 @@ func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {
 	)`
 }
 
-// issueContinuationFilteredProjects computes the sorted projects array of a key statement's
-// `continuation` row from the `projects` table via `exists` over `filtered`, avoiding a second scan
-// and sort over every filtered issue's project_key.
+// issueContinuationFilteredProjects computes the sorted projects array of the index form's
+// `continuation` row from the `projects` table via `exists` over `filtered`, which reads each
+// project's issues by the index alone and stops at the first.
 const issueContinuationFilteredProjects = `array(select p.key from projects p where exists (select 1 from filtered i where i.project_key = p.key) order by p.key)`
 
 // issueContinuedKeyWrite writes the `listed` term, the continuation and chunk inserts
-// (issueContinuationWrite), and the final answer of a key statement (both
-// issueContinuedListingV2Query and issuePlainIndexContinuedV2Query): `listed` aggregates the keys
+// (issueContinuationWrite), and the final answer of a key statement: `listed` aggregates the keys
 // of `filtered` once in order, `continuation` keeps them where their count is above limit, and the
 // final select answers the total cardinality, the first limit keys of `listed`, and the
-// continuation's expires_at (null where no row was written).
-func issueContinuedKeyWrite(param func() string, limit string, order v2Order) string {
+// continuation's expires_at (null where no row was written). With projectsInPass, `listed` also
+// aggregates the projects of the keys, each once, in the same pass: an `exists` over a filtered
+// form tests the filter again for each project, and reads every issue of a project none of whose
+// issues match. The index form keeps the `exists` (issueContinuationFilteredProjects), whose test
+// the index answers at each project's first issue.
+func issueContinuedKeyWrite(param func() string, limit string, order v2Order, projectsInPass bool) string {
+	projects, inPass := issueContinuationFilteredProjects, ""
+	if projectsInPass {
+		projects = "l.projects"
+		inPass = `,
+		       coalesce(array_agg(distinct i.project_key order by i.project_key), '{}'::text[]) as projects`
+	}
 	return `listed as materialized (
-		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys
+		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys` + inPass + `
 		from filtered i
-	), ` + issueContinuationWrite(param, limit, issueContinuationFilteredProjects) + `
+	), ` + issueContinuationWrite(param, limit, projects) + `
 	select cardinality(l.keys),
 	       coalesce(l.keys[1:` + limit + `], '{}'::text[]),
 	       (select c.expires_at from continuation c)
