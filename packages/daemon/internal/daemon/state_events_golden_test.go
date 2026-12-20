@@ -79,6 +79,7 @@ admission_cap: 1
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+dispatch_token_broker: true
 envoy_url: http://envoy-listener.internal.example:9020
 nats_urls: [nats://nats.internal.example:4222]
 projects:
