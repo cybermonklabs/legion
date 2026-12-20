@@ -142,12 +142,13 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A merge into a base that is not another issue's branch is the issue's merge, whatever that base
-// is: a long-lived base of the project, a per-issue base, or a branch of the issue's own, among them
-// a Legion branch of its own key, a task's branch (legion/ACME-1.b) or a join branch
-// (legion/ACME-1.join), which OtherIssueBase reads as no other issue's (key == pr.Issue). It moves
-// the issue from merging to verifying, where its close waits for the checks of its goal, and tells
-// nobody pr-merged-into-base.
+// A merge into a base that is not another issue's branch nor a join branch is the issue's merge,
+// whatever that base is: a long-lived base of the project, a per-issue base, or a branch of the
+// issue's own, among them a Legion branch of its own key, a task's branch (legion/ACME-1.b), which
+// OtherIssueBase reads as no other issue's (key == pr.Issue). It moves the issue from merging to
+// verifying, where its close waits for the checks of its goal, and tells nobody
+// pr-merged-into-base. A merge into the issue's own join branch is no merge of the issue
+// (TestAMergeIntoAnyJoinBranchIsNoMergeOfTheIssue).
 func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -159,7 +160,6 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 		{"per_issue_base", "acme-7/base"},
 		{"own_branch", "acme-1/task-base"},
 		{"own_task_legion_branch", "legion/ACME-1.b"},
-		{"own_join_branch", "legion/ACME-1.join"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -240,6 +240,72 @@ func TestAMergeIntoAnotherIssuesBranchWithNoPullRequestIsNoMergeOfTheIssue(t *te
 			}
 			if got := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(got) != 1 || !strings.Contains(got[0].Reason, "#43 merged into `"+tc.base+"`") {
 				t.Errorf("%s merge notices = %+v, want one %s notice of #43 merged into %s", child, got, record.PRMergedIntoBaseNotice, tc.base)
+			}
+		})
+	}
+}
+
+// A merge into any join branch (claim.JoinBranchSuffix) is no merge of the issue, the issue's own
+// among them: the issue's own join branch legion/ACME-1.join and the join branch of a task of its
+// own, legion/ACME-1.b.join. The change is not on the issue's base, since nothing Legion records
+// merges a join branch into the branch it was made of again unless that task's join row runs again
+// (daemon's TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin). So the merge is recorded as one
+// that holds no merge of the issue (record.PullRequest.MergedIntoIssueBase), leaves the issue in
+// merging with no merge snapshot, and tells the architect once in pr-merged-into-base that the
+// change is on the join branch. The control is the same merge into
+// main, the issue's own base, which moves the issue to verifying with its merge snapshot and tells
+// nobody.
+//
+// The fault it catches is a judge that reads a join branch of the issue's own key as the issue's
+// base, under which such a merge moved the issue on to verifying and closed the open pull requests
+// of its other tasks.
+func TestAMergeIntoAnyJoinBranchIsNoMergeOfTheIssue(t *testing.T) {
+	t.Parallel()
+	const child, repo = "ACME-1", "acme/widgets"
+	for _, tc := range []struct {
+		name     string
+		base     string
+		stranded bool
+	}{
+		{"own_join_branch", "legion/ACME-1.join", true},
+		{"join_branch_of_an_own_task", "legion/ACME-1.b.join", true},
+		{"own_base", "main", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := childInMergingOn(t, tc.base)
+			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
+				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
+			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
+			}
+			pr := storedPullRequest(t, pool, repo, 43)
+			stored := storedIssue(t, pool, child)
+			notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
+			if !tc.stranded {
+				if pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+					t.Errorf("#43 after its merge into %s = %+v, want it merged as the issue's merge", tc.base, pr)
+				}
+				if stored.Phase != phase.Verifying || stored.Merge.Number != merge.Number || stored.Merge.Base != tc.base {
+					t.Errorf("%s after the merge into %s: phase %s, merge snapshot %+v; want %s with #%d into %s", child, tc.base, stored.Phase, stored.Merge, phase.Verifying, merge.Number, tc.base)
+				}
+				if len(notices) != 0 {
+					t.Errorf("%s merge notices = %+v, want no %s notice", child, notices, record.PRMergedIntoBaseNotice)
+				}
+				return
+			}
+			if pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase || pr.MergedAsOwn {
+				t.Errorf("#43 after its merge into %s = %+v, want it merged as no merge of the issue (MergedIntoIssueBase, not MergedAsOwn)", tc.base, pr)
+			}
+			if stored.Phase != phase.Merging {
+				t.Errorf("%s phase after the merge into %s = %s, want %s: the change is not on the issue's base", child, tc.base, stored.Phase, phase.Merging)
+			}
+			if stored.Merge.Merged() {
+				t.Errorf("%s merge snapshot after the merge into %s = %+v, want none", child, tc.base, stored.Merge)
+			}
+			if len(notices) != 1 || !strings.Contains(notices[0].Reason, "#43 merged into `"+tc.base+"`") ||
+				!strings.Contains(notices[0].Reason, "is on `"+tc.base+"`") {
+				t.Errorf("%s merge notices = %+v, want one %s notice of #43 merged into %s, saying the change is on that join branch", child, notices, record.PRMergedIntoBaseNotice, tc.base)
 			}
 		})
 	}
