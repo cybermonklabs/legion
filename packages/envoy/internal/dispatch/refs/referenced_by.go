@@ -87,9 +87,8 @@ type ReferencedBySource struct {
 
 // ReferencedByPage is one page of a surface's list.
 type ReferencedByPage struct {
-	// Node is the issue, as Node answers it for the reader; its zero value where no issue of the
-	// key is one the reader may see or the issue's project is none the reader reads
-	// (ReferencedByQuery.Viewer), and the page then holds no row.
+	// Node is the issue, as Node answers it for the reader; its zero value where ReferencedByIssue
+	// finds none, and the page then holds no row.
 	Node model.GraphNode
 	// Edges are the page's rows in the surface's order, each exactly as refs.Edges answers it.
 	Edges []Edge

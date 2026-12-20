@@ -136,6 +136,7 @@ go_test(
         "rebuild_race_test.go",
         "referenced_by_check_test.go",
         "referenced_by_count_probe_test.go",
+        "referenced_by_fixture_test.go",
         "referenced_by_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
