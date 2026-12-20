@@ -4,10 +4,14 @@ body: |-
   that holds a lone carriage return: such a value shows as `a value that holds a lone carriage
   return`, a request or workflow path as `a path that holds a lone carriage return` (the access
   log, its member lines included, names the route's pattern in its place), and an
-  approval request's question as `a question that holds a lone carriage return`. A refusal an
-  `Idempotency-Key` stored under an earlier build is delivered again with the same words, its
-  status, code, headers and other members as stored and its stored answer unchanged; a `claim`,
-  `state`, `changed[].issue` or readable `deleted_by` member stays exactly as stored. Delivery
+  approval request's question as `a question that holds a lone carriage return`. This covers
+  the step, plan and attestation writes' input refusals (an id, task, role, type, report,
+  commit, experiment, variant, repository, model, needs or attester value) and the merge-state
+  reader's repository resolution failure, which shows a topic's owner or repository that way.
+  A refusal an `Idempotency-Key` stored under an earlier build is delivered again with the same
+  words, its status, code, headers and other members as stored and its stored answer unchanged;
+  a `claim`, `state`, `changed[].issue` or readable `deleted_by` member stays exactly as stored.
+  Delivery
   reconciliation shows a failed request on a workflow path holding a lone carriage return as `GET`
   and those words with only its status or response limit, and GitHub's text in its other failures,
   the jobs-unfetchable reason included, with each lone carriage return as a line feed.
