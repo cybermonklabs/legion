@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -423,12 +422,15 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts executed SET command tags as pgx reads the results.
+// batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
+// results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
+// the helper replaced, which no batch on the pool should send.
 type roundTrips struct {
-	mu          sync.Mutex
-	statements  []string
-	batched     []string
-	setCommands int
+	mu            sync.Mutex
+	statements    []string
+	batched       []string
+	localSettings int
+	setTags       int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -447,13 +449,14 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
-// takeSetCommands returns the number of SET command tags executed since its last call.
-func (r *roundTrips) takeSetCommands() int {
+// takeSettings returns the number of queueLocalSetting statements and of SET command tags batches
+// executed since its last call.
+func (r *roundTrips) takeSettings() (local, set int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	count := r.setCommands
-	r.setCommands = 0
-	return count
+	local, set = r.localSettings, r.setTags
+	r.localSettings, r.setTags = 0, 0
+	return local, set
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -486,8 +489,12 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
-	if data.Err == nil && data.CommandTag.String() == "SET" {
-		r.setCommands++
+	switch {
+	case data.Err != nil:
+	case data.SQL == localSettingSQL:
+		r.localSettings++
+	case data.CommandTag.String() == "SET":
+		r.setTags++
 	}
 }
 
