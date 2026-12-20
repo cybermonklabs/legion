@@ -81,7 +81,8 @@ build:ci --keep_going
 # 100 MB and another action 250 MB. Non-exclusive tests and builds that held 1,000 MB or more in
 # group runs 50592398535 and 50601219288 reserve their own measured peak and a tenth more. A build
 # moved out of a test reserves its peak on the separate action (a resources:memory tag for tests,
-# or a resource_set for builds: patches/rules_go-action-memory.patch, bazel/bun).
+# or a resource_set for builds: patches/rules_go-action-memory.patch, bazel/bun,
+# packages/envoy/cmd/dispatch/checkout_builds.bzl).
 # The runner leaves at least 11,690 MB for actions: over those runs' 54 test legs, MemAvailable at
 # a leg's first machine line plus the processes then listed, less the largest Bazel server,
 # bazel-remote and runner seen later in the leg. The reservations still missed at most 2,060 MB at
