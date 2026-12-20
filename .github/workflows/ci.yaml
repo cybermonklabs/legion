@@ -4,7 +4,6 @@ name: CI
 # merge bot's staging push among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# What a run tests and where, and ALL, the event condition each job writes out in full:
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
@@ -77,7 +76,6 @@ env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
-  # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   gate:
     if: github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held')
@@ -109,8 +107,7 @@ jobs:
           path: ${{ runner.temp }}/ci-gate-record/gate.json
           if-no-files-found: error
           retention-days: 90
-  # The route, the base, the selection and its partition, and the checks that ask Bazel about the
-  # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
+  # Every work job needs targets, so a refused route starts none.
   targets:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft && !(github.event.label.name && github.event.label.name != 'merge-window:held')
     runs-on: ubuntu-24.04-arm
@@ -141,7 +138,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
-      # This job's one fetch of history, which every job that reads history makes after checkout.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
@@ -215,10 +211,7 @@ jobs:
           . .github/scripts/ci-log-guard.sh
           ci_log_guard_stderr bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
-      # A re-run of targets uploads the selection again in the same run, where an artifact of
-      # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
-      # refuses a name the run already holds. The legs and ci-ok then read the one left, this
-      # attempt's.
+      # upload-artifact refuses duplicate names; overwrite lets legs and ci-ok read this attempt's selection.
       - name: Keep the selection for the legs and ci-ok
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -292,8 +285,7 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # Every step below is the quality report's: each runs after a failed text check, and none
-      # fails the job. The base is the one base writer's answer over the commit targets checks out.
+      # The report uses the common base writer over the commit targets checks out.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
@@ -453,7 +445,6 @@ jobs:
         with:
           persist-credentials: false
       - *held
-      # Every leg's one fetch of history, before validate reads the change base in the checkout.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - &history
         name: Fetch HEAD's and main's history, without their files
@@ -465,9 +456,6 @@ jobs:
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
-      # The leg's part, read before any restore: empty=true where it holds no test and its entry
-      # says no docker, which skips every restore, install and setup below, and the Go caches it
-      # needs.
       # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
       - &restores
         id: restores
@@ -497,9 +485,7 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The go-daemon restore extracts its modules read-only, as Go left them, and tar cannot
-      # replace a file in a read-only directory: without this step the go-envoy-test restore would
-      # log "Cannot open: File exists" for each module both entries hold, and read as a miss.
+      # Go leaves modules read-only; tar cannot replace overlapping files in the next restore.
       - &writable-go-modules
         name: Make the module cache writable for the go-envoy-test restore
         if: steps.restores.outputs.empty != 'true'
@@ -661,12 +647,9 @@ jobs:
         timeout-minutes: ${{ fromJSON(needs.targets.outputs.daily-timeouts)[format('{0}-{1}', github.job, matrix.leg)] }}
         env: *test-env
         run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
-      # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
-      # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
-      # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
-      # a leg, the newest attempt's, unless a cut leg uploaded nothing. A leg the re-run did not
-      # run keeps its artifact. It keeps 90 days, as the selection does, so a group run's
-      # evidence stays readable after the week ends.
+      # upload-artifact refuses duplicate names. A failed-only re-run replaces each re-run leg's
+      # artifact with its newest upload, unless cut before uploading; untouched legs keep theirs.
+      # Keep 90 days, as the selection does, so group evidence stays readable after the week ends.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
@@ -781,7 +764,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
       # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
@@ -851,7 +833,6 @@ jobs:
             ${{ runner.temp }}/dispatch-rank-first
           key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.rank-first }}
       - *setup-bun
-      # The docs site's build runs on Node 24.
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -924,9 +905,7 @@ jobs:
       - *verdict
       - *failed-targets
 
-  # The browser class runs its tests in the browser image's container; each shard owns its store.
-  # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
-  # part is empty skips its setup, as on the arm64 legs.
+  # Each browser-container shard owns its store. Selection uses 1–7 legs; empty parts skip setup.
   test-browser:
     needs: [gate, targets]
     if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.tests != 'none' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
