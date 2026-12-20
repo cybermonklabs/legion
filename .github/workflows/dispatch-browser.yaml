@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:6ae6a8dcbb0a19860e7e52cc7ee6123b04f5e0453b819cd39f1aceae8f28a743
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # 56 minutes: the measured steps sum to 47 min 12 s, leaving 528 s for the two steps no
     # census has read.
@@ -97,7 +97,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6ae6a8dcbb0a19860e7e52cc7ee6123b04f5e0453b819cd39f1aceae8f28a743
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # 22 minutes: 47 s above the sum of this job's measured maxima.
     timeout-minutes: 22
@@ -156,7 +156,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6ae6a8dcbb0a19860e7e52cc7ee6123b04f5e0453b819cd39f1aceae8f28a743
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
     steps:
@@ -275,11 +275,11 @@ jobs:
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the multiprocess stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         timeout-minutes: 10
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
         run: >-
@@ -362,13 +362,13 @@ jobs:
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Pull the embedder stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       - name: Browser-test the bar's two tiers against a counting embedder
         timeout-minutes: 3
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
@@ -399,7 +399,7 @@ jobs:
       - name: Pull the pinned Playwright copy
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       - name: Browser-test dispatch dashboard against its baselines
