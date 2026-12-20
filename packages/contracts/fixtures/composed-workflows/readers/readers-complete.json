@@ -11,6 +11,6 @@
     "dispatch doc-read --blocks",
     "daemon dispatch.PlanDocument"
   ],
-  "reader_schema": 18,
-  "writer": "same production binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1"
+  "reader_schema": 19,
+  "writer": "the production binary under test, which creates the issue scalar"
 }

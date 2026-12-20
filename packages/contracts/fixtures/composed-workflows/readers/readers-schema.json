@@ -858,7 +858,7 @@
         "since": 13
       }
     ],
-    "version": 18
+    "version": 19
   },
   "method": "GET",
   "path": "/api/v1/schema/blocks",
