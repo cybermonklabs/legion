@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
@@ -13,6 +14,16 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # keep
 EVENT_STORE = [
     "TestOneRecordThroughTheListener",
+]
+
+# The census of bus.WithCredentialWait's and bus.WithStartClock's callers
+# (start_credential_wait_test.go), which walks every Go file under packages/envoy: it runs in
+# listener_credential_wait_census_test, whose data add those files (:envoy_go_files), and
+# listener_test skips it, so an edit under packages/envoy outside this package's data reaches that
+# part alone.
+# keep
+CREDENTIAL_WAIT_CENSUS = [
+    "TestTheProductionStartWaits180sAndNoOtherCallerWaits",
 ]
 
 go_library(
@@ -327,9 +338,6 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     # event_store_route_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-    # the callers of bus.WithCredentialWait.
-    "//packages/envoy:tree",
 ]
 
 go_test(
@@ -730,11 +738,12 @@ go_test(
         "write_routes_frozen_bus_test.go",
     ],
     # The race targets' last group and every test no group names (test_groups.bzl), less
-    # EVENT_STORE, which event_store_containers_test runs; the other groups are
-    # listener_group1_test's to listener_group4_test's.
+    # EVENT_STORE, which event_store_containers_test runs, and CREDENTIAL_WAIT_CENSUS, which
+    # listener_credential_wait_census_test runs; the other groups are listener_group1_test's to
+    # listener_group4_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + CREDENTIAL_WAIT_CENSUS),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
@@ -947,6 +956,34 @@ go_test_part(
     ],
     services = [],
     tags = ["requires-docker"],
+)
+
+# Every Go file under packages/envoy, the files the census of CREDENTIAL_WAIT_CENSUS walks (its
+# walk keeps each non-test *.go file outside testdata), so an edit to any other file of the tree
+# leaves that part cached (bazel/tree_files.bzl).
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = ["//packages/envoy:tree"],
+    name_suffixes = [".go"],
+)
+
+# CREDENTIAL_WAIT_CENSUS, on listener_test's race binary (shared), with every Go file under
+# packages/envoy beside listener_test's data. It reads sources and starts no server, so it takes
+# none of listener_test's services, and none of its memory reservation.
+# keep
+go_test_part(
+    name = "listener_credential_wait_census_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(CREDENTIAL_WAIT_CENSUS),
+    ],
+    data = [":envoy_go_files"],
+    deadline = 300,
+    services = [],
+    shared = True,
+    tags = [],
 )
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the
