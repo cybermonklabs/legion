@@ -54,6 +54,15 @@ var DefaultCompaction = []event.Method{event.MethodShake, event.MethodRemote, ev
 var compactionMethods = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff,
 	event.MethodSoft, event.MethodNewWindow}
 
+// CompactionOrder is the methods a compaction tries, in order: the one a compact_requested names,
+// or the definition's order where it names none.
+func (d Definition) CompactionOrder(requested event.Method) []event.Method {
+	if requested != "" {
+		return []event.Method{requested}
+	}
+	return slices.Clone(d.Compaction)
+}
+
 // Load reads and parses the definition at path.
 func Load(path string) (Definition, error) {
 	data, err := os.ReadFile(path)

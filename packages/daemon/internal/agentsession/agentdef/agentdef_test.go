@@ -243,6 +243,12 @@ func TestParseFrontMatter(t *testing.T) {
 	if want := []event.Method{event.MethodSoft, event.MethodShake}; !slices.Equal(ordered.Compaction, want) {
 		t.Errorf("compaction order %q; want %q", ordered.Compaction, want)
 	}
+	if got := ordered.CompactionOrder(""); !slices.Equal(got, ordered.Compaction) {
+		t.Errorf("an empty compact_requested method tries %q; want the definition's order %q", got, ordered.Compaction)
+	}
+	if got := ordered.CompactionOrder(event.MethodHandoff); !slices.Equal(got, []event.Method{event.MethodHandoff}) {
+		t.Errorf("a compact_requested for handoff tries %q; want handoff alone", got)
+	}
 	none, err := Parse([]byte("---\nname: none\ntools: []\n---\n"))
 	if err != nil {
 		t.Fatal(err)
