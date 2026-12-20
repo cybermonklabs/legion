@@ -539,7 +539,7 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 			return
 		}
 		fired = true
-		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}); err != nil {
+		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}, nil); err != nil {
 			t.Errorf("unsubscribe from %s: %v", dropped, err)
 		}
 	}
@@ -658,7 +658,7 @@ func TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer(t *test
 // stream order.
 func TestSessionConsumerResumePointAtZeroOfTheCurrentStreamDeliversFromTheFirstSequence(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resumed_at_zero"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var stored []contracts.Envelope
@@ -750,7 +750,7 @@ func TestSessionConsumerRegistrationWithNothingStoredForTheSessionStartsAtTheStr
 // because the send raced that first registration.
 func TestSessionConsumerABrandNewSessionReceivesAMessageStoredForItBeforeItRegistered(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_brand_new_sweep"
 	agent := contracts.LegacyAgentSubject(sessionID)
 
@@ -993,7 +993,7 @@ func TestARoleClaimOverAMissingRecordReturnsAnUnacknowledgedEarlierFrame(t *test
 }
 
 func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_claim_over_missing"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	answer := answerDone
@@ -1497,10 +1497,11 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 // A portless session, which every Oh My Pi and Claude Code session is, is delivered its stored
 // message by its relay and by nothing else: both frames arrive on the session's relay subject,
 // and the durable path, reading the same copies off the stream, pushes nothing, raises no
-// exception and acknowledges both as skipped.
+// exception and acknowledges both as skipped. Its rig's receipt wait is one no run reaches
+// (newRelayRigPatient).
 func TestSessionConsumerPortlessSessionIsDeliveredByItsRelayAlone(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	sessionID := "ses_portless_" + id.New()
 	agentSubject := contracts.LegacyAgentSubject(sessionID)
 	topic := "notifications.dispatch.issue.PORTLESS-" + id.New() + ".comment"
