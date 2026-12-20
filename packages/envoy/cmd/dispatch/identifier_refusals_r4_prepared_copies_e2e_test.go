@@ -97,7 +97,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		gh := r4PreparedNewReconcileGitHub(t)
 		// Each pass runs alone in a restarted process, so every value the case reads is one known
 		// pass's (identifierPassRecord).
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "copies-"+name, "1h")
+		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, "copies-"+name, "1h")
 		defer stack.stop(t)
 		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
@@ -145,7 +145,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				gh.release("graphql")
 			}
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
-			r4ObserveWindow(out.obs, "pass", passWindow.end(t))
+			r4ObserveWindow(out.obs, "pass", r4PreparedEndReconcileWindow(t, stack, passWindow, name))
 			var raw []byte
 			if name == "last-error-notification" {
 				out.transient, raw = r4PreparedAwaitFreshnessNotification(t, listen, tag)
@@ -174,7 +174,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			identifierObservePass(t, out.obs, "", pass)
 			identifierObservePassWindow(t, out.obs, "window:pass", pass, map[string]*identifierPassRecord{"": clean})
 			out.stored = r4PreparedAwaitLastErrorContaining(t, stack, tag)
-			r4ObserveWindow(out.obs, "pass", window.end(t))
+			r4ObserveWindow(out.obs, "pass", r4PreparedEndReconcileWindow(t, stack, window, name))
 			r4PreparedAssertFreshnessCopies(t, stack, out.stored)
 			for _, path := range []string{
 				"/api/v2/settings/delivery", "/api/v2/delivery/timeline",
@@ -228,7 +228,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				}
 				return fmt.Sprintf("found=%t succeeded=%t", found, succeeded), false
 			})
-			r4ObserveWindow(out.obs, "pass", window.end(t))
+			r4ObserveWindow(out.obs, "pass", r4PreparedEndReconcileWindow(t, stack, window, name))
 			answer := stack.Process.readHealthz(t, context.Background())
 			if entry, ok := answer.reads["delivery_reconcile"]; ok && entry.Cause != nil {
 				out.health = *entry.Cause
