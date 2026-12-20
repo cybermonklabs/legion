@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A meaning search, or a related-item check, whose read of the embeddings project_key fill's
+  progress row meets a lock another session holds on that row's table no longer waits up to 200 ms
+  for it inside the search's transaction: the read tries the lock, and a refused read serves the
+  joined statement at once, the complete page a read that waited and gave up served.
+time: 2026-12-20T15:00:00Z
+custom:
+    Issue: LINUX-2878
