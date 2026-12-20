@@ -111,6 +111,7 @@ go_library(
         "contract_20261218203636_parked-tree-adoption.go",
         "contract_20261219051005_run-superseded.go",
         "contract_20261220050634_held-root-close.go",
+        "contract_20261220091612_pause-stopped-pod-confirmation.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
