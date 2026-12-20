@@ -40,10 +40,8 @@ package workflowstore
 
 import (
 	"errors"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -218,10 +216,11 @@ type Step struct {
 	MadeBy                                                                                               model.Actor
 }
 
-// MadeByDaemon says whether a Legion daemon made the run: its session, legion-daemon:<P>, wrote the
-// node's first write. Only such a run is a run of a plan's step.
-func (step Step) MadeByDaemon() bool {
-	return step.MadeBy.Kind == "session" && strings.HasPrefix(step.MadeBy.ID, ciphertoken.LegionDaemonSessionPrefix)
+// MadeBySession says whether the session named made the run: its write made the node, which the
+// row's made_by names. The caller names the session, so this package needs no spelling of the
+// Legion daemon's own (api's legionDaemonSessionOf).
+func (step Step) MadeBySession(session string) bool {
+	return session != "" && step.MadeBy.Kind == "session" && step.MadeBy.ID == session
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
