@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -151,15 +152,22 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 
 // TestWorkflowChangesAnswersEachWriteOnce writes a plan and runs of its implementer and acceptance
 // steps through the plan and step handlers (api/plans.go, api/steps.go), at Dispatch's own clock,
-// and requires the read to answer each write of the plan and of the acceptance run once, with its
-// node, kind, issue and the time the handler stamped. A write appends a tuple for each attribute
-// it sets, all at that one time, so a read that answered tuples, not writes, answers the plan
-// several times and fails here.
+// for an issue that holds an open pull request of a repository the merge window reads. Each write
+// of the plan and of the acceptance run records one pending change of result, which the window's
+// journal takes and deletes (merge_window_journal_dispatch_changes); the read must still answer
+// each of those writes once, with its node, kind, issue and the time the handler stamped. A write
+// appends a tuple for each attribute it sets, all at that one time, so a read that answered
+// tuples, not writes, answers the plan several times and fails here, and so does a read of the
+// pending changes, which the journal has emptied.
 func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedPeople(t, database, "alice")
 	issue := createTestIssue(t, handler, "WO", "A planned issue")
+	seedExec(t, database, "the merge window's read of a repository",
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', now())`)
+	seedExec(t, database, "an open pull request of the issue",
+		`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/widgets', 7, 'head-seven', 'open', $1)`, issue)
 	plan := uuid.NewString()
 	putPlanRecordOK(t, handler, issue, plan, map[string]any{
 		"actor": daemonSessionOf("WO"), "generation": 1, "source": "default",
@@ -210,6 +218,36 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	if planWrites != 1 || acceptanceWrites != 2 || tuples[plan] < 2 {
 		t.Fatalf("the handlers wrote the plan %d times in %d tuples and the acceptance run %d times; this test needs one plan write of several tuples and the run's start and end",
 			planWrites, tuples[plan], acceptanceWrites)
+	}
+	written := make([]string, len(writes))
+	for i, write := range writes {
+		written[i] = write.Node
+	}
+	nodes := func(what, statement string) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), statement, []string{plan, implementer, acceptance})
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		return read
+	}
+	if pending := nodes("the pending changes", `select source_id from merge_window_dispatch_changes
+		where kind = 'result' and source_id = any($1) order by changed_at, id`); !slices.Equal(pending, written) {
+		t.Fatalf("the writes recorded the pending changes of %v, want one for each write of the plan and the acceptance run: %v", pending, written)
+	}
+	seedExec(t, database, "the journal's pass over the pending changes", `select merge_window_journal_dispatch_changes()`)
+	var left int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_window_dispatch_changes`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d pending changes are left after the journal's pass (%v), want none", left, err)
+	}
+	if journalled := nodes("the journal", `select source_id from merge_window_events
+		where repo = 'acme/widgets' and number = 7 and source = 'dispatch' and kind = 'result' and source_id = any($1)
+		order by event_at, id`); !slices.Equal(journalled, written) {
+		t.Fatalf("the journal holds the result rows of %v for #7, want one for each write: %v", journalled, written)
 	}
 
 	var answered []workflowChangeRead
