@@ -738,12 +738,13 @@ theorem closeProgress_step : CloseProgressKept step := by
   by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid post)
   · -- The residue of the done-attester rerun (row "Stale-evidence rerun"): the rerun and the passed rejoin close every
     -- other case (`rerun_back`, `rejoinsIdle_none`). Each case is a static counterexample under `Inv` and `Kept`
-    -- (`Workflow.Progress.Close.Residue`): (i) the attester implements, the GAP `SelfCovered` (`cx_implements`; the row
-    -- of h12 and h13); (ii) its check fails only on an input passed at no head, the row of `HeadsRecorded` (h10), whose
-    -- definition reads the inputs of open attesting tasks only (`cx_noHead`; that input also leaves the join not ready,
-    -- so for an attester that implements nothing it is a case of (iii)); (iii) its join is not ready: `WaitsFor` has no
-    -- edge through a finished attester to its open need, a change of `NextMove`'s statement (`cx_joinOpen`); (iv) the
-    -- attester verifies (`cx_verifying`)
+    -- (`Workflow.Progress.Close.Residue`): (i) the attester implements (`cx_implements`): the GAP `SelfCovered`, which
+    -- t-g1-tb removes for a passed attester; no plan task owns the done one yet (reported to Main on 2026-12-20);
+    -- (ii) its check fails only on an input passed at no head (`cx_noHead`), the row of `HeadsRecorded` (h10), which
+    -- t-g1-rhc removes (rule 16b, `Kept.heads`); for an attester that implements nothing it is a case of (iii);
+    -- (iii) its join is not ready (`cx_joinOpen`): `WaitsFor` has no edge through a finished attester to its open
+    -- need; no plan task owns it yet (reported to Main on 2026-12-20); (iv) the attester verifies (`cx_verifying`):
+    -- t-g1-se removes it with LEGION's (B') next move `heldAttester`
     sorry
   by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved

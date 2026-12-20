@@ -106,6 +106,7 @@
       "Cores.Workflow.ProgressCloseCx3",
       "Cores.Workflow.ProgressCloseLacking",
       "Cores.Workflow.ProgressCloseRead",
+      "Cores.Workflow.ProgressCloseResidue",
       "Cores.Workflow.ProgressCloseRoute",
       "Cores.Workflow.ProgressCloseSettle",
       "Cores.Workflow.ProgressCloseWhole",
@@ -6764,6 +6765,41 @@
       "name": "Workflow.Progress.Close.joinInputs_ready",
       "module": "Cores.Workflow.ProgressCloseRead",
       "test": "TestLean_Progress_Close_joinInputs_ready"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_implements",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_implements"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_noHead",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_noHead"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_joinOpen",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_joinOpen"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.cx_verifying",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_cx_verifying"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w1_staleJoin",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w1_staleJoin"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w2_unread",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w2_unread"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w_control",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w_control"
     },
     {
       "name": "Workflow.Progress.Close.Route.r0_progressing",

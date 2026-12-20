@@ -52,7 +52,7 @@ theorem control :
 theorem refutes : ¬ RejoinsIn UnreadAttesterCase returnsOnlyPass := by
   intro h
   obtain ⟨hu, -, -, -, hp, hne⟩ := control
-  have hr := h attesterCase attesterCase_contract 1 (by decide) hu
+  have hr := h attesterCase attesterCase_contract 1 (by decide) hu (by decide +kernel)
   rw [hp] at hr
   exact hne hr.symm
 

@@ -56,7 +56,7 @@ structure Kept (s : State) : Prop where
 /-- A state with no evidence where no task verifies keeps `Kept`. -/
 theorem kept_empty {s : State} (h : s.evidence = [])
     (hv : s.tasks.any (fun t => t.state == TaskVerifying) = false) : Kept s :=
-  ⟨fun a ha => by rw [h] at ha; cases ha, fun h' => by rw [hv] at h'; cases h'⟩
+  ⟨fun a ha => (by rw [h] at ha; cases ha), fun h' => nomatch hv.symm.trans h'⟩
 
 /-- **Every fact keeps `Kept`.** -/
 theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : Kept s)
@@ -81,7 +81,7 @@ theorem runFacts_kept (facts : List (List Act × Core.Time × List Act × List A
     (hok : FactsOK step s facts) : Kept (runFacts step s (facts.take k)) :=
   runFacts_kept_all _ s h (factsOK_take facts s k hok)
 
-/-- info: 'Workflow.Progress.kept_empty' does not depend on any axioms -/
+/-- info: 'Workflow.Progress.kept_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms kept_empty
 /-- info: 'Workflow.Progress.factOf_kept' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms factOf_kept

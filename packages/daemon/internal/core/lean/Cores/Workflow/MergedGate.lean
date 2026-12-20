@@ -48,13 +48,14 @@ set_option linter.unusedSimpArgs false
 /-! ## The merge's gate -/
 
 /-- The statement over a gate `gate` (the copy's `mergeAttested`, or a planted one): from every stepping, the task at
-`ti` whose own pull request merged to main passes the gate wherever each other task is done or stands as on main, as the
-gate reads them after the finish. -/
+`ti` whose own pull request merged to main passes the gate wherever no other task blocks it (`gateInputBlocked`: each
+other task is done or stands as on main, and no done attester's own evidence is stale), as the gate reads them after
+the finish. -/
 def StandsMergedAtGate (gate : Stepping → Nat → Bool × Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
     onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = true →
     (∀ u ∈ (finishAttested st).s.tasks, u.id ≠ ((finishAttested st).s.tasks.getD ti default).id →
-      inputDone u = true) →
+      gateInputBlocked (finishAttested st).s u = false) →
     (gate st ti).1 = true
 
 /-- The copy's gate lets a task whose own pull request merged to main through. -/
@@ -62,14 +63,14 @@ theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm 
   (gate_iff st ti).2 (by unfold GateOpensAt GateOpen; exact ⟨ho, Or.inl (onMain_of_own hm)⟩)
 
 /-- Every other case of the gate is as it was: for a task whose own pull request did not merge to main (it is open,
-closed, or merged into another issue's branch), the gate opens exactly where each other task is done or stands as on
-main and the task's attestation is complete; and wherever the gate is read, its stepping is the rounds, then the task's
-ancestry read, whatever the task's pull request. -/
+closed, or merged into another issue's branch), the gate opens exactly where no other task blocks it
+(`gateInputBlocked`) and the task's attestation is complete; and wherever the gate is read, its stepping is the rounds,
+then the task's ancestry read, whatever the task's pull request. -/
 theorem gate_frame (st : Stepping) (ti : Nat)
     (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
     ((mergeAttested st ti).1 = true ↔
       (∀ u ∈ (finishAttested st).s.tasks, u.id ≠ ((finishAttested st).s.tasks.getD ti default).id →
-        inputDone u = true) ∧
+        gateInputBlocked (finishAttested st).s u = false) ∧
       AttestationComplete (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
     (mergeAttested st ti).2 =
       (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
@@ -108,7 +109,8 @@ theorem finishAttested_others (st : Stepping) (id : String)
 
 /-- From every stepping whose task ids are distinct, on a plan that attests: a task that waits for attestation, as at
 the merge's gate (its line merges, its place is its last step, a place of its line after it; elsewhere the pass holds
-nothing), whose own pull request merged to main, and each other task of which is done or stands as on main, is not held.
+nothing), whose own pull request merged to main, and no other task of which blocks the gate after the finish
+(`gateInputBlocked`: done or standing as on main, and no done attester's own evidence stale), is not held.
 Its pass is let through, its wait is left, and the move on is the entry of its next place, its merge (`MovesFrom`:
 `Entry` at its place plus one, which takes the merge already made, `takeMerge`, and moves the issue to verifying where
 the issue's pull request merged to main and no link holds its close, doc.go "To enter a place"). The task does not wait
@@ -118,7 +120,8 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
     (hw : (x.s.tasks.getD j default).wait = WaitAttestation)
     (hs : (x.s.tasks.getD j default).state ≠ TaskPassed)
     (hm : onMainByOwnPullRequest (x.s.tasks.getD j default) = true)
-    (ho : ∀ u ∈ x.s.tasks, u.id ≠ (x.s.tasks.getD j default).id → inputDone u = true) :
+    (ho : ∀ u ∈ (finishAttested x).s.tasks, u.id ≠ (x.s.tasks.getD j default).id →
+      gateInputBlocked (finishAttested x).s u = false) :
     (passAttested x j).1 = false ∧
       (passAttested x j).2.s.tasks.getD j default = { x.s.tasks.getD j default with wait := "" } ∧
       MovesFrom x.s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
@@ -128,7 +131,7 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
     unfold GateOpensAt GateOpen
     refine ⟨?_, Or.inl (onMain_of_own (hpull.trans hm))⟩
     rw [hid]
-    exact finishAttested_others x _ ho
+    exact ho
   have hf : (passAttested x j).1 = false := by
     cases h : (passAttested x j).1
     · rfl

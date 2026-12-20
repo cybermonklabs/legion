@@ -105,14 +105,17 @@ implements nothing, its own evidence is stale and its join is ready; outside the
 (`VerifyingGuardIdle`) the close's result holds none of those. What they do not take is this predicate, each case a
 static counterexample under `Inv` and `Kept` (`ProgressCloseResidue.lean`):
 (i) it implements: no rerun takes an attester that implements, and its own coverage failing is the GAP `SelfCovered`
-(the row of `OwnAttestationStale` and `FailedAtHead`);
+(the row of `OwnAttestationStale` and `FailedAtHead`), which t-g1-tb removes for a passed attester; no plan task owns
+the done one yet (reported to Main on 2026-12-20);
 (ii) its own evidence is not stale: then, as every pass records a read head (`PassReadHead`), its check fails only on an
 input that passed at no head, the row of `HeadsRecorded` (which reads the inputs of open attesting tasks only, not
-those of a finished attester); that input leaves the join of an attester that implements nothing not ready, so (ii)
-is then a case of (iii);
+those of a finished attester), which t-g1-rhc removes (rule 16b, `Kept.heads`); that input leaves the join of an
+attester that implements nothing not ready, so (ii) is then a case of (iii);
 (iii) its join is not ready: the attester waits for a need of its own, and `WaitsFor` has no edge from the task through
-a finished attester to that need, a change of `NextMove`'s statement;
-(iv) it verifies: no rerun or rejoin takes a verifying task. -/
+a finished attester to that need, a change of `NextMove`'s statement that no plan task owns yet (reported to Main on
+2026-12-20);
+(iv) it verifies: no rerun or rejoin takes a verifying task; t-g1-se removes it with LEGION's (B') next move
+`heldAttester`. -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
