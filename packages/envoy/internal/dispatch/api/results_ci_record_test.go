@@ -14,38 +14,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
-
-// ciDefaultWorkflow is the workflow file of each GitHub Actions suite that a test's record folds
-// with no facts of its own (deliverCIRuns): a pull request's run, as the CI of these tests is.
-const ciDefaultWorkflow = ".github/workflows/ci.yaml"
-
-// ciSuiteStartedAt is when each such suite's one attempt started, before every run of the tests.
-const ciSuiteStartedAt = "2026-11-12T09:00:00Z"
-
-// ciWorkflowRun is one attempt of a GitHub Actions suite's workflow run, as the workflow_run
-// webhook GitHub sends for that attempt carries it: the suite, the workflow file, the event, the
-// workflow run's id, the attempt's number and its start.
-type ciWorkflowRun struct {
-	suite     int64
-	path      string
-	event     string
-	runID     int64
-	attempt   int
-	startedAt string
-}
 
 // workflowRunsFixture is the workflow runs of testdata/name, one JSON object a line, each as
 // GitHub's listing of a head's workflow runs or its read of one attempt gave it, which must hold
@@ -76,74 +54,6 @@ func workflowRunsFixture(t *testing.T, name string, count int) []ciWorkflowRun {
 		t.Fatalf("testdata/%s holds %d workflow runs, want the %d GitHub listed", name, len(runs), count)
 	}
 	return runs
-}
-
-// deliverCIRuns writes the record of pull request number of repo at sha as the listener does from
-// GitHub's webhooks: each of runs, check runs as GitHub's listing gives them, as its check_run
-// webhook (recordCIRuns), then each of workflows as its workflow_run webhook (foldCIWorkflowRun),
-// and each GitHub Actions suite of runs that workflows gives no attempt of as attempt 1 of a
-// `pull_request` run of ciDefaultWorkflow whose id is the suite's, started at ciSuiteStartedAt.
-func deliverCIRuns(t *testing.T, rig *ciRecordRig, repo string, number int, sha string, runs []map[string]any, workflows ...ciWorkflowRun) {
-	t.Helper()
-	recordCIRuns(t, rig, repo, number, sha, runs)
-	folded := map[int64]bool{}
-	for _, run := range workflows {
-		foldCIWorkflowRun(t, rig, repo, number, sha, run)
-		folded[run.suite] = true
-	}
-	for _, run := range runs {
-		suite := ciRunSuiteOf(run)
-		if ciRunAppOf(run) != cichecks.GitHubActionsAppID || suite == 0 || folded[suite] {
-			continue
-		}
-		foldCIWorkflowRun(t, rig, repo, number, sha, ciWorkflowRun{suite: suite, path: ciDefaultWorkflow, event: "pull_request",
-			runID: suite, attempt: 1, startedAt: ciSuiteStartedAt})
-		folded[suite] = true
-	}
-}
-
-// recordCIRuns writes each of runs, check runs as GitHub's listing gives them, into the record of
-// pull request number of repo at sha, as the listener's webhook route writes a check_run delivery:
-// with its App, its suite, its start and its end.
-func recordCIRuns(t *testing.T, rig *ciRecordRig, repo string, number int, sha string, runs []map[string]any) {
-	t.Helper()
-	owner, name, _ := strings.Cut(repo, "/")
-	for _, run := range runs {
-		runName, _ := run["name"].(string)
-		status, _ := run["status"].(string)
-		conclusion, _ := run["conclusion"].(string)
-		url, _ := run["html_url"].(string)
-		started, _ := run["started_at"].(string)
-		completed, _ := run["completed_at"].(string)
-		observedAt := completed
-		if observedAt == "" {
-			observedAt = started
-		}
-		observation := contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(number), SHA: sha,
-			CheckName: contracts.CheckNameKey(runName), CheckRunID: uint64(ciRunIDOf(run)), URL: url,
-			Status: status, Conclusion: conclusion, ObservedAt: observedAt, StartedAt: started, CompletedAt: completed}
-		if app := ciRunAppOf(run); app != 0 {
-			observation.AppID = strconv.FormatInt(app, 10)
-		}
-		if suite := ciRunSuiteOf(run); suite != 0 {
-			observation.SuiteID = strconv.FormatInt(suite, 10)
-		}
-		if err := rig.store.Record(testnats.Context(t), observation); err != nil {
-			t.Fatalf("record %s#%d's check run %d: %v", repo, number, ciRunIDOf(run), err)
-		}
-	}
-}
-
-// foldCIWorkflowRun folds run into the record of pull request number of repo at sha as the
-// listener's webhook handler folds a workflow_run delivery that lists that pull request.
-func foldCIWorkflowRun(t *testing.T, rig *ciRecordRig, repo string, number int, sha string, run ciWorkflowRun) {
-	t.Helper()
-	owner, name, _ := strings.Cut(repo, "/")
-	if err := rig.store.RecordSuiteEvent(testnats.Context(t), contracts.SuiteEventObservation{Owner: owner, Repo: name,
-		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatInt(run.suite, 10), Event: run.event, Path: run.path,
-		RunID: strconv.FormatInt(run.runID, 10), Attempt: run.attempt, RunStartedAt: run.startedAt}); err != nil {
-		t.Fatalf("fold suite %d's workflow run into %s#%d's record: %v", run.suite, repo, number, err)
-	}
 }
 
 // ciNumberOf is value, a number a check run map holds, as an int64: encoding/json decodes one into

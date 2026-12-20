@@ -47,9 +47,11 @@ type Run struct {
 }
 
 // Suite is one check suite of a head, completed with Count runs in its newest attempt. A suite of
-// GitHub Actions (AppID 0) also has one attempt of a workflow run (RunID, Path, Event), completed,
-// so the record holds every fact the selection reads of it. Event "" is pull_request, Path "" is
-// .github/workflows/ci.yaml, and RunID 0 is the suite's id plus one.
+// GitHub Actions (AppID 0) also has its workflow run's attempts 1 to Attempt (RunID, Path, Event),
+// completed, written before the suite's completion so the completion is current, and the record
+// then holds every fact the selection reads of it. Attempt 0 is 1, Event "" is pull_request, Path ""
+// is .github/workflows/ci.yaml, RunID 0 is the suite's id plus one, and StartedAt zero is the
+// Writer's clock: attempt n starts n-1 minutes after it.
 type Suite struct {
 	Repo, SHA   string
 	ID          int64
@@ -57,6 +59,7 @@ type Suite struct {
 	AppSlug     string
 	Count       int
 	RunID       int64
+	Attempt     int
 	Path, Event string
 	StartedAt   time.Time
 }
@@ -86,8 +89,30 @@ func (w *Writer) Runs(runs ...Run) {
 	w.apply(raws)
 }
 
-// Suite writes s as its completed check_suite delivery and, for a GitHub Actions suite, its
-// workflow run's completed workflow_run delivery, in one batch.
+// RunObjects writes each of objects, check runs as GitHub's REST answer or delivery carries them,
+// as its check_run delivery of repo, its head_sha set to sha, in one batch.
+func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(objects))
+	for _, object := range objects {
+		run := make(map[string]any, len(object)+1)
+		for key, value := range object {
+			run[key] = value
+		}
+		run["head_sha"] = sha
+		action := "completed"
+		if status, _ := run["status"].(string); status != "" && status != "completed" {
+			action = "created"
+		}
+		raws = append(raws, w.raw(contracts.GithubCheckRun, repo, action, map[string]any{
+			"action": action, "check_run": run, "repository": repository(repo),
+		}))
+	}
+	w.apply(raws)
+}
+
+// Suite writes s: for a GitHub Actions suite each attempt's completed workflow_run delivery, then
+// the suite's completed check_suite delivery, in one batch.
 func (w *Writer) Suite(s Suite) {
 	w.t.Helper()
 	app, slug := appOf(s.AppID, s.AppSlug)
@@ -95,14 +120,9 @@ func (w *Writer) Suite(s Suite) {
 	if started.IsZero() {
 		started = w.now
 	}
-	raws := []cievents.Raw{w.raw(contracts.GithubCheckSuite, s.Repo, "completed", map[string]any{
-		"action": "completed", "repository": repository(s.Repo),
-		"check_suite": map[string]any{
-			"id": s.ID, "head_sha": s.SHA, "head_branch": "feature", "status": "completed", "conclusion": "success",
-			"latest_check_runs_count": s.Count, "app": map[string]any{"id": app, "slug": slug},
-			"updated_at": stamp(started.Add(2 * time.Minute)), "pull_requests": []any{},
-		},
-	})}
+	attempts := max(s.Attempt, 1)
+	newest := started.Add(time.Duration(attempts-1) * time.Minute)
+	var raws []cievents.Raw
 	if app == GitHubActionsApp {
 		run, path, event := s.RunID, s.Path, s.Event
 		if run == 0 {
@@ -114,15 +134,26 @@ func (w *Writer) Suite(s Suite) {
 		if event == "" {
 			event = "pull_request"
 		}
-		raws = append(raws, w.raw(contracts.GithubWorkflowRun, s.Repo, "completed", map[string]any{
-			"action": "completed", "repository": repository(s.Repo),
-			"workflow_run": map[string]any{
-				"id": run, "run_attempt": 1, "check_suite_id": s.ID, "head_sha": s.SHA, "head_branch": "feature",
-				"path": path, "event": event, "status": "completed", "conclusion": "success",
-				"run_started_at": stamp(started), "updated_at": stamp(started.Add(2 * time.Minute)),
-			},
-		}))
+		for attempt := 1; attempt <= attempts; attempt++ {
+			at := started.Add(time.Duration(attempt-1) * time.Minute)
+			raws = append(raws, w.raw(contracts.GithubWorkflowRun, s.Repo, "completed", map[string]any{
+				"action": "completed", "repository": repository(s.Repo),
+				"workflow_run": map[string]any{
+					"id": run, "run_attempt": attempt, "check_suite_id": s.ID, "head_sha": s.SHA, "head_branch": "feature",
+					"path": path, "event": event, "status": "completed", "conclusion": "success",
+					"run_started_at": stamp(at), "updated_at": stamp(at.Add(time.Minute)),
+				},
+			}))
+		}
 	}
+	raws = append(raws, w.raw(contracts.GithubCheckSuite, s.Repo, "completed", map[string]any{
+		"action": "completed", "repository": repository(s.Repo),
+		"check_suite": map[string]any{
+			"id": s.ID, "head_sha": s.SHA, "head_branch": "feature", "status": "completed", "conclusion": "success",
+			"latest_check_runs_count": s.Count, "app": map[string]any{"id": app, "slug": slug},
+			"updated_at": stamp(newest.Add(2 * time.Minute)), "pull_requests": []any{},
+		},
+	}))
 	w.apply(raws)
 }
 

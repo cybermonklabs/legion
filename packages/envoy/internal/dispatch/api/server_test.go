@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -415,11 +415,13 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
-	// ciRecords is Deps.CIRecords, the listener's CI record the check states settler reads; nil
-	// is the process with no NATS. checkStatesCurrentHeadExpiry is
-	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
-	ciRecords                    delivery.CIRecords
-	checkStatesCurrentHeadExpiry bool
+	// ciRecord, where set, writes Dispatch's CI record in the server's own database: the server
+	// attaches it to its pool (ciRecordRig.attach). ciEvidence is Deps.CIEvidence, nil for the
+	// record in the server's database as every deployment reads it; a test sets it to see or fail
+	// the reads. dispatchChecks is Deps.DispatchChecks, the runs Dispatch writes itself.
+	ciRecord       *ciRecordRig
+	ciEvidence     cievents.Reader
+	dispatchChecks cievents.DispatchChecks
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -583,6 +585,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
+	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
@@ -692,9 +697,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
 		Logger:                   options.logger,
-		CIRecords:                options.ciRecords,
-
-		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
+		CIEvidence:               options.ciEvidence,
+		DispatchChecks:           options.dispatchChecks,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
