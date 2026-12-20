@@ -641,7 +641,7 @@ test("a keyboard move into a collapsed rail that the server refuses gives the fo
   }
 });
 
-// Another tab's Hide Icebox & Done draws Icebox as a rail while the focus stays here, on a card
+// Another tab's Hide Icebox and Done draws Icebox as a rail while the focus stays here, on a card
 // a keyboard move put in Icebox and whose answer is still out. The card's node goes away and
 // the focus goes to the rail, as it does for a card moved into a collapsed rail.
 test("Icebox hidden while a keyboard move's card stands in it gives the focus to its rail", async () => {
