@@ -58,8 +58,9 @@ type Engine interface {
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// HoldForSinks holds the issue for the tasks of its plan that no task needs, where the plan has
-	// other than one and the issue is not at done, and answers the hold's words and whether it is so
-	// held, telling its architect once and logging each refusal (record.HoldPlanSinks).
+	// other than one and the issue's merge is still ahead (record.MergeAhead), and answers the
+	// hold's words and whether it is so held, telling its architect once and logging each refusal
+	// (record.HoldPlanSinks).
 	HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error)
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
 	// the phase it entered.

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -214,10 +215,11 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 	}
 }
 
-// The boot holds each issue not at done whose plan has other than one task that no task needs, so
-// no load comes first, and logs the line of each, which is how the first boot of the release counts
-// them: the boot's fact over the plan of TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded's
-// earlier rule holds the issue, tells its architect once and logs its line.
+// The boot holds each issue whose merge is still ahead and whose plan has other than one task that
+// no task needs, so no load comes first, and logs the line of each, which is how the first boot of
+// the release counts them: the boot's fact over the plan of
+// TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded's earlier rule holds the issue, tells its
+// architect once and logs its line.
 func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -233,5 +235,73 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	}
 	if n := logged.lines(sinksHeldLine); n == 0 {
 		t.Errorf("the boot logged no %q line", sinksHeldLine)
+	}
+}
+
+// The hold of a plan's tasks that no task needs stands only while the issue's merge is still ahead
+// (record.MergeAhead). An issue in verifying has merged its change, and a version registered there
+// is kept as a request rather than written, so a hold there could not end; an issue at its merge has
+// a task the workflow core's line gives that merge. Of a plan of two such tasks, a done and b at its
+// merge, running or done with the issue's own state verifying, neither issue is held: the hold
+// answers no refusal, the issue stands where its tasks put it, nobody is told and no line is logged.
+func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		b    record.TaskState
+		own  record.IssueState
+		want phase.Phase
+	}{
+		{name: "at its merge", b: record.TaskRunning, want: phase.Merging},
+		{name: "in verifying", b: record.TaskDone, own: record.IssueVerifying, want: phase.Verifying},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, logged := migratedPool(t), returnEngine(), &lockedLog{}
+			engine.log = slog.New(slog.NewTextHandler(logged, nil))
+			root := stepRoot(t, pool, tc.want)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: tc.b,
+					place: record.TaskPlace{Kind: record.PlaceMerge}})
+			// No boot pass runs first (factTx, not applyInTx): b at its merge has no merger's run,
+			// whose claim the boot's open of uncounted runs would need.
+			var held bool
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil || issue == nil {
+					return fmt.Errorf("read %s: %v", root.Key, err)
+				}
+				issue.OwnState = tc.own
+				if _, err := engine.writeIssue(ctx, tx, *issue); err != nil {
+					return err
+				}
+				if issue, err = engine.store.Issue(ctx, tx, root.Key); err != nil {
+					return err
+				}
+				_, held, err = engine.HoldForSinks(ctx, tx, *issue)
+				return err
+			})
+			// Read as the store holds it, with no boot pass either (issueOf runs one).
+			var stands record.Issue
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				issue, err := record.NewStore().Issue(t.Context(), tx, root.Key)
+				if err != nil || issue == nil {
+					return fmt.Errorf("read %s: %v", root.Key, err)
+				}
+				stands = *issue
+				return nil
+			})
+			seen := fmt.Sprintf("phase %s, hold %+v, held notices %+v", stands.Phase, stands.Hold, noticesOf(t, pool, root.Key, "held"))
+			if held {
+				t.Fatalf("%s %s is held for its plan's tasks that no task needs: %s", root.Key, tc.name, seen)
+			}
+			if stands.Phase != tc.want || stands.Hold != nil {
+				t.Fatalf("%s %s stands %s, want %s with no hold", root.Key, tc.name, seen, tc.want)
+			}
+			if len(noticesOf(t, pool, root.Key, "held")) != 0 || logged.lines(sinksHeldLine) != 0 {
+				t.Fatalf("%s %s was told or logged a hold: %s", root.Key, tc.name, seen)
+			}
+		})
 	}
 }

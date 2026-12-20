@@ -26,8 +26,9 @@ type line struct {
 // (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses)
 // gives the line of a task that stands at its retro or its merge that retro and merge, as the
 // engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
-// read as the core's own and not as runs of no place. The load refuses such a plan of an issue not
-// at done (record.SinksHold, Load), so such lines reach the core only of an issue at done.
+// read as the core's own and not as runs of no place. The load refuses such a plan of an issue
+// whose merge is still ahead (record.SinksHold, record.MergeAhead, Load), so such lines reach the
+// core only of an issue at its merge, in verifying or at done.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}

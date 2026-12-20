@@ -2435,7 +2435,7 @@ These arrive as messages on the Dispatch issue:
 - **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
   plan-sinks`.** The issue's plan has more or fewer than one task that no task needs. Intake
   refuses such a plan, but a plan stored before intake recorded needs gives every task none, and no
-  task of it would merge. While the issue is not at done, the daemon holds it (at its boot,
+  task of it would merge. While the issue's merge is still ahead, the daemon holds it (at its boot,
   when it loads the issue, and when a first step or a re-admission carries the plan), steps none
   of its work, and logs `workflow: a plan with other than one task that no task needs holds its
   issue` once for each refusal, naming the issue and the plan's version. The architect is told once,
@@ -2445,7 +2445,8 @@ These arrive as messages on the Dispatch issue:
   to give up: keep the work, end the turn, and send the same completion again once the architect
   has registered the new version. Register a later version of the plan in which exactly one task
   is needed by no task, such as one that adds a task that needs the others; that version ends the
-  hold.
+  hold. An issue at its merge, in verifying or at done is not held: its merge is under way or its
+  change has merged.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

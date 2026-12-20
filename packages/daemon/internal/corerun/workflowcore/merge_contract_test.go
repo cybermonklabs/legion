@@ -153,8 +153,10 @@ func contractStep(position int) record.TaskPlace {
 // so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
 //   - a plan with one merge, on the line of the release before: the merge after the retro;
 //   - a merge beside the retro, on an attesting run;
-//   - (a plan with two tasks no task needs is refused at the load of an issue not at done, and
-//     loads at done: TestTheLoaderRefusesAPlanOfTwoSinks);
+//   - two merging tasks at the merge: a plan with two tasks no task needs, one done and one at its
+//     merge, which the load does not hold, since its merge is under way (record.MergeAhead), and
+//     whose line the loader ends with the retro and the merge (linesOf); the same plan before its
+//     merge is refused (TestTheLoaderRefusesAPlanOfTwoSinks);
 //   - a task at its merge's gate, written as main's engine writes it: its last step passed while
 //     its input waits for attestation (passed, as main writes a task that does not merge done on an
 //     attesting run), then the gate opened and the task moved into its merge, then its merge taken;
@@ -198,6 +200,21 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 			}, want: []loadedTask{
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: besideLine, attests: []int64{2}, at: 3, state: workflow.TaskRunning},
+			}}}},
+		{name: "two merging tasks at the merge",
+			tasks: []contractTask{{id: "a", needs: []string{"c"}, roles: pair}, {id: "b", roles: pair}, {id: "c", roles: pair}},
+			stages: []stage{{name: "one done and one at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
+				if err := standTask(ctx, tx, "c", contractStep(2), record.TaskDone); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
+					return err
+				}
+				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
+			}, want: []loadedTask{
+				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
+				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
+				{id: "c", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 			}}}},
 		{name: "a task at its merge's gate", attests: true,
 			tasks: []contractTask{{id: "a", roles: pair}, {id: "m", needs: []string{"a"}, roles: pair}},
@@ -262,7 +279,9 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 // issue held for the plan from reviewing (record.HoldPlanSinks), so the core steps no state of a
 // plan none of whose tasks merges (linesOf). The same plan with every task done loads, as the hold
 // leaves an issue its rows put at done as it stands. It is the Go test that backs the Lean copy's
-// loader contract that a loaded plan of an issue not at done has one sink (Progress.OneSink).
+// loader contract that a loaded plan of an issue whose merge is still ahead has one sink
+// (Progress.OneSink); the case "two merging tasks at the merge" of TestTheLoaderKeepsTheMergeContract
+// loads the same plan at its merge.
 func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}

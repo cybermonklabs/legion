@@ -15,17 +15,17 @@ import (
 const planSinksHeldLine = "workflow: a plan with other than one task that no task needs holds its issue, and the workflow core steps none of its work"
 
 // HoldForSinks holds issue, as the record holds it in tx, for the tasks of its plan in force at its
-// generation that no task needs, where that plan has other than one and issue is not at done
-// (record.SinksHold, record.HoldPlanSinks), and answers the hold's words (record.PlanSinksWords)
-// and whether issue is so held. Each refusal it answers logs one line naming the issue and the
-// plan's version (planSinksHeldLine). An issue whose copy is held for it already is held as it
-// stands; any other is written where its rows put it (writeIssue, whose one function derives the
-// hold: derivedStanding), the hold's beginning is marked (holdBegan) and its architect is told the
-// words, once, with what the hold does to its agents' reports (record.PlanSinksNoticeWords). It is
-// the one hold of such an issue: the workflow core's load refuses to step one
-// (workflowcore's Load), and so do the boot (holdSinksAtBoot), the carry of a plan to a re-admitted
-// orphan's generation (admit's readmit) and the first step (gateOpened). A version that leaves one
-// such task ends it (endSinksHold).
+// generation that no task needs, where that plan has other than one and issue's merge is still
+// ahead (record.SinksHold, record.MergeAhead, record.HoldPlanSinks), and answers the hold's words
+// (record.PlanSinksWords) and whether issue is so held. Each refusal it answers logs one line
+// naming the issue and the plan's version (planSinksHeldLine). An issue whose copy is held for it
+// already is held as it stands; any other is written where its rows put it (writeIssue, whose one
+// function derives the hold: derivedStanding), the hold's beginning is marked (holdBegan) and its
+// architect is told the words, once, with what the hold does to its agents' reports
+// (record.PlanSinksNoticeWords). It is the one hold of such an issue: the workflow core's load
+// refuses to step one (workflowcore's Load), and so do the boot (holdSinksAtBoot), the carry of a
+// plan to a re-admitted orphan's generation (admit's readmit) and the first step (gateOpened). A
+// version that leaves one such task ends it (endSinksHold).
 func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -40,8 +40,8 @@ func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if written, err = e.writeIssue(ctx, tx, issue); err != nil {
 			return "", false, err
 		}
-		// Its rows put it at done: every task of the plan is done or left, and a done issue is
-		// left as it stands.
+		// Its rows put it at its merge, in verifying or at done, past where the hold stands
+		// (record.MergeAhead): it is left where they put it.
 		if !record.HeldFor(written, record.HoldPlanSinks) {
 			return "", false, nil
 		}
@@ -81,10 +81,11 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	return nil
 }
 
-// holdSinksAtBoot holds, at the daemon's boot, each issue of the project not at done whose plan in
-// force at its generation has other than one task that no task needs (HoldForSinks), a parked one
-// among them: a plan stored before intake recorded needs gives every task of it none, and no load
-// of such an issue may come first. Each issue so held logs its line, so the boot counts them all.
+// holdSinksAtBoot holds, at the daemon's boot, each issue of the project whose merge is still ahead
+// and whose plan in force at its generation has other than one task that no task needs
+// (HoldForSinks), a parked one among them: a plan stored before intake recorded needs gives every
+// task of it none, and no load of such an issue may come first. Each issue so held logs its line,
+// so the boot counts them all.
 func (e *Engine) holdSinksAtBoot(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {

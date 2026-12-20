@@ -1155,12 +1155,14 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
 // the next write. The one writer writes what it answers (putStanding).
 //
-// Over every one of those, an issue not at done whose plan has other than one task that no task
-// needs stands held for it (record.HoldPlanSinks, sinksHeld): no task of such a plan merges, and the
-// workflow core steps none of its work. The hold ends with the version that leaves one such task.
+// Over every one of those, an issue whose merge is still ahead (record.MergeAhead) and whose plan
+// has other than one task that no task needs stands held for it (record.HoldPlanSinks, sinksHeld):
+// no task of such a plan merges, and the workflow core steps none of its work. The hold ends with
+// the version that leaves one such task. An issue at its merge, in verifying or at done stands
+// where its tasks put it.
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	at, hold := tasksStandingOf(issue, tasks)
-	if at == phase.Done || !sinksHeld(tasks) {
+	if !record.MergeAhead(at, hold) || !sinksHeld(tasks) {
 		return at, hold
 	}
 	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}
@@ -1202,13 +1204,16 @@ func sinksHeld(tasks []Walk) bool {
 }
 
 // sinksHoldFrom is the phase the hold of a plan's tasks that no task needs is from, where issue's
-// tasks and own states put it at at with hold (tasksStandingOf): the origin of the hold it stood in,
-// and else a phase a hold is from (issues_held_from_check) for each wait of the issue's own: no act
-// (admitted) for a root that waits on a person before its first step, the start the wait on its
-// open children holds, and the merge for a merged issue whose close waits.
+// tasks and own states put it at at with hold (tasksStandingOf), its merge still ahead: the origin
+// of the hold it stood in (none where the record knows none), and else a phase a hold is from
+// (issues_held_from_check) for each wait of the issue's own: no act (admitted) for a root that waits
+// on a person before its first step, and the start the wait on its open children holds.
 func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.Phase {
 	switch at {
 	case phase.Held:
+		if hold == nil {
+			return ""
+		}
 		return hold.From
 	case phase.AwaitingPerson:
 		return phase.Admitted
@@ -1217,8 +1222,6 @@ func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.
 			return issue.ChildrenWait.Start
 		}
 		return phase.Admitted
-	case phase.Verifying:
-		return phase.Merging
 	}
 	return at
 }

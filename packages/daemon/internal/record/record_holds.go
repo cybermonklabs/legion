@@ -55,22 +55,41 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
-// HoldPlanSinks is the hold of an issue not at done whose plan of its generation has other than
-// one task that no task needs (SinksHold): no task of such a plan merges (StoredPlan.MergingTask),
-// so its work would end done with no merge, or each such task passed with no merge to wait for.
-// Intake refuses such a plan (plan.Supported); one stored before intake recorded needs, or carried
-// from such a generation (Store.CarryPlan), holds its issue at the daemon's boot, at the load of
-// its state and at the carry, and the workflow core steps none of its work. Its architect is told
-// the plan's version (PlanSinksWords). A later version, which intake holds to one such task, ends
-// the hold: the issue's standing derives from its tasks again.
+// HoldPlanSinks is the hold of an issue whose merge is still ahead (MergeAhead) and whose plan of
+// its generation has other than one task that no task needs (SinksHold): no task of such a plan
+// merges (StoredPlan.MergingTask), so its work would end done with no merge, or each such task
+// passed with no merge to wait for. Intake refuses such a plan (plan.Supported); one stored before
+// intake recorded needs, or carried from such a generation (Store.CarryPlan), holds its issue at the
+// daemon's boot, at the load of its state and at the carry, and the workflow core steps none of its
+// work. Its architect is told the plan's version (PlanSinksWords). A later version, which intake
+// holds to one such task, ends the hold: the issue's standing derives from its tasks again.
 const HoldPlanSinks HoldReason = "plan-sinks"
+
+// MergeAhead says whether an issue that stands at at with hold has its merge still ahead: it stands
+// at no merge, verifying or done, and is held from neither merging nor verifying. An issue at its
+// merge has a task the workflow core's line gives that merge (workflowcore's linesOf), and an issue
+// in verifying or at done has merged its change: neither is held for its plan's tasks that no task
+// needs (SinksHold). A hold in verifying could not end, since a version registered there is kept
+// as a request for the next change rather than written (LEGION's decision of 2026-12-20).
+func MergeAhead(at phase.Phase, hold *Hold) bool {
+	from := at
+	if at == phase.Held && hold != nil {
+		from = hold.From
+	}
+	switch from {
+	case phase.Merging, phase.Verifying, phase.Done:
+		return false
+	}
+	return true
+}
 
 // SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
 // plan's tasks that no task needs (HoldPlanSinks), and answers those tasks: a plan of other than
-// one such task (StoredPlan.Sinks) of an issue that is not at done. A run with no plan rows walks
-// one task, and an issue at done is left as it stands.
+// one such task (StoredPlan.Sinks) of an issue whose merge is still ahead (MergeAhead). A run with
+// no plan rows walks one task, and an issue at its merge, in verifying or at done is left as it
+// stands.
 func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
-	if stored == nil || issue.Phase == phase.Done {
+	if stored == nil || !MergeAhead(issue.Phase, issue.Hold) {
 		return nil, false
 	}
 	sinks := stored.Sinks()
