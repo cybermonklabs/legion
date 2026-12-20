@@ -82,7 +82,7 @@ export function PhoneInboxBar({
           >
             {done ? DONE_WORDS.name : "Inbox"}
             {done || count === 0 ? null : " "}
-            {done ? null : <InboxCountBadge count={count} />}
+            {done ? null : <InboxCountBadge count={count} onScale />}
           </h1>
           <button
             aria-label="Inbox search"
