@@ -48,6 +48,9 @@ const (
 	DefaultStop  = 20 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
+	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
+	// provider the harness calls takes this many.
+	DefaultOutputTokens = 16384
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3
 )
@@ -82,7 +85,8 @@ type Config struct {
 	// Renew is how often a held lease is renewed, and Stop how long without a renewal the driver
 	// keeps a session before it gives the lease up as lost.
 	Renew, Stop time.Duration
-	// ModelTime bounds each model attempt; OutputTokens bounds each reply (0 is the provider's).
+	// ModelTime bounds each model attempt and OutputTokens each reply; DefaultModelTime and
+	// DefaultOutputTokens when 0.
 	ModelTime    time.Duration
 	OutputTokens int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
@@ -192,6 +196,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	if cfg.ModelTime <= 0 {
 		cfg.ModelTime = DefaultModelTime
+	}
+	if cfg.OutputTokens <= 0 {
+		cfg.OutputTokens = DefaultOutputTokens
 	}
 	if cfg.Depth <= 0 {
 		cfg.Depth = DefaultDepth

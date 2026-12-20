@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -273,6 +274,10 @@ type request struct {
 }
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+	if req.OutputTokens <= 0 || req.Time <= 0 {
+		// agentloop.Call refuses such a call before any request.
+		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
+	}
 	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input)}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
