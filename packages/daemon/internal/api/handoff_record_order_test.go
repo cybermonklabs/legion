@@ -150,6 +150,25 @@ func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.
 	}
 }
 
+// A tester's completion of the testing entry behind the one the phase is on is refused
+// HANDOFF_STALE_ENTRY, which leaves its key unspent, and the same call sent again with another
+// report is judged again: no record holds the key, so Dispatch has no first report to refuse it by
+// (HANDOFF_RETRY_CHANGED), and the core refuses it HANDOFF_STALE_ENTRY on its own. Dispatch still
+// holds no test record.
+func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
+	const key = "LEGION-208"
+	h, engine, implementer, tester := testingEntered(t)
+	enterTestingAgain(t, h, engine, implementer)
+	stale := func(report string) HandoffCompleteRequest {
+		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: report}
+	}
+	refused(t, h.complete(stale(tester.report("test", 1))), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+	refused(t, h.complete(stale(tester.report("test", 2))), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+	if writes := handoffWrites(h, key, "test"); len(writes) != 0 {
+		t.Fatalf("Dispatch holds %d test records after the stale completion and its changed retry, want none: %+v", len(writes), writes)
+	}
+}
+
 // Two copies of one implementer completion share a key (the same commit, no verdict) and carry two
 // reports. The second copy is sent first, and while it reads GitHub the first copy is sent and
 // answered whole, after the second copy read its key as unapplied. One copy is taken and the other
