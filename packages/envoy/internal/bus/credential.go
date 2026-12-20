@@ -212,16 +212,17 @@ func holdsSeed(text string, work *uint64) bool {
 }
 
 // seedInRuns reports whether a window of seedTextLength or pqSeedTextLength letters of a base32 run
-// of text, read as HoldsSeed says, is an nkey seed, adding to *work one for each byte it reads,
-// one step of its loop each, and the steps of its checksums.
+// of text, read as HoldsSeed says, is an nkey seed, adding to *work one for each pass of its loop,
+// each of which reads one byte, and the steps of its checksums.
 func seedInRuns(text string, work *uint64) bool {
 	// The run's letters, uppercase, the last pqSeedTextLength of them ending at n. When it fills,
 	// the last pqSeedTextLength-1 move to its start, so each letter is copied at most once more.
 	var run [2 * pqSeedTextLength]byte
+	var read uint64
 	n := 0
 	found := false
-	i := 0
-	for ; i < len(text) && !found; i++ {
+	for i := 0; i < len(text) && !found; i++ {
+		read++
 		c := text[i]
 		switch {
 		case 'a' <= c && c <= 'z':
@@ -244,8 +245,7 @@ func seedInRuns(text string, work *uint64) bool {
 		}
 	}
 	clear(run[:])
-	// i is how many steps the loop ran, one for each byte it read.
-	*work += uint64(i)
+	*work += read
 	return found
 }
 

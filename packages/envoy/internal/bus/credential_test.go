@@ -539,6 +539,10 @@ func TestHoldsSeedCostIsLinear(t *testing.T) {
 			if got.found {
 				t.Fatalf("HoldsSeed found a seed in a value of %d or %d bytes that holds none", len(small[i].text), len(large[i].text))
 			}
+			if got.smallWork == 0 || got.largeWork == 0 {
+				t.Fatalf("HoldsSeed counted work %d on %d bytes and %d on %d bytes, want both above zero: a count of zero measures nothing",
+					got.smallWork, len(small[i].text), got.largeWork, len(large[i].text))
+			}
 			growth := float64(got.largeWork) / float64(got.smallWork)
 			t.Logf("%d bytes: work %d, %d bytes: work %d: %.1f times, at most %d",
 				len(small[i].text), got.smallWork, len(large[i].text), got.largeWork, growth, costBound)
