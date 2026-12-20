@@ -102,9 +102,12 @@ func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (Strea
 	defer cancel()
 	var first *streamStatusPage
 	read := func(offset int) (subjectsPage, error) {
+		if err := c.connectionReady(ctx, conn); err != nil {
+			return subjectsPage{}, err
+		}
 		page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
 		if err != nil {
-			return subjectsPage{}, err
+			return subjectsPage{}, c.readConnectionError(err)
 		}
 		if first == nil {
 			first = &page
@@ -226,9 +229,12 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
+	if err := c.connectionReady(ctx, conn); err != nil {
+		return ConsumerState{}, named(err)
+	}
 	reply, err := conn.RequestWithContext(ctx, jsAPI("CONSUMER.INFO", stream, durable), nil)
 	if err != nil {
-		return ConsumerState{}, named(Reconnecting(err))
+		return ConsumerState{}, named(c.readConnectionError(err))
 	}
 	var info struct {
 		Error *jetstream.APIError `json:"error,omitempty"`

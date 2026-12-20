@@ -1077,7 +1077,10 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // request whose connection is up when the send is due follows the watch taken before the send
 // hook, so a reconnect or a close since then is the loss. Watch acquisition and the read of the
 // connection's status still read nats.go's connection lock within ctx, so this is not a guarantee
-// of immediate return while a reconnect handshake holds that lock.
+// of immediate return while a reconnect handshake holds that lock. On a client made with
+// WithoutReconnect, a connection down when the send is due answers ErrConnectionEnded and sends
+// nothing, and a request the drop cuts off is waited for until its own answer, which keeps an
+// ErrUnacknowledged it carries and is ErrConnectionEnded otherwise.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
@@ -1092,6 +1095,9 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
+	}
+	if err := client.connectionReady(ctx, watch.conn); err != nil {
+		return zero, err
 	}
 	down, read := readWithin(ctx, func() bool { return connecting(watch.conn) })
 	if !read {
@@ -1118,6 +1124,12 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if sentNothingWhileDown(ctx, got.err) {
 			return got.value, got.err
 		}
+		// A request that answers it may have stored something keeps that answer: on a client made
+		// with WithoutReconnect the loss would read as ErrConnectionEnded, which says it changed
+		// nothing.
+		if client.withoutReconnect && errors.Is(got.err, ErrUnacknowledged) {
+			return got.value, got.err
+		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
 		if !ok {
 			return got.value, got.err
@@ -1142,6 +1154,17 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	// ctx wins over a loss seen at the same moment.
 	if err := ctx.Err(); err != nil {
 		return zero, err
+	}
+	if client.withoutReconnect {
+		// Without reconnect the drop closes the connection, and nats.go's close answers every
+		// request in flight, so the request's own answer comes and says whether it was a write
+		// that may have stored its message.
+		select {
+		case got := <-answers:
+			return answered(got)
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		}
 	}
 	return zero, jetStreamCallLost(client, nil)
 }

@@ -118,6 +118,9 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	if err := checkEnvelopePayload(ctx, conn, out); err != nil {
 		return StoredAck{}, named(err)
 	}
+	if err := c.connectionReady(ctx, conn); err != nil {
+		return StoredAck{}, named(err)
+	}
 	live := ctx.Err() == nil
 	reply, err := refusedBy(clientOwning(conn), []string{msg.Subject}, func() (*nats.Msg, error) {
 		return conn.RequestMsgWithContext(ctx, out)

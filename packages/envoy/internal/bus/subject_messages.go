@@ -159,9 +159,12 @@ func (c *Client) streamMessageGet(ctx context.Context, stream string, request an
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
+	if err := c.connectionReady(ctx, conn); err != nil {
+		return SubjectMessage{}, err
+	}
 	reply, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), body)
 	if err != nil {
-		return SubjectMessage{}, Reconnecting(err)
+		return SubjectMessage{}, c.readConnectionError(err)
 	}
 	var response struct {
 		Message *struct {
@@ -199,9 +202,12 @@ func (c *Client) streamMessageGet(ctx context.Context, stream string, request an
 }
 
 // liveConnection is the client's connection now (Connection), or an error for a client that holds
-// none.
+// none or made WithoutReconnect whose connection has ended.
 func (c *Client) liveConnection() (*nats.Conn, error) {
 	conn := c.Connection()
+	if c.withoutReconnect && !c.Connected() {
+		return nil, ErrConnectionEnded
+	}
 	if conn == nil {
 		return nil, errors.New("bus: the client holds no connection")
 	}
@@ -319,6 +325,9 @@ func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, na
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
+	if err := c.connectionReady(ctx, conn); err != nil {
+		return 0, named(err)
+	}
 	live := ctx.Err() == nil
 	reply, err := conn.RequestMsgWithContext(ctx, msg)
 	if errors.Is(err, nats.ErrNoResponders) {

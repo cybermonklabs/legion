@@ -33,7 +33,8 @@ type ConnectOption interface{ apply(*connectOpts) }
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
 // WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
 // name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// and neither are WithoutReconnect or the options of a client's JetStream (WithReplicas,
+// WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -84,6 +85,7 @@ type connectOpts struct {
 	withoutStreamSubjects       bool
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
+	withoutReconnect            bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -125,6 +127,9 @@ type connectOpts struct {
 // WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
+	if o.withoutReconnect {
+		settings = append(settings, nats.NoReconnect())
+	}
 	if o.silentCutDetection {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
@@ -1054,6 +1059,9 @@ type Client struct {
 	// at once, unsent, rather than waiting for the connection or dialling its replacement
 	// (connForRequest). It is set before the client connects and never changed.
 	lossAtOnce bool
+	// withoutReconnect is WithoutReconnect's: the client serves on its first connection alone. It
+	// is set before the client connects and never changed.
+	withoutReconnect bool
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
 	// client's start's hang guard (ownStartGuard, keeperStep). It is set before the keeper starts
 	// and never changed.
@@ -1229,6 +1237,9 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 // whose check then runs. A start in the foreground that got in reports it to WithCredentialWait's
 // admitted before newClient returns.
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
+	if opts.withoutReconnect && opts.background {
+		return nil, errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
 		return nil, err
@@ -1354,6 +1365,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		lossAtOnce:                  opts.lossAtOnce,
+		withoutReconnect:            opts.withoutReconnect,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
@@ -3100,7 +3112,9 @@ func (c *Client) ensureConn() error {
 // connection no client owns (awaitConnected).
 const reconnectRecheck = time.Second
 
-// ensureConnWithContext returns once the client has a usable connection. A connection nats.go is
+// ensureConnWithContext returns once the client has a usable connection. WithoutReconnect
+// answers ErrConnectionEnded once that connection is down, even after Close: an attempt that
+// still holds the client must not continue on another connection. Otherwise a connection nats.go is
 // reconnecting is waited for, until it reconnects, ctx ends or the client stops, and read again at
 // each connection event (ConnectionChanged) and at least every reconnectRecheck, rather than
 // polled: with the reconnect buffer off, a publish while reconnecting would otherwise fail at once,
@@ -3152,6 +3166,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		// Drain publish their forwards and exceptions through it.
 		if conn != nil && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS) {
 			return nil
+		}
+		if c.withoutReconnect {
+			return ErrConnectionEnded
 		}
 		if c.stopped() {
 			return errStopped
@@ -4166,6 +4183,8 @@ func envelopeMsgID(item contracts.Envelope) string {
 // (nats.ErrNoStreamResponse), since the stream stored nothing, unless an earlier send of the same
 // call went unanswered: then the resend is what the server refused (sendStored). A denied publish
 // (ErrPublishDenied) never wraps it, since the grant that denied it denied every send of the call.
+// On a client made with WithoutReconnect, a connection found down before the send answers
+// ErrConnectionEnded, which does not wrap it.
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
 
 // sendUnanswered reports whether err, from a JetStream publish handed to nats.go under a live
@@ -4373,7 +4392,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 	resend := false
 	switch {
 	case err == nil:
-	case replaced, !once && errors.Is(err, nats.ErrConnectionClosed):
+	case !c.withoutReconnect && (replaced || !once && errors.Is(err, nats.ErrConnectionClosed)):
 		if c.beforeStoredSend != nil {
 			c.beforeStoredSend(true)
 		}
@@ -4381,7 +4400,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
 		resend = true
-	case !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
+	case !c.withoutReconnect && !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
 		resend = true
 	}
 	if resend {
@@ -4397,6 +4416,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
 			return StoredAck{}, denied
+		}
+		if c.withoutReconnect && mayHold && errors.Is(err, ErrConnectionEnded) {
+			err = nats.ErrConnectionClosed
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
