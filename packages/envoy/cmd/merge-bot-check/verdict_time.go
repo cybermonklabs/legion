@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	// verdictTimeLimit is R12's bound on the time from an event to its decision, at the 95th
-	// percentile.
+	// verdictTimeLimit is the bound on the time from an event that can change a verdict to its
+	// decision, at the 95th percentile.
 	verdictTimeLimit = 30 * time.Second
 	// verdictJoinSlack is how far a journal row's time may lie from its event's where no source_id
 	// joins them: the journal times a pull request's event by the webhook's
@@ -32,8 +32,9 @@ const (
 )
 
 var (
-	// journalIssueEvents are the issue events of a pull request that R12 names, each under its
-	// GitHub name. A move in GitHub's merge queue is no event of R12, though the journal records one.
+	// journalIssueEvents are the issue events of a pull request that can change its verdict, each
+	// under its GitHub name. A move in GitHub's merge queue is none of them, though the journal
+	// records it: the merge bot, not the queue, decides what merges.
 	journalIssueEvents = []string{"base_ref_changed", "closed", "reopened", "convert_to_draft", "ready_for_review",
 		"labeled", "unlabeled", "review_dismissed"}
 	// reviewKinds is the journal's kind of each review state it records; a review that only
