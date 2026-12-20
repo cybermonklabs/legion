@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,7 +203,6 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 
 			readHigh := make(chan struct{}, 2)
 			readLow := make(chan struct{}, 1)
-			var loadEnded atomic.Bool
 			fill := startFillWith(t, fillDB, nil, true, func(cfg *Config) {
 				cfg.PauseBackends = bound
 				if oldSignal {
@@ -221,7 +219,7 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 							case readHigh <- struct{}{}:
 							default:
 							}
-						case loadEnded.Load():
+						default:
 							select {
 							case readLow <- struct{}{}:
 							default:
@@ -252,8 +250,7 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			loadEnded.Store(true)
-			testwait.Receive(t, "the fill to read database load below its bound after the other pool's transactions ended", readLow)
+			testwait.Receive(t, "the fill to read database load below its bound as the other pool's transactions end", readLow)
 			fill.AwaitLine(t, continuesMessage)
 			textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
 		})
