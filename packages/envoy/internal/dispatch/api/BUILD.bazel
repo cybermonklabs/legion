@@ -1136,6 +1136,7 @@ go_test(
         "check_states_handoff_test.go",
         "check_states_marks_test.go",
         "check_states_publish_test.go",
+        "check_states_refusals_test.go",
         "check_states_route_test.go",
         "check_states_settle_test.go",
         "check_states_subjects_test.go",
