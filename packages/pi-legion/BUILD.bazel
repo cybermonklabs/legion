@@ -345,7 +345,7 @@ bun_test(
     bun_args = ["--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 1800,
-    git_index = "objects",
+    git_index = True,
     output_files = ["test-timings.json"],
     script = "test:main",
     services = ["nats"],
@@ -384,7 +384,7 @@ bun_test(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
     ),
-    git_index = "objects",
+    git_index = True,
     output_files = ["test-timings.json"],
     overlay = API_GENERATED,
     script = "test:main",
@@ -415,7 +415,7 @@ bun_test(
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
-    git_index = "objects",
+    git_index = True,
     overlay = API_GENERATED,
     script = None,
     services = [
@@ -452,7 +452,7 @@ bun_test(
         "SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
-    git_index = "objects",
+    git_index = True,
     overlay = API_GENERATED,
     script = None,
     tags = [
@@ -472,7 +472,7 @@ bun_test(
     bun_args = _EXTERNAL_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
-    git_index = "objects",
+    git_index = True,
     overlay = API_GENERATED,
     script = None,
     tags = [
@@ -494,7 +494,7 @@ bun_test(
     before = _LANES_BEFORE,
     data = _RIG_DATA,
     deadline = 3600,
-    git_index = "objects",
+    git_index = True,
     script = "test:score",
     tags = [
         "block-network",

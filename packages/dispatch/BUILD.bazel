@@ -182,7 +182,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
     deadline = 1620,
-    git_index = "objects",
+    git_index = True,
     overlay = API_GENERATED,
     script = "test:harness",
     tags = ["cpu:8"],
@@ -423,7 +423,7 @@ bun_script_test(
         "**/*.test.ts",
         "**/*.test.tsx",
     ]) + ["//packages/proof-editor:all_files"],
-    git_index = "objects",
+    git_index = True,
     script = "check:programs",
 )
 
@@ -448,13 +448,6 @@ bun_script_test(
 # the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
 # as the native census does, with the install, whose typescript the names group parses imports
 # with, in this test's private copy.
-# It reads the index (ls-files, a work-tree grep) and commits
-# nothing, so the index holds object ids alone (git_index = "ids"): git add's compressed object of
-# each of the tree's 36,836 files took 232 s of a CPU-starved run where the ids took 21 s. A copy of
-# the tree and three groups that read all of it are the check's own work, and they grow with a leg's
-# load (a loaded arm64 leg ran out of 300 s in the scripts group, INFRA-7852), so it has the 900 s
-# deadline of the other tests that walk the whole tree: textcheck's walks, the api repository walk,
-# the daemon's api census and the models runner.
 bun_script_test(
     name = "census_structure",
     timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 197.5 s
@@ -467,8 +460,7 @@ bun_script_test(
         "scripts",
     ],
     data = ["//:tree"],
-    deadline = 900,
-    git_index = "ids",
+    git_index = True,
     script = "census:structure",
 )
 
@@ -487,7 +479,7 @@ bun_script_test(
         "//packages/design:srcs",
         "//packages/proof-editor:srcs",
     ],
-    git_index = "objects",
+    git_index = True,
     script = "census:ui",
 )
 
