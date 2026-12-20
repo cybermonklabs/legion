@@ -1,20 +1,13 @@
 package mcpclient
 
-import "github.com/google/uuid"
+import (
+	"github.com/google/uuid"
 
-// The _meta keys of every tools/call the harness sends, beside the reserved traceparent. A server
-// such as Dispatch's reads the session from them, and toolCallId, the tool_planned call id, is its
-// idempotency key.
-const (
-	metaNamespace       = "dev.theorem.legion"
-	MetaSessionID       = metaNamespace + "/sessionId"
-	MetaRootSessionID   = metaNamespace + "/rootSessionId"
-	MetaParentSessionID = metaNamespace + "/parentSessionId"
-	MetaSubagent        = metaNamespace + "/subagent"
-	MetaAgent           = metaNamespace + "/agent"
-	MetaToolCallID      = metaNamespace + "/toolCallId"
-	MetaTraceparent     = "traceparent"
+	"github.com/sjawhar/envoy/legionacp"
 )
+
+// MetaTraceparent is the _meta key MCP reserves for the W3C trace context of a call.
+const MetaTraceparent = "traceparent"
 
 // Meta is the identity a call carries: the calling session, its root, its parent (children only),
 // whether a subagent called, the session's agent definition, the call's id, and the W3C trace
@@ -28,22 +21,23 @@ type Meta struct {
 	Traceparent   string
 }
 
-// Map is m as a call's _meta. A root session's call holds no parentSessionId, and a field left
-// empty is left out, but sessionId, rootSessionId and subagent are always there.
+// Map is m as a call's _meta, under legionacp's keys and MetaTraceparent. A root session's call
+// holds no parentSessionId, and a field left empty is left out, but sessionId, rootSessionId and
+// subagent are always there.
 func (m Meta) Map() map[string]any {
 	out := map[string]any{
-		MetaSessionID:     m.Session.String(),
-		MetaRootSessionID: m.Root.String(),
-		MetaSubagent:      m.Subagent,
+		legionacp.KeySessionID:     m.Session.String(),
+		legionacp.KeyRootSessionID: m.Root.String(),
+		legionacp.KeySubagent:      m.Subagent,
 	}
 	if m.Parent != nil {
-		out[MetaParentSessionID] = m.Parent.String()
+		out[legionacp.KeyParentSessionID] = m.Parent.String()
 	}
 	if m.Agent != "" {
-		out[MetaAgent] = m.Agent
+		out[legionacp.KeyAgent] = m.Agent
 	}
 	if m.CallID != "" {
-		out[MetaToolCallID] = m.CallID
+		out[legionacp.KeyToolCallID] = m.CallID
 	}
 	if m.Traceparent != "" {
 		out[MetaTraceparent] = m.Traceparent

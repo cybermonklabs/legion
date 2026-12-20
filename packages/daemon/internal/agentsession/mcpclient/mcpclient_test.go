@@ -30,6 +30,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/legionacp"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -258,12 +260,12 @@ func TestMeta(t *testing.T) {
 	root := Meta{Session: rootID, Root: rootID, Agent: "implementer", CallID: "t2s1_toolu_2"}
 	want := map[string]map[string]any{
 		"child": {
-			MetaSessionID: sessionID.String(), MetaRootSessionID: rootID.String(), MetaParentSessionID: parentID.String(),
-			MetaSubagent: true, MetaAgent: "reviewer", MetaToolCallID: "t1s1_toolu_1", MetaTraceparent: child.Traceparent,
+			legionacp.KeySessionID: sessionID.String(), legionacp.KeyRootSessionID: rootID.String(), legionacp.KeyParentSessionID: parentID.String(),
+			legionacp.KeySubagent: true, legionacp.KeyAgent: "reviewer", legionacp.KeyToolCallID: "t1s1_toolu_1", MetaTraceparent: child.Traceparent,
 		},
 		"root": {
-			MetaSessionID: rootID.String(), MetaRootSessionID: rootID.String(), MetaSubagent: false, MetaAgent: "implementer",
-			MetaToolCallID: "t2s1_toolu_2",
+			legionacp.KeySessionID: rootID.String(), legionacp.KeyRootSessionID: rootID.String(), legionacp.KeySubagent: false,
+			legionacp.KeyAgent: "implementer", legionacp.KeyToolCallID: "t2s1_toolu_2",
 		},
 	}
 	for _, transport := range []string{TypeStdio, TypeHTTP} {
@@ -283,7 +285,7 @@ func TestMeta(t *testing.T) {
 			for i, name := range []string{"child", "root"} {
 				got := map[string]any{}
 				for k, v := range calls[i].Meta {
-					if strings.HasPrefix(k, metaNamespace+"/") || k == MetaTraceparent {
+					if strings.HasPrefix(k, legionacp.Namespace+"/") || k == MetaTraceparent {
 						got[k] = v
 					}
 				}

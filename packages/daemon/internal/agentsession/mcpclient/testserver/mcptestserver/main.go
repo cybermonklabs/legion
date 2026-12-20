@@ -23,8 +23,9 @@ func main() {
 	record := flag.String("record", "", "the file it appends its record lines to")
 	httpAddr := flag.String("http", "", "serve Streamable HTTP at this address instead of stdio")
 	bearer := flag.String("bearer", "", "with --http, the bearer token every request must carry")
+	oauthClient := flag.String("oauth-client", "", "with --http, serve an authorization server beside /mcp, whose one public client is this id, and take only its tokens")
 	flag.Parse()
-	if err := run(*protocols, *tools, *record, *httpAddr, *bearer); err != nil {
+	if err := run(*protocols, *tools, *record, *httpAddr, *bearer, *oauthClient); err != nil {
 		fmt.Fprintln(os.Stderr, "mcptestserver:", err)
 		os.Exit(1)
 	}
@@ -37,7 +38,7 @@ func split(list string) []string {
 	return strings.Split(list, ",")
 }
 
-func run(protocols, tools, record, httpAddr, bearer string) error {
+func run(protocols, tools, record, httpAddr, bearer, oauthClient string) error {
 	var names []testserver.Tool
 	for _, t := range split(tools) {
 		names = append(names, testserver.Tool(t))
@@ -65,8 +66,17 @@ func run(protocols, tools, record, httpAddr, bearer string) error {
 	}
 	fmt.Printf("http://%s/mcp\n", ln.Addr())
 	h := s.Handler()
-	if bearer != "" {
+	switch {
+	case bearer != "":
 		h = s.RequireBearer(bearer)
+	case oauthClient != "":
+		as := testserver.NewOAuthServer(map[string]string{oauthClient: ""})
+		as.SetIssuer("http://" + ln.Addr().String())
+		mux := http.NewServeMux()
+		mux.Handle("/", as)
+		mux.Handle("/mcp", s.Protected(as))
+		mux.Handle(testserver.ProtectedResourcePath, s.Protected(as))
+		h = mux
 	}
 	srv := &http.Server{Handler: h}
 	go func() {

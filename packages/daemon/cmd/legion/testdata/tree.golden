@@ -27,6 +27,11 @@ legion git	hidden	words unread
 legion git-credential	hidden	words unread
 legion harness
 legion harness gateway	--agent string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
+legion harness hooks
+legion harness hooks run	--agent string	--config string	--cwd string	--event string	--input string	--source string	--tool string
+legion harness mcp
+legion harness mcp list	--config string	--workspace string
+legion harness mcp login	--config string	--no-browser bool
 legion harness run	--agent string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
 legion harness tool	hidden
 legion harness toolwrap	hidden
