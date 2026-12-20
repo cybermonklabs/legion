@@ -3957,8 +3957,6 @@ GROUPS = [
         "TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow",
         "TestTheActivityFeedsETagChangesWithItsPagingQuery",
         "TestTheAgentStreamRouteIsGone",
-        "TestTheAgentsLastActivityAnswersWhatMainsStatementDid",
-        "TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex",
         "TestTheAgentsListAnswersTheSameBytes",
         "TestTheAgentsListStillAnswersAsBefore",
         "TestTheAnswerersSearchNamesNoSearchOnItsRequestLine",
