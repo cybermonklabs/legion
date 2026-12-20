@@ -359,6 +359,9 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       - *browser_inputs
       # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
       # why: .github/ci-notes/dispatch-browser.md#verified-github-environment
@@ -388,7 +391,7 @@ jobs:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: 37
+    timeout-minutes: 39
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -404,6 +407,9 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       - *browser_inputs
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
