@@ -264,7 +264,9 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 	runs := make(map[key]cistore.CheckRunRef, len(held)+len(incoming))
 	for _, ref := range held {
 		k, ref := keyOf(ref)
-		runs[k] = ref
+		if kept, found := runs[k]; !found || ref.ID > kept.ID {
+			runs[k] = ref
+		}
 	}
 	for _, ref := range incoming {
 		k, ref := keyOf(ref)
