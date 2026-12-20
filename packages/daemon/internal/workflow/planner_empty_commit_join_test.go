@@ -23,23 +23,27 @@ import (
 // finishes with no work to join: B's join takes the head of each other input and none of A's, and
 // is made at the base where no input holds a head. Once A passed, B waits for its join, the
 // task_branch row of that join is queued, the join's inputs are ready (record.StoredPlan.JoinInputs,
-// which that row reads before it joins), and the end of the join starts B's reviewer.
+// which that row reads before it joins), and the end of the join starts B's step.
 //
 //   - A is B's only input: B's join takes no head. A needs no task here, a line plan validation
 //     refuses (plan's noImplementer) and the record holds all the same.
 //   - A needs Z, which implements and passed at head-z: B's join takes Z's head, which B reads
 //     through A (record.StoredPlan.ImplementationInputs), and none of A's.
+//   - The same two with B a tester in place of a reviewer.
 //   - The control: A's planner names A's branch head, so B's join takes A's head beside Z's, as
 //     the join of an input with a head is made today.
 func TestAReviewingTasksJoinProceedsOnceItsInputPassedAtNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		viaZ  bool
-		named bool
+		name   string
+		viaZ   bool
+		named  bool
+		tester bool
 	}{
 		{name: "A is B's only input"},
 		{name: "A needs Z, which passed at its head", viaZ: true},
+		{name: "B, a tester, has A as its only input", tester: true},
+		{name: "B, a tester, needs A, which needs Z", viaZ: true, tester: true},
 		{name: "control: A's planner names A's branch head", viaZ: true, named: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,7 +56,11 @@ func TestAReviewingTasksJoinProceedsOnceItsInputPassedAtNoCommit(t *testing.T) {
 			} else {
 				tasks = append(tasks, planTask{id: "a", steps: []string{"planner"}, agents: []claim.Agent{"planner-a"}, state: record.TaskRunning, place: stepPlace(1)})
 			}
-			tasks = append(tasks, planTask{id: "b", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+			step, agent, role := "reviewer", claim.Agent("rev-b"), claim.RoleReviewer
+			if tc.tester {
+				step, agent, role = "tester", "test-b", claim.RoleTester
+			}
+			tasks = append(tasks, planTask{id: "b", steps: []string{step}, agents: []claim.Agent{agent}, needs: []string{"a"}, state: record.TaskWaiting})
 			f := newAttestationFixture(t, tasks...)
 			key, ownA := f.issue.Key, f.pulls["a"]
 			// newAttestationFixture writes a joined head for every task, which no path writes before
@@ -98,8 +106,8 @@ func TestAReviewingTasksJoinProceedsOnceItsInputPassedAtNoCommit(t *testing.T) {
 			}
 			if b.State != record.TaskRunning || b.Place != stepPlace(1) || b.StepWait != record.StepWaitJoin ||
 				!slices.Contains(joinRowAttempts(t, f.pool, key, "b"), b.JoinAttempt) {
-				t.Fatalf("after A's pass B = state %s, place %+v, wait %q, join attempt %d; want it running at its reviewer %+v, waiting for its join, its task_branch row of that attempt queued",
-					b.State, b.Place, b.StepWait, b.JoinAttempt, stepPlace(1))
+				t.Fatalf("after A's pass B = state %s, place %+v, wait %q, join attempt %d; want it running at its %s %+v, waiting for its join, its task_branch row of that attempt queued",
+					b.State, b.Place, b.StepWait, b.JoinAttempt, step, stepPlace(1))
 			}
 
 			want := map[string]string{}
@@ -123,11 +131,11 @@ func TestAReviewingTasksJoinProceedsOnceItsInputPassedAtNoCommit(t *testing.T) {
 			ended, err := factAnswered(t, f, fmt.Sprintf("b-joined-%d", b.JoinAttempt), joined)
 			t.Logf("the end of B's join at %s from %v: error %v, refusal %+v, unspent %t", head, want, err, ended.Refusal, ended.Unspent)
 			after := trace("the end of B's join")["b"]
-			starts := startsOfTask(t, f.pool, key, claim.RoleReviewer, "b")
+			starts := startsOfTask(t, f.pool, key, role, "b")
 			if err != nil || ended.Refusal != nil || after.State != record.TaskRunning || after.StepWait != record.StepWaitNone ||
 				after.JoinedHead != head || len(starts) == 0 {
-				t.Errorf("after the end of B's join: error %v, refusal %+v; B = state %s, wait %q, joined head %q, %d reviewer starts queued; want B running with no wait, joined at %s, its reviewer's start queued",
-					err, ended.Refusal, after.State, after.StepWait, after.JoinedHead, len(starts), head)
+				t.Errorf("after the end of B's join: error %v, refusal %+v; B = state %s, wait %q, joined head %q, %d %s starts queued; want B running with no wait, joined at %s, its %s's start queued",
+					err, ended.Refusal, after.State, after.StepWait, after.JoinedHead, len(starts), step, head, step)
 			}
 		})
 	}
