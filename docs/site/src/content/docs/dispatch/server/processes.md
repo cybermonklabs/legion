@@ -471,7 +471,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
-  The one exception is a [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`): a member outside that operation's text and placement fields is refused `403 DELEGATION_ONLY_TOKEN` (`delegationBodyRefusal` in `api/delegation_policy.go`).
+  Some refuse such a member instead, among them a [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`), for a member outside that operation's text and placement fields, `403 DELEGATION_ONLY_TOKEN` (`delegationBodyRefusal` in `api/delegation_policy.go`);
+  `POST /api/v1/projects/{key}/results`, which takes `commit`, `check`, `verdict` and `observed` alone, `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`);
+  and a test hook (below).
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.

@@ -4,15 +4,14 @@
 -- 20261109120000 has both write functions set project_key in the statement that writes the row,
 -- and 20261109120100's fill labels the rows stored before them. From the moment that fill records
 -- itself done, a project-scoped meaning search of the present that narrows by no status, author
--- or date window decides whether a row is of a project it names by the column (api/search.go,
--- meaningStatementFor, meaningStatementForSeveral): every window arm by the column alone, and the
--- issue arm by the column too, but for the unlabelled issue vectors, which it joins to their
--- issues only where its walk of the labelled ones returned fewer than its limit and fewer than
--- qualify (searchMeaningIssueArm).
+-- or date window decides by the column alone whether a vector one of its meaning arms reads is of
+-- a project it names (api/search.go, meaningStatementFor, meaningStatementForSeveral and
+-- candidateProject): an issue's vector, an ask's window or a message's window. The kinds of
+-- searchMeaningUnindexedKinds, documents and comments, have no meaning arm there: their windows
+-- are read through their owner, whatever the column holds (searchOwnWindowLeg).
 -- So a null written after that moment is different from a null written before it: the fill is
 -- over and runs no more, no later write labels a row whose text does not change, and for as long
--- as the row lives such a search leaves it out, a window always and an issue vector whenever that
--- walk returns its limit or every labelled vector that qualifies.
+-- as the row lives such a search returns it from no meaning arm.
 --
 -- Every writer of embeddings, which is what this migration had to be decided from (INFRA-988,
 -- `insert into embeddings` and `update embeddings` across the tree and the migrations):
