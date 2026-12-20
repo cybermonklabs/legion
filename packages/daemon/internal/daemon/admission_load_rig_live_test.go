@@ -93,8 +93,9 @@ const (
 	// loadSleepPatchEnv is the sha256 of that patch as the script applied it to both arms' trees.
 	loadSleepPatchEnv = "ADMISSION_LOAD_SLEEP_PATCH"
 	// loadTurnPatchEnv is the sha256 of the temporary rig-only patch that logs each fact holding the
-	// fact turn long, as the script applied it to this arm's tree after the sleeps (LOAD_TURN_PATCH),
-	// or none where this arm runs without it.
+	// fact turn long, as the script applied it to this arm's tree after the sleeps (the arm's own
+	// scripts/e2e/admission-pass-load-turn-holder.patch, or LOAD_TURN_PATCH), or none where this arm
+	// runs without it.
 	loadTurnPatchEnv = "ADMISSION_LOAD_TURN_PATCH"
 	// loadTurnHoldLongEnv is how long a fact holds the turn before the turn patch logs it, a Go
 	// duration: 5 s, and 50 ms in a smoke, which the driver hands the daemon as
