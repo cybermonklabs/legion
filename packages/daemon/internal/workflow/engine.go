@@ -408,7 +408,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		// notice that base moved. The push decodes as this branch's own Push, since the branch is
 		// an issue's (intake's decodePush), so it is a base push of the pull requests on that
 		// branch as well; a branch no pull request is based on finds none.
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.BaseRepository(), Branch: fact.Branch, Before: fact.Before, After: fact.After})
 		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
@@ -502,6 +502,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
+	case intake.PassedHeadOnBase:
+		return e.passedHeadOnBase(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:

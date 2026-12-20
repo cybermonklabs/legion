@@ -40,13 +40,10 @@ theorem incomplete_facts :
 theorem doneOut_is_not_a_settle :
     ¬ AttestationsSettled incompleteCase doneOut ∧ ¬ SettleMovesFor (patched incompleteCase doneOut) := by
   have hlen : (finishedTasks incompleteCase.s).length = 1 := by decide +kernel
-  have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle incompleteCase.s (incompleteCase.s.tasks.getD k default) ∨
-        RejoinsWaiting incompleteCase.s (incompleteCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn incompleteCase.s (incompleteCase.s.tasks.getD k default) := by decide +kernel
+  have hL : ∀ k, k < 1 → LeftByRule incompleteCase.s (incompleteCase.s.tasks.getD k default) := by decide +kernel
   have hne : doneOut.s.tasks ≠ finishedTasks incompleteCase.s := by decide +kernel
   have key : SettleChain incompleteCase doneOut → False := fun hc =>
-    hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).1
+    hne (chain_left hc (fun k hk => left_by_rule (hL k (by rw [hlen] at hk; exact hk)))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key (hr rfl rfl).2
@@ -79,13 +76,10 @@ theorem run_facts :
 theorem runOut_is_not_a_settle :
     ¬ AttestationsSettled runCase runOut ∧ ¬ SettleMovesFor (patched runCase runOut) := by
   have hlen : (finishedTasks runCase.s).length = 1 := by decide +kernel
-  have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle runCase.s (runCase.s.tasks.getD k default) ∨
-        RejoinsWaiting runCase.s (runCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn runCase.s (runCase.s.tasks.getD k default) := by decide +kernel
+  have hL : ∀ k, k < 1 → LeftByRule runCase.s (runCase.s.tasks.getD k default) := by decide +kernel
   have hne : runOut.s.tasks ≠ finishedTasks runCase.s := by decide +kernel
   have key : SettleChain runCase runOut → False := fun hc =>
-    hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).1
+    hne (chain_left hc (fun k hk => left_by_rule (hL k (by rw [hlen] at hk; exact hk)))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key (hr rfl rfl).2

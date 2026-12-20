@@ -929,6 +929,19 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
   unfold failedTells
   exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
 
+/-- The record of a defect of work on main: one emitted effect, no held start touched. -/
+theorem KeepsStarts.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+    {allOnMain : Bool} (h : KeepsStarts a x) :
+    KeepsStarts a (recordDefect x t failed role head summary record key allOnMain) := by
+  ok_unfold [Workflow.recordDefect]
+  repeat' keeps_step
+
+/-- A failure that goes on as after a pass: the move on. -/
+theorem KeepsStarts.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsStarts a x) : KeepsStarts a (goesOnFailed x ti c n w) := by
+  unfold Workflow.goesOnFailed
+  exact KeepsStarts.moveOn h
+
 theorem KeepsStarts.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (returnWork x ti rt c reason n w) := by
@@ -1001,7 +1014,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   induction h with
   | pre hp => exact pre_keepsStarts hp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
-  | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
+  | returnWork rt c reason n w _ hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb

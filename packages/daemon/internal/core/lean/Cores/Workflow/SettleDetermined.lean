@@ -55,7 +55,7 @@ open Workflow SettleFrame SettleAttest SettlePasses Acceptance.Settle
 
 instance (a b : Stepping) : Decidable (SettleKeeps.Kept a b) := by unfold SettleKeeps.Kept; infer_instance
 
-instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) := by
+instance (s x : State) (T : Task) (m : List Effect) : Decidable (EndsStep s x T m) := by
   unfold EndsStep
   infer_instance
 
@@ -126,14 +126,17 @@ def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : St
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
     Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
-/-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. -/
+/-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. The run
+it ends is the one `MovedOn` ends, failed where the row's failure stood as defects of work on main (`settleWorked`,
+R7), so the old relation and the new compare the same move. -/
 def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ∃ B s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-    OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
+    OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 (settleWorked X.s T (stepRow st.s T) ending.2)
+      s' effs ∧
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
 /-- `HeldMove` before the restatement: the rounds' frame and the tasks the rounds leave, then the task waiting (the
@@ -148,7 +151,8 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ((¬ GateRead T ∨ GateOpensAt X k) →
     ∃ B, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
+      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1
+        (settleWorked X.s T (stepRow st.s T) ending.2) Y.s Y.effects) ∧
   (GateRead T → ¬ GateOpensAt X k →
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
@@ -156,22 +160,23 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
 /-- `SettleStep` before the restatement. -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
-  ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) →
+  ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s X.s T) →
     ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
-  (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
-  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
+  (SettleAttest.MovesOn st.s X.s T → OldMovedStep st k X Y) ∧
+  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s X.s T) → ¬ SettleAttest.MovesOn st.s X.s T → Y = X)
 
 /-- `AttestRule` before the restatement. -/
 def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop :=
   let s := st.s
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
-  ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
+  ((RejoinsIdle s T ∨ RejoinsWaiting s (settleAt st j).s T) →
+    (stepAt T (firstAttesting T)).2 = true →
     outT = Rejoined T ∧ AsksJoin T m) ∧
-  (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
-    EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
-  (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
+  (SettleAttest.MovesOn s (settleAt st j).s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
+    EndsStep s (settleAt st j).s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
+  (SettleAttest.MovesOn s (settleAt st j).s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
     outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
   (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
@@ -293,7 +298,7 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
     Y.s.attests = X.s.attests := by
   unfold SettleStep at h
   dsimp only at h
-  by_cases hr : RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)
+  by_cases hr : RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s X.s (st.s.tasks.getD k default)
   · cases hok : (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2
     · have e := (h.1 hr).2 hok
       subst e
@@ -301,7 +306,7 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
     · have e := (h.1 hr).1 hok
       subst e
       rfl
-  · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
+  · by_cases hm : SettleAttest.MovesOn st.s X.s (st.s.tasks.getD k default)
     · have hM := h.2.1 hm
       unfold MovedStep at hM
       dsimp only at hM
@@ -349,8 +354,8 @@ theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A) : OldSett
 
 /-! ## The end of a step, read whatever ids its effects took -/
 
-theorem endsStep_unId {s : State} {t : Task} {l l' : List Effect} (h : l'.map unId = l.map unId)
-    (he : EndsStep s t l) : EndsStep s t l' := by
+theorem endsStep_unId {s x : State} {t : Task} {l l' : List Effect} (h : l'.map unId = l.map unId)
+    (he : EndsStep s x t l) : EndsStep s x t l' := by
   obtain ⟨f, hf, h1⟩ := he
   have hm : unId f ∈ l'.map unId := h ▸ List.mem_map.2 ⟨f, hf, rfl⟩
   obtain ⟨f', hf', hu⟩ := List.mem_map.1 hm
@@ -359,21 +364,22 @@ theorem endsStep_unId {s : State} {t : Task} {l l' : List Effect} (h : l'.map un
   simp only [unId] at hk hs
   exact ⟨f', hf', by rw [hk, hs]; exact h1⟩
 
-theorem endsStep_append {s : State} {t : Task} (l : List Effect) {l' : List Effect} (he : EndsStep s t l') :
-    EndsStep s t (l ++ l') := by
+theorem endsStep_append {s x : State} {t : Task} (l : List Effect) {l' : List Effect} (he : EndsStep s x t l') :
+    EndsStep s x t (l ++ l') := by
   obtain ⟨f, hf, h1⟩ := he
   exact ⟨f, List.mem_append_right _ hf, h1⟩
 
 /-! ## One task that moves on, under the old relation -/
 
 /-- The phase-finished notice and the run's end of the move of task 0 of `st`, as `MovedStep` and `MovedOn` read them
-on `settleAt st 0`. -/
+on `settleAt st 0`: the run failed where the row's failure stood as defects of work on main (`settleWorked`, R7). -/
 abbrev ending0 (st : Stepping) : Notice × StepRecord :=
-  endingOf (settleAt st 0).s (st.s.tasks.getD 0 default)
+  let e := endingOf (settleAt st 0).s (st.s.tasks.getD 0 default)
     (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.phase
     (stepRow st.s (st.s.tasks.getD 0 default))
     (entryRun (settleAt st 0).s.runs (st.s.tasks.getD 0 default).id (st.s.tasks.getD 0 default).«at»
       (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.role).1
+  (e.1, settleWorked (settleAt st 0).s (st.s.tasks.getD 0 default) (stepRow st.s (st.s.tasks.getD 0 default)) e.2)
 
 /-- The report the move of task 0 of `st` carries. -/
 abbrev carried0 (st : Stepping) : Handoff :=
@@ -386,8 +392,9 @@ def OneMove (st : Stepping) : Prop :=
   st.s.attests = true ∧ st.s.lingers = false ∧ st.effects = [] ∧ st.s.tasks.length = 1 ∧
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
-    SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
-    ¬ (RejoinsIdle st.s (st.s.tasks.getD 0 default) ∨ RejoinsWaiting st.s (st.s.tasks.getD 0 default)) ∧
+    SettleAttest.MovesOn st.s (settleAt st 0).s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
+    ¬ (RejoinsIdle st.s (st.s.tasks.getD 0 default) ∨
+      RejoinsWaiting st.s (settleAt st 0).s (st.s.tasks.getD 0 default)) ∧
     (settleAt st 0).s.tasks.getD 0 default = st.s.tasks.getD 0 default
 
 instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_instance
@@ -400,7 +407,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     (hMF : OldMovesFrom B 0 (carried0 st) (ending0 st).1 (ending0 st).2 A.s A.effects)
     (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-    (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
+    (hends : EndsStep st.s (settleAt st 0).s (st.s.tasks.getD 0 default) A.effects) :
     OldMovesBody st A := by
   obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
   have hlenA : A.s.tasks.length = 1 := by
@@ -539,7 +546,8 @@ theorem solo_movesFrom {A : Stepping} {b : Bool} {extra : List Effect} (h : Solo
     simp only [emitted, List.append_nil]
     exact he
 
-theorem solo_ends : EndsStep soloCase.s soloTask [endStepOf (workedEnd (ending0 soloCase).2)] := by
+theorem solo_ends :
+    EndsStep soloCase.s (settleAt soloCase 0).s soloTask [endStepOf (workedEnd (ending0 soloCase).2)] := by
   decide +kernel
 
 /-- Each output of the shape `SoloShape` is in the relation `settle_moves` stated before the restatement. -/

@@ -1,0 +1,146 @@
+package workflow
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// seedPassedHeadOnBase records that the base of task's branch holds its passed head, head: the
+// answer of the read of the base, by which the task's work is already on main with its own pull
+// request open (R7: "a person merged it outside Legion's merge").
+func seedPassedHeadOnBase(t *testing.T, f *attestationFixture, task, head string) {
+	t.Helper()
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		wrote, err := f.engine.store.SetPassedHeadOnBase(t.Context(), tx, f.issue.Key, 1, task, head)
+		if err == nil && !wrote {
+			t.Fatalf("the base ancestry of %s at %s was not recorded", task, head)
+		}
+		return err
+	})
+}
+
+// C reviews A alone. A passed at head-a, its own pull request is open, and the base of its branch
+// holds head-a, so A's work is already on main. A maintainer requests changes on C's review, naming
+// A: no return can take A's work back, so nothing is returned, A keeps its place and its pass, C
+// does not wait for an attestation, and C's reviewer is told once that the failure is main's.
+//
+// The control has no answer of the read of the base: A's work is not on main, so A returns to its
+// implementer once and C waits for its attestation.
+//
+// The fault it catches is work on main read by its own pull request alone, so a person's merge of it
+// outside Legion's merge is sent back.
+func TestARejectedReviewOfWorkWhosePassedHeadTheBaseHoldsReturnsNothing(t *testing.T) {
+	t.Parallel()
+	for _, onBase := range []bool{true, false} {
+		name := "a's passed head on the base"
+		if !onBase {
+			name = "control: no answer of the read of the base"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.PassedHead != "head-a" || f.pulls["a"].State != record.PullRequestOpen {
+				t.Fatalf("seeded A = %+v with its pull request %s, want it passed at head-a with its pull request open", a, f.pulls["a"].State)
+			}
+			if onBase {
+				seedPassedHeadOnBase(t, f, "a", "head-a")
+			}
+			implementers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a"))
+			pr := f.pulls["c"]
+			mustTake(t, "the rejection naming A", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+				State: "changes_requested", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			told := 0
+			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") &&
+					strings.Contains(message.Body, "Complete this step with its failure, naming those tasks") {
+					told++
+				}
+			}
+			started := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "a")) - implementers
+			if !onBase {
+				if a, c := tasks["a"], tasks["c"]; a.State != record.TaskRunning || a.Counts.Pass != 1 || c.StepWait != record.StepWaitAttestation || told != 0 {
+					t.Fatalf("with A's work not on main, A = %+v and C = %+v, C's reviewer told %d times; want A returned once, C waiting for its attestation, nothing told", a, c, told)
+				}
+				return
+			}
+			if a := tasks["a"]; a.State != record.TaskPassed || a.Place != stepPlace(1) || a.Counts.Pass != 0 || started != 0 {
+				t.Fatalf("A, whose passed head the base holds, after the rejection = %+v with %d implementer starts; want it passed at its place, not returned", a, started)
+			}
+			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation {
+				t.Fatalf("C after the rejection of work on main = %+v, want no wait for an attestation no return will bring", c)
+			}
+			if told != 1 {
+				t.Fatalf("C's reviewer was told %d times that the failure is main's, want once: %+v", told, attestationMessages(t, f.pool, f.issue.Key))
+			}
+		})
+	}
+}
+
+// D merges and waits at the merge's gate at head-d, and D's own pull request merged, so the gate
+// opens on the other tasks alone. X, which D needs, passed at head-x, its own pull request is open,
+// and the base of its branch holds head-x: X's work is already on main, so X stands as merged and
+// holds D no more. D goes past the gate, and the merge that took its work moves the issue to
+// verifying.
+//
+// The control has no answer of the read of the base: X's work is not on main and X is not done, so
+// D's gate stays shut and the issue stays in the workflow.
+//
+// The fault it catches is an input on main read by its own pull request alone, which holds the
+// merge's gate shut for ever after a person merged that input outside Legion's merge.
+func TestAnInputWhosePassedHeadTheBaseHoldsIsDoneForTheMergesGate(t *testing.T) {
+	t.Parallel()
+	for _, onBase := range []bool{true, false} {
+		name := "x's passed head on the base"
+		if !onBase {
+			name = "control: no answer of the read of the base"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"x"}, state: record.TaskRunning, place: stepPlace(2)})
+			if x := tasksOf(t, f.pool, f.engine, f.issue.Key)["x"]; x.PassedHead != "head-x" || f.pulls["x"].State != record.PullRequestOpen {
+				t.Fatalf("seeded X = %+v with its pull request %s, want it passed at head-x with its pull request open", x, f.pulls["x"].State)
+			}
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+					return err
+				}
+				since := stepClock
+				return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+			})
+			if onBase {
+				seedPassedHeadOnBase(t, f, "x", "head-x")
+			}
+			pr := f.pulls["d"]
+			pr.State = record.PullRequestMerged
+			seedPR(t, f.pool, pr)
+			onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+			})
+			d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
+			at := issueAt(t, f.pool, f.issue.Key)
+			if !onBase {
+				if d.Place != stepPlace(2) || d.StepWait != record.StepWaitAttestation || at == phase.Verifying {
+					t.Fatalf("with X's work not on main, D = %+v and %s stands in %s; want D waiting at the merge's gate, the issue not verifying", d, f.issue.Key, at)
+				}
+				return
+			}
+			if d.Place == stepPlace(2) || d.Place == stepPlace(1) || d.Counts.Pass != 0 {
+				t.Fatalf("D, whose one input X stands on main, = %+v; want it past the merge's gate, not returned", d)
+			}
+			issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
+		})
+	}
+}

@@ -827,6 +827,40 @@ theorem Reach.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (ro
 theorem Reach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect} (h : Reach s t r st)
     (hq : Quiet f) : Reach s t r (emit st f).2 := Reach.plain f hq h
 
+theorem Reach.defect {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (task : Task) (failed role head summary record key : String) (allOnMain : Bool) (h : Reach s t r st) :
+    Reach s t r (recordDefect st task failed role head summary record key allOnMain) := by
+  unfold recordDefect
+  apply Reach.plain _ (by
+    simp [Quiet, EffectRecordDefect, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
+      EffectOweEntry, EffectAwaitAgent]) h
+
+theorem Reach.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (task : Task) (row : Row) (report : Report) (h : Reach s t r st) :
+    Reach s t r (recordMergedDefects st task row report).2 := by
+  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Reach s t r x →
+      Reach s t r (ids.foldl (fun x id => recordDefect x task id report.role report.commit row.summary row.record k b)
+        x) := by
+    intro ids
+    induction ids with
+    | nil => intro x k b hx; exact hx
+    | cons id ids ih =>
+      intro x k b hx
+      simp only [List.foldl_cons]
+      exact ih _ _ _ (Reach.defect task id report.role report.commit row.summary row.record k b hx)
+  unfold recordMergedDefects
+  dsimp only
+  generalize onMainFailure st.s (namedFailed st.s task row) = b
+  generalize (namedFailed st.s task row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
+  have hx := hf ids st (if b = true then report.key else "") b h
+  cases b
+  · exact hx
+  · exact Reach.rows _ hx
+
+theorem Reach.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (h : Reach s t r st) :
+    Reach s t r (goesOnFailed st ti c n w) := Reach.moveOn ti c n _ h
+
 theorem RefusedLater.left {s : State} {r : Report} (h : ¬ RefusedLater s r) (hc : ¬ Current s r) :
     leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := by
   simp only [RefusedLater, not_or] at h
@@ -842,6 +876,7 @@ elab "reach_step" : tactic => do
     | _ => x.getAppFn.constName?
   let ctor ← (match n with
     | some ``Workflow.moveOn => `(tactic| apply Reach.moveOn)
+    | some ``Workflow.goesOnFailed => `(tactic| apply Reach.goesOnFailed)
     | some ``Workflow.returnWork => `(tactic| apply Reach.returnWork)
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
@@ -853,8 +888,11 @@ elab "reach_step" : tactic => do
       let inner := match x with
         | .proj _ _ e => e
         | _ => x.appArg!
-      let f ← Term.exprToSyntax inner.appArg!
-      `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
+      if inner.getAppFn.constName? == some ``Workflow.recordMergedDefects then
+        `(tactic| apply Reach.mergedDefects)
+      else
+        let f ← Term.exprToSyntax inner.appArg!
+        `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
     | some ``Workflow.Stepping.mk => `(tactic| apply Reach.rows)
     | _ => throwError "reach_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic ctor

@@ -190,6 +190,18 @@ theorem KeepsDone.putId {a x : Stepping} {S : State} {E : List Effect} {at' : Co
 theorem KeepsDone.emit {a x : Stepping} {f : Effect} (h : KeepsDone a x) : KeepsDone a (emit x f).2 := by
   rw [emit_eq]; exact KeepsDone.mk h rfl rfl rfl
 
+/-- The record of a defect of work on main (`recordDefect`): one emitted effect, the tasks kept. -/
+theorem DoneOnly.recordDefect_tasks (x : Stepping) (t : Task) (failed role head summary record key : String)
+    (allOnMain : Bool) : (recordDefect x t failed role head summary record key allOnMain).s.tasks = x.s.tasks := by
+  unfold Workflow.recordDefect
+  first | rfl | (split; rfl)
+
+theorem KeepsDone.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+    {allOnMain : Bool} (h : KeepsDone a x) :
+    KeepsDone a (recordDefect x t failed role head summary record key allOnMain) := by
+  unfold Workflow.recordDefect
+  first | exact KeepsDone.emit h | (split; exact KeepsDone.emit h)
+
 theorem KeepsDone.spend {a x : Stepping} {r : Report} (h : KeepsDone a x) : KeepsDone a (spend x r) :=
   KeepsDone.mk h rfl rfl rfl
 
@@ -789,6 +801,13 @@ theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          rw [getD_default_of_le (by omega)] at hc
          exact hc (by decide))
 
+/-- A failure that goes on as after a pass (`goesOnFailed`): the move on, of a task the gate of the walk did not make
+done. -/
+theorem KeepsDone.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
+    KeepsDone a (goesOnFailed x ti c n w) :=
+  KeepsDone.moveOn h hd
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsDone a p) : KeepsDone a (returnInputStep p t row carried id) := by
@@ -852,14 +871,25 @@ theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   unfold failedTells
   exact forIn_inv (KeepsDone a) (KeepsDone.waitAttestation h) fun _ _ p hp => KeepsDone.tellInputHead hp
 
+/-- The return of the step's own task `ti`: its attested inputs returned, or, where that claims nothing, of a task whose
+work is on main its defect recorded and the task gone on as after a pass (`goesOnFailed`, R7), which takes the task as
+done by no gate of the walk (`hd`); else the task written at the place it returns to and entered. -/
 theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :
+    {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length)
+    (hd : onMain (x.s.tasks.getD ti default) = true → DoneBefore a.s ti (x.s.tasks.getD ti default)) :
     KeepsDone a (returnWork x ti rt c reason n w) := by
   have hr : KeepsDone a (Workflow.returnAttested x ti c).2 := KeepsDone.returnAttested h
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+  all_goals first
+    | exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+    | (have he : (Workflow.returnAttested x ti c).2 = x :=
+         returnAttested_false (by simpa using ‹¬ (Workflow.returnAttested x ti c).1 = true›)
+       have hon := ‹onMain ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default) = true›
+       rw [he] at hon
+       rw [DoneOnly.recordDefect_tasks, he]
+       exact hd hon)
 
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by

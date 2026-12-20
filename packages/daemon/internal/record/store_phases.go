@@ -12,7 +12,10 @@ import (
 )
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads`
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads,
+	handoff_key, coalesce((select d.id from defects d where d.id = phases.main_failure_defect_id and d.issue = phases.issue
+		and d.kind = 'defect' and d.role = phases.role and d.head = phases.handoff_commit), 0),
+	main_failure_generation, main_failure_entry, main_failure_attempt, main_failure_task, main_failure_place, main_failure_no_run`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
 // the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the
@@ -139,12 +142,19 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 }
 
 const putWorkerPhaseSQL = `insert into phases (issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary,
-		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, false, null, $19, $20, $21, $22)
+		decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, entry_from, reviewed_head, step_task, step_place, reviewed_heads, handoff_key)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, false, null, $19, $20, $21, $22, $23)
 		on conflict (issue, role, step_task, step_place) do update set claim = excluded.claim,
 		handoff_commit = excluded.handoff_commit, pass = excluded.pass,
 		handoff_record = excluded.handoff_record, handoff_version = excluded.handoff_version,
 		handoff_report = excluded.handoff_report, handoff_session = excluded.handoff_session,
+		main_failure_defect_id = case when phases.handoff_key = excluded.handoff_key
+			and phases.handoff_commit = excluded.handoff_commit and phases.handoff_record = excluded.handoff_record
+			and phases.handoff_version = excluded.handoff_version and phases.handoff_report = excluded.handoff_report
+			and phases.handoff_session = excluded.handoff_session and phases.verdict = excluded.verdict
+			and phases.summary = excluded.summary and phases.completed_at = excluded.completed_at
+			and coalesce(phases.main_failure_defect_id, 0) = $24 then phases.main_failure_defect_id else null end,
+		handoff_key = excluded.handoff_key,
 		backward_moves = excluded.backward_moves, verdict = excluded.verdict,
 		summary = excluded.summary, decision = excluded.decision,
 		completed_at = excluded.completed_at, reviewed_head = excluded.reviewed_head, reviewed_heads = excluded.reviewed_heads`
@@ -247,9 +257,34 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 		phase.Issue, string(phase.Role), string(phase.Claim), phase.HandoffCommit, phase.Pass, phase.HandoffRecord, phase.HandoffVersion, phase.HandoffReport, phase.HandoffSession,
 		backwardMoves, phase.Verdict, phase.Summary, decision, phase.CompletedAt,
 		entry, entryTask, awaiting, raisedAt, phase.ReviewedHead, phase.StepTask, phase.StepPlace, reviews,
+		phase.HandoffKey, phase.MainFailureDefectID,
 	)
 	if err != nil {
 		return fmt.Errorf("put %s phase on %s: %w", phase.Role, phase.Issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// LinkMainFailureDefect only marks the report still held at the source row, and only with a
+// defect actually recorded for that issue. It runs in the transaction that records the defect.
+func (s *Postgres) LinkMainFailureDefect(ctx context.Context, tx pgx.Tx, issue Issue, role claim.Role, source MainFailureSource, defectID int64) error {
+	if issue.Generation > maxInt64 || source.ReportKey == "" || source.Place < 0 || source.StepPlace < 0 || source.Entry < 0 || source.Attempt < 0 || defectID <= 0 {
+		return fmt.Errorf("link main failure of %s: invalid source or defect", issue.Key)
+	}
+	tag, err := tx.Exec(ctx, `update phases p set main_failure_defect_id = $6, main_failure_generation = $7,
+		main_failure_entry = $8, main_failure_attempt = $9, main_failure_task = $10, main_failure_place = $11, main_failure_no_run = $12
+		where p.issue = $1 and p.role = $2 and p.step_task = $3 and p.step_place = $4 and p.handoff_key = $5
+		and exists (select 1 from issues i where i.key = p.issue and i.generation = $7)
+		and exists (select 1 from defects d where d.id = $6 and d.issue = p.issue and d.kind = 'defect'
+			and d.role = p.role and d.head = p.handoff_commit)`,
+		issue.Key, string(role), source.StepTask, source.StepPlace, source.ReportKey, defectID,
+		int64(issue.Generation), source.Entry, source.Attempt, source.Task, source.Place, source.NoRun)
+	if err != nil {
+		return fmt.Errorf("link main failure of %s: %w", issue.Key, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("link main failure of %s: the source report or defect no longer stands", issue.Key)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
@@ -277,7 +312,9 @@ func scanPhase(row scanner) (PhaseRow, error) {
 	var raisedAt *time.Time
 	if err := row.Scan(&phase.Issue, &role, &token, &phase.HandoffCommit, &phase.Pass, &phase.HandoffRecord, &phase.HandoffVersion, &phase.HandoffReport, &phase.HandoffSession,
 		&backwardMoves, &phase.Verdict, &phase.Summary, &decision, &phase.CompletedAt,
-		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews); err != nil {
+		&phase.Entry, &phase.EntryTask, &awaiting, &raisedAt, &phase.ReviewedHead, &phase.StepTask, &phase.StepPlace, &reviews,
+		&phase.HandoffKey, &phase.MainFailureDefectID, &phase.MainFailureGeneration, &phase.MainFailureEntry, &phase.MainFailureAttempt,
+		&phase.MainFailureTask, &phase.MainFailurePlace, &phase.MainFailureNoRun); err != nil {
 		return PhaseRow{}, err
 	}
 	if raisedAt != nil {

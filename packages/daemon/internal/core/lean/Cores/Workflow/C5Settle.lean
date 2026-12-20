@@ -379,8 +379,7 @@ elab "adds_step" : tactic => withMainContext do
       else if c == ``Workflow.owe then `(tactic| refine AddsOwes.owe rfl rfl ?_)
       else if c == ``Workflow.mootOwed then `(tactic| refine AddsOwes.mootOwed (by decide) ?_)
       else if c == ``Workflow.moveOn then
-        `(tactic| refine AddsOwes.moveOn
-          (by first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption) ?_)
+        `(tactic| refine AddsOwes.moveOn (by first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption | (split <;> (first | decide | (dsimp only; decide) | apply endingOf_not_stopped | assumption))) ?_)
       else do
         let lemma := mkIdent (Name.str `Workflow.AddsOwes c.componentsRev.head!.toString)
         `(tactic| apply $lemma)

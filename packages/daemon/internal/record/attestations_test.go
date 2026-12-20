@@ -75,6 +75,89 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	})
 }
 
+func TestPassedHeadOnBaseIsFencedAndCarried(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h1"))
+		wrote, err := records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1")
+		must(t, err)
+		if !wrote {
+			t.Fatal("the current passed head was not recorded")
+		}
+		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h2"))
+		wrote, err = records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1")
+		must(t, err)
+		if wrote {
+			t.Fatal("a stale comparison overwrote the current task")
+		}
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+2, false))
+		for _, generation := range []uint64{gen, gen + 1} {
+			task, ok := readPlan(t, tx, planIssue, generation).TaskOf("a")
+			if !ok || task.PassedHead != "h2" || task.PassedHeadOnBase != "h1" {
+				t.Fatalf("generation %d task = %+v, want h2 with the earlier h1 answer", generation, task)
+			}
+		}
+		task, ok := readPlan(t, tx, planIssue, gen+2).TaskOf("a")
+		if !ok || task.PassedHead != "" || task.PassedHeadOnBase != "" {
+			t.Fatalf("fresh generation task = %+v, want no inherited heads", task)
+		}
+	})
+}
+
+// A clear of a task's on-main fact (a plan that moves its base, a repository correction) names the
+// issue among the fact's writes, so the fact's settle judges the issue again on the fact it lost. A
+// clear that finds no fact to clear names nothing (the control).
+func TestAClearedBaseAncestryNamesItsIssueForTheSettle(t *testing.T) {
+	t.Parallel()
+	records := NewStore()
+	for _, tc := range []struct {
+		name  string
+		clear func(ctx context.Context, tx pgx.Tx, generation uint64) error
+	}{
+		{name: "a task's", clear: func(ctx context.Context, tx pgx.Tx, generation uint64) error {
+			return records.ClearTaskBaseAncestry(ctx, tx, planIssue, generation, "a")
+		}},
+		{name: "the issue's", clear: func(ctx context.Context, tx pgx.Tx, _ uint64) error {
+			return records.ClearIssueBaseAncestry(ctx, tx, planIssue)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			issue := issueFixture(planIssue)
+			gen := issue.Generation
+			v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, writeIssue(ctx, tx, records, issue))
+				putPlan(t, tx, v, tasks, steps)
+				must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h1"))
+				if wrote, err := records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1"); err != nil || !wrote {
+					t.Fatalf("record the base ancestry of a: %t, %v", wrote, err)
+				}
+				kept := WithIssueWrites(ctx)
+				must(t, tc.clear(kept, tx, gen))
+				if got := IssuesWritten(kept); !reflect.DeepEqual(got, []string{planIssue}) {
+					t.Fatalf("the clear of a's on-main fact named %v among the writes, want %s", got, planIssue)
+				}
+				again := WithIssueWrites(ctx)
+				must(t, tc.clear(again, tx, gen))
+				if got := IssuesWritten(again); got != nil {
+					t.Fatalf("a clear with no fact left named %v among the writes, want none", got)
+				}
+			})
+		})
+	}
+}
+
 func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

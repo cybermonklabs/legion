@@ -524,6 +524,16 @@ theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G s
   ok_unfold [Workflow.returnAttested]
   repeat' rf_step
 
+theorem Rf.recordDefect {st : Stepping} {t : Task} {failed role head summary record key : String} {allOnMain : Bool}
+    (h : Rf X G st) : Rf X G (recordDefect st t failed role head summary record key allOnMain) := by
+  ok_unfold [Workflow.recordDefect]
+  repeat' rf_step
+
+theorem Rf.goesOnFailed {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (goesOnFailed st ti c n w) := by
+  unfold Workflow.goesOnFailed
+  exact Rf.moveOn h
+
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (returnWork st ti rt c reason n w) := by
   ok_unfold [Workflow.returnWork]

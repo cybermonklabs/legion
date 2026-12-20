@@ -61,6 +61,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"WorkerSilent":              WorkerSilent{Issue: issue},
 		"WorkerBackgroundStalled":   WorkerBackgroundStalled{Issue: issue},
 		"TaskJoined":                TaskJoined{Issue: issue},
+		"PassedHeadOnBase":          PassedHeadOnBase{Issue: issue},
 	}
 	namesNone := map[string]Fact{
 		"ChildAdoption":               ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},

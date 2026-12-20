@@ -1,4 +1,5 @@
 import Cores.Workflow.HeldCompletion
+import Cores.Workflow.Faults.RefusingAttestation
 
 /-!
 # MergedHeld: a completion held forever at another head than its merged pull request's
@@ -37,8 +38,8 @@ def literalImplementsOnClosedPullRequest (s : State) (t : Task) : Bool :=
 /-- 1bf2e43c's `attestationOf`. -/
 def literalAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
-  if current && ownOnMainFailure t row r then
-    return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
+  if current && Faults.RefusingAttestation.refusingOwnOnMainFailure t row r then
+    return ([], "FAILED_INPUTS_ON_MAIN", Faults.RefusingAttestation.refusingOwnOnMainWords t.id)
   if current && literalImplementsOnClosedPullRequest s t then
     return ([], "HANDOFF_NO_PULL_REQUEST", closedPullRequestWords t.id s.pullRequest)
   if !current || !s.attests || !isStepPlace t t.«at» then
@@ -54,7 +55,7 @@ def literalAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : R
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
   else if onMainFailure s failed then
-    return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
+    return ([], "FAILED_INPUTS_ON_MAIN", Faults.RefusingAttestation.refusingOnMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")
   else if t.wait != "" then

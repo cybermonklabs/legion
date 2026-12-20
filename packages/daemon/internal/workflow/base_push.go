@@ -69,6 +69,9 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	if e.cfg.BasePushed != nil {
 		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
 	}
+	if err := e.queueBaseAncestryOnPush(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err

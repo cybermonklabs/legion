@@ -11,15 +11,13 @@ import (
 // C reviews A. A maintainer requests changes on C's pull request while A's own pull request is open,
 // so A is returned. Then A's own pull request merges, and then C's reviewer reports, late: the review
 // already returned A. Main takes such a report and keeps no evidence of it, so its failure of A is no
-// failure of main to refuse. Row 7 refuses a current report whose failure names only merged work,
-// never a late one.
+// current failure: R7 records a defect of a current failure that names merged work
+// (TestARejectedReviewOfMergedWorkStandsAndRecordsADefect), never of a late one.
 //
-// The control is the same late report with A's pull request still open, which is taken either way.
-// A current report of a failure of merged work stays refused FAILED_INPUTS_ON_MAIN
-// (TestARejectedReviewOfMergedWorkIsTheFailureOfMain).
-//
-// The fault it catches is row 7's refusal reaching a late report (ClassifyC's row 5a.1: 409
-// FAILED_INPUTS_ON_MAIN "task c fails only implementation inputs [a]").
+// The controls keep A open for the late report, and merge A before the rejection so the report is
+// current. A late report must not create a defect for a return already made; a current report must,
+// and C then stands as a pass of its review leaves it: C's line ends in Legion's merge, so the merge's
+// gate holds it at its review step, waiting for the read of its own head.
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -45,10 +43,32 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 				a.State = record.PullRequestMerged
 				seedPR(t, f.pool, a)
 			}
-			result := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
-			if result.Refusal != nil || result.Unspent || result.Duplicate {
-				t.Fatalf("C's reviewer's late report = %+v (refusal %+v), want it taken", result, result.Refusal)
-			}
+			mustTake(t, "C's reviewer's late report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
+			wantDefects(t, f.pool, f.issue.Key)
 		})
 	}
+	t.Run("control: current report of merged work", func(t *testing.T) {
+		t.Parallel()
+		f := newAttestationFixture(t,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		f.useMergedFailureHead()
+		a := f.pulls["a"]
+		a.State = record.PullRequestMerged
+		seedPR(t, f.pool, a)
+		pr := f.pulls["c"]
+		mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+			State: "changes_requested", CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+		mustTake(t, "C's reviewer's current report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
+		wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
+			text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
+				"Its report (record review-report): done"})
+		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
+			c.StepWait != record.StepWaitAttestation || c.Counts.Pass != 0 {
+			t.Fatalf("C after its current reviewer's report = %+v, want it held at the merge's gate at its review step, as a pass holds it", c)
+		}
+		if _, asked := f.queuedRead("c"); !asked {
+			t.Fatal("the merge's gate holds C with no read of its head asked")
+		}
+	})
 }

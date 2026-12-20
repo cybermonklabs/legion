@@ -36,7 +36,7 @@ def notReadyOut : Stepping :=
 
 theorem notReady_facts :
     ¬ JoinReady notReadyCase.s (notReadyCase.s.tasks.getD 0 default) ∧
-    ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD 0 default) ∧
+    ¬ SettleAttest.MovesOn notReadyCase.s (settleAt notReadyCase 0).s (notReadyCase.s.tasks.getD 0 default) ∧
     (settleAttestations notReadyCase).s.tasks = notReadyCase.s.tasks ∧
     (settleAttestations notReadyCase).effects = [] ∧
     ((settleAttestations soloCase).s.tasks.getD 0 default).state = TaskPassed := by
@@ -62,7 +62,7 @@ def reviewOut : Stepping :=
 
 theorem review_facts :
     WaitsSettled reviewCase.s (reviewCase.s.tasks.getD 0 default) ∧
-    ¬ ReviewLets reviewCase.s (reviewCase.s.tasks.getD 0 default) ∧
+    ¬ ReviewLets reviewCase.s (settleAt reviewCase 0).s (reviewCase.s.tasks.getD 0 default) ∧
     (settleAttestations reviewCase).s.tasks = reviewCase.s.tasks ∧
     (settleAttestations reviewCase).effects = [] := by
   decide +kernel
@@ -71,16 +71,13 @@ theorem review_facts :
 theorem notReadyOut_is_not_a_settle :
     ¬ AttestationsSettled notReadyCase notReadyOut ∧ ¬ SettleMovesFor (patched notReadyCase notReadyOut) := by
   have hlen : (finishedTasks notReadyCase.s).length = 2 := by decide +kernel
-  have hL2 : ∀ k, k < 2 →
-      ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
-        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
+  have hL2 : ∀ k, k < 2 → LeftByRule notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
       SettleChain notReadyCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
+    exact hne (chain_left (hc rfl rfl) (fun k hk => left_by_rule (hL2 k (by rw [hlen] at hk; exact hk)))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
@@ -93,16 +90,13 @@ theorem notReadyOut_is_not_a_settle :
 theorem reviewOut_is_not_a_settle :
     ¬ AttestationsSettled reviewCase reviewOut ∧ ¬ SettleMovesFor (patched reviewCase reviewOut) := by
   have hlen : (finishedTasks reviewCase.s).length = 1 := by decide +kernel
-  have hL1 : ∀ k, k < 1 →
-      ¬ (RejoinsIdle reviewCase.s (reviewCase.s.tasks.getD k default) ∨
-        RejoinsWaiting reviewCase.s (reviewCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
+  have hL1 : ∀ k, k < 1 → LeftByRule reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
   have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →
       SettleChain reviewCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
+    exact hne (chain_left (hc rfl rfl) (fun k hk => left_by_rule (hL1 k (by rw [hlen] at hk; exact hk)))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)

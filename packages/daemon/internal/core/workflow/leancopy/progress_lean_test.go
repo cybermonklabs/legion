@@ -50,11 +50,38 @@ func TestLean_Faults_ProgressLackingWaits_control(t *testing.T) {
 	progressModFaultsProgressLackingWaits.Check(t, "Workflow.Faults.ProgressLackingWaits.control")
 }
 
+var progressModFaultsLinkedRejectionReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LinkedRejectionReport",
+	"Workflow.Faults.LinkedRejectionReport.refutes",
+	"Workflow.Faults.LinkedRejectionReport.run_refutes",
+	"Workflow.Faults.LinkedRejectionReport.planted1_staleOwnEvidence",
+	"Workflow.Faults.LinkedRejectionReport.control_reviewRoundOpen",
+	"Workflow.Faults.LinkedRejectionReport.b1_review_told")
+
+func TestLean_Faults_LinkedRejectionReport_b1_review_told(t *testing.T) {
+	progressModFaultsLinkedRejectionReport.Check(t, "Workflow.Faults.LinkedRejectionReport.b1_review_told")
+}
+
+func TestLean_Faults_LinkedRejectionReport_refutes(t *testing.T) {
+	progressModFaultsLinkedRejectionReport.Check(t, "Workflow.Faults.LinkedRejectionReport.refutes")
+}
+
+func TestLean_Faults_LinkedRejectionReport_run_refutes(t *testing.T) {
+	progressModFaultsLinkedRejectionReport.Check(t, "Workflow.Faults.LinkedRejectionReport.run_refutes")
+}
+
+func TestLean_Faults_LinkedRejectionReport_planted1_staleOwnEvidence(t *testing.T) {
+	progressModFaultsLinkedRejectionReport.Check(t, "Workflow.Faults.LinkedRejectionReport.planted1_staleOwnEvidence")
+}
+
+func TestLean_Faults_LinkedRejectionReport_control_reviewRoundOpen(t *testing.T) {
+	progressModFaultsLinkedRejectionReport.Check(t, "Workflow.Faults.LinkedRejectionReport.control_reviewRoundOpen")
+}
+
 var progressModFaultsProgressLinkedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLinkedRejection",
 	"Workflow.Faults.ProgressLinkedRejection.refutes",
 	"Workflow.Faults.ProgressLinkedRejection.run_refutes",
 	"Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
-	"Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen")
+	"Workflow.Faults.ProgressLinkedRejection.control")
 
 func TestLean_Faults_ProgressLinkedRejection_refutes(t *testing.T) {
 	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.refutes")
@@ -68,8 +95,8 @@ func TestLean_Faults_ProgressLinkedRejection_planted2_staleOwnEvidence(t *testin
 	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence")
 }
 
-func TestLean_Faults_ProgressLinkedRejection_control_reviewRoundOpen(t *testing.T) {
-	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen")
+func TestLean_Faults_ProgressLinkedRejection_control(t *testing.T) {
+	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.control")
 }
 
 var progressModFaultsProgressMergedGateWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressMergedGateWaits",

@@ -308,6 +308,11 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
+/-- Go's `goesOnFailed`: the task at `ti` moves on as a pass would (`moveOn`), its run ending failed, returning nowhere:
+a failure that names only work already on main holds no task, its defects recorded (`recordMergedDefects`, R7). -/
+def goesOnFailed (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
+  moveOn st ti carried ended { worked with result := ResultFailed }
+
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
 def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : FailedInput) : List Effect := Id.run do
@@ -364,7 +369,8 @@ attestation and each revocable failed input goes back to its last implementation
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
+never reaches here: `report` records a defect of each such input and moves the task on (`recordMergedDefects`,
+INFRA-3570 spec v129 R7). The tasks that
 need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
 told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
@@ -397,7 +403,10 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
 
 /-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
 is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
-own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
+own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. A task
+whose work is already on main never returns (R7): where its failure returns none of its inputs, the failure holds no
+task: the defect of its own work is recorded and its row marked, as a failure that names only work on main is
+(`recordMergedDefects`), so no settle rejoins it for that failure, and it goes on as after a pass. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -408,6 +417,15 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  if onMain t then
+    let row := rowAt st.s.rows t.id t.«at» worked.role
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» worked.role
+    st := recordDefect st t t.id worked.role carried.head carried.summary worked.record row.reportKey true
+    let row := { row with
+      mainFailureRecorded := true, mainFailureNoRun := !ran, mainFailureEntry := entry.entry,
+      mainFailureAttempt := t.joinAttempt }
+    st := { st with s.rows := putRow st.s.rows row }
+    return goesOnFailed st ti carried ended worked
   let target := returnPlace t returnTo
   if target == 0 then
     return st
@@ -513,7 +531,8 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
     -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
     -- start is a start, not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step
-    -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
+    -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it. A join no longer
+    -- current reads the inputs again whatever the step's row says, a recorded failure of work on main too (R7).
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t && t.«at» != 0 then
@@ -527,21 +546,26 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
-    let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+    -- A failure that names only work on main holds no task (`mergedFailure`, R7): the step went on as after a pass, so it
+    -- is neither a rejection nor a review the wait is held for.
+    let merged := mergedFailure st.s t row
+    let rejected := (row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) && !merged
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
     -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
-    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened). A join no longer current always reads the inputs again; the row's
+    -- failure or unreported completion drives the rejoin only where it is no recorded failure of work on main
+    -- (`mayRejoinAttester`, R7).
+    if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
     -- person's approval waits for its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared
     -- holds none (`rejoinedRow`; LEGION 2026-12-19 11:30:16Z).
-    if step.phase == Reviewing && !onMain t &&
+    if step.phase == Reviewing && !onMain t && !merged &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
@@ -549,6 +573,8 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
+    -- The fail stands (R7): the run the gate held ends failed, returning nowhere.
+    let worked := if merged then { worked with result := ResultFailed } else worked
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
@@ -788,7 +814,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with
+    completed := «at», failedTasks := r.failedTasks, reportKey := "",
+    mainFailureRecorded := false, mainFailureNoRun := false, mainFailureEntry := 0, mainFailureAttempt := 0 }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -825,6 +853,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
+  -- A later current report supersedes earlier defect markers without erasing the earlier reports.
+  st := { st with s.rows := st.s.rows.map fun earlier =>
+    if earlier.task == t.id && earlier.place < t.«at» && earlier.mainFailureRecorded then { earlier with
+      reportKey := "", mainFailureRecorded := false, mainFailureNoRun := false, mainFailureEntry := 0,
+      mainFailureAttempt := 0 }
+    else earlier }
   let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
@@ -840,9 +874,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
+      let (merged, st') := recordMergedDefects st t row r
+      st := if merged then goesOnFailed st' ti carried ended worked
+        else returnWork st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
+    -- No round can send back work on main (`rejectedAttestation`): a failure of a task on main returns the inputs it names
+    -- that are not on main, as at a test.
+    let (merged, st') := recordMergedDefects st t row r
+    st := if merged then goesOnFailed st' ti carried ended worked
+      else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
+      else settleRound st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro

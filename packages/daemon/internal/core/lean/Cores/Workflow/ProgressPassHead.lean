@@ -29,7 +29,8 @@ act list a fact's contract admits, every fact and every run of facts (`factOf_pa
 
 The corollary (`not_noReadHead`, `coverBad_eq`, `run_no_noReadHead`): where `PassReadHead` holds, no attester's own
 evidence is a current pass with no read head, so `attesterCovered`'s check of an input (`DoneOnly.coverBad`) fails
-exactly where one of its other clauses holds: its last clause, an empty read head, adds nothing, and no state a run
+exactly where one of its other clauses holds: its last clause, an empty read head, adds nothing to a pass (only to a
+fail it takes as cover, of an input on main other than the task it is read for), and no state a run
 reaches from a `PassReadHead` state holds `ProgressCloseCx3.noReadHead`'s configuration. The control
 (`noReadHead_control`): `PassReadHead` fails of every state with `noReadHead`'s evidence, and holds where that pass
 records a read head.
@@ -624,8 +625,6 @@ theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r :
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨hready, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   split at ha
@@ -919,6 +918,29 @@ theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' ph_step
 
+/-- The record of a defect of work on main (`recordDefect`, R7) emits its effect alone and writes no evidence. -/
+theorem Ph.recordDefect {st : Stepping} {t : Task} {failed role head summary record key : String}
+    {allOnMain : Bool} (h : Ph st) : Ph (recordDefect st t failed role head summary record key allOnMain) := by
+  ok_unfold [Workflow.recordDefect]
+  repeat' ph_step
+
+/-- A failure that names only work on main goes on as after a pass (`goesOnFailed`, R7): a move on. -/
+theorem Ph.goesOnFailed {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
+    Ph (goesOnFailed st ti c n w) := Ph.moveOn h
+
+/-- A fold of steps that each keep the rule keeps it. -/
+theorem Ph.foldl {α : Type} {f : Stepping → α → Stepping} (hf : ∀ x a, Ph x → Ph (f x a)) :
+    ∀ {l : List α} {x : Stepping}, Ph x → Ph (l.foldl f x)
+  | [], _, h => h
+  | a :: l, x, h => Ph.foldl (l := l) hf (hf x a h)
+
+/-- The record of a failure's defects of work on main (`recordMergedDefects`, R7): a defect for each named task on
+main, and the mark of the row the report wrote; no evidence written. -/
+theorem Ph.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Report} (h : Ph st) :
+    Ph (recordMergedDefects st t row r).2 := by
+  ok_unfold [Workflow.recordMergedDefects]
+  repeat' ph_step
+
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
@@ -1195,25 +1217,32 @@ theorem not_noReadHead {s : State} {t : Task} {p : Int64} {id : String} (h : Pas
       (evidenceOf s.evidence id t.id p).1.verdict = VerdictPass ∧ (evidenceOf s.evidence id t.id p).1.readHead = "") :=
   fun ⟨hf, _, hv, he⟩ => readHead_of_found h hf hv he
 
-/-- **The coverage's check reads no empty read head.** Where `PassReadHead` holds, `attesterCovered`'s check of an input
-(`DoneOnly.coverBad`, `Attest.lean:680-681`) fails exactly where one of its other clauses holds: the attester has no
-evidence for the input there, the input has no passed head, another task's input has not passed its steps, the evidence
-is at another head, or it is no pass. The check's last clause, an empty read head, adds nothing. -/
-theorem coverBad_eq {s : State} {X : Task} {p : Int64} {id : String} (h : PassReadHead s) :
-    DoneOnly.coverBad s X p id =
+/-- **The coverage's check reads no empty read head of a pass.** Where `PassReadHead` holds, `attesterCovered`'s check
+of an input, read for `task` (`DoneOnly.coverBad`, `Attest.lean`), fails exactly where one of its other clauses holds:
+the attester has no evidence for the input there, the input has no passed head, another task's input has not passed its
+steps, the evidence is at another head, or it does not cover the input (no pass, and no fail of an input other than
+`task` whose work is on main). The check's last clause, an empty read head, adds nothing to a pass: it adds only an
+empty read head of a verdict other than a pass, which covers where it is a fail of such an input. -/
+theorem coverBad_eq {s : State} {X : Task} {task : String} {p : Int64} {id : String} (h : PassReadHead s) :
+    DoneOnly.coverBad s X task p id =
       (!(evidenceOf s.evidence id X.id p).snd || (taskOf s.tasks id).fst.passedHead == "" ||
         id != X.id && !stepsPassed (taskOf s.tasks id).fst ||
         (evidenceOf s.evidence id X.id p).fst.sourceHead != (taskOf s.tasks id).fst.passedHead ||
-        (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass) := by
+        !((evidenceOf s.evidence id X.id p).fst.verdict == VerdictPass ||
+          (evidenceOf s.evidence id X.id p).fst.verdict == VerdictFail && id != task &&
+            onMain (taskOf s.tasks id).fst) ||
+        (evidenceOf s.evidence id X.id p).fst.verdict != VerdictPass &&
+          (evidenceOf s.evidence id X.id p).fst.readHead == "") := by
   unfold DoneOnly.coverBad
   cases hf : (evidenceOf s.evidence id X.id p).2
   · simp
   · by_cases hv : (evidenceOf s.evidence id X.id p).1.verdict = VerdictPass
     · have hr : ((evidenceOf s.evidence id X.id p).1.readHead == "") = false := by
         simpa using readHead_of_found h hf hv
-      rw [hr, Bool.or_false]
+      have hv' : ((evidenceOf s.evidence id X.id p).1.verdict == VerdictPass) = true := by simp [hv]
+      simp only [hr, hv', Bool.true_or, Bool.not_true, Bool.or_false, Bool.and_false]
     · have hv' : ((evidenceOf s.evidence id X.id p).1.verdict != VerdictPass) = true := by simp [hv]
-      simp [hv']
+      simp only [hv', Bool.true_and]
 
 /-- **No state a run reaches from a `PassReadHead` state holds a current pass with no read head**
 (`ProgressCloseCx3.noReadHead`'s configuration): `PassReadHead` holds at every prefix of the run

@@ -1,7 +1,8 @@
 import Cores.Workflow.Rows.ReturnWhole
 import Cores.Workflow.Faults.ReviewReturnSol
 
-/-! Whole-return re-check: adjacency and episode do not specify an obligation's payload. -/
+/-! Whole-return re-check: adjacency and episode do not specify an obligation's payload. `poisonedReturn` is the copy's
+`returnWork` where the task's work is on main, which `ReturnRule` names whole, and rewrites every open elsewhere. -/
 namespace Workflow.Faults.ReviewReturnWholeSol
 
 open Workflow Workflow.Rows Workflow.Rows.ReturnRule Workflow.Faults.ReviewReturnSol
@@ -42,13 +43,20 @@ theorem poison_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFai
 
 def poisonedReturn : ReturnFn := fun st ti rt c reason ended worked =>
   let out := returnWork st ti rt c reason ended worked
-  { out with effects := out.effects.map poisonOpen }
+  if onMain (st.s.tasks.getD ti default) then out else { out with effects := out.effects.map poisonOpen }
 
 theorem poisoned_return_rule : ReturnRule poisonedReturn := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_⟩
+  simp only []
+  rcases return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt with
+    ⟨hm, hout⟩ | ⟨hm, hd, hp, hs, hc0, he, hn⟩
+  · exact Or.inl ⟨hm, (ite_eq_left hm).trans hout⟩
+  have hP : poisonedReturn st ti rt c reason ended worked =
+      { returnWork st ti rt c reason ended worked with
+        effects := (returnWork st ti rt c reason ended worked).effects.map poisonOpen } :=
+    ite_eq_right (Bool.eq_false_iff.mp hm)
+  rw [hP]
+  refine Or.inr ⟨hm, hd, hp, ?_, hc0, poison_ends he, ?_⟩
   · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart _)
     rw [poison_count]
     exact hs
@@ -58,9 +66,16 @@ theorem poisoned_return_rule : ReturnRule poisonedReturn := by
 
 theorem poisoned_return_exact : ReturnExactR2 poisonedReturn := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hs, hw, ho⟩ :=
-    returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨fun id => ?_, ?_, fun h => poison_opens (ho h)⟩
+  simp only []
+  rcases returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt with
+    ⟨hm, hout⟩ | ⟨hm, hs, hw, ho⟩
+  · exact Or.inl ⟨hm, (ite_eq_left hm).trans hout⟩
+  have hP : poisonedReturn st ti rt c reason ended worked =
+      { returnWork st ti rt c reason ended worked with
+        effects := (returnWork st ti rt c reason ended worked).effects.map poisonOpen } :=
+    ite_eq_right (Bool.eq_false_iff.mp hm)
+  rw [hP]
+  refine Or.inr ⟨hm, fun id => ?_, ?_, fun h => poison_opens (ho h)⟩
   · change ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart id) = _
     rw [poison_count]
     exact hs id

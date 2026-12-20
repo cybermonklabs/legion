@@ -302,6 +302,9 @@ func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil || !corrected {
 		return err
 	}
+	if err := e.repositoryBaseAncestryChanged(ctx, tx, issue); err != nil {
+		return err
+	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	e.logOnCommit(ctx, "workflow: an issue's repository follows the one Dispatch resolves it to", "issue", issue.Key,
 		"from", issue.Repo, "to", resolution.Repo, "at", at)

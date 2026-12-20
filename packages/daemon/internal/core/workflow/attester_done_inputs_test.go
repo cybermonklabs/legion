@@ -10,8 +10,9 @@ import (
 // to its implementer by the ordinary path. A tester's or reviewer's failure returns each input it
 // names whose steps passed, done or not, to its last implementation step, and the attester waits
 // for attestation. An input whose work is already on main (its own pull request merged) stays,
-// since no return of it can carry a fix; a failure that names only such inputs is main's, and is
-// refused FAILED_INPUTS_ON_MAIN.
+// since no return of it can carry a fix: the issue records a defect of it, which its next change
+// carries, and a failure that names only such inputs holds no task, so the attester goes on as
+// after a pass.
 
 // doneInput is task id, done at head after its one implementation step.
 func doneInput(id, claim, head string) Task {
@@ -191,29 +192,42 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	}
 }
 
-// A failure whose every named input's work is already on main is main's: it is refused
-// FAILED_INPUTS_ON_MAIN, unspent, with nothing stored, nothing returned and no step run again, and
-// c's pass at the same head is then taken.
+// A failure whose every named input's work is already on main stands (R7): it is taken, c's evidence
+// keeps its fail of each input, the issue records a defect of each that holds c's report, and c goes
+// on as after a pass, past its one step: passed, its run ending failed and returning nowhere, with
+// nothing returned and no step run again.
 //
-// Planted control: attestationOf without the refusal takes the failure, which ends c's run and
-// returns, or holds, work that no return can fix.
-func TestAFailureOfInputsOnMainIsRefused(t *testing.T) {
+// Planted controls: the refusal 409 FAILED_INPUTS_ON_MAIN that R7 replaced, unspent and recording
+// nothing; a failure taken that records no defect; and one that holds c waiting for an attestation
+// no return will bring.
+func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	t.Parallel()
-	start := doneAttesting(PullRequestMerged, PullRequestMerged)
-	got, effects := Step(start, NewReport(200, cFails("a", "b")))
-	want := []Effect{refuse(1, 409, "FAILED_INPUTS_ON_MAIN",
-		"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
-			"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
-			"Nothing was recorded.")}
-	if !reflect.DeepEqual(effects, want) {
-		t.Fatalf("the failure of inputs on main emitted %+v, want %+v", effects, want)
+	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestMerged), NewReport(200, cFails("a", "b")))
+	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep, EffectReadInputs}
+	if k := effectKinds(effects); !slices.Equal(k, kinds) {
+		t.Fatalf("the failure of inputs on main emitted %v, want %v: %+v", k, kinds, effects)
 	}
-	if !reflect.DeepEqual(got, refused(start, 1)) {
-		t.Fatalf("the refused failure changed the state to %+v, want it as it was", got)
+	want := []Defect{
+		{Task: "a", Role: Tester, Head: "c1", Why: "Step 1 (tester) of task c of LEG-7 failed task a, whose work is already on main, " +
+			"so no return can take it back. Its report (record rec-c): tests fail"},
+		{Task: "b", Role: Tester, Head: "c1", Why: "Step 1 (tester) of task c of LEG-7 failed task b, whose work is already on main, " +
+			"so no return can take it back. Its report (record rec-c): tests fail"}}
+	if defects := recordedDefects(effects); !reflect.DeepEqual(defects, want) {
+		t.Errorf("the failure recorded the defects %+v, want %+v", defects, want)
 	}
-	got, effects = Step(got, NewReport(300, cReport(nil)))
-	if c := taskIn(t, got, "c"); c.State != TaskPassed || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse }) {
-		t.Fatalf("c's pass after the refusal left c %s with effects %+v, want it taken and c passed", c.State, effects)
+	if end := effects[3].Step; end.Task != "c" || end.Result != ResultFailed || end.ReturnedTo != 0 {
+		t.Errorf("c's run ended %+v, want it failed, returning nowhere", end)
+	}
+	if c := taskIn(t, got, "c"); c.State != TaskPassed || c.Pass != 0 || c.Wait != "" {
+		t.Errorf("task c is %s at pass %d, waiting for %q; want it passed at pass 0, waiting for nothing", c.State, c.Pass, c.Wait)
+	}
+	for _, id := range []string{"a", "b"} {
+		if input := taskIn(t, got, id); input.State != TaskDone || input.At != 1 || input.Pass != 0 {
+			t.Errorf("input %s is %s at place %d, pass %d; want it left done: its work is on main", id, input.State, input.At, input.Pass)
+		}
+		if ev, _ := evidenceOf(got.Evidence, id, "c", 1); ev.Verdict != VerdictFail || ev.ReadHead != "c1" {
+			t.Errorf("c's evidence of %s is %+v, want its fail read at c1", id, ev)
+		}
 	}
 }
 
@@ -315,6 +329,19 @@ func effectKinds(effects []Effect) []EffectKind {
 		kinds = append(kinds, f.Kind)
 	}
 	return kinds
+}
+
+// recordedDefects is each record_defect among effects, in order, as R7 states it: the task it names,
+// the failed step's role, the head its report names and the words that hold the report. The source
+// fields the runner ties the mark by are checked by the runner's tests.
+func recordedDefects(effects []Effect) []Defect {
+	var defects []Defect
+	for _, f := range effects {
+		if f.Kind == EffectRecordDefect {
+			defects = append(defects, Defect{Task: f.Defect.Task, Role: f.Defect.Role, Head: f.Defect.Head, Why: f.Defect.Why})
+		}
+	}
+	return defects
 }
 
 // plannerThenTester is W1's state: a is done; b, a planner then a tester that attests, stands at its

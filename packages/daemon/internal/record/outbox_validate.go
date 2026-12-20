@@ -62,6 +62,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
+	case BaseAncestryRead:
+		if value.Generation == 0 {
+			return fmt.Errorf("a base ancestry read requires a generation")
+		}
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")

@@ -167,9 +167,9 @@ type Task struct {
 
 	AgentHeldByChildren bool
 
-	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
-	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
-	// with each task, and onMain is it or the task's own pull request's merge.
+	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of its base, the
+	// branch its own pull request targets: a person merged its work there outside Legion's merge.
+	// The loader reads it with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
@@ -217,24 +217,29 @@ type Run struct {
 }
 
 type Row struct {
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Commit       string
-	Verdict      string
-	Summary      string
-	Record       string
-	Version      int64
-	Report       string
-	Session      string
-	Completed    core.Time
-	FailedTasks  []string
-	Decision     ReviewDecision
-	Rating       int64
-	Reason       string
-	ReviewedHead string
-	Reviews      []ReviewRead
+	Task                string
+	Place               int64
+	Role                string
+	Claim               string
+	Commit              string
+	Verdict             string
+	Summary             string
+	Record              string
+	Version             int64
+	Report              string
+	Session             string
+	Completed           core.Time
+	FailedTasks         []string
+	Decision            ReviewDecision
+	Rating              int64
+	Reason              string
+	ReviewedHead        string
+	Reviews             []ReviewRead
+	ReportKey           string
+	MainFailureRecorded bool
+	MainFailureEntry    int64
+	MainFailureAttempt  int64
+	MainFailureNoRun    bool
 }
 
 type Applied struct {
@@ -464,6 +469,28 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectRecordDefect has the runner record Defect as a defect of the issue, as a role's
+// report_defect records one, which the issue's next change carries (R22): the failure of a step that
+// names a task whose work is already on main, which no return can take back (R7).
+const EffectRecordDefect EffectKind = "record_defect"
+
+// Defect is a defect of the issue a failed step found: Task, the task the failure names whose work
+// is on main; Role and Head, the role of the failed step and the commit its report names; and Why,
+// the defect's text, which names Task and holds the step's report.
+type Defect struct {
+	Task          string
+	Role          string
+	Head          string
+	Why           string
+	SourceTask    string
+	SourcePlace   int64
+	SourceEntry   int64
+	SourceAttempt int64
+	ReportKey     string
+	AllOnMain     bool
+	NoRun         bool
+}
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -490,6 +517,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Defect  Defect
 }
 
 // The results a move ends a run with, and the end of a run no move named.

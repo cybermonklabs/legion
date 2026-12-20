@@ -321,8 +321,12 @@ completion's time and verdict, the report's two fields the settle's rejoin of a 
 (`settleAttestations`). The kept report so serves only as that rejoin's trigger: no round reads it as a report on the
 new join, and no decision from before the rejoin stays to decide that round (LEGION 2026-12-19 11:30:16Z). One decision
 stays: a person's approval on an `unreported` row, which waited for a report on the join this rejoin replaces; it stays
-held for the report of the new join (LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+held for the report of the new join (LEGION's ruling (A), 2026-12-19 12:50:38Z). A row whose failure stood and was
+recorded as a defect (`mainFailureRecorded`) keeps its report whole, with its mark: that failure holds no task, so this
+rejoin is of a join that moved, not of the failure, and the fail stands in the step's report (R7). The mark's own
+attempt is of the join before this one, so it drives no later rejoin. -/
 def rejoinedRow (row : Row) : Row :=
+  if row.mainFailureRecorded then row else
   { (default : Row) with task := row.task, place := row.place, role := row.role, claim := row.claim,
                          verdict := row.verdict, completed := row.completed, reviewedHead := row.reviewedHead,
                          reviews := row.reviews,

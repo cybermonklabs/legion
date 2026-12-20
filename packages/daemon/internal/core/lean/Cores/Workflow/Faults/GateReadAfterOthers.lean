@@ -30,7 +30,7 @@ def oldMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
       return (false, st)
   st := queueAttestationRead st st.s t
   return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+    attesterCovered st.s t t.id && containsAttestationHeads st.s t, st)
 
 /-- The copy's `passAttested` with the planted gate. -/
 def oldPassAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
@@ -100,7 +100,7 @@ def gateReadCase : Stepping := { gateCase with s.runs := [gateRun] }
 /-- On `gateReadCase` `m` moves on, the merge's gate is read at its move and stays shut (`o` is not done), and `m`,
 once passed, has a read due. -/
 theorem case_facts :
-    SettleAttest.MovesOn gateReadCase.s (gateReadCase.s.tasks.getD 0 default) ∧
+    SettleAttest.MovesOn gateReadCase.s (settleAt gateReadCase 0).s (gateReadCase.s.tasks.getD 0 default) ∧
     GateRead (gateReadCase.s.tasks.getD 0 default) ∧ ¬ GateOpensAt (settleAt gateReadCase 0) 0 ∧
     ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } := by
   decide +kernel

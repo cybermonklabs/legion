@@ -105,23 +105,27 @@ def InputsHeaded (s : State) (t : Task) : Prop :=
 
 /-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20", the done-attester rerun).** An open
 attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or standing as on
-main), does not cover its inputs at their passed heads, and whose every input other than itself passed its steps:
-`taskAttested` stays false, so the task is never made done. #10082's settle rejoins a passed or waiting attester only,
-and no step moves a finished one: the copy has no rerun of the done attesters. Where an input of the attester has not
-passed its steps, the task waits for that input (`WaitsFor.throughFinished`), so this names only the rest.
+main), does not cover its inputs at their passed heads for that task (coverage is read for `t`, as `taskAttested t`
+reads it), and whose every input other than itself passed its steps: `taskAttested` stays false, so the task is never
+made done. #10082's settle rejoins a passed or waiting attester only, and no step moves a finished one: the copy has no
+rerun of the done attesters. Where an input of the attester has not passed its steps, the task waits for that input
+(`WaitsFor.throughFinished`), so this names only the rest.
 After-cutover PR: stale evidence, its done-attester rerun incl. on main (`infra-6532/reach-rules` 383d1656). -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
-    AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
+    AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u t.id = false ∧ Finished u = true ∧
     (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true)
 
-/-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean`): true
-where it fails. -/
-def coverFails (s : State) (t : Task) (p : Int64) (id : String) : Bool :=
+/-- The check `attesterCovered` makes, read for the task `task`, of `t`'s own evidence for the input `id` at the place
+`p` (`Attest.lean`): true where it fails. A pass covers the input, and so does a fail of an input other than `task`
+whose work is already on main. -/
+def coverFails (s : State) (t : Task) (task : String) (p : Int64) (id : String) : Bool :=
   !(evidenceOf s.evidence id t.id p).2 || (taskOf s.tasks id).1.passedHead == "" ||
     id != t.id && !stepsPassed (taskOf s.tasks id).1 ||
     (evidenceOf s.evidence id t.id p).1.sourceHead != (taskOf s.tasks id).1.passedHead ||
-    (evidenceOf s.evidence id t.id p).1.verdict != VerdictPass ||
+    !((evidenceOf s.evidence id t.id p).1.verdict == VerdictPass ||
+      (evidenceOf s.evidence id t.id p).1.verdict == VerdictFail && id != task &&
+        onMain (taskOf s.tasks id).1) ||
     (evidenceOf s.evidence id t.id p).1.readHead == ""
 
 /-- `t`'s own evidence for the input `id` at the place `p` is stale: missing, or of another source head than the input's
@@ -258,7 +262,7 @@ done: #10082's gate (`mergeAttested`, `GateOpen`) waits for every other task to 
 the attesters reading it wait for it to pass. After-cutover PR: mainGate's workflow half (`infra-6532/main-gate`). -/
 def MainGateWaits (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ onMain t = true ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
-    merges t = true ∧ attesterCovered s t = false ∧ ∃ u ∈ s.tasks, u.id ≠ t.id ∧ inputDone u = false
+    merges t = true ∧ attesterCovered s t t.id = false ∧ ∃ u ∈ s.tasks, u.id ≠ t.id ∧ inputDone u = false
 
 /-- None of the stalls the reading of the close's result needs absent holds of it: the conjunction of their negations.
 `ProgressCloseWhole.closeProgress_step` splits on each. -/
