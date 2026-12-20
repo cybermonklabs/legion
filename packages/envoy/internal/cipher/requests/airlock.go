@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // AirlockRules is the airlock's rules as the live policy holds them (policy.Set.ProxyRules): the
@@ -732,6 +731,9 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, endedGrantOf(conn, ends)
 	}
 	enr.ID = conn.EnrollmentID
+	// The one roster reading this connection rests on: its stale refusal, its refusal of a pod
+	// that acts for nobody and the project rule over its names (proxyNamesOf) all read it.
+	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -876,6 +878,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	if err := rows.Err(); err != nil || len(grants) == 0 {
 		return nil, err
 	}
+	// The row the checks below read is complete once every placeholder row has been scanned, so
+	// the one roster reading this read rests on is taken here (rosterRead).
+	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
 		return nil, err
@@ -926,16 +931,15 @@ func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
 }
 
 // rolePodRosterStale reports whether enr is a person's pod of a role namespace whose roster group
-// has no read two hours old or newer (podperson.Persons.Admit's ErrRosterUnavailable). Such a
-// group admits nobody, so the airlock carries none of the pod's grants, but its answer says nothing
-// about the person, so the refusal is unavailable (rolePodRosterUnavailable), not a grant that is
-// not live, and the grant stays as it is for the read that recovers.
+// has no read two hours old or newer, as the decision's one reading of that group answers it
+// (rosterRead, podperson.ErrRosterUnavailable). Such a group admits nobody, so the airlock carries
+// none of the pod's grants, but its answer says nothing about the person, so the refusal is
+// unavailable (rolePodRosterUnavailable), not a grant that is not live, and the grant stays as it
+// is for the read that recovers. It and rolePodActsForNobody read that one reading, so a group
+// read afresh between them cannot answer a stale roster as a pod that acts for nobody.
 func (m *Machine) rolePodRosterStale(enr enrollmentRow) bool {
-	if deref(enr.Service) != podperson.LoginService || !personPodGrant(enr) || enr.Subject == nil || m.Persons == nil {
-		return false
-	}
-	issuer, _ := oidc.IssuerName(m.Issuers, enr.Issuer)
-	return errors.Is(m.Persons.Persons.Admit(issuer, *enr.Subject, record.CanonicalLogin(*enr.Operator)), podperson.ErrRosterUnavailable)
+	snapshot, rostered := m.rosterOf(enr)
+	return rostered && errors.Is(snapshot.Err(), podperson.ErrRosterUnavailable)
 }
 
 // rolePodRosterUnavailable is the airlock's refusal of a grant held by a person's pod whose roster

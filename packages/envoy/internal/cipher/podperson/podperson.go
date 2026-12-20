@@ -58,6 +58,13 @@ var (
 	ErrPodGone = errors.New("the cluster does not accept this token for a live pod")
 	// ErrPodUnowned refuses a pod whose owner label names no person of the deployment's domain.
 	ErrPodUnowned = errors.New("the pod's " + OwnerLabel + " label names no person")
+	// ErrSnapshotMismatch refuses a snapshot made for a different account or issuer than the pod
+	// now proves. A caller must not authorize one account with another's reading.
+	ErrSnapshotMismatch = errors.New("the pod's account does not match its roster snapshot")
+	// ErrOwnerChanged reports that the pod's owner label now names someone other than the person
+	// the caller's snapshot was taken for. The caller refuses the pod; its login acts for the
+	// person the snapshot names, so the pod logs in again as its new owner.
+	ErrOwnerChanged = errors.New("the pod's owner label names another person than its login")
 	// ErrNotEntitled refuses a pod's owner whom a read of the roster group of the pod's namespace,
 	// two hours old or newer, does not list. It is final: the read answered about the person.
 	ErrNotEntitled = errors.New("the pod's owner is not a member of its namespace's roster group now")
@@ -163,28 +170,46 @@ func (p *Persons) NotRostered(issuer, subject string) string {
 	return ""
 }
 
-// Admit is the roster's one answer about person acting as a pod of subject's now: nil while
-// subject is Rostered and a read of its namespace's roster group two hours old or newer lists
-// person (record.GroupStanding; the reader reads nested members too). Otherwise it is
-// ErrNotRostered (subject is no person's pod's), ErrRosterUnavailable (the group has no fresh read,
-// so it admits nobody and says nothing about the person), or ErrNotEntitled (a fresh read does not
-// list the person, which is final), each with the reason, naming the group, the namespace and the
-// person. The login, the enrolment and each renewal ask it through PersonOfPod; every signed call,
-// request decision and airlock connection of an enrolled pod asks it directly, since a pod's
-// signed calls prove its enrollment key and never its token.
-func (p *Persons) Admit(issuer, subject, person string) error {
+// RosterSnapshot is one decision's immutable view of a person's roster membership. Listed and
+// Fresh come from the same Membership call; Fresh does not change if the snapshot ages while the
+// decision is in progress. Its identity fields bind it to the account and person checked.
+type RosterSnapshot struct {
+	Listed, Fresh                 bool
+	issuer, subject, person       string
+	group, namespace, notRostered string
+}
+
+// Snapshot reads a role pod's roster exactly once. A subject that is not rostered needs no
+// membership read; Err explains that refusal. The caller passes the value through the decision.
+func (p *Persons) Snapshot(issuer, subject, person string) RosterSnapshot {
+	s := RosterSnapshot{issuer: issuer, subject: subject, person: record.CanonicalLogin(person)}
 	if reason := p.NotRostered(issuer, subject); reason != "" {
-		return fmt.Errorf("%w: %s: %s", ErrNotRostered, subject, reason)
+		s.notRostered = reason
+		return s
 	}
-	namespace := Namespace(subject)
-	group := p.Rosters[namespace]
-	switch _, listed, fresh, _ := record.GroupStanding(p.Groups, record.GroupPrefix+group, person); {
-	case !fresh:
-		return fmt.Errorf("%w: the roster group %s of the namespace %q has no read two hours old or newer, so it admits nobody now, %s among them", ErrRosterUnavailable, group, namespace, person)
-	case !listed:
-		return fmt.Errorf("%w: the roster group %s of the namespace %q does not list %s", ErrNotEntitled, group, namespace, person)
+	s.namespace = Namespace(subject)
+	s.group = p.Rosters[s.namespace]
+	_, s.Listed, s.Fresh, _ = record.GroupStanding(p.Groups, record.GroupPrefix+s.group, s.person)
+	return s
+}
+
+// Err classifies the captured reading without consulting the group reader again.
+func (s RosterSnapshot) Err() error {
+	switch {
+	case s.notRostered != "":
+		return fmt.Errorf("%w: %s: %s", ErrNotRostered, s.subject, s.notRostered)
+	case !s.Fresh:
+		return fmt.Errorf("%w: the roster group %s of the namespace %q has no read two hours old or newer, so it admits nobody now, %s among them", ErrRosterUnavailable, s.group, s.namespace, s.person)
+	case !s.Listed:
+		return fmt.Errorf("%w: the roster group %s of the namespace %q does not list %s", ErrNotEntitled, s.group, s.namespace, s.person)
+	default:
+		return nil
 	}
-	return nil
+}
+
+// Admit answers the roster question from one membership reading.
+func (p *Persons) Admit(issuer, subject, person string) error {
+	return p.Snapshot(issuer, subject, person).Err()
 }
 
 // Admits reports whether Admit admits person as a pod of subject's now.
@@ -215,6 +240,17 @@ func SessionName(podUID string) string {
 // The token login, each enrollment and each renewal of a person's pod ask it, so every path that
 // lets such a pod in by its token keys on one decision.
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
+	return p.personOfPod(ctx, token, pod, nil)
+}
+
+// PersonOfPodWithSnapshot verifies the pod against a roster snapshot already taken for this
+// decision. It refuses a snapshot for another issuer, account or owner and never rereads the
+// roster. The caller cannot use another person's membership to authorize the pod.
+func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
+	return p.personOfPod(ctx, token, pod, &snapshot)
+}
+
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
@@ -247,7 +283,17 @@ func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.Po
 	if err != nil {
 		return "", err
 	}
-	if err := p.Admit(pod.Issuer, pod.Subject, person); err != nil {
+	if snapshot == nil {
+		s := p.Snapshot(pod.Issuer, pod.Subject, person)
+		snapshot = &s
+	}
+	if snapshot.issuer != pod.Issuer || snapshot.subject != pod.Subject {
+		return "", fmt.Errorf("%w: the pod %s/%s runs as %s on %q", ErrSnapshotMismatch, namespace, review.PodName, pod.Subject, pod.Issuer)
+	}
+	if snapshot.person != record.CanonicalLogin(person) {
+		return person, fmt.Errorf("%w: the owner of the pod %s/%s is %s", ErrOwnerChanged, namespace, review.PodName, person)
+	}
+	if err := snapshot.Err(); err != nil {
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
 	return person, nil

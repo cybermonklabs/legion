@@ -55,6 +55,7 @@ go_test(
         "renew_test.go",
         "restricted_member_test.go",
         "revoke_credential_test.go",
+        "roster_snapshot_test.go",
         "serving_test.go",
         "session_adoption_test.go",
         "session_carry_test.go",

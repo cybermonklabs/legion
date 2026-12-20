@@ -43,6 +43,8 @@ var (
 	// BROKER_SERVICE_LOGINS does not name, names for another service than the request asks, or
 	// names with issuers that do not hold the one that signed the token.
 	ErrAccountNotListed = errors.New("this ServiceAccount does not log in as this service")
+	// ErrPersonAccount refuses a role-pod account on a service route.
+	ErrPersonAccount = errors.New("a person's pod account cannot call a service route")
 )
 
 // ServiceAccount is a verified token whose identity is listed to log in as a service: the
@@ -79,13 +81,11 @@ type TokenCredential struct {
 // BROKER_SERVICE_LOGINS with an entry that names that issuer, or be a person's pod of a role
 // namespace (verifyKubernetes). It is held to
 // MaxTokenLoginLifetime from its issue, and AuthenticateLauncher reads the same settings for
-// every credential a login issues. It is both the check a token login makes and the check the
-// routes whose callers are a deployment's daemons make (api's serviceAuth class,
-// POST /v1/oauth/exchange/pod-sessions and POST /v1/oauth/exchange/pod-sessions/release), so
-// they refuse the same accounts for the same reasons. With no Kubernetes issuer it is
-// ErrTokenLoginsOff. The other refusals are ErrTokenExpired, ErrTokenInvalid,
-// ErrTokenTooLongLived and ErrAccountNotListed, and, for a person's pod, the podperson refusals
-// verifyKubernetes names; none repeats the token. A token whose check
+// every credential a login issues. Service routes share the token and account checks through
+// VerifyServiceCaller, but refuse a person's account without looking up its pod or owner. With no
+// Kubernetes issuer this returns ErrTokenLoginsOff. The other refusals are ErrTokenExpired,
+// ErrTokenInvalid, ErrTokenTooLongLived and ErrAccountNotListed, and, for a person's pod, the
+// podperson refusals verifyKubernetes names; none repeats the token. A token whose check
 // reached no verdict because the issuer's discovery document or key set could not be read is
 // none of them: its error is the verifier's, matching oidc.ErrIssuerUnavailable and carrying the
 // key set's wait where a read of the key set failed (oidc.RetryAfter), since the token may be
@@ -97,14 +97,40 @@ type TokenCredential struct {
 // (TokenLogin), which makes that pod's enrollment act as the person on the terms of the person's
 // dev box.
 func (s *Service) VerifyServiceToken(ctx context.Context, token string) (ServiceAccount, error) {
+	claims, err := s.verifyAccountToken(ctx, token)
+	if err != nil {
+		return ServiceAccount{}, err
+	}
+	return s.verifyKubernetes(ctx, token, claims)
+}
+
+// VerifyServiceCaller verifies a token for a service route. An unlisted role-pod account is
+// refused after token verification, without consulting the cluster or the roster group. An exact
+// service login entry takes precedence, including its issuer restriction and operator mapping.
+func (s *Service) VerifyServiceCaller(ctx context.Context, token string) (ServiceAccount, error) {
+	claims, err := s.verifyAccountToken(ctx, token)
+	if err != nil {
+		return ServiceAccount{}, err
+	}
+	if _, listed := s.Enroll.ServiceLogins[claims.Subject]; !listed && s.Enroll.Persons.Rostered(claims.Issuer, claims.Subject) {
+		return ServiceAccount{}, ErrPersonAccount
+	}
+	return s.verifyKubernetes(ctx, token, claims)
+}
+
+// verifyAccountToken applies the same signature, issuer and lifetime checks to both callers.
+func (s *Service) verifyAccountToken(ctx context.Context, token string) (identity.AccountClaims, error) {
 	if s.Enroll.Pod == nil {
-		return ServiceAccount{}, ErrTokenLoginsOff
+		return identity.AccountClaims{}, ErrTokenLoginsOff
 	}
 	claims, err := s.Enroll.Pod.VerifyAccount(ctx, token)
 	if err != nil {
-		return ServiceAccount{}, tokenRefusal(err)
+		return identity.AccountClaims{}, tokenRefusal(err)
 	}
-	return s.verifyKubernetes(ctx, token, claims)
+	if problem := s.lifetimeProblem(claims); problem != "" {
+		return identity.AccountClaims{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
+	}
+	return claims, nil
 }
 
 // tokenRefusal is a ServiceAccount token that did not verify: ErrTokenExpired for one past its
@@ -153,9 +179,6 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 // It reads the settings and the cluster at each login, so a removed or moved entry, a changed label
 // or a person the roster drops takes effect at the pod's next login.
 func (s *Service) verifyKubernetes(ctx context.Context, token string, claims identity.AccountClaims) (ServiceAccount, error) {
-	if problem := s.lifetimeProblem(claims); problem != "" {
-		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
-	}
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
 	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {

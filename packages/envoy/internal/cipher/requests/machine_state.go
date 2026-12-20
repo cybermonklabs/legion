@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -693,6 +694,10 @@ type enrollmentRow struct {
 	// release ask, and requester hands it to the policy, which denies such a session every
 	// secret. It is false wherever nobody asked.
 	Restricted bool
+	// roster is the one reading of its role namespace's roster group that the decision reading
+	// this row made (rosterReading, Machine.rosterRead). It is the zero reading for every row the
+	// roster decides nothing about, and for one a caller read without taking a reading.
+	roster rosterReading
 }
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
@@ -723,8 +728,10 @@ type enrollmentRow struct {
 // person now (unmappedPersonPod) is marked too; a service's pod and a machine's own session, made
 // for no person, are never marked.
 func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
-	// The roster may go stale after proof verification. Do not decide a request as an
-	// unmapped account when the membership read cannot answer.
+	// The roster the pod's row carries is one reading (rosterRead), taken where the decision read
+	// the row and read by the test below and by operatorOf alike. A reading that cannot answer
+	// refuses the decision, which the caller retries; it never decides the request as an account
+	// the roster drops, which no later reading undoes.
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
 	}
@@ -2897,8 +2904,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		return Decision{}, true, nil
 	}
 	// The answer asked of Dispatch before the transaction is this enrollment's: the check above
-	// makes another attempt when the request moved since.
-	enr.Restricted = restricted
+	// makes another attempt when the request moved since. The roster reading is that read's too,
+	// carried here rather than taken again, so one approval rests on one reading of the roster
+	// (rosterRead) though it reads the pod's row twice.
+	enr.Restricted, enr.roster = restricted, pre.holder.roster
 	parsed, err := verifyRecordBody(recordID, body)
 	if err != nil {
 		return Decision{}, false, err
@@ -3409,13 +3418,18 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 }
 
 // enrollment reads a live enrollment (not revoked, lease not lapsed); pgx.ErrNoRows otherwise.
+// The row carries the one roster reading the decision that reads it rests on (rosterRead).
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
 	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
 		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
-	return e, err
+	if err != nil {
+		return e, err
+	}
+	e.roster = m.rosterRead(e)
+	return e, nil
 }
 
 // lockLiveEnrollment takes enrollment id's row lock for share inside tx while the enrollment is
@@ -3472,18 +3486,83 @@ func personPodGrant(enr enrollmentRow) bool {
 	return enr.Kind == "pod" && enr.Operator != nil
 }
 
+// rosterReading is the one reading of a role namespace's roster group that one decision about a
+// person's pod rests on: the single record.Groups.Membership call podperson.Persons.Snapshot
+// makes, taken where the decision reads the pod's enrollment row (Machine.rosterRead) and carried
+// on that row through every check the decision makes. taken is false for a row the roster decides
+// nothing about, and for a row whose reader took no reading.
+type rosterReading struct {
+	taken    bool
+	snapshot podperson.RosterSnapshot
+}
+
+// rosterDecides reports whether a role namespace's roster group decides whom e acts for: e is a
+// person's pod (personPodGrant) whose login is the person pods' own (podperson.LoginService), of
+// the account its token proved, and BROKER_POD_OPERATORS names no person for that account. An
+// account that setting names is the setting's, whatever any roster says
+// (enroll.Service.PersonOf), so no reading is taken for it and no roster refuses it.
+func (m *Machine) rosterDecides(e enrollmentRow) bool {
+	return personPodGrant(e) && e.Subject != nil && deref(e.Service) == podperson.LoginService &&
+		m.Persons != nil && record.CanonicalLogin(m.Persons.PodOperators[*e.Subject]) == ""
+}
+
+// rosterRead takes the one roster reading a decision about e rests on, where that decision reads
+// e's row. Every check it then makes reads that one value: the retryable refusal of a roster with
+// no fresh read (rolePodRosterStale), whom the pod acts for (unmappedPersonPod, and so operatorOf,
+// owner and credentialProjects) and the airlock's own refusal (rolePodActsForNobody). So a roster
+// group that goes stale, or is read afresh, while one decision runs cannot have one check answer
+// from a fresh read and the next from a stale one, which would answer a roster that said nothing
+// about the person as a pod that acts for nobody. A row the roster decides nothing about
+// (rosterDecides) takes no reading and asks the group reader nothing.
+func (m *Machine) rosterRead(e enrollmentRow) rosterReading {
+	if !m.rosterDecides(e) {
+		return rosterReading{}
+	}
+	issuer, _ := oidc.IssuerName(m.Issuers, e.Issuer)
+	return rosterReading{taken: true, snapshot: m.Persons.Persons.Snapshot(issuer, *e.Subject, record.CanonicalLogin(*e.Operator))}
+}
+
+// readRoster takes the one roster reading of each row a statement has just scanned (rosterRead),
+// so every check the decision then makes reads that reading and not the group reader.
+func (m *Machine) readRoster(rows ...*enrollmentRow) {
+	for _, row := range rows {
+		row.roster = m.rosterRead(*row)
+	}
+}
+
+// rosterOf is the reading a check of e reads, and whether the roster decides whom e acts for at
+// all. A row carrying its decision's reading answers that one, and asks the group reader nothing.
+// A row that carries none — one a caller read without rosterRead, or built by hand — is read here,
+// so no check goes without an answer; two checks of such a row read the roster twice, as every
+// check did before a row carried a reading.
+func (m *Machine) rosterOf(e enrollmentRow) (podperson.RosterSnapshot, bool) {
+	if e.roster.taken {
+		return e.roster.snapshot, true
+	}
+	if !m.rosterDecides(e) {
+		return podperson.RosterSnapshot{}, false
+	}
+	return m.rosterRead(e).snapshot, true
+}
+
 // unmappedPersonPod reports whether enr is a person's pod (personPodGrant) that does not act for
-// its operator any more: the enroll service's ActingPerson (Persons) of the account, the login
-// service, the issuer and the operator the enrollment recorded must name that same person, both
-// compared through record.CanonicalLogin. Otherwise the pod acts for no person. It is false for
-// every other enrollment. requester and owner both read this one test, so the person a pod asks
-// as and the person whose requests it reads and cancels cannot differ.
+// its operator any more. For a person's pod of a role namespace the decision's one roster reading
+// answers it (rosterOf): the pod acts for its operator exactly while that reading admits them
+// (podperson.RosterSnapshot.Err). For every other pod the enroll service's ActingPerson (Persons)
+// of the account, the login service, the issuer and the operator the enrollment recorded must name
+// that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS' accounts
+// are read there and ask no roster. Otherwise the pod acts for no person. It is false for every
+// other enrollment. requester and owner both read this one test, so the person a pod asks as and
+// the person whose requests it reads and cancels cannot differ.
 func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false
 	}
 	if m.Persons == nil || enr.Subject == nil {
 		return true
+	}
+	if snapshot, rostered := m.rosterOf(enr); rostered {
+		return snapshot.Err() != nil
 	}
 	issuer, _ := oidc.IssuerName(m.Issuers, enr.Issuer)
 	service := ""

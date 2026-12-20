@@ -1255,7 +1255,9 @@ lapses one lease later at most. A cluster that does not answer refuses the login
 the renewal `503 CLUSTER_UNAVAILABLE` with `Retry-After`, deciding nothing; the pod asks again, and
 its enrollment lapses only if the cluster stays silent for a whole lease (`BROKER_LEASE_SECONDS`).
 Every signed call of the enrolled pod, and every decision about its requests, asks the roster again,
-and not the cluster. Once a fresh read of the roster group drops the person, the pod acts for
+and not the cluster. Each such decision reads the roster group once, and that one reading decides
+it whole, so a reading whose age crosses the two hours while the decision runs never reads as the
+group dropping the person. Once a fresh read of the roster group drops the person, the pod acts for
 nobody, and each of its calls is refused as an enrollment that is not live (`PROOF_INVALID`, or
 `ENROLLMENT_NOT_LIVE` on a renewal), which is final: `agent-secrets renew` stops on it. While the
 group has no read two hours old or newer, it admits nobody, and its answer says nothing about the

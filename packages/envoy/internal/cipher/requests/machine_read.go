@@ -274,6 +274,10 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 	if !live {
 		return grantRelease{}, ErrGrantNotLive
 	}
+	// The one roster reading this release rests on, taken once the grant is the caller's and live:
+	// its requester, the project facts' read of the projects the credential names
+	// (credentialProjects) and every check below read it.
+	m.readRoster(&enr)
 	granted, err := requestedSecrets(ctx, m.Store.Pool, requestID)
 	if err != nil {
 		return grantRelease{}, err
@@ -2482,6 +2486,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 			asked.credentialDest(), current.credentialDest())...); err != nil {
 			return nil, err
 		}
+		m.readRoster(&asked, &current)
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
 			if !byState || state != "expired" {
@@ -3208,6 +3213,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		if g.Enrollment.Operator != "" {
 			current.Operator = &g.Enrollment.Operator
 		}
+		m.readRoster(&asked, &current)
 		s.operator = m.operatorOf(current)
 		s.notOwn = record.CanonicalLogin(deref(s.operator)) != login
 		// The statement selected this row by the enrollment's recorded operator alone where login

@@ -684,9 +684,15 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return thumbprint, true, nil
 	}
 	if subject != nil {
-		if err := s.personPodRoster(*subject, *service, loginOperator(operator), issuer); errors.Is(err, podperson.ErrRosterUnavailable) {
-			// Beside the pinned thumbprint, so proof.Verifier compares the proof's key first.
-			return thumbprint, false, err
+		if *service == podperson.LoginService {
+			snapshot := s.Persons.Snapshot(s.issuerName(issuer), *subject, loginOperator(operator))
+			if err := snapshot.Err(); err != nil {
+				if errors.Is(err, podperson.ErrRosterUnavailable) {
+					return thumbprint, false, err
+				}
+				return "", false, nil
+			}
+			return thumbprint, true, nil
 		}
 		if !s.tokenLoginListed(*subject, *service, issuer, operator) {
 			return "", false, nil
@@ -738,22 +744,15 @@ func (s *Service) tokenLoginListed(subject, service string, issuer, operator *st
 	}
 	login, found := s.ServiceLogins[subject]
 	if !found {
-		return service == podperson.LoginService && s.ActingPerson(s.issuerName(issuer), service, subject, loginOperator(operator)) != ""
+		return false
 	}
 	return login.Service == service && s.loginIssuerNamed(login.Issuers, issuer)
 }
 
-// personPodRoster is podperson.Persons.Admit for a token login or an enrollment of subject under
-// service, recording operator, from a token of the issuer whose URL issuer is, where it is a
-// person's pod's (service is podperson.LoginService), and nil for every other. Its
-// podperson.ErrRosterUnavailable, a roster group with no fresh read, says nothing about the person,
-// so the caller refuses with it, answered 503, which the pod sends again, rather than as a login or
-// an enrollment that is not live, which it would not.
-func (s *Service) personPodRoster(subject, service, operator string, issuer *string) error {
-	if service != podperson.LoginService {
-		return nil
-	}
-	return s.Persons.Admit(s.issuerName(issuer), subject, record.CanonicalLogin(operator))
+// personPodSnapshot captures the roster once for a role-pod credential. Callers pass the
+// resulting value through authorization and pod verification rather than rereading membership.
+func (s *Service) personPodSnapshot(cred Credential) podperson.RosterSnapshot {
+	return s.Persons.Snapshot(s.issuerName(cred.Issuer), *cred.Subject, *cred.Operator)
 }
 
 // issuerName is the name, in BROKER_K8S_OIDC_ISSUER, of the issuer whose URL a token login's
@@ -922,14 +921,15 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		return Enrollment{}, ErrOperatorMismatch
 	}
 	in.Operator = cred.Operator
+	var snapshot *podperson.RosterSnapshot
 	if s.podPersonLogin(cred) {
-		// A roster group with no fresh read says nothing about the person: unavailable, which the
-		// pod sends again, and never the final mismatch authorized would answer for it.
-		if err := s.personPodRoster(*cred.Subject, *cred.Service, *cred.Operator, cred.Issuer); errors.Is(err, podperson.ErrRosterUnavailable) {
+		captured := s.personPodSnapshot(cred)
+		snapshot = &captured
+		if err := snapshot.Err(); errors.Is(err, podperson.ErrRosterUnavailable) {
 			return Enrollment{}, err
 		}
 	}
-	if !s.authorized(cred, in.Kind, in.Operator) {
+	if !s.authorized(cred, in.Kind, in.Operator, snapshot) {
 		return Enrollment{}, ErrOperatorMismatch
 	}
 	in.Subject = nil
@@ -955,7 +955,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
 		if s.podPersonLogin(cred) {
-			if err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator); err != nil {
+			if err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot); err != nil {
 				return Enrollment{}, err
 			}
 			name := podperson.SessionName(claims.PodUID)
@@ -2358,8 +2358,11 @@ func (s *Service) podPersonLogin(cred Credential) bool {
 // whose owner label names a person its namespace's roster group lists), and refuses with that
 // error, or ErrOperatorMismatch where the pod's owner is now another person than operator, the
 // person its login recorded.
-func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string) error {
-	person, err := s.Persons.PersonOfPod(ctx, token, claims)
+func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string, snapshot podperson.RosterSnapshot) error {
+	person, err := s.Persons.PersonOfPodWithSnapshot(ctx, token, claims, snapshot)
+	if errors.Is(err, podperson.ErrOwnerChanged) {
+		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+	}
 	if err != nil {
 		return err
 	}
@@ -2374,12 +2377,23 @@ func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity
 // the roster for a person's pod of a role namespace) is its operator. After the setting drops the
 // entry or moves it to another person, or the roster stops listing its person, the row keeps the
 // first person until the pod logs in again. Until then, this answers false.
-func (s *Service) livePersonPodLogin(cred Credential) bool {
+func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.RosterSnapshot) bool {
 	if !s.PersonPodLogin(cred) || cred.PodUID == "" {
 		return false
 	}
-	owner := s.ActingPerson(s.issuerName(cred.Issuer), loginOperator(cred.Service), *cred.Subject, *cred.Operator)
-	return owner != "" && owner == *cred.Operator
+	if record.CanonicalLogin(s.PodOperators[*cred.Subject]) != "" {
+		return s.PersonOf(s.issuerName(cred.Issuer), loginOperator(cred.Service), *cred.Subject, *cred.Operator) == *cred.Operator
+	}
+	if loginOperator(cred.Service) != podperson.LoginService || !s.Persons.Rostered(s.issuerName(cred.Issuer), *cred.Subject) {
+		return false
+	}
+	// One roster reading decides this credential: the caller's snapshot where it has one, and
+	// otherwise a single reading taken here.
+	if snapshot == nil {
+		captured := s.personPodSnapshot(cred)
+		snapshot = &captured
+	}
+	return snapshot.Err() == nil
 }
 
 // loginPerson is PersonOf of a credential's row: its service, its subject, the URL of the issuer
@@ -2458,9 +2472,9 @@ func (s *Service) ActingPerson(issuer, service, subject, operator string) string
 // that machine only through their own sign-in. Its session is the one kind a service credential
 // may enrol beside a pod, and only a machine's credential may: a Kubernetes service's login
 // enrols the pods its tokens prove and nothing else.
-func (s *Service) authorized(cred Credential, kind string, operator *string) bool {
+func (s *Service) authorized(cred Credential, kind string, operator *string, snapshot *podperson.RosterSnapshot) bool {
 	if s.PersonPodLogin(cred) {
-		return kind == "pod" && operator != nil && *operator == *cred.Operator && s.livePersonPodLogin(cred)
+		return kind == "pod" && operator != nil && *operator == *cred.Operator && s.livePersonPodLogin(cred, snapshot)
 	}
 	serviceKind := kind == "pod" || (kind == "session" && s.machineCredential(cred))
 	switch {
@@ -2752,7 +2766,7 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 	if err != nil {
 		return err
 	}
-	if !s.authorized(cred, kind, operator) {
+	if !s.authorized(cred, kind, operator, nil) {
 		return ErrOperatorMismatch
 	}
 	// The two branches the doc above describes. They hold a credential with no operator and a
@@ -3324,15 +3338,20 @@ func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
 		issuerName := s.issuerName(issuer)
 		person := record.CanonicalLogin(*operator)
-		if s.ActingPerson(issuerName, podperson.LoginService, *subject, *operator) != person {
-			// Answered beside the enrolled thumbprint, so proof.Verifier compares the proof's key
-			// first and a caller holding only the enrollment id draws ErrInvalid instead.
-			refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject),
-				Reason: "the settings make its account no person's pod's"}
-			if err := s.personPodRoster(*subject, podperson.LoginService, person, issuer); err != nil {
-				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
-			}
+		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject)}
+		// Answered beside the enrolled thumbprint, so proof.Verifier compares the proof's key
+		// first and a caller holding only the enrollment id draws ErrInvalid instead.
+		if s.PersonOf(issuerName, podperson.LoginService, *subject, *operator) != person {
+			refusal.Reason = "the settings make its account no person's pod's"
 			return thumbprint, false, refusal
+		}
+		// A person BROKER_POD_OPERATORS maps is not held to a roster. Every other person's pod
+		// takes one reading of its namespace's roster group, which decides this call whole.
+		if record.CanonicalLogin(s.PodOperators[*subject]) == "" {
+			if err := s.Persons.Snapshot(issuerName, *subject, person).Err(); err != nil {
+				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
+				return thumbprint, false, refusal
+			}
 		}
 	}
 	return thumbprint, live, nil

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -870,28 +869,18 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 	return true
 }
 
-// serviceCaller authenticates a service's own projected ServiceAccount token for authenticate,
-// the credential serviceAuth's routes take, and answers the login that token made as one
-// machine.ServiceAccount, which serviceAuth hands the handler. It is the token login's own
-// check (machine.Service.VerifyServiceToken), so a route of this class and a daemon's token
-// login accept exactly the same credential: the same verifier, the same hour-from-issue bound
-// on a copied token, and the same list, issuers and all. An account the list does not name, or
-// whose entry does not name the issuer that signed its token, is 403 ACCOUNT_NOT_LISTED, the
-// credential being sound and the broker's list refusing; a broker that trusts no Kubernetes token
-// issuer answers 401 ACCOUNT_TOKENS_OFF, as this class's routes then authenticate no one. No
-// refusal repeats the token. A token whose check reached no verdict because the issuer's key set
-// could not be read, or its discovery document has not been read, is no refusal: 503
-// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable).
+// serviceCaller authenticates a service's projected ServiceAccount token for serviceAuth. It
+// shares token verification, the lifetime bound and service-login mapping with token login, but
+// refuses a role-pod account without asking the cluster or its roster group. An unlisted account
+// or an entry that excludes the token's issuer is 403 ACCOUNT_NOT_LISTED. A broker that trusts no
+// Kubernetes token issuer answers 401 ACCOUNT_TOKENS_OFF. An issuer that cannot be read answers
+// 503 ISSUER_UNAVAILABLE with Retry-After. No refusal repeats the token.
 //
-// A verified account that BROKER_POD_OPERATORS maps to a person, or a person's pod's account of a
-// role namespace (machine.ServiceAccount.Person), is 403 PERSON_ACCOUNT, and the refusal names the
-// account. Such an account is a person's account, and it is never a service's caller. So a
-// person's pod calls no route of this class. The refusal is the same for a token bound to a pod
-// and for a token bound to no pod, and for a person's pod whatever the cluster or the roster said
-// of it (any podperson refusal), whose account is a person's all the same.
+// A verified account mapped to a person, or a role-pod account with no exact service-login entry,
+// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, err := s.deps.MachineLogin.VerifyServiceToken(r.Context(), bearer(r))
-	if personPodRefusal(err) {
+	account, err := s.deps.MachineLogin.VerifyServiceCaller(r.Context(), bearer(r))
+	if errors.Is(err, machine.ErrPersonAccount) {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
 		return caller{}, false
 	}
@@ -921,16 +910,6 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		return caller{}, false
 	}
 	return caller{service: account}, true
-}
-
-// personPodRefusal reports whether err is a refusal podperson made of a person's pod's account.
-func personPodRefusal(err error) bool {
-	for _, refusal := range []error{podperson.ErrNotBoundToPod, podperson.ErrPodGone, podperson.ErrPodUnowned, podperson.ErrNotEntitled, podperson.ErrRosterUnavailable, podperson.ErrClusterUnavailable} {
-		if errors.Is(err, refusal) {
-			return true
-		}
-	}
-	return false
 }
 
 // proofSubject verifies r's Proof header and returns who it authenticates, unwrapped: authLauncher

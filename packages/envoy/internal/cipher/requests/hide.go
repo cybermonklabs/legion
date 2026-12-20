@@ -96,7 +96,10 @@ func rowFactsJoins(key rowKey) string {
 }
 
 // rowFactsRead is one statement's read of rowFactsColumns: dest is where the statement scans
-// them, and done the rowFacts they make once the scan has succeeded.
+// them, and done the rowFacts they make once the scan has succeeded. The statement's rows say who
+// holds the row (facts.holder.ID) before done reads anything else, so a caller that has its answer
+// from that alone (HideRequestFromSession, hideGrantFromSession) makes no decision about a pod's
+// roster it would not use.
 type rowFactsRead struct {
 	facts rowFacts
 	asked enrollmentRow
@@ -109,15 +112,27 @@ func (r *rowFactsRead) dest() []any {
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {
+	// Both rows carry the one roster reading this read rests on, so the projects a person's pod
+	// of a role namespace names (credentialProjects) and the person it acts for (operatorOf) are
+	// one roster's answer.
+	m.readRoster(&r.asked, &r.facts.holder)
 	r.facts.sessionProjects = m.credentialsProjects(r.asked, r.facts.holder)
 	return r.facts
 }
 
-// readRowFacts is the rowFacts of the row key names by id, read on the pool in one statement, or
+// scanRowFacts reads the rows of rowFactsColumns for the row key names by id, on the pool in one
+// statement, or pgx.ErrNoRows when no row has the id. It decides nothing: done does.
+func (m *Machine) scanRowFacts(ctx context.Context, key rowKey, id string) (rowFactsRead, error) {
+	var read rowFactsRead
+	err := m.Store.Pool.QueryRow(ctx, `select `+rowFactsColumns(key)+` from `+key.from+rowFactsJoins(key)+` where `+key.where, id).Scan(read.dest()...)
+	return read, err
+}
+
+// readRowFacts is the rowFacts of the row key names by id (scanRowFacts, then done), or
 // pgx.ErrNoRows when no row has the id.
 func (m *Machine) readRowFacts(ctx context.Context, key rowKey, id string) (rowFacts, error) {
-	var read rowFactsRead
-	if err := m.Store.Pool.QueryRow(ctx, `select `+rowFactsColumns(key)+` from `+key.from+rowFactsJoins(key)+` where `+key.where, id).Scan(read.dest()...); err != nil {
+	read, err := m.scanRowFacts(ctx, key, id)
+	if err != nil {
 		return rowFacts{}, err
 	}
 	return read.done(m), nil
@@ -280,25 +295,28 @@ func (m *Machine) operatorOf(enr enrollmentRow) *string {
 // The session that holds the request — the enrollment it hangs off now — is answered nil, whatever
 // the request touches: it made the request, or adopted it with the session that made it, so it
 // holds everything the request says, and a request whose reason cites a private project's issue
-// its credential does not name is still its own to read while it waits and to cancel.
+// its credential does not name is still its own to read while it waits and to cancel. That answer
+// rests on the row's holder alone, so it reads no roster and none of the credentials' projects
+// (rowFactsRead.done): the decision that follows, the owner check's, makes its own reading.
 func (m *Machine) HideRequestFromSession(ctx context.Context, requestID, enrollmentID string) error {
-	facts, err := m.readRowFacts(ctx, requestKey, requestID)
-	if err != nil || facts.holder.ID == enrollmentID {
+	read, err := m.scanRowFacts(ctx, requestKey, requestID)
+	if err != nil || read.facts.holder.ID == enrollmentID {
 		return err
 	}
-	return m.hideFromSession(ctx, enrollmentID, facts)
+	return m.hideFromSession(ctx, enrollmentID, read.done(m))
 }
 
 // hideGrantFromSession is HideRequestFromSession for grant grantID, which Values and RevokeGrant
-// read before their owner check. The session that holds the grant is answered nil: a release of a
-// grant of a private project it no longer names is checkRelease's to refuse, which ends the grant
-// for good.
+// read before their owner check. The session that holds the grant is answered nil, from the row's
+// holder alone, as there: a release of a grant of a private project it no longer names is
+// checkRelease's to refuse, which ends the grant for good, and checkRelease takes the release's
+// one roster reading (rosterRead).
 func (m *Machine) hideGrantFromSession(ctx context.Context, grantID, enrollmentID string) error {
-	facts, err := m.readRowFacts(ctx, grantKey, grantID)
-	if err != nil || facts.holder.ID == enrollmentID {
+	read, err := m.scanRowFacts(ctx, grantKey, grantID)
+	if err != nil || read.facts.holder.ID == enrollmentID {
 		return err
 	}
-	return m.hideFromSession(ctx, enrollmentID, facts)
+	return m.hideFromSession(ctx, enrollmentID, read.done(m))
 }
 
 // sessionRuleReserve is what the session rule (hideFromSession) keeps of its request's bound after

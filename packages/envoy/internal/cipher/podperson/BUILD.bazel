@@ -25,6 +25,7 @@ go_test(
         "apiserver_test.go",
         "audience_fixture_test.go",
         "podperson_test.go",
+        "snapshot_identity_test.go",
     ],
     deps = [
         ":podperson",

@@ -162,7 +162,7 @@ func textOf(p *string) string {
 func TestAPersonPodLoginEnrolsItsOwnPodAsItsPerson(t *testing.T) {
 	r := newPersonPodRig(t)
 	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-	if !r.svc.PersonPodLogin(cred) || !r.svc.livePersonPodLogin(cred) || textOf(cred.Operator) != adaPerson || cred.PodUID != "pod-uid-ada" {
+	if !r.svc.PersonPodLogin(cred) || !r.svc.livePersonPodLogin(cred, nil) || textOf(cred.Operator) != adaPerson || cred.PodUID != "pod-uid-ada" {
 		t.Fatalf("ada's pod login = %+v with operator %s; want a live person's pod login of %s bound to pod-uid-ada", cred, textOf(cred.Operator), adaPerson)
 	}
 
@@ -410,9 +410,9 @@ func TestAStalePersonPodLoginActsOnNothing(t *testing.T) {
 			if err := r.svc.Store.Pool.QueryRow(ctx, `select operator from launcher_credentials where id=$1`, cred.ID).Scan(&stored); err != nil {
 				t.Fatalf("read credential %s: %v", cred.ID, err)
 			}
-			if textOf(stored) != adaPerson || !r.svc.PersonPodLogin(cred) || r.svc.livePersonPodLogin(cred) {
+			if textOf(stored) != adaPerson || !r.svc.PersonPodLogin(cred) || r.svc.livePersonPodLogin(cred, nil) {
 				t.Fatalf("after %s, the login's row names %s, PersonPodLogin %v, live %v; want ada's stale pod login, which the setting no longer admits",
-					change.name, textOf(stored), r.svc.PersonPodLogin(cred), r.svc.livePersonPodLogin(cred))
+					change.name, textOf(stored), r.svc.PersonPodLogin(cred), r.svc.livePersonPodLogin(cred, nil))
 			}
 
 			if enr, err := r.enroll(t, cred, adaPodAccount, "pod-uid-ada"); !errors.Is(err, ErrOperatorMismatch) {
