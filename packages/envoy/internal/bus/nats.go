@@ -191,7 +191,7 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Replicas = o.replicas
 	cfg.MaxBytes = o.streamMaxBytes
-	if o.interestRetention {
+	if false && o.interestRetention {
 		cfg.Retention = nats.InterestPolicy
 	}
 	return cfg
