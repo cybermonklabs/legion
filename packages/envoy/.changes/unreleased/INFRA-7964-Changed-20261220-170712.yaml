@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  The merge window keeps its state from GitHub's events, and its five-minute pass is a bounded
+  repair pass. The window reads GitHub's body where an envelope carries one (`githubbody`'s new
+  `PullRequestOf`, `ReviewOf` and `PushOf`), and the capped payload where it carries none. Each
+  event's write is one transaction with its delivery's `merge_window` claim and its repository's
+  stream position (migration `20261220160804`), and the intake acknowledges the event only after
+  it commits: a write that fails is handed back, under the head write's cap, and past it parked,
+  its pull request owing one read. A marker (a body too large for one message) and GitHub's Event
+  Streams `merge_conflict` (now a filter of the delivery durable, consumer generation 4) owe one
+  read of the pull request they name; a review or a settlement at a head the window does not hold
+  owes one too. Each repair pass reads, per repository, the merge queue (which also answers the
+  base, so a lost push to it is repaired) and the branch rules (a conditional read), then one direct
+  read of each pull request that owes a repair, at most 40; the CODEOWNERS file only where a push
+  to the base touched it or says too little to tell; and a pull request's files only where none are
+  recorded at its head, its base and the body's `changed_files`, `additions` and `deletions`. A
+  repository is read whole only at its cold start: never read whole, or a gap of the window's
+  events recorded since (the delivery durable created at the stream's next message with no start of
+  its own, the stream created again, an outstanding message gone from the stream, an outage past
+  the stream's MaxAge, or a malformed or undecodable envelope of the repository). A repair pass
+  stamps a repository's `read_at` only where the delivery durable had every message delivered to a
+  bound holder at the pass's start and every owed read was made, so the window gives way after 15
+  minutes while its events stall.
+time: 2026-12-20T17:07:12Z
+custom:
+    Issue: INFRA-7964

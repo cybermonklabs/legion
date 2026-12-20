@@ -246,6 +246,12 @@ type heldDurable struct {
 	// (refusalFresh): the delivery intake's generation 2 (deliveryFallbackConfig). Nil for the job
 	// intake and for a held durable outside this package, whose take-overs end at a refusal.
 	fallback func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	// createdAtTip, when not nil, runs in a take-over that creates the durable with no start of
+	// its own (createStart with none recorded), so at the stream's next message, past every message
+	// the stream holds: the delivery intake records a gap of the merge window's events there
+	// (Intake.recordTipCreateGap), and a take-over it fails does not go on. Nil for the job intake
+	// and for a held durable outside this package.
+	createdAtTip func(ctx context.Context) error
 
 	// hold is the durable's hold while this intake holds it.
 	hold *duty.Hold

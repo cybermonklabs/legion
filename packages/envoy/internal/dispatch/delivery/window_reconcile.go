@@ -146,6 +146,8 @@ type WindowReconcile struct {
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
 	mergeableMore       bool
+	// events is the delivery durable's state the repair pass reads (WithEventFeed), nil for none.
+	events WindowEventFeed
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
@@ -297,8 +299,9 @@ const (
 // once. No attempt starts sooner than windowWakeGap after the last one began. Its due times, its
 // retries and the loop's timer and gaps run on the reconcile's clock.
 //
-//   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
-//     that period, so one process serves each period. A tick whose pass this process could not
+//   - A Repair at start and every WindowReconcileInterval after, under duty.Exclusive with that
+//     period, so one process serves each period: a repository's cold start where one is owed, and
+//     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
 //     served it (duty.PeriodServed): the lease is shared with the refreshes, so a lease held
 //     elsewhere may be a sibling's refresh, which serves no period. While a pass is owed this
@@ -327,7 +330,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
-		err := r.Pass(ctx)
+		err := r.Repair(ctx)
 		if passFailed = err != nil; passFailed {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
 		}
@@ -795,7 +798,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		return errors.Join(err, retainedErr)
 	}
 	stage = "code owners and changed files"
-	if err := r.readCodeOwners(ctx, repo, queue.base, rules, cost); err != nil {
+	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, true, cost)
+	if err != nil {
 		return err
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
@@ -820,8 +824,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	_, err = r.pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read)
-		values ($1, $2, $3, $4, $5, $7::jsonb, $8, $9, $10, $11, $12, $13, true)
+			required_reviewers, reviews_read, complete_read_at, code_owners_owed)
+		values ($1, $2, $3, $4, $5, $7::jsonb, $8, $9, $10, $11, $12, $13, true, $5, not $14)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = excluded.read_at,
@@ -830,9 +834,10 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 			require_code_owner_review = excluded.require_code_owner_review,
 			require_last_push_approval = excluded.require_last_push_approval,
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
-			required_reviewers = excluded.required_reviewers, reviews_read = true`,
+			required_reviewers = excluded.required_reviewers, reviews_read = true, complete_read_at = excluded.complete_read_at,
+			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
-		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers)
+		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead)
 	return err
 }
 

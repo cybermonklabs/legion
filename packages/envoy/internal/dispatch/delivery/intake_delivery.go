@@ -822,7 +822,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority {
+	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -851,7 +852,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 // run. It is built where it is returned, so a message pays for the one key it is handled under.
 func subjectKey(subject string, tokens []string) string {
 	switch tokens[4] {
-	case "pr":
+	case "pr", "stream":
 		return "pr " + tokens[2] + "/" + tokens[3] + "#" + tokens[5]
 	case "push":
 		return "push " + tokens[2] + "/" + tokens[3]

@@ -154,7 +154,24 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
+	in.heldDurable.createdAtTip = in.recordTipCreateGap
 	return in
+}
+
+// recordTipCreateGap records a gap of the merge window's events where a take-over creates the
+// durable at the stream's next message with no start of its own, while the window holds events it
+// applied (merge_window_event_positions): every event between the last the window applied and that
+// message may be lost to it, so each repository owes a cold start. With no window, or before the
+// window applied any event, as at a deployment's first bind, there is nothing to lose.
+func (in *Intake) recordTipCreateGap(ctx context.Context) error {
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	_, err := in.pool.Exec(ctx, `
+		insert into merge_window_event_gaps (repo, reason, recorded_at)
+		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
+		"the delivery durable was created at the stream's next message with no start of its own")
+	return err
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
@@ -512,14 +529,15 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 // repository, but those of the kinds a reader gets only by naming them
 // (contracts.GithubFiltersWithoutNamedOnly): the copy of each CI delivery that GitHub's lane
 // carries whole under the ci kind, the busiest kinds of the lane, and GitHub's Event Streams
-// events under the stream kind, neither of which any handler here reads. A reader that comes to
-// read one names its kind, and its filters take a new generation. The subscription callback uses
-// intakeKey to identify wanted messages and acknowledges messages with unhandled subjects without
-// decoding them. route decides what to do with the rest.
+// events under the stream kind, of which it names merge_conflict alone, for the merge window
+// (applyWindow; consumer generation 4). The subscription callback uses intakeKey to identify
+// wanted messages and acknowledges messages with unhandled subjects without decoding them. route
+// decides what to do with the rest.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
 // (natsversion.FixedReleases).
-var githubIntakeSubjects = contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix + "*.*")
+var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
@@ -613,7 +631,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 // consumerGenerationKey metadata. A take-over that finds a durable of a higher generation
 // creates it again, or keeps it, with the deployed config rather than this build's
 // (takeOverConfig), so while two builds run, the older one never reverts what the newer one set.
-const consumerConfigGeneration = 3
+const consumerConfigGeneration = 4
 
 // consumerGenerationKey is the consumer metadata key that holds the generation of its config. A
 // durable without it was last created by a build before generations: generation 0.
@@ -743,20 +761,29 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
 	defer cancel()
+	if meta, err := msg.Metadata(); err == nil {
+		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+	}
 
 	envelope := message.envelope
 	if envelope == nil {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
+			notStored = in.windowUndecodable(ctx, msg.Subject, err)
 			return
 		}
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if errors.Is(err, errWindowNotRecorded) {
+		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
+		return
+	}
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
+		notStored = in.windowUndecodable(ctx, msg.Subject, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,

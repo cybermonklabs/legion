@@ -7,14 +7,21 @@
 --
 -- merge_window_repairs: each pull request the window owes one read of GitHub, by reason: a marker
 -- (a body too large for one message), a merge_conflict, an event whose write could not be made in
--- the deliveries allowed or was malformed (parked with its reason), a review or a settlement at a
--- head the window does not hold. The repair pass reads each once and ends it.
+-- the deliveries allowed (parked with its reason), a review or a settlement at a head the window
+-- does not hold. The repair pass reads each once and ends it.
 --
 -- merge_window_event_gaps: each time events of the window's stream may have been lost before the
--- window applied them: a durable created again past the stream's next message with no start of its
--- own, a stream created again, or a stream whose first message lies past the durable's
--- acknowledgement floor. Each repository whose last complete read began before a gap owes a cold
--- start, a complete read (merge_window_repositories.complete_read_at).
+-- window applied them: a durable created again at the stream's next message with no start of its
+-- own, a stream created again, a stream whose first message lies past a message the durable has
+-- outstanding, or an outage past the stream's MaxAge (repo null: every repository); and an event of
+-- one repository that no delivery can apply, malformed or undecodable (repo that repository). Each
+-- repository whose last complete read began before a gap of it owes a cold start, a complete read
+-- (merge_window_repositories.complete_read_at).
+--
+-- merge_window_event_stream: the stream the window's events come on as the repair pass last read
+-- it: its creation time, by which a stream created again is a gap, and when the durable was last
+-- found with every message delivered to a bound holder, by which an outage past the stream's
+-- MaxAge is a gap.
 --
 -- merge_window_repositories.complete_read_at is when the last complete read of the repository
 -- began: only a cold start makes one now, where read_at is when the window's state was last found
@@ -42,8 +49,15 @@ create table merge_window_repairs (
 
 create table merge_window_event_gaps (
     id bigint generated always as identity primary key,
+    repo text,
     reason text not null,
     recorded_at timestamptz not null
+);
+
+create table merge_window_event_stream (
+    stream text primary key,
+    created_at timestamptz not null,
+    caught_up_at timestamptz
 );
 
 alter table merge_window_repositories
@@ -60,7 +74,7 @@ alter table pull_request_window_files
     add column additions bigint,
     add column deletions bigint;
 
--- Three new tables, created empty, and nullable or defaulted columns; no existing row is read or
+-- Four new tables, created empty, and nullable or defaulted columns; no existing row is read or
 -- rewritten. The release before this one neither reads nor writes any of them, so it rolls beside
 -- this one (internal/dispatch/store/README.md, "Rolling releases"): its complete passes go on
 -- writing merge_window_repositories, whose complete_read_at stays null, so this release's first
