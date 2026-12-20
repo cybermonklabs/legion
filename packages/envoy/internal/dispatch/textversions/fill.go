@@ -55,10 +55,12 @@ const (
 	// rules count them as they decide (decideVersions, decider.entries): a post or an ask counts
 	// the distinct lexemes of its body, at least as many as Postgres's english parser gives
 	// (keywordEntries), and an issue those of its key and its title and those of the primary
-	// document version it names, which the rules read beside its bytes as the lexemes of the
-	// vector the insert makes of that version's markdown (specEntriesSQL); an event that starts no
-	// version counts none. They end the batch as the bytes do, at the first event after the first
-	// that would take it past batchEntries, so a version that counts more is a batch alone.
+	// document version it names: first the lexemes of the version's stored vector, which the
+	// rules read beside its bytes, and then, for the versions of the events that cut admits, the
+	// lexemes of the vector the insert makes of the markdown (specEntriesSQL,
+	// decider.exactSpecs); an event that starts no version counts none. They end the batch as the
+	// bytes do, at the first event after the first that would take it past batchEntries, so a
+	// version that counts more is a batch alone.
 	batchEvents = 500
 	batchBytes  = 2 << 20
 	// batchEntries holds a batch's insert to at most half of the smallest statement bound

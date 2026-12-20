@@ -2,10 +2,14 @@ package textversions
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -97,59 +101,136 @@ var earlierFormSpec = "# Rotate the keys\n\n" + productionShapedTexts[0].text + 
 	strings.Repeat("w_", 15) + ":::ask{}:::" + strings.Repeat("v_", 15) + "host.example.com/one/two/three/four\n\n" +
 	strings.Repeat("alpha_", 8) + ":::ask{q}:::" + strings.Repeat("beta_", 9) + "gamma.delta.example.net/path/to/file.go\n"
 
-// TestASpecVersionStoredInAnEarlierVectorFormCountsTheLexemesTheInsertWrites writes ACME-1 with
-// earlierFormSpec as version 1 of its primary document, then stores that version's
-// artifact_versions.search as the trigger before migration 20261121060636 made it, a vector
-// shorter than the spec's part of the vector the insert writes. Both reads that measure a spec
-// for a batch (readSpecVersions and readIssueRows, through specEntriesSQL) count, with the
-// entries of the key and the title, at least the lexemes of the vector the insert writes for the
-// issue (issue_search_vector over the version's markdown).
+// TestASpecVersionStoredInAnEarlierVectorFormCountsTheLexemesTheInsertWrites writes ACME-1 and
+// ACME-2, each with earlierFormSpec as version 1 of its primary document, then stores each
+// version's artifact_versions.search as the trigger before migration 20261121060636 made it, a
+// vector shorter than the spec's part of the vector the insert writes. A batch's first cut counts
+// that stored vector, and the batch then counts each spec it admitted exactly
+// (decider.exactSpecs). So a batch of ACME-1's issue.created, whose spec readSpecVersions
+// measures, and a batch of ACME-2's retitle alone, whose spec readIssueRows measures since the
+// batch holds no earlier version of the issue, each count at least the lexemes the insert writes
+// for its issue (issue_search_vector). A bound on entries that both stored counts fit, and both
+// exact counts pass, ends the batch of the two issues' creates after the first.
 func TestASpecVersionStoredInAnEarlierVectorFormCountsTheLexemesTheInsertWrites(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
-	const key, title = textversionstest.Project + "-1", "Rotate the keys"
-	createIssue(t, database, events.NewBroker(), 1, title, earlierFormSpec)
+	broker := events.NewBroker()
 	ctx := t.Context()
-	var spec specVersion
-	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, key).Scan(&spec.artifact); err != nil {
-		t.Fatalf("read %s's primary document: %v", key, err)
-	}
-	spec.number = 1
+	const first, second = "Rotate the keys", "Audit the verifiers"
+	created := createIssue(t, database, broker, 1, first, earlierFormSpec)
+	var audit textversionstest.WrittenIssue
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		audit = textversionstest.InsertIssue(t, tx, 2, second, earlierFormSpec)
+		textversionstest.AppendEvents(t, tx, broker, audit.Event("issue.created", second))
+	})
+	retitle := second + " twice"
+	retitled := textversionstest.CommitEvents(t, database, broker, audit.Event("issue.updated", retitle))[0]
 	if _, err := database.Pool.Exec(ctx, `
-		update artifact_versions
-		   set search = search_vector('', regexp_replace(search_text(markdown), '(?s):::ask\{.*?:::', '', 'g'))
-		 where artifact_id = $1::uuid and number = $2`, spec.artifact, spec.number); err != nil {
-		t.Fatalf("store the earlier form of the spec's vector: %v", err)
+		update artifact_versions v
+		   set search = search_vector('', regexp_replace(search_text(v.markdown), '(?s):::ask\{.*?:::', '', 'g'))
+		  from artifacts a
+		 where a.id = v.artifact_id and a.is_primary and a.issue_key = any($1)`,
+		[]string{textversionstest.Project + "-1", textversionstest.Project + "-2"}); err != nil {
+		t.Fatalf("store the earlier form of the specs' vectors: %v", err)
 	}
-	var stored, specPart, written int64
-	if err := database.Pool.QueryRow(ctx, `
-		select length(search), length(search_vector('', search_document_text(markdown))), length(issue_search_vector($3, $4, markdown))
-		  from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		spec.artifact, spec.number, key, title).Scan(&stored, &specPart, &written); err != nil {
-		t.Fatalf("read the spec's vectors: %v", err)
+	vectors := func(key, title string) (stored, specPart, written int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select length(v.search), length(search_vector('', search_document_text(v.markdown))), length(issue_search_vector($1, $2, v.markdown))
+			  from artifact_versions v join artifacts a on a.id = v.artifact_id and a.is_primary
+			 where a.issue_key = $1 and v.number = 1`, key, title).Scan(&stored, &specPart, &written); err != nil {
+			t.Fatalf("read %s's vectors: %v", key, err)
+		}
+		return stored, specPart, written
 	}
+	stored, specPart, firstWritten := vectors(textversionstest.Project+"-1", first)
 	if stored >= specPart {
 		t.Fatalf("the earlier form of the spec's vector holds %d lexemes, the vector the insert makes of the spec %d; the test needs it shorter", stored, specPart)
 	}
-	head := keywordEntries(map[uint64]struct{}{}, key, title)
+	_, _, retitleWritten := vectors(textversionstest.Project+"-2", retitle)
+	batch := readBatch(t, database, created-1, retitled)
+	decide := func(batch []event, bound batchBound) (decided, int) {
+		t.Helper()
+		tx, _ := textversionstest.BeginTransaction(t, database)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, batch, bound)
+		if err != nil {
+			t.Fatalf("decide the batch: %v", err)
+		}
+		return got, n
+	}
+	whole := batchBound{bytes: batchBytes, entries: batchEntries}
 
-	tx, at := textversionstest.BeginTransaction(t, database)
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	specs, err := readSpecVersions(ctx, tx, []specVersion{spec})
-	if err != nil {
-		t.Fatal(err)
+	if got, _ := decide(batch[:1], whole); got.Entries < firstWritten {
+		t.Errorf("the batch of ACME-1's create counts %d entries, below the %d lexemes the insert writes for it", got.Entries, firstWritten)
 	}
-	if counted := head + specs[spec].entries; counted < written {
-		t.Errorf("readSpecVersions counts %d entries for the spec (%d with the key and the title), below the %d lexemes the insert writes for %s",
-			specs[spec].entries, counted, written, key)
+	if got, _ := decide(batch[2:], whole); got.Entries < retitleWritten {
+		t.Errorf("the batch of ACME-2's retitle, measured from the issue's rows, counts %d entries, below the %d lexemes the insert writes for it",
+			got.Entries, retitleWritten)
 	}
-	rows, ok, err := readIssueRows(ctx, tx, key, at)
-	if err != nil || !ok {
-		t.Fatalf("read %s's rows: %t, %v", key, ok, err)
-	}
-	if counted := head + rows.specEntries; counted < written {
-		t.Errorf("readIssueRows counts %d entries for the spec (%d with the key and the title), below the %d lexemes the insert writes for %s",
-			rows.specEntries, counted, written, key)
+	seen := map[uint64]struct{}{}
+	firstHead := keywordEntries(seen, textversionstest.Project+"-1", first)
+	secondHead := keywordEntries(seen, textversionstest.Project+"-2", second)
+	bound := batchBound{bytes: batchBytes, entries: firstHead + specPart + secondHead + stored}
+	if got, n := decide(batch[:2], bound); n != 1 || len(got.Versions) != 1 || got.Entries < firstWritten {
+		t.Errorf("a bound of %d entries, which the two creates' stored counts fit and their exact counts pass, decided %d events, %d versions and %d entries; "+
+			"want ACME-1's create alone, at least the %d lexemes the insert writes for it", bound.entries, n, len(got.Versions), got.Entries, firstWritten)
 	}
 }
+
+// TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound writes largeSpecIssues issues,
+// each with a spec of path-shaped words of about largeSpecBytes, and decides their creates in one
+// batch under a statement bound of largeSpecBound, with a bound on bytes that admits the first
+// event alone. The parse of every spec the events name takes Postgres several times that bound;
+// the batch's first cut reads only the specs' bytes and stored vectors, and it parses only the
+// spec it admits, under the bound its bytes set. So Postgres ends no statement of the decision
+// (57014, query_canceled), and the batch counts at least the lexemes the insert writes for its
+// issue.
+func TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedProject(t, database)
+	broker := events.NewBroker()
+	ctx := t.Context()
+	line := "See /the/route and /a/of/x.go at host.example.com/one/two, alpha_beta_gamma v1.2.3\n"
+	spec := "# Spec\n\n" + strings.Repeat(line, largeSpecBytes/len(line))
+	var created []int64
+	for n := 1; n <= largeSpecIssues; n++ {
+		created = append(created, createIssue(t, database, broker, n, fmt.Sprintf("Rotate the keys %d", n), spec))
+	}
+	batch := readBatch(t, database, created[0]-1, created[len(created)-1])
+	var written int64
+	if err := database.Pool.QueryRow(ctx, `select length(issue_search_vector($1, $2, $3))`,
+		textversionstest.Project+"-1", "Rotate the keys 1", spec).Scan(&written); err != nil {
+		t.Fatalf("read the lexemes the insert writes for ACME-1: %v", err)
+	}
+
+	tx, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, batchStatementQuery, largeSpecBound); err != nil {
+		t.Fatalf("bound the decision's statements: %v", err)
+	}
+	got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, batch, batchBound{bytes: 1, entries: batchEntries})
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) && pgError.Code == "57014" {
+		t.Fatalf("Postgres ended a statement of the decision of %d creates under its bound of %s (57014): %v", len(batch), largeSpecBound, err)
+	}
+	if err != nil {
+		t.Fatalf("decide the batch: %v", err)
+	}
+	if n != 1 || got.Entries < written {
+		t.Errorf("the batch bound to 1 byte decided %d events and %d entries; want ACME-1's create alone, at least the %d lexemes the insert writes for it",
+			n, got.Entries, written)
+	}
+}
+
+// largeSpecIssues, largeSpecBytes and largeSpecBound size
+// TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound: the test server parses about
+// 4 MB of the spec's words a second, so all the specs, 8 MB, take it about 2 s, eight times the
+// bound, and one spec about 50 ms.
+const (
+	largeSpecIssues = 32
+	largeSpecBytes  = 256 << 10
+	largeSpecBound  = "250ms"
+)
