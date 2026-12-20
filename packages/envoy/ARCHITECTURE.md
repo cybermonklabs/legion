@@ -23,6 +23,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
+  The resolver reads the head subject through its caller's reader and only as far as the rows it reaches need, so a confirmed registration resolves with no read of it and a context's churn does not raise the cost of the next change.
 
 - `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
   The edge relay, fan-out and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.

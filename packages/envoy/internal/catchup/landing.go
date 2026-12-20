@@ -52,6 +52,17 @@ type landing struct {
 // it has, so a head subject that still names an older revision lost h's record to the stream's
 // limits. A value that has nothing to land, a key with no message, has landed.
 func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head) (landing, error) {
+	return s.landingWait(ctx, conn, h, s.currentHeadEpoch)
+}
+
+// awaitLandingIn is awaitLanding under epoch, the bucket's source as its caller read it with both
+// streams' state, so a classification reads that state once for all its reads of the head subject.
+func (s *Service) awaitLandingIn(ctx context.Context, conn *bus.Client, h head, epoch headEpoch) (landing, error) {
+	return s.landingWait(ctx, conn, h, func(context.Context, *bus.Client) (headEpoch, error) { return epoch, nil })
+}
+
+// landingWait is awaitLanding under the epoch epochOf reads within the wait.
+func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, epochOf func(context.Context, *bus.Client) (headEpoch, error)) (landing, error) {
 	if h.revision == 0 || h.marker {
 		return landing{}, nil
 	}
@@ -70,7 +81,7 @@ func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head) (l
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
 	defer cancel()
-	epoch, err := s.currentHeadEpoch(wait, conn)
+	epoch, err := epochOf(wait, conn)
 	if err != nil {
 		return landing{}, s.landingEnded(ctx, wait, err)
 	}

@@ -70,7 +70,11 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 		{"row 1: resolver unavailable, registered", func(in *catchup.ClassInput) {
 			in.Evidence.Head.Registration.Witness.Identity.Revision = new(uint64(99))
 		}, catchup.ClassUnavailable, 1, false, 0, 0},
-		{"row 1: resolver unavailable, retirement", func(in *catchup.ClassInput) { retireClass(in, true); in.Evidence.RecordsRead = false }, catchup.ClassUnavailable, 1, false, 0, 0},
+		{"row 1: resolver unavailable, retirement", func(in *catchup.ClassInput) {
+			retireClass(in, true)
+			in.Evidence.Head.Registration.Witness.Identity.Revision = new(uint64(99))
+		}, catchup.ClassUnavailable, 1, false, 0, 0},
+		{"row 1: the retirement's own record read failed", func(in *catchup.ClassInput) { retireClass(in, true); in.Evidence.RecordsRead = false }, catchup.ClassUnavailable, 1, false, 1, 0},
 		{"row 2: lost registered head (17)", func(in *catchup.ClassInput) {
 			in.Evidence.Head.Lost = "kept"
 			in.Evidence.Head.Registration.Identity.Origin = "invalid identity"
@@ -95,7 +99,11 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 		{"row 5: retirement resolved only by the fallback", func(in *catchup.ClassInput) { retireClass(in, false); fallback(in) }, catchup.ClassUnknown, 5, false, 6, 0},
 		{"row 6: retirement whose own record left (25g)", func(in *catchup.ClassInput) { retireClass(in, false) }, catchup.ClassUnknown, 6, false, 1, 0},
 		{"row 7: retirement, row-1 pair", func(in *catchup.ClassInput) { retireClass(in, true) }, catchup.ClassRetired, 7, false, 1, 30},
-		{"row 7: retirement, row-4 pair", func(in *catchup.ClassInput) { excluded(in); retireClass(in, true) }, catchup.ClassRetired, 7, false, 4, 30},
+		{"row 7: retirement, row-4 pair", func(in *catchup.ClassInput) {
+			excluded(in)
+			in.Evidence.Records = nil
+			retireClass(in, true)
+		}, catchup.ClassRetired, 7, false, 4, 30},
 		{"row 8: registration, row-1 pair", func(_ *catchup.ClassInput) {}, catchup.ClassRegistered, 8, false, 1, 20},
 		{"row 8: follow, row-4 pair", func(in *catchup.ClassInput) {
 			excluded(in)
@@ -114,6 +122,8 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			in := classificationInput(t)
 			c.edit(&in)
+			records := &countedRecords{Records: contextstate.RecordsOf(in.Evidence)}
+			in.Records = records
 			got := catchup.Classify(in)
 			if got.Kind != c.kind || got.Row != c.row || got.Confirms() != c.confirms {
 				t.Fatalf("class = %+v, confirms %v; want kind %v row %d confirms %v", got, got.Confirms(), c.kind, c.row, c.confirms)
@@ -130,8 +140,22 @@ func TestClassifyDecidesEachRow(t *testing.T) {
 			if got.Kind == catchup.ClassRegistered && (got.Change != in.Evidence.Head.Registration.ID || got.Watermark != in.Evidence.Head.Registration.Watermark) {
 				t.Fatalf("class lost the registration's change or captured triple: %+v", got)
 			}
+			if (c.row == 2 || c.row == 3 || c.row == 8 && c.resolution == 1) && records.calls != 0 {
+				t.Fatalf("read the head subject %d times, want no read", records.calls)
+			}
 		})
 	}
+}
+
+// countedRecords counts the reads of the head subject a classification makes.
+type countedRecords struct {
+	contextstate.Records
+	calls int
+}
+
+func (c *countedRecords) Next(from uint64) (contextstate.Record, bool, error) {
+	c.calls++
+	return c.Records.Next(from)
 }
 
 func resolutionStream(t testing.TB, identity string) string {

@@ -219,10 +219,12 @@ func notificationsSourcePrefix(ctx context.Context, conn *bus.Client) (string, e
 	return sourcePrefix(status.Sources), nil
 }
 
-// corruptHeadRecord is a sourced record whose body does not decode. Classification keeps its
-// position as evidence, where every other reader fails on it.
+// corruptHeadRecord is a sourced record whose body does not decode, at its sequence and source
+// revision, through epoch. Classification keeps its position as evidence, where every other reader
+// fails on it.
 type corruptHeadRecord struct {
 	seq, revision uint64
+	epoch         string
 	cause         error
 }
 
@@ -243,7 +245,7 @@ func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, e
 	}
 	var err error
 	if r.value, r.creation, err = decodeHeadValue(msg.Data); err != nil {
-		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
+		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, epoch: epoch, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
 	}
 	return r, true, nil
 }

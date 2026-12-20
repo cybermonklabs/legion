@@ -30,9 +30,20 @@ func (r Resolution) Fallback() bool {
 	return r.Outcome == listenerwire.CatchupResolutionPair && r.Row == 6
 }
 
-// ResolveRegistration gives the registration reg, whose accepted identity is identity, one pair,
-// unknown or unavailable from ev, by row 0 and then the first of rows 1 to 7 that matches.
+// ResolveRegistration resolves reg from ev and ev's own records (RecordsOf), as a reader that read
+// the head subject whole holds them.
 func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity, ev Evidence) Resolution {
+	return ResolveRegistrationFrom(reg, identity, ev, RecordsOf(ev))
+}
+
+// ResolveRegistrationFrom gives the registration reg, whose accepted identity is identity, one pair,
+// unknown or unavailable from ev and the head subject's records, by row 0 and then the first of
+// rows 1 to 7 that matches. It reads only the records the rows it reaches need: rows 1 and 2 none,
+// row 3 up to the registration's own record or the first current record above its revision, and
+// row 4 from B + 1 up to the first record that carries the registration. A read that fails, or a
+// record read that does not decode, is an incomplete read; ev.Records and ev.RecordsRead play no
+// part.
+func ResolveRegistrationFrom(reg listenerwire.CatchupHeadRegistration, identity listenerwire.CatchupHeadIdentity, ev Evidence, records Records) Resolution {
 	unavailable := func(cause string) Resolution { return outcome(listenerwire.CatchupResolutionUnavailable, 0, cause) }
 	if !native.ValidStreamID(identity.Origin) || revision(identity, ev.HeadRevision) == 0 ||
 		!sameIdentity(reg.Identity, ev.HeadRevision, identity, ev.HeadRevision) {
@@ -45,13 +56,8 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 	if reg.Witness != nil && !sameIdentity(reg.Witness.Identity, ev.HeadRevision, identity, ev.HeadRevision) {
 		return unavailable("a witness of another registration identity")
 	}
-	if !ev.HistoryRead || !ev.RecordsRead {
+	if !ev.HistoryRead {
 		return unavailable("an incomplete evidence read")
-	}
-	for _, record := range ev.Records {
-		if record.Corrupt {
-			return unavailable("a corrupt record")
-		}
 	}
 	chain, err := selectedHistory(ev.History)
 	if err != nil {
@@ -77,15 +83,22 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 	if birth.included {
 		return pair(2, *reg.Seq, reg.Stream)
 	}
-	carried := false
-	for _, record := range ev.Records {
-		if record.Head == nil || !sameIdentity(record.Head.Registration.Identity, record.Revision, identity, ev.HeadRevision) {
-			continue
-		}
-		carried = true
-		if firstRecordOf(record.Head.Registration.Identity, record.Revision, identity, ev.HeadRevision) {
-			return storedPair(chain, 3, record.Seq)
-		}
+	carries := func(r Record) bool {
+		return r.Head != nil && sameIdentity(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
+	}
+	own := func(r Record) bool {
+		return r.Head != nil && firstRecordOf(r.Head.Registration.Identity, r.Revision, identity, ev.HeadRevision)
+	}
+	carried, ownRevision := false, revision(identity, ev.HeadRevision)
+	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool {
+		carried = carried || carries(r)
+		return own(r) || past(r, ownRevision)
+	})
+	if err != nil {
+		return unavailable("an incomplete evidence read: " + err.Error())
+	}
+	if ended && own(end) {
+		return storedPair(chain, 3, end.Seq)
 	}
 	excluded := witness
 	if !excluded.excluded {
@@ -96,10 +109,12 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 		if ev.FirstSeq > b+1 || ev.FirstSeqAgain > b+1 {
 			return outcome(listenerwire.CatchupResolutionUnknown, 5, "a record above the excluded pair left the stream")
 		}
-		for _, record := range ev.Records {
-			if record.Seq > b && record.Head != nil && sameIdentity(record.Head.Registration.Identity, record.Revision, identity, ev.HeadRevision) {
-				return storedPair(chain, 4, record.Seq)
-			}
+		above, found, err := scan(records, b+1, carries)
+		if err != nil {
+			return unavailable("an incomplete evidence read: " + err.Error())
+		}
+		if found {
+			return storedPair(chain, 4, above.Seq)
 		}
 	}
 	if reg.Witness == nil && reg.Seq != nil && !birth.included {
@@ -116,8 +131,9 @@ func ResolveRegistration(reg listenerwire.CatchupHeadRegistration, identity list
 }
 
 // ChangePair is the pair of the head's newest change's own record, under the identity that first
-// stored it; retained is false once that record has left the stream.
-func ChangePair(ev Evidence) (p listenerwire.CatchupHeadPair, retained bool, err error) {
+// stored it; retained is false once that record has left the stream. It reads the head subject up
+// to that record or the first current record above its revision.
+func ChangePair(ev Evidence, records Records) (p listenerwire.CatchupHeadPair, retained bool, err error) {
 	if ev.Head == nil {
 		return p, false, nil
 	}
@@ -125,13 +141,16 @@ func ChangePair(ev Evidence) (p listenerwire.CatchupHeadPair, retained bool, err
 	if err != nil {
 		return p, false, err
 	}
-	for _, record := range ev.Records {
-		if record.Head != nil && firstRecordOf(record.Head.Change.Identity, record.Revision, ev.Head.Change.Identity, ev.HeadRevision) {
-			resolved := storedPair(chain, 0, record.Seq)
-			return *resolved.Pair, true, nil
-		}
+	change := ev.Head.Change.Identity
+	own := func(r Record) bool {
+		return r.Head != nil && firstRecordOf(r.Head.Change.Identity, r.Revision, change, ev.HeadRevision)
 	}
-	return p, false, nil
+	ownRevision := revision(change, ev.HeadRevision)
+	end, ended, err := scan(records, max(1, ev.FirstSeq), func(r Record) bool { return own(r) || past(r, ownRevision) })
+	if err != nil || !ended || !own(end) {
+		return p, false, err
+	}
+	return *storedPair(chain, 0, end.Seq).Pair, true, nil
 }
 
 func outcome(o listenerwire.CatchupResolutionOutcome, row uint64, cause string) Resolution {

@@ -4,6 +4,7 @@ go_library(
     name = "contextstate",
     srcs = [
         "compare.go",
+        "records.go",
         "reduce.go",
         "resolve.go",
         "source.go",

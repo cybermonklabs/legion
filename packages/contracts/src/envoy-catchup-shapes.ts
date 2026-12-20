@@ -2100,11 +2100,14 @@ const UNAVAILABLE: CatchupResolutionResult = { outcome: "unavailable", row: 7 };
 /**
  * The shared vectors of `ResolveRegistration`, test-written from its rows: each input that gives
  * `unavailable` before the rows and that a valid encoding holds, each of rows 1 to 7, and each of
- * the fifth row's three ways. In every vector one recorded restore kept ENVOY_NOTIFICATIONS's
- * sequences through 33, so a pair at 30 under the identity before it is included, one at 35
- * excluded with B = 33, and a pair under the archive's identity unreached. An accepted identity
- * whose origin is missing or no stream identity has no valid encoding: those are refused
- * encodings (CATCHUP_RESOLUTION_REFUSALS), and the resolver's own test builds them directly.
+ * the fifth row's three ways. The resolver reads only the records that the rows it reaches need,
+ * so a corrupt or unread record gives `unavailable` only where a scan reaches it; a corrupt record
+ * just past the end of each scan pins where that scan ends. In every vector one recorded restore
+ * kept ENVOY_NOTIFICATIONS's sequences through 33, so a pair at 30 under the identity before it is
+ * included, one at 35 excluded with B = 33, and a pair under the archive's identity unreached. An
+ * accepted identity whose origin is missing or no stream identity has no valid encoding: those are
+ * refused encodings (CATCHUP_RESOLUTION_REFUSALS), and the resolver's own test builds them
+ * directly.
  */
 export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
   resolutionVector("row 0: a witness for another registration identity", UNAVAILABLE_BEFORE_ROWS, {
@@ -2122,25 +2125,32 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     UNAVAILABLE_BEFORE_ROWS,
     { revision: null, followed: true }
   ),
-  resolutionVector("row 0: a corrupt record", UNAVAILABLE_BEFORE_ROWS, {
-    birth: KEPT,
-    witness: KEPT,
-    records: () => [{ seq: 51, revision: 14, head: null, corrupt: true }],
+  resolutionVector("row 0: a corrupt record that row 3's scan reads", UNAVAILABLE_BEFORE_ROWS, {
+    revision: null,
+    records: () => [{ seq: 51, revision: 12, head: null, corrupt: true }],
   }),
   resolutionVector("row 0: the recovery records not read whole", UNAVAILABLE_BEFORE_ROWS, {
     birth: KEPT,
     witness: KEPT,
     evidence: { history_read: false },
   }),
-  resolutionVector("row 0: the head subject not read whole", UNAVAILABLE_BEFORE_ROWS, {
-    birth: KEPT,
-    witness: KEPT,
+  resolutionVector("row 0: the head subject not read whole under row 3", UNAVAILABLE_BEFORE_ROWS, {
+    revision: null,
     evidence: { records_read: false },
   }),
   resolutionVector(
     "row 1: an included witness, every record expired",
     { outcome: "pair", row: 1, pair: KEPT },
     { birth: KEPT, witness: KEPT }
+  ),
+  resolutionVector(
+    "row 1: a confirmed registration reads no record, so a corrupt one decides nothing",
+    { outcome: "pair", row: 1, pair: KEPT },
+    {
+      birth: KEPT,
+      witness: KEPT,
+      records: () => [{ seq: 51, revision: 14, head: null, corrupt: true }],
+    }
   ),
   resolutionVector(
     "row 1: a witness under the current identity over an excluded birth pair",
@@ -2180,6 +2190,17 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
       revision: null,
       records: (head) => [{ seq: 30, revision: 12, head, corrupt: false }],
       evidence: { first_seq: 30, first_seq_again: 30 },
+    }
+  ),
+  resolutionVector(
+    "row 3: the scan ends at the own record, before a corrupt record",
+    { outcome: "pair", row: 3, pair: notificationPair(51, NOTIFICATIONS_NOW) },
+    {
+      revision: null,
+      records: (head) => [
+        { seq: 51, revision: 12, head, corrupt: false },
+        { seq: 52, revision: 13, head: null, corrupt: true },
+      ],
     }
   ),
   resolutionVector(
@@ -2236,6 +2257,19 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
       evidence: { first_seq: 34, first_seq_again: 34 },
     }
   ),
+  resolutionVector(
+    "row 4: the scan ends at the first carrying record above B, before a corrupt record",
+    { outcome: "pair", row: 4, pair: notificationPair(40, NOTIFICATIONS_NOW) },
+    {
+      birth: DROPPED,
+      witness: DROPPED,
+      records: (head) => [
+        { seq: 40, revision: 14, head, corrupt: false },
+        { seq: 41, revision: 15, head: null, corrupt: true },
+      ],
+      evidence: { first_seq: 34, first_seq_again: 34 },
+    }
+  ),
   resolutionVector("row 5 way 1: the first sequence is past B + 1", UNKNOWN, {
     birth: DROPPED,
     witness: DROPPED,
@@ -2251,6 +2285,18 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     birth: DROPPED,
     evidence: { first_seq: 34, first_seq_again: 34 },
   }),
+  resolutionVector(
+    "row 5 way 2: a later record ends row 3's scan, before a corrupt record",
+    UNKNOWN,
+    {
+      birth: DROPPED,
+      records: (head) => [
+        { seq: 40, revision: 14, head, corrupt: false },
+        { seq: 41, revision: 15, head: null, corrupt: true },
+      ],
+      evidence: { first_seq: 34, first_seq_again: 34 },
+    }
+  ),
   resolutionVector("row 5 way 2: an unreached birth pair, no witness and no own record", UNKNOWN, {
     birth: ARCHIVED,
   }),
