@@ -1,0 +1,12 @@
+# TestSimulation/saved/kill-before-commit: what driver d1 fed Step after its acquire.
+input 1 wake
+input 2 wake
+checkpoint 3 0
+recovered live exited missing
+turn_started 4 1
+reply 5 1 1 final none "t1s1_call_1" executor
+tool_planned 6 "t1s1_call_1"
+tool_started 7 "t1s1_call_1"
+tool_result 8 "t1s1_call_1" ok
+reply 9 1 2 final none
+turn_ended 10 1 done

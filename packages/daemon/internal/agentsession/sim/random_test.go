@@ -387,6 +387,8 @@ type simWorld struct {
 	// commands counts the executor commands in flight: an executor restarts or a machine dies only
 	// between them, since an executor in this process cannot die inside a call.
 	commands atomic.Int64
+	// faulted says whether a driver carries the plan's write faults: the first to take the lease.
+	faulted bool
 }
 
 type recon struct {
@@ -403,6 +405,11 @@ func (w *simWorld) acquired(s *simDriver, epoch int64) {
 	run := &stepRun{driver: s.name}
 	w.runs = append(w.runs, run)
 	w.current[s.name] = run
+	if !w.faulted {
+		w.faulted = true
+		s.killBefore, s.killAfter = int64(w.plan.killBefore), int64(w.plan.killAfter)
+		s.pauseAt, s.dropWrite = int64(w.plan.pauseAt), int64(w.plan.dropWrite)
+	}
 }
 
 func (w *simWorld) stepped(s *simDriver, from core.State, e core.Event) {
@@ -498,10 +505,6 @@ func (w *simWorld) startDriver() *simDriver {
 	w.mu.Lock()
 	w.generation++
 	s := &simDriver{name: fmt.Sprintf("d%d", w.generation), w: w, clock: clocktest.New(time.Unix(1_800_000_000, 0)), done: make(chan struct{})}
-	if w.generation == 1 {
-		s.killBefore, s.killAfter = int64(w.plan.killBefore), int64(w.plan.killAfter)
-		s.pauseAt, s.dropWrite = int64(w.plan.pauseAt), int64(w.plan.dropWrite)
-	}
 	w.drivers = append(w.drivers, s)
 	w.mu.Unlock()
 	d, err := driver.New(driver.Config{
