@@ -602,9 +602,9 @@ export function legionToolDescription(host: {
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
-    "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
-    "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
+    "(FAILED_TASKS_REQUIRED). Legion returns failed inputs whose work is not on main to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "When the work you attest reads several inputs, name every failed input, including those whose work is already on main. " +
+    "Work already on main cannot be returned: a failure that names it stands, and Legion records a defect for each named task on main, which the issue's next change carries. When every named task is on main, the step goes on as after a pass. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +

@@ -567,6 +567,11 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
+	if given.issue != nil && given.stored != nil {
+		if err := e.planBaseAncestryChanged(ctx, tx, *given.issue, given.stored); err != nil {
+			return writtenVersion{}, err
+		}
+	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
 	}

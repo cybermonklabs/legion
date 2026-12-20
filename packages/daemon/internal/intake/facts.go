@@ -2453,6 +2453,17 @@ type TaskJoined struct {
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
 
+type PassedHeadOnBase struct {
+	Issue      string
+	Generation uint64
+	Task       string
+	Head       string
+	Repo       string
+	Base       string
+}
+
+func (f PassedHeadOnBase) namedIssue() (string, bool) { return f.Issue, true }
+
 // AttestationRead is a route-time GitHub comparison fenced again under the fact lock.
 type AttestationRead struct {
 	Task     string

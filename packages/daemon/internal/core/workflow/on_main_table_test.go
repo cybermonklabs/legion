@@ -36,27 +36,30 @@ func TestOnMainTable(t *testing.T) {
 		want    []string
 		control []string
 	}{
-		// Row 7: an attester fails a done input whose work a person merged to main.
-		{name: "a_failure_naming_only_work_on_main_is_refused",
+		// Row 7: an attester fails done inputs whose work a person merged to main. The failure stands
+		// (R7): a defect of each is recorded, and t goes on past its one step, its own head's read asked.
+		{name: "a_failure_naming_only_work_on_main_stands",
 			start: msNoFailed(PullRequestOpen, PullRequestOpen), on: []string{"a", "c"},
 			event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
-				"task t: at=1 state=running wait= pass=0 pull=open joinAttempt=1",
+				"task t: at=1 state=passed wait= pass=0 pull=open joinAttempt=1",
 				"evidence a<-t pass", "evidence c<-t pass",
-				"effect refuse 409 FAILED_INPUTS_ON_MAIN"},
+				"effect record_defect", "effect record_defect", "effect notice",
+				"effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=1",
 				"evidence a<-t pass", "evidence c<-t pass",
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
-		// Sites 2a and 3: a task's own tester fails it where its work is on main.
-		{name: "an_own_testers_failure_of_work_on_main_is_refused",
+		// Sites 2a and 3: a task's own tester fails it where its work is on main. The failure stands
+		// (R7): m's defect is recorded, and m goes past its tester.
+		{name: "an_own_testers_failure_of_work_on_main_stands",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
-				"effect refuse 409 FAILED_INPUTS_ON_MAIN"},
+			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "evidence m<-m fail",
+				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",

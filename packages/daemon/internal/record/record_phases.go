@@ -94,6 +94,18 @@ type ReviewRead struct {
 	Entry int64  `json:"entry"`
 }
 
+// MainFailureSource identifies the phase row and run that reported a failure already on main.
+type MainFailureSource struct {
+	Task      string
+	Place     int64
+	StepTask  string
+	StepPlace int
+	ReportKey string
+	NoRun     bool
+	Entry     int64
+	Attempt   int64
+}
+
 // PhaseRow is the durable part of a role's work on one place of an issue's task — a step, the
 // retro or the merge (StepTask, StepPlace) — or on the issue where it has no plan rows; live claim
 // facts are joined for state.
@@ -124,6 +136,16 @@ type PhaseRow struct {
 	HandoffVersion int
 	HandoffReport  string
 	HandoffSession string
+	// HandoffKey identifies the report held by this row. A main-failure marker is loaded only
+	// when MainFailureDefectID names a defect of the same issue and its generation matches.
+	HandoffKey            string
+	MainFailureDefectID   int64
+	MainFailureGeneration int64
+	MainFailureEntry      int64
+	MainFailureAttempt    int64
+	MainFailureTask       string
+	MainFailurePlace      int64
+	MainFailureNoRun      bool
 	// BackwardMoves is how many times the issue moved back by each kind of move, keyed
 	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
 	// "reviewing-implementing", "merging-implementing" and the rest. It is counted on the

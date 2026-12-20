@@ -224,14 +224,10 @@ func inputDone(need Task) bool {
 	return isDone(need) || standsOnMain(need)
 }
 
-// onMainFailure says whether a failure names at least one task (failed, the tasks attestationReport
-// settles on: the tasks the report names, or the one input of a failure that names none) and every
-// task it names is on main (onMain), an implementing task failed by its own tester or reviewer
-// included. Such a failure is main's: no return can take that work back, so a current report of it
-// is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z
-// (INFRA-3570, (i)(a)): any current failure that names only merged work is refused. A late report
-// (attestationOf's late) is not refused: it is taken as main takes it, keeping no evidence (LEGION
-// 2026-12-18 17:14Z; main 689380f4 workflow/attestation.go:43-45).
+// onMainFailure says whether a failure names at least one task (failed) and every task it names is
+// on main (onMain), an implementing task failed by its own tester or reviewer included. Such a
+// failure holds no task (R7): no change of that work can answer it, so the defect the issue records
+// of it carries it to the next change (recordMergedDefects).
 func onMainFailure(s State, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
@@ -239,23 +235,92 @@ func onMainFailure(s State, failed []string) bool {
 	})
 }
 
-// returnsTask says whether the current report r would send t back: a test or step that fails, or,
-// where t stands at its review, the reviewer's row requests changes on t's own pull request, which
-// rejects the round (pullRound).
-func returnsTask(t Task, row Row, r Report) bool {
+// rowSendsBack says whether row, the completion of t's step at its place, would send t back: a test
+// or step that failed, or, where t stands at its review, the reviewer's row requests changes on t's
+// own pull request, which rejects the round (pullRound).
+func rowSendsBack(t Task, row Row) bool {
 	at := standing(t)
-	return (at == Testing || at == StepPhase) && r.Verdict == VerdictFail ||
+	return (at == Testing || at == StepPhase) && row.Verdict == VerdictFail ||
 		at == Reviewing && row.Decision.State == DecisionChangesRequested
 }
 
-// ownOnMainFailure says whether t's own pull request merged to main and the current report r would
-// send it back (returnsTask). LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes a task
-// whose own pull request merged to main, except to close it; a failure that would send it back is
-// refused, whether or not the plan attests and whatever inputs the failure names. LEGION confirmed on
-// 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
-// their work is on main through the merged task's head, so R7's refusal applies as written.
-func ownOnMainFailure(t Task, row Row, r Report) bool {
-	return onMain(t) && returnsTask(t, row, r)
+// namedFailed is each task the completion row of t's step at its place fails (R24: "its report names
+// each task that it attests and that failed"): at a step place of a plan that attests, whose step
+// attests inputs, the inputs row names, or its one input where it names none and fails, as
+// attestationOf settles them (attestationReport); at a step that attests nothing, t itself where
+// row would send it back (rowSendsBack).
+func namedFailed(s State, t Task, row Row) []string {
+	inputs := attestedInputs(s, t, t.At)
+	if !isStepPlace(t, t.At) || len(inputs) == 0 {
+		if rowSendsBack(t, row) {
+			return []string{t.ID}
+		}
+		return nil
+	}
+	fails := row.Verdict == VerdictFail || row.Role == Reviewer && (len(row.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
+	failed, code, _ := attestationReport(t.ID, inputs, row.FailedTasks, fails)
+	if code != "" {
+		return nil
+	}
+	return failed
+}
+
+// mergedFailure identifies a recorded on-main failure of this step's current run and join attempt.
+// A later merge does not turn an older returned failure into a recorded defect. A failure recorded
+// with no run of its step (MainFailureNoRun, a held claim's completion) stands only while the step
+// still has no run: a run started there is no longer that failure's run.
+func mergedFailure(s State, t Task, row Row) bool {
+	entry, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
+	return row.MainFailureRecorded && row.MainFailureNoRun == !ok && row.MainFailureEntry == entry.Entry &&
+		row.MainFailureAttempt == t.JoinAttempt
+}
+
+// mayRejoinAttester leaves a recorded failure's report in place for its source entry and join
+// attempt, including after the task advances to another step.
+func mayRejoinAttester(s State, t Task) bool {
+	for _, row := range s.Rows {
+		if row.Task == t.ID && row.Place <= t.At && mergedFailure(s, t, row) {
+			return false
+		}
+	}
+	return true
+}
+
+// recordMergedDefects records each named task on main, and marks this run's failure only where all
+// named tasks are on main: the marked row keeps the report's key, by which the runner ties the mark
+// to the defect it recorded for that report. No other row keeps a key.
+func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
+	named := namedFailed(st.s, t, row)
+	merged := onMainFailure(st.s, named)
+	key := ""
+	if merged {
+		key = r.Key
+	}
+	for _, id := range named {
+		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
+			st.recordDefect(t, id, r.Role, r.Commit, row.Summary, row.Record, key, merged)
+		}
+	}
+	if merged {
+		// Mark the row as the report wrote it, its reviewed head included (reviewedHead).
+		row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
+		entry, ok := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
+		row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = key, true, !ok
+		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
+	return merged
+}
+
+// recordDefect records the failed task and report with the source run of the finding: entry 0 and
+// NoRun where the step has no run, which the defect's words say. key is the report's key where the
+// failure names only work on main (allOnMain), else empty.
+func (st *stepping) recordDefect(t Task, failed, role, head, summary, record, key string, allOnMain bool) {
+	entry, ok := entryRun(st.s.Runs, t.ID, t.At, role)
+	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: role, Head: head,
+		Why: mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed, summary, record, !ok),
+		SourceTask: t.ID, SourcePlace: t.At, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
+		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok}})
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
@@ -587,13 +652,10 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 
 // attestationOf judges the inputs a report r of t attests (rules 14b and 14c): the evidence its
 // taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
-// current report that would send back a task whose own pull request merged to main is refused
-// (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
-// closed without merging, or merged at another head (implementsOnSettledPullRequest).
+// current completion of an implementation whose own pull request is closed without merging, or
+// merged at another head, is refused (implementsOnSettledPullRequest). A failure that names work
+// already on main is taken as any other: it stands (recordMergedDefects).
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
-	if current && ownOnMainFailure(t, row, r) {
-		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
-	}
 	if current && implementsOnSettledPullRequest(s, t, r) {
 		return nil, "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords(t.ID, r.Commit, s.PullRequest)
 	}
@@ -611,8 +673,6 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, code, words
 	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case !late && onMainFailure(s, failed):
-		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
 	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
 		return nil, "", ""
 	case t.Wait != "":
@@ -808,7 +868,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 		return true
 	}
 	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
-		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
+		taskAttested(st.s, t.ID) && attesterCovered(st.s, t, t.ID) && containsAttestationHeads(st.s, t)
 }
 
 // WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
@@ -845,9 +905,9 @@ func (st *stepping) waitAttestation(ti int) {
 // A failed attestation is revoked on the implementation task it attested, which goes back to its
 // implementer by the ordinary entry (the owner's rule, INFRA-3570): a done or verifying input
 // returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
-// An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
-// since no return can take that work back; a failure every one of whose failed inputs is such an
-// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). The tasks that need a
+// An input whose work is already on main (onMain) stays, since no return can take that work back:
+// its defect is recorded instead (recordMergedDefects), and a failure every one of whose failed
+// inputs is such an input goes on as after a pass and reaches no return. The tasks that need a
 // failed input are told its failed head only where it can go back: an input whose work is on main is
 // told to nobody (main's returnable, workflow/attestation.go:427-436 at cybermonklabs/legion#9982's
 // 22fa0ba1). A failure that holds
@@ -1018,7 +1078,7 @@ func (st *stepping) settleAttestations() {
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
-		if !implements(t) && ready && t.At != 0 &&
+		if !implements(t) && ready && t.At != 0 && mayRejoinAttester(st.s, t) &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti)
@@ -1034,19 +1094,22 @@ func (st *stepping) settleAttestations() {
 		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
 			continue
 		}
-		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
+		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
+		// after a pass, so it is neither a rejection nor a review the wait is held for.
+		merged := mergedFailure(st.s, t, row)
+		rejected := (row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
 		// report (rejoinedRow).
-		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
+		if !implements(t) && mayRejoinAttester(st.s, t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
 			continue
 		}
 		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
 		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
 		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
-		if step.Phase == Reviewing && !onMain(t) &&
+		if step.Phase == Reviewing && !onMain(t) && !merged &&
 			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue
@@ -1085,7 +1148,7 @@ func (st *stepping) finishAttested() {
 			}
 			st.queueAttestationRead(round, t)
 			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
-				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
+				!attesterCovered(round, t, t.ID) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
 				continue
 			}
 			done := st.s.Tasks[i]
@@ -1193,9 +1256,12 @@ func ownHeadCovered(t Task) bool {
 	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
-// attesterCovered says whether every input every attesting step of t reads passed at its input's
-// passed head.
-func attesterCovered(s State, t Task) bool {
+// attesterCovered says whether every input every attesting step of t reads is covered at its input's
+// passed head, read at a head of t's: passed there, or, for an input other than task whose work is
+// already on main (onMain), failed there, since such a fail holds no task but the one it fails (R7).
+// task is the task the cover is read for: t at its own gate and finish, the attested task at its
+// finish (taskAttested), so a fail never lets on the task it fails.
+func attesterCovered(s State, t Task, task string) bool {
 	for p := int64(1); p <= int64(len(t.Line)); p++ {
 		if !isStepPlace(t, p) {
 			continue
@@ -1203,8 +1269,9 @@ func attesterCovered(s State, t Task) bool {
 		for _, id := range attestedInputs(s, t, p) {
 			input, _ := taskOf(s.Tasks, id)
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
+			covers := a.Verdict == VerdictPass || a.Verdict == VerdictFail && id != task && onMain(input)
 			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
-				a.SourceHead != input.PassedHead || a.Verdict != VerdictPass || a.ReadHead == "" {
+				a.SourceHead != input.PassedHead || !covers || a.ReadHead == "" {
 				return false
 			}
 		}
@@ -1213,8 +1280,8 @@ func attesterCovered(s State, t Task) bool {
 }
 
 // taskAttested says whether every attester that reads task, and every attester of each input such
-// an attester co-reads with it, covered its inputs: a co-read input stays returnable until each of
-// those attesters passed.
+// an attester co-reads with it, covered its inputs for task (attesterCovered): a co-read input stays
+// returnable until each of those attesters passed it, or failed it where its work is on main.
 func taskAttested(s State, task string) bool {
 	required := []string{task}
 	for grew := true; grew; {
@@ -1230,7 +1297,7 @@ func taskAttested(s State, task string) bool {
 			if !slices.ContainsFunc(inputs, func(id string) bool { return slices.Contains(required, id) }) {
 				continue
 			}
-			if !attesterCovered(s, attester) {
+			if !attesterCovered(s, attester, task) {
 				return false
 			}
 			for _, id := range inputs {

@@ -145,6 +145,11 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
+		if !row.MainFailureRecorded || row.ReportKey != written.HandoffKey || row.MainFailureNoRun != written.MainFailureNoRun ||
+			row.MainFailureEntry != written.MainFailureEntry || row.MainFailureAttempt != written.MainFailureAttempt {
+			written.MainFailureDefectID = 0
+		}
+		written.HandoffKey = row.ReportKey
 		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
@@ -254,6 +259,9 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		if task.PassedHead != before.PassedHead && task.PassedHead != "" {
 			if err := c.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task.ID, task.PassedHead); err != nil {
+				return "", err
+			}
+			if err := record.EnqueueBaseAncestryRead(ctx, tx, c.store, issue.Key, issue.Generation, c.flow.Now()); err != nil {
 				return "", err
 			}
 		}

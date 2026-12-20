@@ -7,7 +7,8 @@ import (
 )
 
 // The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
-// restated Witnesses/DoneInputs.
+// restated Witnesses/DoneInputs, but for a failure that names work on main, which stands (R7, doc.go's
+// "To take a failure of work on main"): its want is that rule's.
 
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
@@ -73,17 +74,25 @@ func TestRevokeTable_OnMainInputSkipped(t *testing.T) {
 	wantWaiting(t, got, effects, "t", 1)
 }
 
-func TestRevokeTable_AllOnMainRefused(t *testing.T) {
+// t fails a and c, both done and on main: the failure stands, the issue records a defect of each,
+// and t goes on as after a pass, past its one step, with no input returned. The fault it catches is
+// a failure of work on main that returns that work, holds t, records no defect, or is refused.
+func TestRevokeTable_AllOnMainStands(t *testing.T) {
 	start := inputsIn(TaskDone, TaskDone, PullRequestMerged, PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))
-	want := start
-	want.LastEffect = start.LastEffect + 1
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refused failure changed the state; want it as it was but for LastEffect")
+	if k, want := effectKinds(effects), []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep, EffectReadInputs}; !slices.Equal(k, want) {
+		t.Fatalf("effects %v, want %v", k, want)
 	}
-	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 ||
-		effects[0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
-		t.Errorf("effects %+v, want one refusal 409 FAILED_INPUTS_ON_MAIN", effects)
+	if defects := recordedDefects(effects); len(defects) != 2 || defects[0].Task != "a" || defects[1].Task != "c" {
+		t.Errorf("the failure recorded the defects %+v, want one of a, then one of c", defects)
+	}
+	if x := taskIn(t, got, "t"); x.State != TaskPassed || x.Wait != "" || x.Pass != 0 {
+		t.Errorf("attester t is %s, waiting for %q, pass %d; want it passed, waiting for nothing, pass 0", x.State, x.Wait, x.Pass)
+	}
+	for i := range 2 {
+		if !reflect.DeepEqual(got.Tasks[i], start.Tasks[i]) {
+			t.Errorf("input %s is %+v, want it as it was: its work is on main", start.Tasks[i].ID, got.Tasks[i])
+		}
 	}
 }
 
@@ -132,17 +141,20 @@ func revokeWithD(aPull string) State {
 	return s
 }
 
-// Main9982.lean merged_input_told_to_nobody, its row 12: t fails a and c, both done; a's own pull
-// request merged to main. c goes back; d, which needs a, is told nothing: merged work failed is told
-// to nobody.
+// Main9982.lean merged_input_told_to_nobody, its row 12, with R7's defect: t fails a and c, both
+// done; a's own pull request merged to main. a's defect is recorded and a stays; c goes back; d,
+// which needs a, is told nothing: merged work failed is told to nobody.
 func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	start := revokeWithD(PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))
-	if k, want := effectKinds(effects), []EffectKind{EffectOweTask, EffectOpen, EffectEndStep}; !slices.Equal(k, want) {
-		t.Errorf("effects %v, want %v", k, want)
+	if k, want := effectKinds(effects), []EffectKind{EffectRecordDefect, EffectOweTask, EffectOpen, EffectEndStep}; !slices.Equal(k, want) {
+		t.Fatalf("effects %v, want %v", k, want)
 	}
-	if effects[0].Owe.Task != "c" {
-		t.Errorf("the failure owes task %s, want c", effects[0].Owe.Task)
+	if effects[0].Defect.Task != "a" {
+		t.Errorf("the failure records a defect of task %s, want a", effects[0].Defect.Task)
+	}
+	if effects[1].Owe.Task != "c" {
+		t.Errorf("the failure owes task %s, want c", effects[1].Owe.Task)
 	}
 	if !reflect.DeepEqual(got.Tasks[0], start.Tasks[0]) {
 		t.Errorf("input a is %+v, want it as it was: its work is on main", got.Tasks[0])

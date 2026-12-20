@@ -307,11 +307,12 @@ func proveTaskHead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id str
 }
 
 type attestationFixture struct {
-	t      *testing.T
-	pool   *pgxpool.Pool
-	engine *Engine
-	issue  record.Issue
-	pulls  map[string]record.PullRequest
+	t              *testing.T
+	pool           *pgxpool.Pool
+	engine         *Engine
+	issue          record.Issue
+	pulls          map[string]record.PullRequest
+	completionHead string
 }
 
 func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture {
@@ -380,6 +381,26 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	return f
 }
 
+const mergedFailureHead = "0123456789abcdef0123456789abcdef01234567"
+
+func (f *attestationFixture) useMergedFailureHead() {
+	f.t.Helper()
+	f.completionHead = mergedFailureHead
+	pr := f.pulls["c"]
+	pr.HeadSHA = mergedFailureHead
+	f.pulls["c"] = pr
+	seedPR(f.t, f.pool, pr)
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(f.t.Context(), tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		inputs, _ := stored.JoinInputs("c")
+		return records.SetJoinedHeads(f.t.Context(), tx, f.issue.Key, 1, "c", mergedFailureHead, inputs)
+	})
+}
+
 // assertAttestationRun fails unless run generation of key selects task attestation
 // (record.RunRetro.TaskAttestations), so a test on attestationPool cannot walk a legacy-mode run
 // unseen.
@@ -398,6 +419,9 @@ func assertAttestationRun(t *testing.T, pool *pgxpool.Pool, key string, generati
 func (f *attestationFixture) complete(id string, role claim.Role, agent claim.Agent, verdict, report string, failed ...string) intake.Result {
 	f.t.Helper()
 	fact := completedBy(f.t, f.issue.Key, role, agent, id, verdict)
+	if f.completionHead != "" {
+		fact.Commit = f.completionHead
+	}
 	fact.HandoffRecord, fact.FailedTasks = report, failed
 	fact.Entry = taskRoleRun(f.t, f.pool, f.engine, f.issue.Key, id, role).Entry.Entry
 	key := report
@@ -420,6 +444,45 @@ func attestationMessages(t *testing.T, pool *pgxpool.Pool, issue string) []recor
 		messages = append(messages, payload.(record.CapPrompt))
 	}
 	return messages
+}
+
+// mergedDefect is a defect of an issue as these tests compare it: its kind, the role and head it was
+// reported for, and its text.
+type mergedDefect struct {
+	kind record.DefectKind
+	role claim.Role
+	head string
+	text string
+}
+
+// wantDefects fails unless the defects of key, oldest first, are want, each of generation 1 and
+// open, and the owning architect was told of each in its turn (defect-reported, naming its text).
+func wantDefects(t *testing.T, pool *pgxpool.Pool, key string, want ...mergedDefect) {
+	t.Helper()
+	var stored []record.Defect
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		stored, err = record.NewStore().Defects(t.Context(), tx, key)
+		return err
+	})
+	got := make([]mergedDefect, 0, len(stored))
+	for _, d := range stored {
+		if d.Generation != 1 || !d.Open() {
+			t.Errorf("defect %d of %s is of generation %d, open %t; want generation 1, open", d.ID, key, d.Generation, d.Open())
+		}
+		got = append(got, mergedDefect{kind: d.Kind, role: d.Role, head: d.Head, text: d.Text})
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the defects of %s are %+v, want %+v", key, got, want)
+	}
+	notices := noticesOf(t, pool, key, "defect-reported")
+	if len(notices) != len(want) {
+		t.Fatalf("the defect-reported notices of %s are %+v, want one for each of %d defects", key, notices, len(want))
+	}
+	for i, notice := range notices {
+		if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, want[i].text) {
+			t.Errorf("defect-reported notice %d of %s is %+v, want one to the architect naming %q", i, key, notice, want[i].text)
+		}
+	}
 }
 
 // deliverStart stands for the outbox running the one queued start of role's step of task, after
@@ -1160,28 +1223,32 @@ func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.
 }
 
 // C implements, and its own pull request merged into the issue's base. C's own tester fails C: the
-// failure names only merged work, which no return can take back, so it is refused as the failure
-// of main (FAILED_INPUTS_ON_MAIN), unspent, and C is not returned.
+// failure names only merged work, which no return can take back, so it stands (R7). The completion is
+// taken, the issue records a defect of C at the tester's head that holds its report, the architect
+// is told, and C goes on as a pass of its tester moves it: past its last step and through its merge,
+// which its own merged pull request has already made, done at the merge.
 //
-// The fault it catches is the refusal reaching only a task with no implementation step, so the
-// own tester of merged work sends that work back.
-func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+// The faults it catches are such a failure refused (FAILED_INPUTS_ON_MAIN, unspent, as before R7),
+// taken with no defect recorded, sending merged work back to its implementer, or leaving C anywhere
+// a pass of its tester does not.
+func TestAnOwnTestersFailureOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, state: record.TaskRunning, place: stepPlace(2)})
+	f.useMergedFailureHead()
 	pr := f.pulls["c"]
 	pr.State = record.PullRequestMerged
 	seedPR(t, f.pool, pr)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", "head-c")
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", mergedFailureHead)
 	})
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
-	result := f.complete("c", claim.RoleTester, "test-c", "fail", "c-failed")
-	if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
-		t.Fatalf("C's own tester's failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
-	}
-	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place != stepPlace(2) || c.Counts.Pass != 0 {
-		t.Fatalf("C after its own tester's refused failure = %+v, want it at its tester step, not returned", c)
+	mustTake(t, "C's own tester's failure of merged C", f.complete("c", claim.RoleTester, "test-c", "fail", "c-failed"))
+	wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleTester, head: mergedFailureHead,
+		text: "Step 2 (tester) of task c of LEGION-208 failed task c, whose work is already on main, so no return can take it back. " +
+			"Its report (record c-failed): done"})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskDone || c.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || c.Counts.Pass != 0 {
+		t.Fatalf("C after its own tester's failure = %+v, want it done at its merge, as a pass leaves it, not returned", c)
 	}
 }
 
@@ -1214,20 +1281,29 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 }
 
 // C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
-// back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
-// unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
+// back. A failure that names A stands (R7): it is taken, the issue records a defect of A that holds
+// C's report, and the architect is told. A failure that names A alone holds no task, so C goes on
+// past its one step and B stays; a failure that names A and B returns B alone, and D, which builds
 // on A, is told nothing of A's failure, since A stands and will not change.
 //
 // The faults it catches are a failure that sends back merged work, after that work released the
-// tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.
+// tasks that need it; a failure of merged work refused (FAILED_INPUTS_ON_MAIN, as before R7), taken
+// with no defect recorded, or holding C; and a notice to A's dependents that A failed and has a head
+// to decide on.
 func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		failed []string
+		// defect is the text of A's defect: the record names the completion's report.
+		defect string
 	}{
-		{name: "it names only merged work", failed: []string{"a"}},
-		{name: "it names merged work and other work", failed: []string{"a", "b"}},
+		{name: "it names only merged work", failed: []string{"a"},
+			defect: "Step 1 (tester) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
+				"Its report (record failed-a): done"},
+		{name: "it names merged work and other work", failed: []string{"a", "b"},
+			defect: "Step 1 (tester) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
+				"Its report (record failed-a-b): done"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1236,22 +1312,27 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			f.useMergedFailureHead()
 			pr := f.pulls["a"]
 			pr.State = record.PullRequestMerged
 			seedPR(t, f.pool, pr)
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 			result := f.complete("c", claim.RoleTester, "test-c", "fail", "failed-"+strings.Join(tc.failed, "-"), tc.failed...)
+			mustTake(t, "a failure naming merged work", result)
+			wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleTester, head: mergedFailureHead, text: tc.defect})
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 				t.Fatalf("A, whose own pull request merged, after a failure naming it = %+v, want it passed and not returned", a)
 			}
 			if len(tc.failed) == 1 {
-				if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
-					t.Fatalf("a failure naming only merged work = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
+				if c := tasks["c"]; c.State != record.TaskPassed || c.Counts.Pass != 0 {
+					t.Fatalf("C after a failure naming only merged A = %+v, want it passed past its tester step", c)
+				}
+				if b := tasks["b"]; b.State != record.TaskPassed || b.Counts.Pass != 0 {
+					t.Fatalf("B after a failure that did not name it = %+v, want it passed and not returned", b)
 				}
 				return
 			}
-			mustTake(t, "a failure naming merged work and other work", result)
 			if b := tasks["b"]; b.State != record.TaskRunning || b.Counts.Pass != 1 {
 				t.Fatalf("B after a failure naming it beside merged A = %+v, want it returned once", b)
 			}
@@ -1265,26 +1346,32 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 }
 
 // C reviews A alone, and A's own pull request merged. A maintainer requests changes on C's review.
-// The failure names only merged work, which no return can take back, so it is main's: A is not
-// returned, C does not wait for an attestation, C's reviewer is told once that the failure is
-// main's, and its report of that failure is refused FAILED_INPUTS_ON_MAIN. A's implementer is told
-// nothing, and the reviewer is not started again.
+// The failure names only merged work, which no return can take back, so the rejection is not
+// applied: A is not returned, C does not wait for an attestation, and C's reviewer is told once that
+// the failure is main's. The reviewer's report of that failure stands (R7): it is taken, the issue
+// records a defect of A that holds the report, the architect is told, and C goes on as a pass of its
+// review moves it: C's line ends in Legion's merge, so the merge's gate holds it at its review step,
+// waiting for the read of its own head that the gate asks. A's implementer is told nothing, and the
+// reviewer is not started again.
 //
 // The faults it catches are a rejection of merged work that leaves C waiting for an attestation no
-// return will bring, a late report that tells A's implementer of a failure it was never returned
-// for, and a rejoin that starts the reviewer again with no word that the failure is main's.
-func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+// return will bring, the report of it refused (FAILED_INPUTS_ON_MAIN, as before R7) or taken with no
+// defect recorded, a report of it that leaves C anywhere a pass of its review does not, a late report
+// that tells A's implementer of a failure it was never returned for, and a rejoin that starts the
+// reviewer again with no word that the failure is main's.
+func TestARejectedReviewOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	f.useMergedFailureHead()
 	merged := f.pulls["a"]
 	merged.State = record.PullRequestMerged
 	seedPR(t, f.pool, merged)
 	reviewers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c"))
 	pr := f.pulls["c"]
 	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+		CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
 	mustTake(t, "the rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
 	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
@@ -1296,14 +1383,25 @@ func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	told := func(when string) {
 		t.Helper()
 		messages := attestationMessages(t, f.pool, f.issue.Key)
-		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failure is main's") {
-			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the failure is main's", when, messages)
+		// The reviewer is told to complete with the failure, which R7 takes and records as a defect,
+		// not to approve and pass, which would drop the failure from the step's report.
+		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failure is main's") ||
+			!strings.Contains(messages[0].Body, "Complete this step with its failure, naming those tasks") ||
+			strings.Contains(messages[0].Body, "then pass this step") {
+			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the failure is main's, telling it to complete with the failure", when, messages)
 		}
 	}
 	told("after the rejection")
-	report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
-	if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
-		t.Fatalf("the reviewer's report of the failure of merged A = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
+	mustTake(t, "the reviewer's report of the failure of merged A", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
+	wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
+		text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
+			"Its report (record review-report): done"})
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
+		c.StepWait != record.StepWaitAttestation || c.Counts.Pass != 0 {
+		t.Fatalf("C after its reviewer's report of the failure of merged A = %+v, want it held at the merge's gate at its review step, as a pass holds it", c)
+	}
+	if _, asked := f.queuedRead("c"); !asked {
+		t.Fatal("the merge's gate holds C with no read of its head asked")
 	}
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
@@ -1596,12 +1694,17 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 
 // C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
 // While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
-// into the issue's base, the failure names only merged work, so it is main's: C is not sent back,
-// and C's reviewer is told once that the failure is main's.
+// into the issue's base, the failure names only merged work, so the rejection is not applied: C is
+// not sent back, and C's reviewer is told once that the failure is main's. The reviewer's report of
+// that failure stands (R7): it is taken, the issue records a defect of C that holds the report, the
+// architect is told, and C goes on as a pass of its review moves it: past its last step and through
+// its merge, which its own merged pull request has already made, done at the merge.
 //
-// The fault it catches is the review path asking whether a failure is main's only for a task that
-// implements nothing, so an implementing task's own review sends merged work back.
-func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+// The faults it catches are the review path asking whether a failure is main's only for a task that
+// implements nothing, so an implementing task's own review sends merged work back, the report of
+// the failure of merged C refused (FAILED_INPUTS_ON_MAIN, as before R7) or taken with no defect, and
+// that report leaving C anywhere a pass of its review does not.
+func TestAnOwnReviewRejectionOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{false, true} {
 		name := "its pull request open"
@@ -1612,6 +1715,9 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 			t.Parallel()
 			f := newAttestationFixture(t,
 				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
+			if merged {
+				f.useMergedFailureHead()
+			}
 			pr := f.pulls["c"]
 			if merged {
 				pr.State = record.PullRequestMerged
@@ -1640,10 +1746,10 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 				t.Fatalf("C, its own pull request merged, after its own review's rejection = %+v, told %d times; want it not sent back, told once", c, told)
 			}
 			if merged {
-				report := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
-				if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
-					t.Fatalf("C's own reviewer's report of the failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
-				}
+				mustTake(t, "C's own reviewer's report of the failure of merged C", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
+				wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
+					text: "Step 2 (reviewer) of task c of LEGION-208 failed task c, whose work is already on main, so no return can take it back. " +
+						"Its report (record review-report): done"})
 				applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 					return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 				})
@@ -1653,8 +1759,9 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 						again++
 					}
 				}
-				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.Counts.Pass != 0 {
-					t.Fatalf("after the refused report and a settle, C = %+v, its reviewer told %d times; want C not sent back, told once", c, again)
+				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.State != record.TaskDone ||
+					c.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || c.Counts.Pass != 0 {
+					t.Fatalf("after the report and a settle, C = %+v, its reviewer told %d times; want C done at its merge, as a pass leaves it, not sent back, told once", c, again)
 				}
 			}
 		})

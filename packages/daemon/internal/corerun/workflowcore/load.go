@@ -117,6 +117,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
+	dropStartedNoRunMarks(s.Rows, s.Runs)
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
 		return workflow.State{}, err
 	}
@@ -265,6 +266,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
+	t.PassedHeadOnMain = l.task.PassedHeadOnBase != "" && l.task.PassedHeadOnBase == l.task.PassedHead
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -500,7 +502,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		}
 		place := l.rowPlace(row)
 		own[key{l.task.Task, place, row.Role}] = true
-		if read, ok := rowAt(l, place, row); ok {
+		if read, ok := rowAt(l, place, row, issue.Generation); ok {
 			rows = append(rows, read)
 		}
 	}
@@ -510,7 +512,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 				if l.role(p) != row.Role || own[key{l.task.Task, p, row.Role}] {
 					continue
 				}
-				if read, ok := rowAt(l, p, row); ok {
+				if read, ok := rowAt(l, p, row, issue.Generation); ok {
 					rows = append(rows, read)
 				}
 			}
@@ -524,15 +526,34 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 
 // rowAt is row as the core reads it at place of l, false where place is no place of l or the row
 // holds nothing the core reads.
-func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
+func rowAt(l line, place int64, row record.PhaseRow, generation uint64) (workflow.Row, bool) {
 	if place == 0 {
 		return workflow.Row{}, false
 	}
 	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
 		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
 		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
-		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
+		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews),
+		ReportKey: row.HandoffKey}
+	if row.MainFailureDefectID != 0 && row.MainFailureGeneration == int64(generation) &&
+		row.MainFailureTask == l.task.Task && row.MainFailurePlace == place && row.HandoffKey != "" {
+		read.MainFailureRecorded = true
+		read.MainFailureEntry, read.MainFailureAttempt, read.MainFailureNoRun = row.MainFailureEntry, row.MainFailureAttempt, row.MainFailureNoRun
+	}
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
+}
+
+// dropStartedNoRunMarks clears the mark of a failure recorded while its step had no run once that
+// step has a run: the run is not the one the failure was recorded for.
+func dropStartedNoRunMarks(rows []workflow.Row, runs []workflow.Run) {
+	for i := range rows {
+		row := &rows[i]
+		if row.MainFailureNoRun && slices.ContainsFunc(runs, func(r workflow.Run) bool {
+			return r.Task == row.Task && r.Place == row.Place && r.Role == row.Role
+		}) {
+			row.MainFailureRecorded, row.MainFailureNoRun, row.MainFailureEntry, row.MainFailureAttempt = false, false, 0, 0
+		}
+	}
 }
 
 // signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds

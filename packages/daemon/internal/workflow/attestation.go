@@ -458,10 +458,9 @@ func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return back, nil
 }
 
-// failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
-// none it names can go back (returnable). A completion's report of such a failure is the workflow
-// core's to refuse; a pull request review that requests changes, which this engine path still
-// applies (handleReview's round), asks it here (rejectionReturnsWork).
+// failureOnMain reports whether failed names at least one task and none can go back (returnable).
+// The engine uses it when a pull request review requests changes in a round
+// (rejectionReturnsWork).
 func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
 	if len(failed) == 0 {
 		return false, nil
@@ -568,7 +567,8 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	sorted := slices.Sorted(slices.Values(failed))
 	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
 		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, strings.Join(sorted, ", "))
+		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.",
+		pull, head, s.walk.Task, strings.Join(sorted, ", "))
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 

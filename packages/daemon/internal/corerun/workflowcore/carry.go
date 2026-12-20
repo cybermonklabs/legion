@@ -112,6 +112,36 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectRecordDefect: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		source, err := c.mainFailureSource(ctx, tx, issue, f.Defect)
+		if err != nil {
+			return err
+		}
+		return c.flow.RecordDefect(ctx, tx, issue, claim.Role(f.Defect.Role), f.Defect.Head, f.Defect.Why, source)
+	}},
+}
+
+func (c Core) mainFailureSource(ctx context.Context, tx pgx.Tx, issue record.Issue, defect workflow.Defect) (*record.MainFailureSource, error) {
+	if !defect.AllOnMain {
+		return nil, nil
+	}
+	if defect.SourcePlace < 0 || int64(int(defect.SourcePlace)) != defect.SourcePlace {
+		return nil, fmt.Errorf("record main failure of %s: source place %d is invalid", issue.Key, defect.SourcePlace)
+	}
+	rows, err := c.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	row, found := record.StepRowOf(rows, claim.Role(defect.Role), defect.SourceTask, int(defect.SourcePlace))
+	if found == record.NoRowOfTheStep {
+		return nil, fmt.Errorf("record main failure of %s: source step's row is absent", issue.Key)
+	}
+	return &record.MainFailureSource{Task: defect.SourceTask, Place: defect.SourcePlace, StepTask: row.StepTask,
+		StepPlace: row.StepPlace, ReportKey: defect.ReportKey, NoRun: defect.NoRun, Entry: defect.SourceEntry, Attempt: defect.SourceAttempt}, nil
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
