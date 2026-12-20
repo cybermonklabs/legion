@@ -882,14 +882,14 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 }
 
 // bootIdentities is every identity provider env configures, built through identity/boot as
-// cmd/cipherd builds them from its identity settings (identitySettings), on t's context, with arm
+// cmd/cipherd builds them from its identity settings (identitySettings), with arm
 // (oidc.WithWaitArm) on every read of the issuers env names: through the settings
 // (identityboot.Settings.WithWaitArm), the Kubernetes provider's own issuer set's, and through the
-// KeysFunc, each key set the boot reads itself. An env that names no issuer has nothing read. A
-// cluster issuer the boot cannot read is read again in the background until that context ends
-// (kubernetes' issuerReads.run), so the reads stop when t ends, as its cleanups begin: on a context
-// that outlived t, such a read would go on against the closed issuer's address, and so to whatever
-// server a later test of the binary started on that port.
+// KeysFunc, each key set the boot reads itself. An env that names no issuer has nothing read.
+// It boots on t's context: a cluster issuer the boot cannot read is read again in the background
+// until that context ends (kubernetes' issuerReads.run), so the reads are told to stop when t ends,
+// as its cleanups begin. On a context that outlived t, such a read would go on against the closed
+// issuer's address, and so to whatever server a later test of the binary started on that port.
 func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) identityboot.Boot {
 	t.Helper()
 	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithWaitArm(arm),
