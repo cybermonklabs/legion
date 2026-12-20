@@ -2,10 +2,12 @@ package daemon_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/core/daemon/leancopy"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
@@ -46,7 +48,7 @@ func askGatedPass() workflow.Report {
 		Record: "rec", Version: 1, Session: "s"}
 }
 
-// askCovered is askGated with a read of task a's own head that stands (ownHeadCovered).
+// askCovered is askGated with a read of task a's own head that stands (workflow.OwnHeadCovered).
 func askCovered() workflow.State {
 	s := askGated()
 	s.Tasks[0].JoinedHead = "h2"
@@ -251,6 +253,109 @@ func TestReadJoinRoundOutcomes(t *testing.T) {
 			if got := core.ValidOutcome(tc.kind, tc.outcome); got != tc.want {
 				t.Errorf("ValidOutcome(%q, %q) = %v, want %v", tc.kind, tc.outcome, got, tc.want)
 			}
+		})
+	}
+}
+
+// askFrozen is a planted fault: the step's table keeps the read and join entries it held and gains
+// none, as the route did before LEGION 2026-12-17 22:45Z part (c).
+func askFrozen(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
+	next, effects := daemon.StepWorkflow(l, s, e)
+	entries := slices.DeleteFunc(slices.Clone(next.Table.Entries), func(x daemon.Entry) bool {
+		return x.ID.Kind == "read" || x.ID.Kind == "join"
+	})
+	next.Table.Entries = append(entries, askEntries(s.Table)...)
+	return next, effects
+}
+
+// The route's reads and joins (workflow.go) and its Lean copy (Cores/Daemon/Workflow.lean) agree on
+// the whole next state and every effect after each event of runs that open, answer, withdraw and
+// leave unanswered an asked read and an asked join. The fixed seeds of TestWorkflowStepAgreesWithLean
+// reach the read's open, but no join and no end of either. Each run disagrees under askFrozen, so
+// each exercises an open or an end.
+func TestWorkflowAskedAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	wfRequireLean(t)
+	l := daemon.DefaultLimits()
+	readID := daemon.ID{Kind: "read", Subject: "L-7/a/2/read/0/1", Episode: 1}
+	joinID := daemon.ID{Kind: "join", Subject: "L-7/c/1/join/2", Episode: 1}
+	// unanswered is first, then the work, controller and outage point events, each at its point, of
+	// the entry of kind that first opens from start.
+	unanswered := func(t *testing.T, start daemon.WorkflowState, first daemon.WorkflowEvent, kind string) []daemon.WorkflowEvent {
+		t.Helper()
+		next, _ := daemon.StepWorkflow(l, start, first)
+		for _, x := range next.Table.Entries {
+			if x.ID.Kind == kind {
+				return []daemon.WorkflowEvent{first,
+					daemon.WorkflowTableEvent(daemon.PointEvent(x.WorkPoint, x.ID, daemon.PointWork)),
+					daemon.WorkflowTableEvent(daemon.PointEvent(x.ControllerPoint, x.ID, daemon.PointController)),
+					daemon.WorkflowTableEvent(daemon.PointEvent(x.OutagePoint, x.ID, daemon.PointOutage))}
+			}
+		}
+		t.Fatalf("the first event opened no %s entry: %+v", kind, next.Table.Entries)
+		return nil
+	}
+	settle := daemon.WorkflowCoreEvent("L-7", workflow.NewSettle(1000))
+	for _, c := range []struct {
+		name string
+		run  func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent)
+	}{
+		{"a read the tester's held pass asks, unanswered to its outage", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			start := daemon.WorkflowState{Issues: []workflow.State{askGated()}}
+			return start, unanswered(t, start, daemon.WorkflowCoreEvent("L-7", workflow.NewReport(200, askGatedPass())), "read")
+		}},
+		{"a join the settle carries, unmade to its outage", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			start := daemon.WorkflowState{Issues: []workflow.State{askJoin(workflow.WaitJoin, 2)}}
+			return start, unanswered(t, start, daemon.WorkflowCoreEvent("L-7", workflow.NewSettle(300)), "join")
+		}},
+		{"a read answered at its work point", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			return daemon.WorkflowState{Table: askHeld(t, l, "read", readID.Subject), Issues: []workflow.State{askCovered()}},
+				[]daemon.WorkflowEvent{daemon.WorkflowTableEvent(daemon.PointEvent(200+l.WorkDeliver, readID, daemon.PointWork))}
+		}},
+		{"a read answered after a step", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			return daemon.WorkflowState{Table: askHeld(t, l, "read", readID.Subject), Issues: []workflow.State{askCovered()}},
+				[]daemon.WorkflowEvent{settle}
+		}},
+		{"a read no longer asked, withdrawn after a step", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			s := askGated()
+			s.Tasks[0].At = 3
+			return daemon.WorkflowState{Table: askHeld(t, l, "read", readID.Subject), Issues: []workflow.State{s}},
+				[]daemon.WorkflowEvent{settle}
+		}},
+		{"a read of an issue the step does not hold, withdrawn at its work point", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			return daemon.WorkflowState{Table: askHeld(t, l, "read", readID.Subject)},
+				[]daemon.WorkflowEvent{daemon.WorkflowTableEvent(daemon.PointEvent(200+l.WorkDeliver, readID, daemon.PointWork))}
+		}},
+		{"a join made at its work point", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			return daemon.WorkflowState{Table: askHeld(t, l, "join", joinID.Subject), Issues: []workflow.State{askJoin("", 2)}},
+				[]daemon.WorkflowEvent{daemon.WorkflowTableEvent(daemon.PointEvent(200+l.WorkDeliver, joinID, daemon.PointWork))}
+		}},
+		{"a join made after a step", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			return daemon.WorkflowState{Table: askHeld(t, l, "join", joinID.Subject), Issues: []workflow.State{askJoin("", 2)}},
+				[]daemon.WorkflowEvent{settle}
+		}},
+		{"a join whose attempt moved past it, withdrawn and asked again after a step", func(t *testing.T) (daemon.WorkflowState, []daemon.WorkflowEvent) {
+			return daemon.WorkflowState{Table: askHeld(t, l, "join", joinID.Subject), Issues: []workflow.State{askJoin(workflow.WaitJoin, 3)}},
+				[]daemon.WorkflowEvent{settle}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start, evs := c.run(t)
+			d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatalf("the route and its Lean copy differ first at %v", d)
+			}
+			d, err = wfCompare(leancopy.Workflow, askFrozen, l, start, evs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d == nil {
+				t.Fatal("control: the planted fault askFrozen agrees with the copy, so the run opens and ends no read or join")
+			}
+			t.Logf("the comparison failed as planted: %v", d)
 		})
 	}
 }

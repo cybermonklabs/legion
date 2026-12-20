@@ -215,7 +215,7 @@ func inputDone(need Task) bool {
 // report would keep.
 func onMainFailure(s State, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
-		input, _ := taskOf(s.Tasks, id)
+		input, _ := TaskOf(s.Tasks, id)
 		return !onMainByOwnPullRequest(input)
 	})
 }
@@ -260,7 +260,7 @@ func implementationInputs(tasks []Task, t Task) []string {
 			return
 		}
 		seen = append(seen, id)
-		u, ok := taskOf(tasks, id)
+		u, ok := TaskOf(tasks, id)
 		switch {
 		case !ok:
 		case implements(u):
@@ -319,7 +319,7 @@ func lastImplementation(t Task) int64 {
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
-		need, ok := taskOf(tasks, id)
+		need, ok := TaskOf(tasks, id)
 		if !ok || !stepsPassed(need) || need.PassedHead == "" {
 			return nil, false
 		}
@@ -349,7 +349,7 @@ func completionInputs(s State, t Task, place int64) ([]Input, bool) {
 		}
 	}
 	for _, id := range attestedInputs(s, t, place) {
-		input, _ := taskOf(s.Tasks, id)
+		input, _ := TaskOf(s.Tasks, id)
 		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) {
 			return nil, false
 		}
@@ -401,7 +401,8 @@ func putInput(inputs []Input, in Input) []Input {
 	return put(inputs, in, func(x, y Input) int { return cmp.Compare(x.Key, y.Key) })
 }
 
-func taskOf(tasks []Task, id string) (Task, bool) {
+// TaskOf is the task of tasks with id, and whether tasks holds it.
+func TaskOf(tasks []Task, id string) (Task, bool) {
 	if i, ok := taskIndex(tasks, id); ok {
 		return tasks[i], true
 	}
@@ -683,7 +684,7 @@ func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row) {
 	t := st.s.Tasks[ti]
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
-		input, _ := taskOf(st.s.Tasks, id)
+		input, _ := TaskOf(st.s.Tasks, id)
 		place := lastImplementation(input)
 		if place == 0 || onMainByOwnPullRequest(input) {
 			continue
@@ -872,7 +873,7 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 // task passed or waits for attestation.
 func (st *stepping) tellInputHead(input, source, verdict, head string) {
 	for _, id := range tasksWaitingOn(st.s.Tasks, input) {
-		t, _ := taskOf(st.s.Tasks, id)
+		t, _ := TaskOf(st.s.Tasks, id)
 		if !implements(t) || t.At == 0 || !(t.State == TaskRunning || t.State == TaskPassed) {
 			continue
 		}
@@ -903,14 +904,15 @@ func inputHeadRecipient(runs []Run, t Task, place int64) (Run, bool) {
 		if !isStepPlace(t, p) {
 			continue
 		}
-		if run, ran := latestRunAt(runs, t.ID, p); ran && run.Given {
+		if run, ran := LatestRunAt(runs, t.ID, p); ran && run.Given {
 			found, ok = run, true
 		}
 	}
 	return found, ok
 }
 
-func latestRunAt(runs []Run, task string, place int64) (Run, bool) {
+// LatestRunAt is the run of runs of task at place with the highest entry, and whether runs holds one.
+func LatestRunAt(runs []Run, task string, place int64) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
@@ -1049,15 +1051,15 @@ func doneTasks(tasks []Task) int {
 }
 
 // queueAttestationRead asks the ancestry read of t's head, as s holds t, where its needs are done
-// and no read of its own current head stands (ownHeadCovered), unless this step asked it already. A
+// and no read of its own current head stands (OwnHeadCovered), unless this step asked it already. A
 // head is read once: a read that stands answers for it, whether it found every input or lacks one
 // (readLacksInput). The read names the entry of t's run at its place; where the current generation
 // holds none, no read is asked (unreadable).
 func (st *stepping) queueAttestationRead(s State, t Task) {
-	if !inputsDone(s.Tasks, t) || ownHeadCovered(t) {
+	if !inputsDone(s.Tasks, t) || OwnHeadCovered(t) {
 		return
 	}
-	run, ok := latestRunAt(s.Runs, t.ID, t.At)
+	run, ok := LatestRunAt(s.Runs, t.ID, t.At)
 	if !ok {
 		return
 	}
@@ -1097,7 +1099,7 @@ func firstAttesting(t Task) int64 {
 
 func inputsDone(tasks []Task, t Task) bool {
 	for _, id := range t.Needs {
-		if need, ok := taskOf(tasks, id); !ok || !inputDone(need) {
+		if need, ok := TaskOf(tasks, id); !ok || !inputDone(need) {
 			return false
 		}
 	}
@@ -1118,18 +1120,18 @@ func joinedCurrent(tasks []Task, t Task) bool {
 	return true
 }
 
-// ownHeadCovered says whether an ancestry read of t's joined head, the head of its last own pass,
+// OwnHeadCovered says whether an ancestry read of t's joined head, the head of its last own pass,
 // stands. Only that read says which inputs the head holds: a pass carries its join's inputs to its
 // new head unread (passAttested), and a pull request merged at that head proves where the branch
 // stood, not what it holds (cybermonklabs/legion#9982).
-func ownHeadCovered(t Task) bool {
+func OwnHeadCovered(t Task) bool {
 	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
 // passedHeadCurrent says whether t's final head, the head of its last own pass, is where its pull
 // request stands and a read of it stands.
 func passedHeadCurrent(t Task) bool {
-	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && ownHeadCovered(t)
+	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && OwnHeadCovered(t)
 }
 
 // attesterCovered says whether every input every attesting step of t reads passed at its input's
@@ -1140,7 +1142,7 @@ func attesterCovered(s State, t Task) bool {
 			continue
 		}
 		for _, id := range attestedInputs(s, t, p) {
-			input, _ := taskOf(s.Tasks, id)
+			input, _ := TaskOf(s.Tasks, id)
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
 			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
 				a.SourceHead != input.PassedHead || a.Verdict != VerdictPass || a.ReadHead == "" {
@@ -1190,7 +1192,7 @@ func containsAttestationHeads(s State, t Task) bool {
 		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass || reads(s.Tasks, a.Attester, t.ID) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
+		if input, ok := TaskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
 			continue
 		}
 		key := fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)
@@ -1202,20 +1204,20 @@ func containsAttestationHeads(s State, t Task) bool {
 }
 
 // readLacksInput says whether t implements, its needs are done and its join is ready, a read of its
-// own current head stands (ownHeadCovered), and that read lacks an input t's attesters need: one its
+// own current head stands (OwnHeadCovered), and that read lacks an input t's attesters need: one its
 // join takes now (joinedCurrent), or the head at which an input was attested by an attester that
 // does not read t (containsAttestationHeads). The head cannot change, so no read of it says
 // otherwise: the settle returns t to its last implementation step (returnLacking), unless it stands
 // as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570).
 func readLacksInput(s State, t Task) bool {
 	_, ready := joinInputs(s.Tasks, t)
-	return implements(t) && inputsDone(s.Tasks, t) && ready && ownHeadCovered(t) &&
+	return implements(t) && inputsDone(s.Tasks, t) && ready && OwnHeadCovered(t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
 }
 
 // unreadable says whether the read of t's head is due but can never be asked: its needs are done, no
-// read of its own current head stands (ownHeadCovered), and no run of t at its place stands
-// (latestRunAt). Runs holds the runs of the issue's current generation alone, so a task a
+// read of its own current head stands (OwnHeadCovered), and no run of t at its place stands
+// (LatestRunAt). Runs holds the runs of the issue's current generation alone, so a task a
 // re-admission carried into a new generation, its place and joined head with it, has none, and the
 // read of its head names that run's entry (queueAttestationRead). The settle's last pass returns such
 // a task that implements, passed or waiting for attestation at the merge's gate, to its last
@@ -1223,8 +1225,8 @@ func readLacksInput(s State, t Task) bool {
 // 08:05Z), and rejoins such a passed task that implements nothing (rejoinAttester, 08:05Z), unless it
 // stands as on main (returnLacking). INFRA-3570.
 func unreadable(s State, t Task) bool {
-	_, ran := latestRunAt(s.Runs, t.ID, t.At)
-	return inputsDone(s.Tasks, t) && !ownHeadCovered(t) && !ran
+	_, ran := LatestRunAt(s.Runs, t.ID, t.At)
+	return inputsDone(s.Tasks, t) && !OwnHeadCovered(t) && !ran
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or
@@ -1240,7 +1242,7 @@ func reads(tasks []Task, from, to string) bool {
 			return false
 		}
 		seen = append(seen, id)
-		t, ok := taskOf(tasks, id)
+		t, ok := TaskOf(tasks, id)
 		return ok && slices.ContainsFunc(t.Needs, visit)
 	}
 	return visit(from)

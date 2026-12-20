@@ -44,18 +44,27 @@ const (
 	Started   Outcome = "started"
 	Delivered Outcome = "delivered"
 	Advanced  Outcome = "advanced"
+	// Answered: an asked read of a task's own head stands.
+	Answered Outcome = "answered"
+	// Joined: an asked join was made.
+	Joined Outcome = "joined"
 )
 
 // ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core opens,
-// `start` and `step`. No core in this release opens a `deliver`, `wait` or `notice` obligation, so a
-// Close of any of them is refused like any unknown kind's; each comes back with the core that opens
-// it.
+// `start` and `step`, and the kinds the composed step opens for the workflow core's asks (LEGION
+// 2026-12-17 22:45Z part (c)), `read` (answered) and `join` (joined). No core in this release opens
+// a `deliver`, `wait` or `notice` obligation, so a Close of any of them is refused like any unknown
+// kind's; each comes back with the core that opens it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":
 		return outcome == Started
 	case "step":
 		return outcome == Delivered || outcome == Advanced
+	case "read":
+		return outcome == Answered
+	case "join":
+		return outcome == Joined
 	default:
 		return false
 	}
