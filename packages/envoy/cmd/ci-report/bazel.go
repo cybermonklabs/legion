@@ -75,8 +75,9 @@ var errNoBuildEvents = errors.New("holds no build events")
 // unit at commit, and the label of each test result Bazel aborted, which no batch holds. A
 // directory with no bep.json is errNoBuildEvents. A stream with no last message, or with an
 // event after it, is partial, and a malformed or partial event, a capture that disagrees with
-// BEP, or a batch citarget refuses is an error too: the invocation reports nothing then, never a
-// part of it. A readable invocation with no result and no summary is no batch and no error.
+// BEP, a summary of a label and configuration no record has, or a batch citarget refuses is an
+// error too: the invocation reports nothing then, never a part of it. A readable invocation with
+// no result and no summary is no batch and no error.
 func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportInput, []string, error) {
 	bep, err := os.Open(filepath.Join(directory, "bep.json"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -199,6 +200,15 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 	}
 	if len(seen) != len(results) {
 		return nil, nil, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(seen), len(results))
+	}
+	recorded := map[[2]string]bool{}
+	for _, record := range records {
+		recorded[[2]string{record.ID.Label, record.ID.Configuration.ID}] = true
+	}
+	for _, summary := range summaries {
+		if !recorded[[2]string{summary.Label, summary.Configuration}] {
+			return nil, nil, fmt.Errorf("Bazel summarizes %s with no test result of it", summary.Label)
+		}
 	}
 	abortedLabels := make([]string, 0, len(aborted))
 	for id := range aborted {

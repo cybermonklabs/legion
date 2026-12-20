@@ -154,6 +154,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("ci.yaml's own step of the action in test-arm64, run from its leg test-arm64 (2) with the inputs ci.yaml gives it, writes each check of test-arm64, which the results route serves", s.writesACILegsReport)
 	t.Run("ci.yaml's own step of the action in test-arm64, run from a leg the runner gives no token, writes nothing, and the results route serves none", s.stopsACILegWithNoToken)
 	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", s.writesPastAFailedJoin)
+	t.Run("a failed Bun setup writes no spec check, says so in one error and fails the step, and still sends each Bazel report", s.sendsBazelReportsPastAFailedBunSetup)
 	t.Run("a write token near its exp is renewed for the config's audience before each call, and each result is written", s.renewsAWriteTokenNearItsExp)
 	t.Run("a failed write masks both the raw url and the normalized url its error prints", s.masksBothURLsOfAFailedWrite)
 	t.Run("outcomes from the same leg write each listed check of envoy-go / envoy-go with the verdict its outcome gives", s.writesALegsOutcomes)

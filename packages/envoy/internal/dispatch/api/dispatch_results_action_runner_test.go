@@ -39,18 +39,20 @@ type resultsAction struct {
 }
 
 // resultsActionJoin is the if: of the step report, which runs only for a job with something to
-// write; resultsActionSpecDue the if: of Bun's setup and the workspace's install, which run only
-// for a job some spec check names; and resultsActionTailnetDue the if: of the join, which runs
-// only for a run whose event has a tailnet identity.
+// write, after a failed step too; resultsActionSpecDue the if: of Bun's setup and the workspace's
+// install, which run only for a job some spec check names; and resultsActionTailnetDue the if: of
+// the join, which runs only for a run whose event has a tailnet identity, after a failed step too.
 const (
-	resultsActionJoin       = "steps.plan.outputs.join == 'true'"
+	resultsActionJoin       = "${{ steps.plan.outputs.join == 'true' && !cancelled() }}"
 	resultsActionSpecDue    = "steps.plan.outputs.spec == 'true'"
-	resultsActionTailnetDue = "steps.plan.outputs.tailnet == 'true'"
+	resultsActionTailnetDue = "${{ steps.plan.outputs.tailnet == 'true' && !cancelled() }}"
 )
 
-// resultsActionPlanIf reads an if: of the action's steps, `steps.plan.outputs.<name> == 'true'`,
-// as the output it names.
-var resultsActionPlanIf = regexp.MustCompile(`^steps\.plan\.outputs\.([a-z-]+) == 'true'$`)
+// resultsActionPlanIf reads an if: of the action's steps as the output of the step plan it names:
+// `steps.plan.outputs.<name> == 'true'` (submatch 1), which a failed step before it skips, as the
+// runner's implied success() does, or `${{ steps.plan.outputs.<name> == 'true' && !cancelled() }}`
+// (submatch 2), which runs after one too.
+var resultsActionPlanIf = regexp.MustCompile(`^steps\.plan\.outputs\.([a-z-]+) == 'true'$|^\$\{\{ steps\.plan\.outputs\.([a-z-]+) == 'true' && !cancelled\(\) \}\}$`)
 
 // resultsActionTailnet is the tailnet action, at whichever commit action.yml pins it to:
 // .github/scripts/check-action-pins.sh holds the pin.
@@ -106,10 +108,11 @@ exec "$RESULTS_ACTION_BUN" "$RESULTS_ACTION_DISPATCH" "$@"
 `
 
 // resultsActionVariant is what one run changes of the runner it runs on: its tailnet join fails,
-// or its dispatch command is the script dispatch, run under sh in place of this tree's.
+// its Bun setup fails, or its dispatch command is the script dispatch, run under sh in place of
+// this tree's.
 type resultsActionVariant struct {
-	joinFails bool
-	dispatch  string
+	joinFails, bunFails bool
+	dispatch            string
 }
 
 // resultsActionPatternChars are the characters bash reads as part of a pattern of the input
@@ -227,11 +230,12 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 // with the runner's variables and the step's env:; GITHUB_BASE_REF, on pull_request alone, is
 // the token's base_ref, as the runner sets it from the same run, and GITHUB_EVENT_PATH a
 // payload that names resultsActionDefaultBranch the repository's default branch and, on a pull
-// request event, pullBase the pull request's base. A step whose if: is
-// `steps.plan.outputs.<name> == 'true'` runs only where plan's output <name> is true, and a step
-// with any other if: never runs; the steps bun and tailnet are recorded and not run.
-// variants can make the join fail, where continue-on-error decides whether later steps run, as
-// on a runner, or give the run a stand-in dispatch command. Any other failed step ends the run.
+// request event, pullBase the pull request's base. A step whose if: resultsActionPlanIf reads runs
+// only where plan's output <name> is true, and, once a step failed, only where its if: also reads
+// !cancelled(); a step with any other if: fails the test. The steps bun and tailnet are recorded
+// and not run, and `${{ steps.<id>.outcome }}` is success, failure or skipped as each step ended.
+// variants can make the join or Bun's setup fail, where continue-on-error decides whether a
+// failure fails the run, as on a runner, or give the run a stand-in dispatch command.
 func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig, checkout, event, pullBase string, claims []func(map[string]any), inputs map[string]string, withToken bool, variants ...resultsActionVariant) resultsActionRun {
 	t.Helper()
 	token := rig.actionsToken(t, actionsProbeCalledClaims, claims...)
@@ -255,9 +259,10 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 	if err := os.WriteFile(payload, encoded, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dispatchBun, dispatchCommand, joinFails := s.bun, s.dispatchEntry, false
+	dispatchBun, dispatchCommand, joinFails, bunFails := s.bun, s.dispatchEntry, false, false
 	for _, variant := range variants {
 		joinFails = joinFails || variant.joinFails
+		bunFails = bunFails || variant.bunFails
 		if variant.dispatch != "" {
 			dispatchBun, dispatchCommand = s.sh, variant.dispatch
 		}
@@ -272,6 +277,8 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 		"RESULTS_ACTION_SPEC_CHECK=" + s.specCheck, "RESULTS_ACTION_CI_REPORT=" + s.ciReport,
 		"RESULTS_ACTION_GO_LOG=" + goLog, "RESULTS_ACTION_BUN_LOG=" + bunLog,
 		"RESULTS_ACTION_BUN=" + dispatchBun, "RESULTS_ACTION_DISPATCH=" + dispatchCommand,
+		// The calling step's own timeout-minutes, which a step that passes bazel-results gives.
+		"STEP_TIMEOUT_MINUTES=5",
 	}
 	if event == "pull_request" {
 		env = append(env, "GITHUB_BASE_REF="+base)
@@ -295,8 +302,12 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 			if output, ok := strings.CutPrefix(name, "steps.plan.outputs."); ok {
 				return run.outputs[output]
 			}
-			if name == "steps.tailnet.outcome" {
-				if run.codes["tailnet"] != 0 {
+			if id, ok := strings.CutSuffix(name, ".outcome"); ok && strings.HasPrefix(id, "steps.") {
+				code, ran := run.codes[strings.TrimPrefix(id, "steps.")]
+				switch {
+				case !ran:
+					return "skipped"
+				case code != 0:
 					return "failure"
 				}
 				return "success"
@@ -308,14 +319,30 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 			return ""
 		})
 	}
+	failed := false
 	for _, step := range s.action.Runs.Steps {
 		if step.If != "" {
-			if named := resultsActionPlanIf.FindStringSubmatch(step.If); named == nil || run.outputs[named[1]] != "true" {
+			named := resultsActionPlanIf.FindStringSubmatch(step.If)
+			if named == nil {
+				t.Fatalf("step %s runs under the if: %q, which this test does not read", step.ID, step.If)
+			}
+			output, afterFailure := named[1], false
+			if named[2] != "" {
+				output, afterFailure = named[2], true
+			}
+			if run.outputs[output] != "true" || failed && !afterFailure {
 				continue
 			}
+		} else if failed {
+			continue
 		}
 		if step.Uses == resultsActionSetupBun {
 			run.setUpBun = true
+			run.codes[step.ID] = 0
+			if bunFails {
+				run.codes[step.ID] = 1
+				failed = failed || !step.ContinueOnError
+			}
 			continue
 		}
 		if step.Uses != "" {
@@ -326,9 +353,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 			run.codes[step.ID] = 0
 			if joinFails {
 				run.codes[step.ID] = 1
-				if !step.ContinueOnError {
-					break
-				}
+				failed = failed || !step.ContinueOnError
 			}
 			continue
 		}
@@ -367,7 +392,7 @@ func (s *resultsActionSuite) runActionInto(t *testing.T, rig *actionsResultsRig,
 			run.outputs[name] = value
 		}
 		if run.codes[step.ID] != 0 {
-			break
+			failed = true
 		}
 	}
 	if log, err := os.ReadFile(goLog); err == nil {

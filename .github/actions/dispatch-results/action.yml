@@ -51,13 +51,15 @@ description: >-
   with the federated identity of the run's event. It asks GitHub for a new token of the job for the
   audience `config` names, Dispatch's canonical URL or one of its currently served origins, and
   runs ci-report against config's url with that token as its bearer; a failed join prints a notice
-  and still runs it. A token lives five minutes, so before each call that the token it holds would
-  not outlast, ci-report asks GitHub for a new token of that audience and masks it before any call
-  presents it. It writes one JSON line for each spec check to $RUNNER_TEMP/dispatch-results.jsonl,
-  and one for each Bazel report to $RUNNER_TEMP/dispatch-target-results.jsonl, and to the log. It
-  prints each spec check whose call stored no result as an error annotation that names the check
-  and why, and each Bazel report that was not stored, or whose invocation was UNKNOWN, as an error
-  annotation that names the report and why, and fails after every write was tried.
+  and still runs it. A failed setup of Bun or install of the workspace writes no spec check, which
+  one error annotation says, and still sends each Bazel report. A token lives five minutes, so
+  before each call that the token it holds would not outlast, ci-report asks GitHub for a new
+  token of that audience and masks it before any call presents it. It writes one JSON line for
+  each spec check to $RUNNER_TEMP/dispatch-results.jsonl, and one for each Bazel report to
+  $RUNNER_TEMP/dispatch-target-results.jsonl, and to the log. It prints each spec check whose call
+  stored no result as an error annotation that names the check and why, and each Bazel report that
+  was not stored, or whose invocation was UNKNOWN, as an error annotation that names the report and
+  why, and fails after every write was tried.
 
   The calling job checks out this repository and installs a Go at least as new as the go line of
   packages/envoy/go.mod, since the action builds spec-check and ci-report with that Go, in
@@ -120,8 +122,10 @@ inputs:
       The selection job's snapshot file: a JSON array of complete selection snapshots, one per
       declared --config set, each naming the job that wrote it by its check run. ci.yaml's
       selection-report job passes the one the targets job uploaded, unchanged. A path that holds
-      no file means the selection made no nonselection claim, and nothing is written. It takes no
-      other input.
+      no file means the selection made no nonselection claim, and nothing is written, unless the
+      calling step's env SELECTION_DOWNLOAD_OUTCOME, the outcome of the step that downloaded the
+      file, is set and not success: the download failed then, and the step fails with an error
+      that says so. It takes no other input.
     default: ''
 
   join-tailnet:
@@ -278,8 +282,14 @@ runs:
           [ ! -s "$work/bazel-results" ] || bazel=true
         fi
         if [ -n "$BAZEL_SELECTION" ]; then
-          [ -f "$BAZEL_SELECTION" ] ||
+          if [ ! -f "$BAZEL_SELECTION" ]; then
+            # A failed download, not the selection, left no snapshot here: Dispatch gets none of
+            # this run's, which reads no result as a pass, but the notice below would be wrong.
+            if [ -n "${SELECTION_DOWNLOAD_OUTCOME:-}" ] && [ "$SELECTION_DOWNLOAD_OUTCOME" != success ]; then
+              fail "the download of this run's selection snapshot ended $SELECTION_DOWNLOAD_OUTCOME, so no snapshot is at $BAZEL_SELECTION and Dispatch gets none from this run"
+            fi
             stop "the selection job wrote no snapshot at $BAZEL_SELECTION, so this run's selection made no nonselection claim and nothing is written"
+          fi
           bazel=true
         fi
         # A caller whose expressions named no invocation (a leg whose part held no test, so no run
@@ -409,7 +419,8 @@ runs:
     # packages; ci-report sends Bazel reports itself. A second install in a job that installed
     # Bun already is the existing one (setup-bun's action.yml). --ignore-scripts: a lifecycle
     # script of a package would run in a job that can mint OIDC tokens, and the dispatch command
-    # needs none of their output.
+    # needs none of their output. Where either fails, the join and the step report still run
+    # (!cancelled()), and the step report writes no spec check and sends each Bazel report.
     - id: bun
       name: Install Bun for the dispatch command
       if: steps.plan.outputs.spec == 'true'
@@ -426,7 +437,7 @@ runs:
     # README.md, "The step's time bound".
     - id: tailnet
       name: Join the tailnet as tag:dispatch-results
-      if: steps.plan.outputs.tailnet == 'true'
+      if: ${{ steps.plan.outputs.tailnet == 'true' && !cancelled() }}
       continue-on-error: true
       uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
       with:
@@ -452,7 +463,9 @@ runs:
     # false, a call that stored no result (a refused or a failed write, one that printed no stored
     # result, one not made for want of a new token, or one whose test two report files hold, whose
     # names say which target, run, shard or attempt each holds), becomes one error annotation that
-    # names the check and the line's why.
+    # names the check and the line's why. Where Bun's setup or the workspace's install did not
+    # succeed, the dispatch command cannot run: no spec check is written, one error annotation says
+    # so, and the step's status is 1.
     #
     # Bazel reports: ci-report gets each invocation directory as a --bazel-results of its own, or
     # the snapshot as --bazel-selection, and its total deadline, STEP_TIMEOUT_MINUTES from the step
@@ -463,7 +476,7 @@ runs:
     # the higher of the two statuses once every report got its call.
     - id: report
       name: Write this job's results
-      if: steps.plan.outputs.join == 'true'
+      if: ${{ steps.plan.outputs.join == 'true' && !cancelled() }}
       shell: bash
       env:
         OUTCOMES: ${{ inputs.outcomes }}
@@ -471,6 +484,8 @@ runs:
         BAZEL_SELECTION: ${{ inputs.bazel-selection }}
         CONFIG: ${{ inputs.config }}
         SPEC: ${{ steps.plan.outputs.spec }}
+        BUN_OUTCOME: ${{ steps.bun.outcome }}
+        INSTALL_OUTCOME: ${{ steps.install.outcome }}
         TAILNET_OUTCOME: ${{ steps.tailnet.outcome }}
       run: |
         if [ "$TAILNET_OUTCOME" = failure ]; then
@@ -490,7 +505,10 @@ runs:
         echo "::add-mask::$token"
         commit=$(cat "$work/commit")
         status=0
-        if [ "$SPEC" = true ]; then
+        if [ "$SPEC" = true ] && { [ "$BUN_OUTCOME" != success ] || [ "$INSTALL_OUTCOME" != success ]; }; then
+          printf '::error title=Dispatch results not written::%s\n' "no spec check result of this job is written: the dispatch command runs under Bun, and Bun's setup ended $BUN_OUTCOME and the workspace's install $INSTALL_OUTCOME"
+          status=1
+        elif [ "$SPEC" = true ]; then
           given=()
           if [ -n "$OUTCOMES" ]; then
             printf '%s\n' "$OUTCOMES" > "$work/outcomes.txt"

@@ -60,6 +60,9 @@ ROUTE = SCRIPTS / "ci-route.sh"
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
 # selection-report sends targets' selection snapshot to Dispatch on a pull request's run alone.
 EVERY_JOB = WORK_JOBS | {"gate", "targets", "pr-title", "selection-report", "ci-ok"}
+# The jobs of EVERY_JOB that ci-ok needs: all but itself and selection-report, which the verdict
+# exempts (Shape.VERDICT_EXEMPT).
+CI_OK_NEEDS = EVERY_JOB - {"ci-ok", "selection-report"}
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB - {"selection-report"},
               "full": EVERY_JOB - {"selection-report"}, "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
@@ -1158,10 +1161,10 @@ class Shape(unittest.TestCase):
         for job in module.RESULTS_JOBS:
             self.assertEqual([step.get("timeout-minutes") for step in steps[job]], [module.RESULTS_STEP_MINUTES], job)
 
-    def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
+    def test_ci_ok_needs_every_job_not_exempt_and_no_job_writes_checks(self):
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), CI_OK_NEEDS | {"private-names", "daily-report"})
         # The test legs read their own check run for their results step (checks: read); no job
         # writes one.
         for name, job in document["jobs"].items():
@@ -1173,6 +1176,8 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
+        "selection-report": "INFRA-6586 R4: a report never blocks a merge, and a failure of the job's "
+                            "own checkout, setup-go or time limit, outside the write, would fail ci-ok",
     }
 
     def verdict_faults(self, document):
@@ -1191,11 +1196,15 @@ class Shape(unittest.TestCase):
         added = load(CI_TEXT)
         added["jobs"]["extra"] = {"runs-on": "ubuntu-24.04-arm", "steps": [{"run": "true"}]}
         self.assertEqual(self.verdict_faults(added), ["extra is neither in ci-ok's needs nor exempt"])
-        for name in ("test-browser", "pr-title", "selection-report"):
+        for name in ("test-browser", "pr-title"):
             with self.subTest(dropped=name):
                 dropped = load(CI_TEXT)
                 dropped["jobs"]["ci-ok"]["needs"].remove(name)
                 self.assertEqual(self.verdict_faults(dropped), [f"{name} is neither in ci-ok's needs nor exempt"])
+        # An exempt job that ci-ok needs again is named.
+        needed = load(CI_TEXT)
+        needed["jobs"]["ci-ok"]["needs"].append("selection-report")
+        self.assertEqual(self.verdict_faults(needed), ["selection-report is exempt and in ci-ok's needs"])
 
     # ci-ok needs private-names, and private-names runs on a merge group's first attempt and on the
     # merge bot's staging push, so on both ci-ok starts only once the scan has ended: no verdict
@@ -1540,7 +1549,7 @@ class Verdict(unittest.TestCase):
                   ("workflow_dispatch", "refs/heads/main"), ("schedule", "refs/heads/main"))
 
     def test_a_scan_its_own_condition_skipped_fails_nothing_off_the_staging_push(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         for event, ref in self.OTHER_REFS:
             with self.subTest(event=event):
                 self.assertEqual(self.verdict({**every, "private-names": "skipped"}, event=event, ref=ref).returncode, 0)
@@ -1552,7 +1561,7 @@ class Verdict(unittest.TestCase):
     def failed_scan_faults(self, text=None):
         """Each run where the scan ran and ended failed or cancelled that the judge (text, or the real
         one) does not fail by naming private-names."""
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         faults = []
         for event, ref in self.SCANNED_REFS:
             for result in ("failure", "cancelled"):
@@ -1583,7 +1592,7 @@ class Verdict(unittest.TestCase):
     def test_the_staging_push_requires_private_names_to_have_run_and_passed(self):
         # The merge bot reads ci-ok alone, so on its staging push ci-ok fails unless the scan ran and
         # succeeded: absent, skipped, failed or cancelled.
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         self.assertEqual(self.verdict({**every, "private-names": "success"}, event="push", ref=STAGING_REF).returncode, 0)
         for scan in ("skipped", None, "failure", "cancelled"):
             with self.subTest(scan=scan):
@@ -1604,7 +1613,7 @@ class Verdict(unittest.TestCase):
         document = load(CI_TEXT)
         rerun = next(case for case in CASES if case.name == "merge bot staging push re-run")
         self.assertFalse(runs(document["jobs"]["private-names"], Evaluator(rerun.context(document)), rerun.name))
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         # A failed-jobs re-run after attempt 1's scan passed leaves the scan, whose kept success the
         # rule passes.
         self.assertEqual(self.verdict({**every, "private-names": "success"}, event="push", ref=STAGING_REF).returncode, 0)
@@ -1617,13 +1626,13 @@ class Verdict(unittest.TestCase):
         # (test_ci_ok_refuses_a_merge_groups_re_run_attempt), so no reading of attempt 2 lands a group.
 
     def test_every_job_passed_or_skipped_by_its_own_condition(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         self.assertEqual(self.verdict(every).returncode, 0)
         skipped = {**every, "test-browser": "skipped"}
         self.assertEqual(self.verdict(skipped).returncode, 0)
 
     def test_a_failure_or_a_skip_after_targets_failed_fails(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         for job, result in (("pr-title", "failure"), ("test-x86_64", "failure"),
                             ("test-browser", "cancelled"), ("test-arm64", "failure")):
             ran = self.verdict({**every, job: result})
@@ -1636,7 +1645,7 @@ class Verdict(unittest.TestCase):
         self.assertRegex(ran.stdout, r"::error::ci-ok fails: (\S+,)*test-arm64")
 
     def test_skipped_targets_never_passes_even_if_every_other_job_succeeded(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         for results in ({**every, "targets": "skipped"},
                         {**every, **{name: "skipped" for name in WORK_JOBS}, "targets": "skipped"}):
             ran = self.verdict(results)
@@ -1646,7 +1655,7 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.verdict({**every, "targets": "skipped"}, broken).returncode, 0)
 
     def test_only_a_pass_of_the_untouched_step_admits_a_failed_test_job(self):
-        every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        every = {name: "success" for name in CI_OK_NEEDS}
         for job in ("test-arm64", "test-x86_64", "test-browser"):
             ran = self.verdict({**every, job: "failure"}, event="merge_group", untouched="pass")
             self.assertEqual(ran.returncode, 0, (job, ran.stdout, ran.stderr))
@@ -1673,7 +1682,7 @@ class Verdict(unittest.TestCase):
             group = case.attempt == "1" and (case.event == "merge_group" or case.bot)
             for results, failed in (({"test-arm64": "failure"}, True), ({"test-browser": "failure"}, True),
                                     ({"test-arm64": "cancelled"}, False), ({"pr-title": "failure"}, False)):
-                context["needs"] = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"}}
+                context["needs"] = {job: {"result": "success", "outputs": {}} for job in CI_OK_NEEDS}
                 for job, result in results.items():
                     context["needs"][job]["result"] = result
                 with self.subTest(case=case.name, results=results):
@@ -1959,7 +1968,7 @@ def gate_needs(decision, check):
     """The needs of ci-ok on a pull request whose gate decided `decision` and named `check`: every
     job succeeded."""
     tests = "" if decision in ("", "test") else "none"
-    needs = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"} | {"private-names"}}
+    needs = {job: {"result": "success", "outputs": {}} for job in CI_OK_NEEDS | {"private-names"}}
     needs["gate"]["outputs"] = {"decision": decision, "check": check, "tests": tests, "why": f"the gate decided {decision}"}
     needs["targets"]["outputs"] = {"tests": tests}
     return needs
@@ -2019,7 +2028,7 @@ class Gate(unittest.TestCase):
     def judged(self, decision, check, text=None):
         """The real judge over a pull request's run whose every job succeeded and whose gate
         decided `decision` and named `check`; text, a planted copy of the judge."""
-        results = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
+        results = {name: "success" for name in CI_OK_NEEDS}
         return Verdict().verdict(results, text, decision=decision, check=check, why=f"the gate decided {decision}")
 
     def admitting(self, document, judge=None, verdicts=None):
@@ -2083,7 +2092,7 @@ class Gate(unittest.TestCase):
                 if line:
                     self.assertIn(line, ran.stdout)
         # tested-before still judges the jobs: a failed pr-title fails it.
-        results = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"pr-title": "failure"}
+        results = {name: "success" for name in CI_OK_NEEDS} | {"pr-title": "failure"}
         self.assertEqual(Verdict().verdict(results, decision="tested-before", check="ci-ok").returncode, 1)
         # The control: the judge's line before the title led its message carries the title only
         # as the annotation's, so the job log a role reads would not name the hold.
@@ -2216,7 +2225,7 @@ class Gate(unittest.TestCase):
         gate_outputs = {name: interpolate(expression, Evaluator({"steps": {"gate": {"outcome": "success",
                                                                                    "outputs": step_outputs}}}))
                         for name, expression in document["jobs"]["gate"]["outputs"].items()}
-        needs = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"} | {"private-names"}}
+        needs = {job: {"result": "success", "outputs": {}} for job in CI_OK_NEEDS | {"private-names"}}
         needs["gate"]["outputs"] = gate_outputs
         selected = {"outcome": "success", "outputs": {"legs": "{}", "timeouts": "{}"}}
         needs["targets"]["outputs"] = {
@@ -2247,7 +2256,7 @@ class Gate(unittest.TestCase):
             name = interpolate(document["jobs"]["ci-ok"]["name"], Evaluator(context))
             env = {key: interpolate(value, Evaluator(context)) for key, value in step["env"].items()
                    if key in ("DECISION", "CHECK", "WHY")}
-            judged = Verdict().verdict({job: "success" for job in EVERY_JOB - {"ci-ok"}}, decision=env["DECISION"],
+            judged = Verdict().verdict({job: "success" for job in CI_OK_NEEDS}, decision=env["DECISION"],
                                        check=env["CHECK"], why=env["WHY"])
             if name == "ci-ok":
                 if judged.returncode == 0:

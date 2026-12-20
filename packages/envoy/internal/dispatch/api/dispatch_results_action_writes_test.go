@@ -112,6 +112,74 @@ func (s *resultsActionSuite) writesPastAFailedJoin(t *testing.T) {
 	}
 }
 
+// resultsActionInvocation writes, in a new directory named ordinary, the capture of one Bazel
+// invocation that ran one sh_test, //example:checks_test, which passed, under --config=ci alone,
+// and answers the directory.
+func resultsActionInvocation(t *testing.T) string {
+	t.Helper()
+	directory := filepath.Join(t.TempDir(), "ordinary")
+	if err := os.Mkdir(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := `{"label":"//example:checks_test","configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1}`
+	for name, content := range map[string]string{
+		"bep.json": `{"id":{"targetConfigured":{"label":"//example:checks_test"}},"configured":{"targetKind":"sh_test rule","tag":[]}}` + "\n" +
+			`{"id":{"testResult":` + id + `},"testResult":{"status":"PASSED"}}` + "\n" +
+			`{"id":{"testSummary":{"label":"//example:checks_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED","totalRunCount":1}}` + "\n" +
+			`{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}` + "\n",
+		"test-results.jsonl": `{"id":` + id + `,"status":"PASSED"}` + "\n",
+		"configs.json":       `["ci"]`,
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return directory
+}
+
+// A failed setup of Bun leaves the dispatch command, which runs under Bun, unable to run: the
+// workspace's install is skipped, the join and the step report still run, no spec check is
+// written, one error annotation says why, and the step fails; the job's Bazel invocation is still
+// sent. This rig's server has no ci-targets route and answers it with Go's plain `404 page not
+// found`, which proves the request reached it, and which ci-report writes as failed, with an error
+// annotation of its own.
+func (s *resultsActionSuite) sendsBazelReportsPastAFailedBunSetup(t *testing.T) {
+	rig, served := s.newRig(t)
+	run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", s.queueRunOf(resultsActionLegCheckRun),
+		s.inputsOf(served, actionsProject, map[string]string{"report": s.report, "bazel-results": resultsActionInvocation(t), "unit": "envoy-go"}), true,
+		resultsActionVariant{bunFails: true})
+	if run.codes["plan"] != 0 || run.codes["bun"] != 1 || run.codes["report"] != 1 {
+		t.Fatalf("plan exited %d, bun %d and report %d, want 0, 1 and 1\nplan:\n%s%s\nreport:\n%s%s", run.codes["plan"], run.codes["bun"], run.codes["report"],
+			run.stdout["plan"], run.stderr["plan"], run.stdout["report"], run.stderr["report"])
+	}
+	if _, ran := run.codes["install"]; ran || len(run.installed) != 0 {
+		t.Errorf("the workspace's install ran after Bun's setup failed: installed %q", run.installed)
+	}
+	wantJoin := maps.Clone(resultsActionTailnetPairs["merge_group"])
+	wantJoin["tags"], wantJoin["use-cache"], wantJoin["timeout"], wantJoin["retry"] = "tag:dispatch-results", "false", "20s", "2"
+	if !maps.Equal(run.joined, wantJoin) {
+		t.Errorf("the tailnet step got %v, want %v", run.joined, wantJoin)
+	}
+	want := []string{
+		"::error title=Dispatch results not written::no spec check result of this job is written: the dispatch command runs under Bun, and Bun's setup ended failure and the workspace's install skipped",
+		"::error title=Dispatch target report not stored::Bazel report 1 of ordinary: Dispatch answered 404 to POST /api/v1/projects/" + actionsProject + "/ci-targets: 404 page not found",
+	}
+	if errs := run.annotations("::error"); !slices.Equal(errs, want) {
+		t.Errorf("the run printed the errors %q, want %q", errs, want)
+	}
+	rig.holds(t, 0)
+	var lines []string
+	for line := range strings.Lines(run.stdout["report"]) {
+		var sent struct{ Check, Outcome string }
+		if json.Unmarshal([]byte(line), &sent) == nil && sent.Check != "" {
+			lines = append(lines, sent.Check+" "+sent.Outcome)
+		}
+	}
+	if !slices.Equal(lines, []string{"Bazel report 1 of ordinary failed"}) {
+		t.Errorf("the step report's Bazel lines are %q, want the one sent report, failed on the rig's 404\n%s%s", lines, run.stdout["report"], run.stderr["report"])
+	}
+}
+
 // A write token whose exp is 100 s away, less than ci-report's bound of a call and its margin, as
 // after a plan, an install and a join that took most of a token's five minutes: before each call
 // ci-report asks the runner's token endpoint again, with the runner's bearer and the audience the

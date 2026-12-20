@@ -34,6 +34,7 @@ A token lives five minutes, and a job's calls can outlast it, so the action give
 Before each call that the token it holds would not outlast by a call's bound and a margin, `ci-report` asks GitHub's token endpoint for a new token of that audience and writes `::add-mask::<token>` on its standard error before any call presents it, since the runner reads a workflow command on either stream, as it read the action's own mask of the first token.
 Where that request fails, the check gets no call, its line has `stored` `false` and a `why` that names the token request, and a later check's call asks again.
 If the Tailscale join fails, the action prints a notice naming that failure and still reports to the configured `url`, which the runner may already reach.
+If Bun's setup or the workspace's install fails, the action still tries the join and runs `ci-report` for each Bazel report, writes no spec check, prints one error annotation that says why, and fails the step.
 It prints one JSON line for each check, and an error annotation, with the check and the line's `why`, for each line whose `stored` is `false`: a write that Dispatch refused, one that failed, a call that printed no stored result, one not made because a new token could not be had, or one whose test two report files hold, whose names say which target, run, shard or attempt each holds.
 Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
@@ -72,6 +73,9 @@ It writes nothing, and succeeds, in these cases:
 
 - **The selection job wrote no snapshot.**
   A run that selected nothing, or any run but a pull request's, makes no nonselection claim, and `selection-report` stops with a notice.
+
+A snapshot that is missing because its download failed is not such a case.
+`selection-report` gives the action its download step's outcome in the env `SELECTION_DOWNLOAD_OUTCOME`, and where that outcome is set and is not `success`, the action prints an error annotation that names the failed download, and fails the step.
 
 Once a check names the job, a `config` that is empty or no JSON object, or that lacks a field the run's event needs or holds it empty, fails the step with an error that names the field, and writes nothing.
 So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job that a check names.
@@ -133,6 +137,7 @@ Where Dispatch does not serve a report's route yet, its router answers 404, and 
 On a pull request's run that selected a test, `.github/scripts/ci-targets/targets.py` writes `selection-snapshot.json` into the `targets` job's `ci-targets` artifact: every test of the whole graph a route can run, with its tags; `reached`, the tests this run's legs run; and `not_selected`, the rest, both those the change does not reach and those it reaches that only a group runs.
 It names the run's base, the merge commit the run tested, the configuration every leg declares (`""`, `--config=ci` alone), and its producer, the `targets` job, by its own check run.
 `ci.yaml`'s `selection-report` job, after `targets` in the same run and attempt, downloads it and sends it unchanged with `bazel-selection`.
+`ci-ok` does not need that job: a report never blocks a merge (INFRA-6586 R4), and the job could fail outside its write, at its checkout, its Go setup or its time limit.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
 A check that names a target this run did not select then reads that target's result at the base, and a target the run selected but did not report has no result: a missing report is never read as a nonselection.

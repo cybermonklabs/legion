@@ -92,10 +92,11 @@ can't reuse the runs that would have finished. Fix test reuse, stop finding excu
 
 ## The withheld verdict
 
-ci-ok needs every other job, so when it starts every leg has ended. Right before it judges, under
-`always()`, it runs `group-held.sh --withhold`. For a group the queue no longer holds, the step
-force-cancels the run: ci-ok's check run concludes `cancelled`, with no verdict, and the run
-concludes `cancelled`, as a let-go group's run did before. It holds `actions: write` for that call.
+ci-ok needs every job a group's run starts, so when it starts every leg has ended. Right before it
+judges, under `always()`, it runs `group-held.sh --withhold`. For a group the queue no longer
+holds, the step force-cancels the run: ci-ok's check run concludes `cancelled`, with no verdict,
+and the run concludes `cancelled`, as a let-go group's run did before. It holds `actions: write`
+for that call.
 A verdict needs a read that shows the branch at the run's head, or a read of the base's history
 that shows the base holds it (the group merged): a read that saw nothing is made again, up to four
 times 10 seconds apart, and if none sees, ci-ok fails UNKNOWN and posts no pass.

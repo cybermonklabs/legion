@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -250,7 +251,7 @@ func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why stri
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(p.body))
 	if err != nil {
-		return "failed", "", fmt.Sprintf("the request of %s could not be made (%v), so nothing was sent", route, err)
+		return "failed", "", fmt.Sprintf("the request of %s could not be made (%s), so nothing was sent", route, s.hostless(err))
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Content-Type", "application/json")
@@ -268,16 +269,36 @@ func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why stri
 		case ctx.Err() != nil:
 			why = fmt.Sprintf("%s got no whole answer within %s, so the reporter ended it: the outcome is unknown, and the report may have been stored", route, reportBound)
 		default:
-			// A url.Error quotes the whole URL, which names the host; the cause alone says what
-			// failed.
-			if urlError, ok := errors.AsType[*url.Error](err); ok {
-				err = urlError.Err
-			}
-			why = fmt.Sprintf("%s got no whole answer (%v): the outcome is unknown, and the report may have been stored", route, err)
+			why = fmt.Sprintf("%s got no whole answer (%s): the outcome is unknown, and the report may have been stored", route, s.hostless(err))
 		}
 		return "failed", "", why
 	}
 	return classifyAnswer(route, answer.StatusCode, answer.Header, body)
+}
+
+// hostless is err's cause in words that never name Dispatch's host or the address dialed: the
+// line goes to the run's public log, and DISPATCH_URL is a secret the action masks whole, not
+// host by host. A url.Error quotes the whole URL, a DNS error the name and the resolver, and a
+// dial error the address, so each gives what failed alone; any other text has the endpoint's
+// host, with and without its port, replaced.
+func (s reportSender) hostless(err error) string {
+	var text string
+	if dnsError, ok := errors.AsType[*net.DNSError](err); ok {
+		text = "the DNS lookup of DISPATCH_URL's host failed: " + dnsError.Err
+	} else if opError, ok := errors.AsType[*net.OpError](err); ok {
+		text = opError.Op + ": " + opError.Err.Error()
+	} else {
+		if urlError, ok := errors.AsType[*url.Error](err); ok {
+			err = urlError.Err
+		}
+		text = err.Error()
+	}
+	for _, host := range []string{s.endpoint.Host, s.endpoint.Hostname()} {
+		if host != "" {
+			text = strings.ReplaceAll(text, host, "DISPATCH_URL's host")
+		}
+	}
+	return text
 }
 
 // classifyAnswer reads Dispatch's answer to a report sent to route: 201 with a nonempty id is

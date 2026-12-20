@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -365,6 +367,12 @@ func TestBazelReporterNeverPassesAnUnreadableInvocation(t *testing.T) {
 				replaceEntry(t, directory, "bep.json", lastMessageEvent)
 				replaceEntry(t, directory, "test-results.jsonl", "")
 			}},
+		{name: "a summary with no test result", why: "UNKNOWN: %s: Bazel summarizes //example:checks_test with no test result of it, so no target of this invocation is reported",
+			capture: func(t *testing.T, directory string) {
+				replaceEntry(t, directory, "bep.json", `{"id":{"testSummary":{"label":"//example:checks_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n"+lastMessageEvent)
+				replaceEntry(t, directory, "test-results.jsonl", "")
+				replaceEntry(t, directory, "configs.json", `["ci"]`)
+			}},
 		{name: "a record that disagrees with BEP", why: "UNKNOWN: %s: per-result record disagrees with Bazel for //bazel/bun:git_index_deadline_test, so no target of this invocation is reported",
 			capture: func(t *testing.T, directory string) {
 				replaceEntry(t, directory, "test-results.jsonl", strings.Replace(records, firstRecord, strings.Replace(firstRecord, `"status":"PASSED"`, `"status":"FAILED"`, 1), 1))
@@ -549,9 +557,10 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 // that answers as each row says, and reads its one line: 201 with an id is reported; Dispatch's
 // own router's 404 NOT_FOUND "no route for POST …", as old main answered it (the captured answer in
 // testdata/router-not-found), is not_reported with a notice that names the method and path and no
-// host, and exits 0; every other answer, and a request with no answer, fails and exits 1. Each
-// request carries the payload's bytes, the job's bearer and JSON's media type, and no line
-// holds the token.
+// host, and exits 0; every other answer, and a request with no answer (a refused connection, a
+// name that does not resolve), fails and exits 1. Each request carries the payload's bytes, the
+// job's bearer and JSON's media type, and no line holds the token or any part of Dispatch's host
+// or address.
 func TestBazelReportHTTPOutcomes(t *testing.T) {
 	t.Parallel()
 	var capture struct {
@@ -574,11 +583,11 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 	jsonType := map[string]string{"Content-Type": "application/json"}
 	targets := "POST /api/v1/projects/ACME/ci-targets"
 	for _, row := range []struct {
-		name, prefix, route, why, id string
-		selection, refused           bool
-		answer                       func(http.ResponseWriter, *http.Request, int)
-		outcome                      string
-		code                         int
+		name, prefix, route, why, id   string
+		selection, refused, unresolved bool
+		answer                         func(http.ResponseWriter, *http.Request, int)
+		outcome                        string
+		code                           int
 	}{
 		{name: "stored", answer: storedAnswer, outcome: "reported", id: "report-1"},
 		{name: "the router's answer captured on old main", answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
@@ -604,6 +613,7 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 		{name: "a refusal that quotes the bearer", answer: answering(401, jsonType, `{"code":"AUTH_REQUIRED","error":"the bearer `+bazelToken+` is no GitHub token"}`), outcome: "failed", code: 1,
 			why: "Dispatch answered 401 AUTH_REQUIRED to " + targets + ": the bearer " + redacted + " is no GitHub token"},
 		{name: "a refused connection", refused: true, outcome: "failed", code: 1},
+		{name: "a name that does not resolve", unresolved: true, outcome: "failed", code: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -614,10 +624,25 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 				check, test, payload = `Bazel selection configuration ""`, "", readFixture(t, selectionGolden)
 			}
 			var stub *dispatchStub
-			if row.refused {
-				report.getenv = bazelEnv("http://" + testport.Refused(t))
-			} else {
+			var hidden []string
+			switch {
+			case row.refused:
+				address := testport.Refused(t)
+				host, port, err := net.SplitHostPort(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hidden = []string{address, host, port}
+				report.getenv = bazelEnv("http://" + address)
+			case row.unresolved:
+				// .invalid never resolves (RFC 2606); a client with no proxy dials it itself.
+				label := fmt.Sprintf("dispatch-%016x", rand.Uint64())
+				hidden = []string{label + ".invalid", label, ".invalid"}
+				report.getenv = bazelEnv("http://" + label + ".invalid")
+				report.client = &http.Client{Transport: &http.Transport{}}
+			default:
 				stub = newDispatchStub(t, row.answer)
+				hidden = []string{strings.TrimPrefix(stub.url, "http://")}
 				report.getenv = bazelEnv(stub.url + row.prefix)
 			}
 			got := runBazel(t, report)
@@ -626,12 +651,19 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 				t.Fatalf("no line; stderr:\n%s", got.stderr)
 			}
 			l := lines[0]
-			if row.refused {
-				if l.Outcome != "failed" || l.ResultID != "" || !strings.HasPrefix(l.Why, targets+" got no whole answer (") || !strings.Contains(l.Why, "connection refused") || !strings.HasSuffix(l.Why, "): the outcome is unknown, and the report may have been stored") {
+			switch {
+			case row.refused:
+				if l.Outcome != "failed" || l.ResultID != "" || l.Why != targets+" got no whole answer (dial: connect: connection refused): the outcome is unknown, and the report may have been stored" {
 					t.Errorf("a refused connection gave %+v", l)
 				}
-			} else if want := (line{Check: check, Test: test, Outcome: row.outcome, ResultID: row.id, Why: row.why}); !equalLine(l, want) {
-				t.Errorf("the line is %s, want %s", describe([]line{l}), describe([]line{want}))
+			case row.unresolved:
+				if l.Outcome != "failed" || l.ResultID != "" || !strings.HasPrefix(l.Why, targets+" got no whole answer (the DNS lookup of DISPATCH_URL's host failed: ") || !strings.HasSuffix(l.Why, "): the outcome is unknown, and the report may have been stored") {
+					t.Errorf("a name that does not resolve gave %+v", l)
+				}
+			default:
+				if want := (line{Check: check, Test: test, Outcome: row.outcome, ResultID: row.id, Why: row.why}); !equalLine(l, want) {
+					t.Errorf("the line is %s, want %s", describe([]line{l}), describe([]line{want}))
+				}
 			}
 			if got.code != row.code {
 				t.Errorf("exit %d, want %d; stderr:\n%s", got.code, row.code, got.stderr)
@@ -642,11 +674,13 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 			if strings.Contains(got.stdout+got.stderr, bazelToken) {
 				t.Errorf("a line holds the job's token:\n%s%s", got.stdout, got.stderr)
 			}
+			for _, part := range hidden {
+				if strings.Contains(got.stdout+got.stderr, part) {
+					t.Errorf("a line names %q, a part of Dispatch's host or address:\n%s%s", part, got.stdout, got.stderr)
+				}
+			}
 			if stub == nil {
 				return
-			}
-			if host := strings.TrimPrefix(stub.url, "http://"); strings.Contains(got.stdout+got.stderr, host) {
-				t.Errorf("a line names Dispatch's host %s:\n%s%s", host, got.stdout, got.stderr)
 			}
 			route := row.route
 			if route == "" {

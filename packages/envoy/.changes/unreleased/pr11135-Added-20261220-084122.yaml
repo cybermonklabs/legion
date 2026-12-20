@@ -7,11 +7,12 @@ body: |-
   tags and test cases to `POST /api/v1/projects/{key}/ci-targets` with the job's own GitHub
   Actions token. With `--bazel-selection <file>` it sends the selection's snapshot of the targets
   a pull request's run did not select, with the base, to `POST /api/v1/projects/{key}/ci-selections`.
-  An invocation with no build events, or partial or contradictory ones, prints an UNKNOWN line,
-  sends nothing and exits 1: never a pass. A test Bazel aborted is named and counted, and not
-  reported. Dispatch's router answering 404 for a route it does not serve yet is `not_reported`,
-  which fails nothing. `--deadline` bounds the whole send. The report types are the new package
-  `internal/dispatch/citarget`, which Dispatch's reader imports.
+  An invocation with no build events, or partial or contradictory ones (a test summary with no
+  test result among them), prints an UNKNOWN line, sends nothing and exits 1: never a pass. A test
+  Bazel aborted is named and counted, and not reported. Dispatch's router answering 404 for a route
+  it does not serve yet is `not_reported`, which fails nothing. A request that got no answer says
+  why without Dispatch's host or address. `--deadline` bounds the whole send. The report types are
+  the new package `internal/dispatch/citarget`, which Dispatch's reader imports.
 time: 2026-12-20T08:41:22Z
 custom:
   Issue: pr11135
