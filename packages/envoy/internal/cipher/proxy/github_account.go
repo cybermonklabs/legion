@@ -768,38 +768,54 @@ func graphQLArguments(tokens []graphQLToken) []map[string]string {
 // every string of its variables, at any depth, and in every string literal of its document, in
 // that order. It stops one past maxNodeRepositories, which is all the refusal of too many needs.
 func nodeIDNames(graphql githubGraphQL) []githubName {
-	if !graphql.read {
-		return nil
-	}
-	variables := graphql.variables
 	var names githubNames
-	add := func(text string) {
-		if id, holds := repositoryIDOfNodeID(text); holds && len(names.list) <= maxNodeRepositories {
+	visitGraphQLStrings(graphql, func(text string) bool {
+		if id, holds := repositoryIDOfNodeID(text); holds {
 			names.add(githubName{repositoryID: id, source: sourceNodeID})
 		}
+		return len(names.list) <= maxNodeRepositories
+	})
+	return names.list
+}
+
+// visitGraphQLStrings hands visit each string a GraphQL request holds, in the order every reader
+// of them reads: each string of its variables, at any depth, maps in key order, and then each
+// string literal of its document. It stops at the first visit that answers false, and visits
+// nothing of a request it did not read. The readers keep their own reading of each string: the
+// chooser's node ids (nodeIDNames), and a stored token's node ids the broker does not read
+// (unreadNodeID).
+func visitGraphQLStrings(graphql githubGraphQL, visit func(string) bool) {
+	if !graphql.read {
+		return
 	}
-	var walk func(any)
-	walk = func(v any) {
+	var walk func(any) bool
+	walk = func(v any) bool {
 		switch v := v.(type) {
 		case string:
-			add(v)
+			return visit(v)
 		case []any:
 			for _, item := range v {
-				walk(item)
+				if !walk(item) {
+					return false
+				}
 			}
 		case map[string]any:
 			for _, key := range slices.Sorted(maps.Keys(v)) {
-				walk(v[key])
+				if !walk(v[key]) {
+					return false
+				}
 			}
 		}
+		return true
 	}
-	walk(variables)
+	if !walk(graphql.variables) {
+		return
+	}
 	for _, token := range graphql.tokens {
-		if token.kind == 's' {
-			add(token.text)
+		if token.kind == 's' && !visit(token.text) {
+			return
 		}
 	}
-	return names.list
 }
 
 // repositoryIDOfNodeID is the repository id a GitHub node id holds. An id of today's form is a

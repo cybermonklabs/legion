@@ -11,7 +11,6 @@ package proxy
 
 import (
 	"encoding/base64"
-	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -159,39 +158,20 @@ func graphQLOperationRefusal(graphql githubGraphQL, operation string) string {
 	return ""
 }
 
-// unreadNodeID is the first string of the request, in its variables at any depth or its
-// document's string literals, that is a GitHub node id (nodeIDForm) whose repository the broker
-// does not read (repositoryIDOfNodeID): a project's, a team's, a user's, an organization's, one of
-// the legacy form but a repository's. Such an id reaches whatever it names under a stored token.
+// unreadNodeID is the first string of the request (visitGraphQLStrings) that is a GitHub node id
+// (nodeIDForm) whose repository the broker does not read (repositoryIDOfNodeID): a project's, a
+// team's, a user's, an organization's, one of the legacy form but a repository's. Such an id
+// reaches whatever it names under a stored token.
 func unreadNodeID(graphql githubGraphQL) (string, bool) {
-	var texts []string
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case string:
-			texts = append(texts, v)
-		case []any:
-			for _, item := range v {
-				walk(item)
-			}
-		case map[string]any:
-			for _, key := range slices.Sorted(maps.Keys(v)) {
-				walk(v[key])
-			}
-		}
-	}
-	walk(graphql.variables)
-	for _, token := range graphql.tokens {
-		if token.kind == 's' {
-			texts = append(texts, token.text)
-		}
-	}
-	for _, text := range texts {
+	var unread string
+	visitGraphQLStrings(graphql, func(text string) bool {
 		if _, read := repositoryIDOfNodeID(text); nodeIDForm(text) && !read {
-			return text, true
+			unread = text
+			return false
 		}
-	}
-	return "", false
+		return true
+	})
+	return unread, unread != ""
 }
 
 // currentNodeID and legacyNodeID are the two forms of a GitHub node id: a type of capital letters,
