@@ -150,7 +150,7 @@ A test is left out for the first of those that holds it, in that order.
 As on every route, the pull request also leaves out the `ci-shared-image` and `graph-audit` tests; it keeps a test tagged `merge-group-excluded` ([tags and placements](#tags-and-placements)) and a manual test.
 
 `targets` writes the build list into `ci-targets` as `build-parts/<leg>.txt`, one label a line, for the targets no test leg builds: on a pull request, the rules of this repository among the impacted targets (all of `//...` where the universe is), less those tagged `manual` and less every test. A test in a part is built by its own leg, which fails on a build failure; a test the route leaves out is built and run by the merge group or the train, with its inputs, so a pull request builds no input of a test it does not run.
-It packs them into build legs: one for each 1,000 labels, at least one and at most six, each package's labels on one leg, the largest package first onto the leg with the fewest labels, so the targets of one leg share their dependencies.
+It packs them into build legs: one for each 1,000 labels, at least one, at most six and never more than the packages, each package's labels on one leg, the largest package first onto the leg with the fewest labels, so the targets of one leg share their dependencies.
 It writes an empty `build-parts/1.txt` for an empty change and on every other route, and the output `build-legs`, the legs' numbers, which the `build` job's matrix reads.
 The split exists because one job over a widened change (`//...`, when the change touches a file CI runs) ran far past ten minutes: run 50584632908's build of 31,496 actions had done 18,859 after 14 minutes, and run 50594792839's, with the tests in parts left out, reached its 30-minute limit at 29,714 of 29,797 actions, its last 16 minutes spent on `lake build` of the Lean cores that the long Lean core tests read.
 The `build` job runs on a pull request alone, after `gate` and `targets`, and only where the gate decided `check`.
@@ -235,7 +235,7 @@ Each check-state test runs once in a run.
 ## The graph checks
 
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
-The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
+On `pull_request` the last step of `build` leg 1 runs it, after that leg's build, so the checks stay off the longest test leg, which decides when `ci-ok` posts (the narrow run 50603130130: `targets` 2m19s, then `test-arm64` leg 1 7m41s, 57 s of it the graph checks, then `ci-ok`; push to `ci-ok` 10m45s). The last step of `test-arm64` leg 1 runs it on `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
 On a pull request whose gate did not decide `check`, no test job starts, and so no graph check runs.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
 On `release` and dispatches naming `test-x86_64` or `test-browser`, no arm64 leg is admitted, so `targets` runs the command after selection instead.

@@ -8,11 +8,9 @@ run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || ''
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
-  # Every event of a non-draft head, labeled and unlabeled among them, runs the cheap checks:
-  # gate, targets (the graph's selection against the merge base), pr-title with its lint, build of
-  # the reached targets, and each test job over the reached fast tests, and its ci-ok judges them;
-  # the gate decides merge-window:held's hold, which starts no build and no test. A draft's events,
-  # a label's too, run as a draft's push does: gate, pr-title's report and ci-ok.
+  # Every event of a non-draft head, a label's too, runs the cheap checks (gate, targets, pr-title,
+  # build, the reached fast tests) and its ci-ok judges them; merge-window:held starts no build or
+  # test. A draft's events run gate, pr-title's report and ci-ok.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
@@ -196,10 +194,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # The remote cache serves the tools the selection runs (ci-executed and the Go builder), so
-      # a run that uses the cache does not build them from nothing before any leg can start.
+      # The remote cache serves the tools the selection runs; bazel-diff only on a pull request.
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
-      # bazel-diff on a pull request alone, whose route selects the impacted targets.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -299,10 +295,8 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # The steps below set up and run the quality report, which decides nothing: each runs after a
-      # failed text check, and none fails the job but the two lint steps among them, Biome and
-      # ShellCheck, which decide on a ready pull request. The base is the one base writer's answer
-      # over the commit targets checks out.
+      # The quality report's steps decide nothing and run after a failed text check; the two lint
+      # steps among them decide on a ready pull request. The base is the one base writer's.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
@@ -430,7 +424,7 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
   # A pull request's build of the reached targets no test leg builds, in packed legs, where the
-  # gate decided check.
+  # gate decided check; leg 1 also runs the graph checks, off the longest test leg's path.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
   build:
     needs: [gate, targets]
@@ -447,11 +441,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch HEAD's and main's history, without their files
+        if: matrix.leg == 1
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
       - name: Download this run's selection
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -459,6 +463,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
       # --keep_going names every target that fails, not only the first; a target incompatible with
       # this runner's platform (an x86_64-only image) is skipped, not failed.
       - name: Build this leg's part of the targets the change reaches
@@ -468,6 +473,10 @@ jobs:
           if [ ! -s "$list" ]; then echo "build: leg ${{ matrix.leg }} holds no target to build"; exit 0; fi
           echo "build: leg ${{ matrix.leg }}, $(wc -l < "$list") target(s) from the selection"
           bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="$list"
+      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+      - name: Check the graph, its inputs, the image triggers and the Go test name lists
+        if: ${{ !cancelled() && matrix.leg == 1 }}
+        run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
@@ -756,13 +765,11 @@ jobs:
           job: ${{ github.job }}
           leg: ${{ matrix.leg }}
           check-run-id: ${{ job.check_run_id }}
-      # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
-      # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
-      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
-      # Bazel the checks run here (and so does a leg 1 whose restores step failed).
+      # Leg 1 runs the graph checks after its tests off a pull request (a pull request runs them in
+      # build leg 1, other routes in targets); an empty leg 1 sets up Go and Bazel for them here.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Set up Go for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -770,7 +777,7 @@ jobs:
           token: ''
           cache: false
       - name: Set up Bazel for the graph checks
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         uses: ./.github/actions/setup-bazel
         with:
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
@@ -779,7 +786,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
-        if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image

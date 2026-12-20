@@ -13,7 +13,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      holds, which the skill-scenario rig runs with its own -test.run selection, and without the
      tests tagged graph-audit, the graph
      audits that .github/scripts/graph-checks.sh runs itself exactly once per admitted route:
-     last in test-arm64 leg 1 on pull_request, group, full and named test-arm64 dispatches, or in
+     last in build leg 1 on pull_request, last in test-arm64 leg 1 on group, full and named test-arm64 dispatches, or in
      targets on release and other named dispatches. This placement changes no test population.
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
