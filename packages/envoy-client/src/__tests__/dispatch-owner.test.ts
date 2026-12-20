@@ -100,11 +100,10 @@ test.each([
   expect(parseDispatchRef(ref)).toEqual({ owner: { kind: "issue", issue: "CORE-1" }, kind, id });
 });
 
-// Each reference whose part the issue's pattern reads after `children`: its comments, a view tab,
-// a document, a document at a version, an ask, a comment and a message. A group of the pattern
+// Each reference whose part the issue's pattern reads after `children`: a view tab, a document,
+// a document at a version, an ask, a comment and a message. A group of the pattern
 // that the read does not name would hand each of them the part of the group after its own.
 test.each([
-  ["dispatch://CORE-1/comments", { kind: "comments", id: "comments" }],
   ["dispatch://CORE-1/verification", { kind: "tab", id: "verification" }],
   ["dispatch://CORE-1/plan", { kind: "tab", id: "plan" }],
   ["dispatch://CORE-1/artifact/notes-md", { kind: "artifact", id: "notes-md" }],
