@@ -41,6 +41,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
+- The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
+  A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
+
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
@@ -95,9 +98,25 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion or `cmd/dispatch-modules/baseline.txt` holds a line: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other.
-  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline. On a pull request, other than a move, that changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's. A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
+  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
+  On a pull request, other than a move, that changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
+  A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
   The committed `.golangci-boundaries.yml` holds nothing between the markers of its module rules and its baseline exclusions, so two pull requests that add a package do not both edit it.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
+
+## Delegated credentials
+
+- The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
+  Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
+  Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.
+  That transaction locks the permanent registration, refuses an account or issuer that changed meanwhile, and takes the ordinary claim on the subject's session name.
+
+- `internal/ciphertoken` interprets the distinct delegated token shape and requires each service to opt in.
+  Dispatch owns its route, body and project restrictions; the listener owns its direct-send restriction.
+  A service that does not understand the shape refuses it rather than treating it as an ordinary session credential.
+
+- Dispatch's existing actor record keeps the subject session as author and the acting daemon in `act`.
+  Ownership and reviewer readers credit the subject, not the daemon.
 
 ## Decisions
 

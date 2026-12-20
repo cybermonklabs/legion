@@ -175,13 +175,6 @@ _CHECKOUT_CHECKS = {
     ],
     # "Check every tracked path has a quality class"
     "quality_class_census": ["quality-class-census.sh"],
-    # "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by digest", the tree
-    # mode, which makes no network read; the package mode is check_ci_images_package
-    # (families/images.bzl).
-    "check_ci_images_tree": [
-        "check-ci-images.sh",
-        "tree",
-    ],
 }
 
 def tree_checks_targets():
@@ -208,9 +201,10 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list. Its audited-match cases copy six files of
-    # the compound-engineering package from the install the Bun runner puts in the target's copy
-    # (bazel/bun/runner.sh), so they read the files bun.lock pins.
+    # Job test-arm64: the private-name check's term list, and private-names.yaml's choice of the
+    # rules its text step applies (private-names-text-rules.sh). Its audited-match cases copy six
+    # files of the compound-engineering package from the install the Bun runner puts in the target's
+    # copy (bazel/bun/runner.sh), so they read the files bun.lock pins.
     bun_script_test(
         name = "check_private_names_terms_test",
         command = [
@@ -223,6 +217,7 @@ def tree_checks_targets():
             "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
+            "private-names-text-rules.sh",
             "test-lib.sh",
         ],
         directory = "",
@@ -405,6 +400,20 @@ def tree_checks_targets():
             tags = ["no-sandbox"],
         )
 
+    # Job test-arm64: "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by
+    # digest", the tree mode, which makes no network read and reads .github/ci-images.yaml with the
+    # declared PyYAML; it asks git about the checkout, as the checks above do. The package mode is
+    # check_ci_images_package (families/images.bzl).
+    tool_harness_test(
+        name = "check_ci_images_tree",
+        src = "check-ci-images.sh",
+        args = ["tree"],
+        checkout = True,
+        data = ["//:tree"],
+        tags = ["no-sandbox"],
+        tools = ["pyyaml"],
+    )
+
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its
     # compile command". It reads the two files of packages/daemon/docker/azure-cli alone, within the
     # short timeout.
@@ -480,14 +489,16 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
     # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
-    # install writes into the checkout, and reads every Dockerfile of the tree.
-    harness_test(
+    # install writes into the checkout, and reads every Dockerfile of the tree with
+    # workflow_paths.py, which imports the declared PyYAML.
+    tool_harness_test(
         name = "check_image_build_inputs",
         timeout = "long",
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
