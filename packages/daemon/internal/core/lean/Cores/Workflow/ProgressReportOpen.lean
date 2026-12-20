@@ -635,10 +635,32 @@ def OwedRefused (s : State) (t : Task) (P : OpenRun → Prop) : Prop :=
   Idle t ∧ ¬ StartOwed s t ∧ ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧
     ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧ P o
 
-/-- **Finding, with LEGION (2026-12-20).** An implementer's owed report while the issue's pull request closed, or merged
-at no head: rule 14c refuses every completion of its run, 409 HANDOFF_NO_PULL_REQUEST (`Settled`), and M7's close notice
-names only the merge. The copy reaches it (`Witnesses/ReportRefusals.lean`, `Closed`). -/
-def ImplementationPullStall (s : State) (t : Task) : Prop := OwedRefused s t fun _ => ImplementationPullSettled s t
+/-- Rule 14c's `HANDOFF_NO_PULL_REQUEST` for every completion where M7's close notice does not move the task: the task
+stands at an implementation step, and the issue's pull request is another task's and closed, or merged at no head. Of
+an implementer whose own pull request closed, M7's close notice is owed in every phase (LEGION 2026-12-20 13:02:12Z (1),
+`NoticeOwed.pullRequestClosed`). -/
+def PullSettledElsewhere (s : State) (t : Task) : Prop :=
+  phaseAt t = Implementing ∧
+    (s.pullRequest.state = PullRequestClosed ∧ s.pullRequest.task ≠ t.id ∨
+      s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.head = "")
+
+instance (s : State) (t : Task) : Decidable (PullSettledElsewhere s t) := by
+  unfold PullSettledElsewhere; infer_instance
+
+theorem pullSettledElsewhere_of {s : State} {t : Task}
+    (hown : ¬ (s.pullRequest.state = PullRequestClosed ∧ s.pullRequest.task = t.id))
+    (h : ImplementationPullSettled s t) : PullSettledElsewhere s t := by
+  obtain ⟨hp, hcl | hm⟩ := h
+  · exact ⟨hp, Or.inl ⟨hcl, fun ht => hown ⟨hcl, ht⟩⟩⟩
+  · exact ⟨hp, Or.inr hm⟩
+
+/-- **Finding, with LEGION (2026-12-20).** An implementer's owed report while the issue's pull request is another
+task's and closed, or merged at no head: rule 14c refuses every completion of its run, 409 HANDOFF_NO_PULL_REQUEST
+(`Settled` reads the state's pull request), and M7's close notice names only the task whose pull request it is. Go reads
+the reporting run's own pull request at a report (`api/handoff_position.go:198-203`, `api/handoff.go:911-912`), so the
+closed-elsewhere case is a gap of the copy's one pull request (`Witnesses/ReportRefusals.lean`, `ForeignClosed`); the
+merged-at-no-head case is ruled out by `MergedPullHeaded` once it is a Contract clause (LEGION 14:12:38Z (B)). -/
+def ImplementationPullStall (s : State) (t : Task) : Prop := OwedRefused s t fun _ => PullSettledElsewhere s t
 
 /-- **Finding, with LEGION (2026-12-20).** A reviewer's owed report at an attesting review whose row requests changes,
 every input the step attests on main: rule 14c refuses every list of failed tasks, 409 FAILED_TASKS_REQUIRED or
@@ -733,13 +755,14 @@ owed no start and not accepting, is ended by a completion its run can send (`Rep
 theorem report_open {s : State} {t : Task} {o : OpenRun}
     (hN : (s.tasks.map (·.id)).Nodup) (hl : s.lingers = false) (ht : t ∈ s.tasks) (hi : Idle t)
     (hs : (stepAt t t.«at»).2 = true) (hso : ¬ StartOwed s t) (hacc : phaseAt t ≠ Accepting)
+    (hown : ¬ (s.pullRequest.state = PullRequestClosed ∧ s.pullRequest.task = t.id))
     (ho : o ∈ s.openRuns) (h1 : o.task = t.id) (h2 : o.place = t.«at») (h3 : o.generation = s.generation)
     (hc : (rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t)
     (hL : RunsLoaded s) (hX : ReportExcluded s) : ReportOpen s t :=
   ⟨o, ho, h1, h2, h3, hc, openCompletion s t o, openCompletion_sends s t o,
     report_taken_open hN hl ht hi hs hso hacc ho h1 h2 h3 hc hL.roles hL.entries hL.generation hL.current hL.named
       hL.phases (hX.nothingToMerge t ht) (hX.reviewOnMainRefused t ht)
-      (fun h => hX.implementationPull t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
+      (fun h => hX.implementationPull t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, pullSettledElsewhere_of hown h⟩)
       (fun h => hX.reviewInputsOnMain t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
       (fun h => hX.attestingInput t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
       (fun h => hX.approvalHeadless t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)⟩

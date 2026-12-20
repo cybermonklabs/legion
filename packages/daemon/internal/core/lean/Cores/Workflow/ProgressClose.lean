@@ -206,10 +206,11 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t hO => h t hO.1 hO, fun h t _ hO => h t hO⟩
 
-/-- The rulings of LEGION (2026-12-20 13:02:12Z) this branch has yet to carry out, each excluded until it does: (1) the
-implementer's report while the issue's pull request closed moves by M7, its close notice widened to every phase
-(`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6, widened (`AttestingInputStall`);
-(4) a recorded approval names its head (`ApprovalHeadlessStall`). No field of this structure survives the branch. -/
+/-- The rulings of LEGION (2026-12-20 13:02:12Z) this branch has yet to carry out, each excluded until it does: (1) an
+implementer's report refused while the issue's pull request is another task's and closed, or merged at no head
+(`ImplementationPullStall`; of its own closed pull request M7's close notice moves it, widened to every phase);
+(3) an attester whose input has not passed moves by M6, widened (`AttestingInputStall`); (4) a recorded approval names
+its head (`ApprovalHeadlessStall`). No field of this structure survives the branch. -/
 structure PendingRulings (s : State) : Prop where
   implementationPull : NoImplementationPullStall s
   attestingInput : NoAttestingInputStall s
@@ -347,7 +348,10 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       by_cases hacc : phaseAt t = Accepting
       · exact NextMove.notice _ (NoticeOwed.acceptance hi hacc) (hR _ _ (NoticeOwed.acceptance hi hacc))
       have hs : (stepAt t t.«at»).2 = true := (hstp hi.1).resolve_right fun h => hu ⟨hi.1, hi.2, h.1⟩
-      exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hr h1 h2 h3 hc
+      by_cases hown : s.pullRequest.state = PullRequestClosed ∧ s.pullRequest.task = t.id
+      · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi (Or.inr hown.2) hown.1)
+          (hR _ _ (NoticeOwed.pullRequestClosed hi (Or.inr hown.2) hown.1))
+      exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hown hr h1 h2 h3 hc
         (runsLoaded_of_inv hI hC.runsCurrent) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull,
           hC.onMain.2, hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
     · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
