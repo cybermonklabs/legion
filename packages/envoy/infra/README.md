@@ -1955,7 +1955,7 @@ app's and the listener's while `replaceUnderHold` is `true` ([The pods](#the-pod
 runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
-`packages/envoy/cmd/dispatch/README.md` (below). Raise `listenerReplicas` above 1 only on an envoy
+`docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
 image whose listener holds a delivery lease: there a standby pod is ready and serves `/v1` and the
 webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
 second, and a killed holder's lease is taken over in about six.
@@ -2090,7 +2090,7 @@ pod template does.
 `net/http/pprof` on `127.0.0.1` at that port inside the pod. No Service, NetworkPolicy or other
 container changes, so the profiler is reached only through `kubectl port-forward <pod>
 <port>:<port>`, then `go tool pprof -seconds 30 http://127.0.0.1:<port>/debug/pprof/profile`
-(`packages/envoy/cmd/dispatch/README.md`, "Profiling"). Unset, nothing is rendered, so a
+(`docs/site/src/content/docs/dispatch/server/running-locally.md`, "Profiling"). Unset, nothing is rendered, so a
 deployment that leaves it unset renders the pod it always had. Before it registers a resource the
 component refuses, by name, a value outside 1-65535 and the two ports the app pod already binds on
 its loopback, `envoy-dispatch`'s `8766` and the `cloud-sql-proxy` sidecar's `5432`. Setting or
@@ -2132,7 +2132,7 @@ its children's, and at boot it runs the one-time fix of the parents and children
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
 parent and a child that came to break the rule while it was off still break it once it is on
 again, and each status move of that child is refused until a person takes the child off that
-parent or closes it (`packages/envoy/cmd/dispatch/README.md`, the fix's bullet). Set
+parent or closes it (`docs/site/src/content/docs/dispatch/server/processes.md`, the parent status fix's bullet). Set
 it only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
 the releases with the daemon's side of the rule, which send the parent-status options. Second,
 each project's instructions retry a failed root architect with a status write of `todo` alone,
@@ -2356,7 +2356,7 @@ deployment, the key secret's path and the two ids
 are Pulumi inputs and may be another resource's outputs (an Azure program's, for the endpoint and
 the identity). Every replica gets the same values, which Dispatch requires: one deployment runs
 one embedder configuration, and a model change on Azure takes a new `azureEmbedDeployment`, since
-the vectors' identity names the deployment, not the model (`packages/envoy/cmd/dispatch/README.md`,
+the vectors' identity names the deployment, not the model (`docs/site/src/content/docs/dispatch/server/search.md`,
 "Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
 of the embedder's own inputs renders.
 
@@ -2795,13 +2795,13 @@ instead ([The front door](#the-front-door)).
 
 Above one replica the app runs that many `envoy-dispatch` processes against one Postgres and one
 NATS, and a rolling update runs the previous build beside the new one: "Running more than one
-process" in `packages/envoy/cmd/dispatch/README.md` holds the preconditions. The component meets
+process" in `docs/site/src/content/docs/dispatch/server/processes.md` holds the preconditions. The component meets
 the first, since every pod reads the one `DISPATCH_SIGNING_KEY` in the Secret
 `<hostname>-dispatch`. The second bounds what a migration may change, since the rolling update
-runs the new image's migrations while the previous build is still serving: "Database migrations"
-in the same README holds the rule. The events outbox publishes from one process at a time, under
-a hold another process takes over when its holder stops or loses it (the same README's "Running
-more than one process"). A build from before that hold (#2395) takes none and publishes
+runs the new image's migrations while the previous build is still serving; see
+`packages/envoy/internal/dispatch/store/README.md` for the rule. The events outbox publishes from one process
+at a time, under a hold another process takes over when its holder stops or loses it ("Running
+more than one process" in `docs/site/src/content/docs/dispatch/server/processes.md`). A build from before that hold (#2395) takes none and publishes
 beside the holder, so the roll that first brings the hold, at more than one replica, runs both
 publishers until the last old pod stops; deploy that release at one replica, which recreates the
 pod, and raise the count afterwards. Event writes on different issues commit out of id order, and
@@ -3455,7 +3455,7 @@ Steps 1 and 3 are each one `pulumi up`.
    `envoy-dispatch` keeps an idle client connection open for 650 seconds, above the 600 seconds an internal Application Load Balancer keeps an idle connection to a backend, so no input sets that timeout.
 
 2. Read the access log.
-   Each `dispatch: request` line names the `Host` the request came to in its `host` field (`packages/envoy/cmd/dispatch/README.md`, "Access log"), so the lines show which callers still use the tailnet name.
+   Each `dispatch: request` line names the `Host` the request came to in its `host` field (`docs/site/src/content/docs/dispatch/server/access-log.md`), so the lines show which callers still use the tailnet name.
 
 3. Serve the load balancer's address alone.
    When no caller that matters uses the tailnet name, unset the tailnet inputs, and list the tailnet name in `formerOrigins`.
@@ -3509,7 +3509,7 @@ Its environment comes from the inputs:
 | `ENVOY_ALLOW_REMOTE_NATS` | `1` when any URL in `natsUrls` names a host other than `localhost` or a loopback address. The URL is read, never resolved. |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `senderMessagesPerMinute`, when set |
 | `ENVOY_SENDER_MESSAGE_BURST` | `senderMessageBurst`, when set |
-| `ENVOY_LISTENER_ROLE` | `host`, only with `hostUser: true`: the listener connects as the NATS user its host's sessions share (`HostPermissions`), runs fixed consumer names for good, and reads no cutover marker of the selection bucket, which that user may not read. Unset otherwise: the listener reads the marker, and a read its grant refuses is no marker |
+| `ENVOY_LISTENER_ROLE` | `host`, only with `hostUser: true`: the listener connects as the NATS user its host's sessions share (`HostPermissions`), runs fixed consumer names for good, reads no cutover marker of the selection bucket, which that user may not read, and owns no stream: its start reads `ENVOY_NOTIFICATIONS`, which a listener of a user of its own must have made, and ends naming it when the server holds none. Unset otherwise: the listener reads the marker, and a read its grant refuses is no marker |
 | `NATS_NKEY_SEED` | `seed`, when set. The whole environment is then a secret in the stack's state. |
 
 The listener serves on the host's loopback, `127.0.0.1:<port>`. This version sets no listen host,
@@ -3531,7 +3531,7 @@ The listener's outputs are `containerName` and `port`.
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `seed` | unset | A secret: the nkey seed of the NATS user the listener connects as. May come from another resource or stack. |
 | `waitForHealthy` | `true` | Whether `pulumi up` waits on the container's health check. See [Readiness](#readiness). |
-| `hostUser` | `false` | `true` only for a listener whose NATS user is a host-kind entry, the user its host's sessions share (`HostPermissions`): it renders `ENVOY_LISTENER_ROLE=host`. A listener on its own user (`ListenerHostPermissions`, `ListenerPermissions`) leaves it unset. |
+| `hostUser` | `false` | `true` only for a listener whose NATS user is a host-kind entry, the user its host's sessions share (`HostPermissions`): it renders `ENVOY_LISTENER_ROLE=host`, and the listener then creates and raises no stream or bucket, so the hub needs a listener of a user of its own that does. A listener on its own user (`ListenerHostPermissions`, `ListenerPermissions`) leaves it unset. |
 | `watchdog` | unset | `{host}`: deploys the watchdog on that SSH address. See [The watchdog](#the-watchdog). |
 | `adopt` | unset | `{container, image, watchdog}`: root-level resources this listener takes over. See [Moving an existing deployment onto it](#moving-an-existing-deployment-onto-it). |
 
@@ -5340,6 +5340,8 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
+When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one nats-server STATSZ interval and one pause (`peerOfflineWait` in `infra/topology/command.go`), a bound that holds for any pause longer than one run. It logs each such answer with the time on stderr, prints each item made once, and past that wait exits 1 with the answer.
+"No suitable peers" for any other reason, every other failed request, and that answer beside another refusal end `apply` at once.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
@@ -6345,28 +6347,76 @@ alone, answering every other caller `403` naming `source`. A Dispatch whose own 
 route. A message to a session that no store of the listener knows still goes, since Dispatch
 publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
-The deny alone does not stop a session on a shared host user from posing as Dispatch, as GitHub or
-as the CI lane's publisher. The base entries keep the stream's create and update,
-`$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and `$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, so
-every set built on them but the edge listener's holds both: `ListenerPermissions`,
-`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
-`HostPermissions`, and the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
-`EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
-of them but `HostPermissions`, which the host's listener and every session on the host share.
-Such a session can update the stream to add a subject transform, or a `Sources` entry with
-transforms, and then publish on a subject the deny allows. The stream stores that message under
-Dispatch's lane or GitHub's, and the daemon trusts it there. It can instead add a republish whose
-destination is under `notifications.ci.`: `ENVOY_CI_EVENTS` captures the republished message and
-stores it as the CI lane's. No other session can:
-`SessionPermissions`, the hub's shared session user, and `natsgrant.Session`, the grant of a
-session the auth service admits, hold no stream call. The gap stays open for a host's sessions
-until they connect through the auth service in place of the shared host user.
+The deny alone does not stop a user that may create or update a stream from putting a message on a
+lane. Either call carries the stream's whole configuration, and the server acts on it with no
+client, so no publish permission refuses what follows: a subject transform, or a `Sources` entry
+with transforms, stores a publish the deny allows under Dispatch's lane or GitHub's, where the
+daemon trusts it, and a republish whose destination is under `notifications.ci.` has
+`ENVOY_CI_EVENTS` store what the stream stores, as the CI lane's. The base entries keep the create
+and the update of the notification stream, `$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and
+`$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, and of each bucket, since a listener owns the
+notification stream and raises the buckets it opens. `ListenerPermissions`,
+`ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` keep them, and
+so do the auth service's `listener`, `webhook-listener` and `dispatch` kinds: no session shares
+their users, the webhook listener's user and Dispatch's may publish on the CI lane anyway, and a
+listener's own user, which can still republish onto it, is held by that listener alone.
+`EdgePermissions` and the `edge-listener` kind take them off, and so does `HostPermissions`, the
+set of the user a host's listener and every session on the host share. That listener therefore
+owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the server holds none,
+and opens only the buckets it finds at `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its
+own must make them first. `SessionPermissions`, the hub's shared session user, and
+`natsgrant.Session`, the grant of a session the auth service admits, hold no stream call. So no
+session can configure a stream. Of the auth service's other kinds only `topology`, which makes the
+stores the topology table declares, and the operator's `held` phase hold a stream's create or
+update.
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
 listener takes it, and in the machine's own group, `notifications.role.> envoy-listener-<m>`, which
 a listener of an earlier release subscribes in and a listener refused the shared group falls back
-to.
+to. It denies a subscription to the CI lane, `notifications.ci.>`, in every set built on it, the
+`notifications.>` subscribe of `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+included, but `EdgePermissions` and `DispatchPermissions`, whose subscribe names no lane subject
+(`DispatchPermissions` takes no new deny, since the pin mover moves the broker only to a release
+whose Dispatch grant contains every serving Dispatch build's): no program reads the
+lane but through JetStream (the webhook listener publishes it, and its readers pull a durable of
+`ENVOY_CI_EVENTS`). nats-server delivers a push consumer's messages on its deliver subject only
+while a client holds a subscription to that very subject. No set here and no grant `natsgrant`
+builds admits a subscription to any lane subject, so a push consumer that one of their users aims
+at the lane finds no subscriber. A hub's operator user, which `envoy-infra buckets` runs as,
+subscribes every subject: a push consumer aimed at the lane delivers there while an operator holds
+an exact subscription to its deliver subject.
+
+The server sends some messages through its own client, which no permission of a user's holds back,
+so any user that holds a JetStream request, every set here but `SessionPermissions`, can have
+`ENVOY_CI_EVENTS` store a message:
+
+- An API request's answer goes to whatever reply subject its sender names. A direct get of a bucket
+  the sender writes stores a body of its choice under a lane subject, with the headers of a direct
+  get's answer (`Nats-Stream`, `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`), or, sent with
+  `{"no_hdr":true}`, with no header at all.
+- A pull request (`CONSUMER.MSG.NEXT`) delivers to its reply subject, and the stream stores each
+  delivery under the subject the message was published on, with that message's own headers. A
+  forged envelope pulled this way lands under a subject outside the lane, and a pull of ClickHouse's
+  durable stores a genuine envelope again, under its own lane subject and message id, which the
+  stream drops as a duplicate within its duplicate window.
+- A stream's republish onto the lane, which only the users that keep a stream's update can add,
+  stores each copy under the lane subject with all four headers above.
+
+No grant can refuse these. So a reader of the lane applies a message only when it is stored under a
+subject of the lane (its filter subject), carries none of those four headers, reads as a lane
+envelope, and carries as its `Nats-Msg-Id` the envelope's `source_event_id`, as
+`bus.Client.PublishCI` sets it, or `<source_event_id>.republish.<stream sequence>`; and it applies
+each dedupe key once. `natsgrant`'s
+`TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKey` holds the server to
+that. The stream discards its oldest messages at its byte limit, so enough of these messages can
+evict genuine ones before a reader reads them. A reader must therefore record the sequences it
+lost and repair them from their source.
+
+The same answers reach Dispatch's lane and GitHub's: a host session can have a direct get of its own
+key answered on either, and `ENVOY_NOTIFICATIONS`, which captures both lanes, stores the answer. The
+Legion daemon checks no header or message id there yet; that gap stays open until every reader of
+those lanes applies the same rules (2) to (4).
 
 After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the
@@ -6437,16 +6487,17 @@ A host's user, holding `HostPermissions`, subscribes to `_INBOX.>` for its liste
 
 `HostPermissions(machineID)` is the grant of a host's one NATS user, which its listener and every
 session on the host share: in each direction the listener's base entries, the session consumers'
-left out, then each of the session's the base lacks, and `notifications.>`
+left out and every stream's create and update taken off, then each of the session's the base
+lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
 per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
-registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane,
-GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
-session on the host can still have a message stored under each lane, by a stream update that adds
-a subject transform or a republish, until the host's sessions connect through the auth service
-(see the base entries' deny above). Its subscribe direction denies the CI lane,
-`notifications.ci.>`, the one subscribe deny of any set here: without it `notifications.>` would
+registrations `no_grant`, and owns no stream (see the base entries' deny above). Its publish
+direction keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane, so no
+session on the host publishes directly on any of them, and since it holds no stream's create or
+update, no session on the host can have a message stored under a lane by a stream's subject
+transform or republish either. Its subscribe direction denies the CI lane,
+`notifications.ci.>`, as every set built on the base entries does: without it `notifications.>` would
 hand every session on the host each raw `workflow_job` and `workflow_run` body, and a session subscribed to the lane
 could answer the webhook listener's CI publish with a forged acknowledgement that the webhook route
 reads as stored. nats-server admits the subscription to `notifications.>` and withholds from it
@@ -7451,3 +7502,14 @@ A plugin release is cut by a commit that changes a file in a package directory t
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build
 that the "Determine next version" step of `.github/workflows/release-envoy-infra.yaml` lists. A
 commit to this README or to `docs/` cuts none.
+
+## Standalone intake receiver permissions
+
+`core.IntakeReceiverPermissions()` is the static-user form of `natsgrant.IntakeReceiver()`.
+The broker's `intake-receiver` NATS service kind uses that same grant.
+It publishes delivery subjects, writes body chunks and metadata, purges body objects, and reads only its stores' and route durables' configuration.
+Its body-stream message-get and purge calls are stream-wide because NATS cannot scope those calls to one object's metadata.
+The receiver restricts their use to its own attempt objects.
+Its one subscription is `_INBOX_envoy._intake_receiver.>`.
+The grant has no stream creation/update, delivery read, notification or CI-store permission.
+This wrapper creates no deployment or topology; provision the stores separately from `internal/intake/stores.Declared` (or, for test and harness clusters, `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`).
