@@ -5011,9 +5011,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    `sort=status` and `sort=rank` (`filtered-<list>-<sort>-<filter>`), each filter: `open=true`;
    `label=` of the label most issues hold; `priority=` of the level most issues resolve to (the
    route's own totals of 0 to 3); `priority=none`; every level and `none` together, which keeps
-   every issue; `advances=` of the priority whose list holds the most issues (the route's totals of
-   each priority in `priority_nodes`); `advances=none&advances=any`, which keeps every issue; an
-   `updated_from` that keeps nine in ten issues (`percentile_disc(0.1)` of `updated_at`); that
+   every issue; every level without `none`; `advances=` of the priority whose list holds the most
+   issues (the route's totals of each priority in `priority_nodes`); `advances=none&advances=any`,
+   which keeps every issue; `advances=any`; an `updated_from` that keeps nine in ten issues (`percentile_disc(0.1)` of `updated_at`); that
    `updated_from` with that `label=`; and `route_status=no_holder` (`continuationFilterValuesStatement`
    and `chooseFilters` in `continuation_filtered.go`; `summary.json`'s `filters`). With
    `-limited-token-file` and `-limited-caller`, the run first counts the issues that caller may and
