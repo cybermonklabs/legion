@@ -180,14 +180,15 @@ interface Look extends Printed {
   readonly sleeps: readonly string[];
 }
 
-/** The script to run: the package's own, or, where `production` names a fixture, the script and
- *  `lib.sh` linked into a directory of `dir`'s beside that fixture. */
+/** The script to run: the package's own, or, where `production` names a fixture, the script,
+ *  `lib.sh` and the jq definitions it reads linked into a directory of `dir`'s beside that
+ *  fixture. */
 function scriptOf(dir: string, production: Production): string {
   const script = join(acceptance, "priority-page-production.sh");
   if (production.fixture === undefined) return script;
   const own = join(dir, "acceptance");
   mkdirSync(own);
-  for (const name of ["priority-page-production.sh", "lib.sh"])
+  for (const name of ["priority-page-production.sh", "lib.sh", "dispatch-lines.jq"])
     symlinkSync(join(dispatchPackage, acceptance, name), join(own, name));
   writeFileSync(join(own, "priority-page-request.json"), production.fixture);
   return join(own, "priority-page-production.sh");
