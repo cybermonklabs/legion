@@ -173,7 +173,6 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 		values ($1, $2, 'rewriting', $3, $4, nullif($5::text, ''), now())
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			instructions = excluded.instructions,
 			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null, draft = null, heartbeat_at = now()
 		where ask_rewrites.state <> 'rewriting' or `+stoppedRun("ask_rewrites", askRewriteBound())+`
