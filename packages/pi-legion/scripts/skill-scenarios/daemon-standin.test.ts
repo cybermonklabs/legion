@@ -691,7 +691,7 @@ test.skipIf(skipGo)(
           },
         };
         expect((await post(standin, "/legion/v1/claims/activity", report)).status).toBe(204);
-        // A completion that names no test record is refused, so the phase stays open.
+        // A completion that carries no test handoff report is refused, so the phase stays open.
         const completion = await post(standin, "/legion/v1/handoff/complete", {
           grantId: await grant(standin, claim),
           summary: "the tests pass",
@@ -699,7 +699,7 @@ test.skipIf(skipGo)(
         });
         expect(completion.status).toBe(400);
         expect(LegionErrorResponse.parse(await completion.json()).code).toBe(
-          "HANDOFF_RECORD_REQUIRED"
+          "HANDOFF_REPORT_REQUIRED"
         );
         expect(await phaseNow()).toBe("testing");
       }

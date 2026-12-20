@@ -74,7 +74,7 @@ func TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast(t *testing.T)
 				{Issue: roundKey, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 4, EntryRaisedAt: tc.testedAt, Claim: tester},
 				{Issue: roundKey, Role: claim.RoleReviewer, StepTask: "b", StepPlace: 3, Entry: 1, EntryRaisedAt: tc.reviewed, Claim: tester},
 			}
-			e := New(taskRecordsAt(t, issue, stored, rows), Config{}, slog.New(slog.DiscardHandler))
+			e := New(taskRecordsAt(t, issue, stored, rows), Config{}, slog.New(slog.DiscardHandler), testCore)
 			s, ok, err := e.completionScope(context.Background(), nil, issue, intake.HandoffComplete{Issue: roundKey, Role: claim.RoleReviewer,
 				Claim: tester})
 			if err != nil {

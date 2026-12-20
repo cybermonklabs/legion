@@ -63,6 +63,22 @@ func (r *outbox) timers() supervise.Clock {
 	return r.clock
 }
 
+// nowFor is the moment rows of kinds are listed, claimed, renewed and retried at: the workflow
+// core's clock (coreTime) for the core-point lane, whose one kind is due at the point's runner time,
+// and the wall clock (now) for every other lane, whose rows the store writes due at the database's
+// now(). One lane's kinds share one clock, so a lane's list and each of its rows read the same.
+func (r *outbox) nowFor(kinds ...record.OutboxKind) time.Time {
+	if slices.Contains(kinds, record.OutboxKindCorePoint) {
+		return r.coreTime()
+	}
+	return r.now().UTC()
+}
+
+// coreTime is the moment on the workflow core's clock (coreNow).
+func (r *outbox) coreTime() time.Time {
+	return r.coreNow().UTC()
+}
+
 // nudge wakes the one-slot channel without ever blocking: a wake already waiting is the same wake.
 func nudge(wake chan struct{}) {
 	select {
@@ -411,7 +427,7 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 // since the row it left is due.
 func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxKind) (drained bool, now time.Time) {
 	for {
-		now = r.now().UTC()
+		now = r.nowFor(kinds...)
 		rows, err := r.listDue(ctx, issue, kinds, now)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -480,7 +496,7 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
-		now := r.now().UTC()
+		now := r.nowFor(listed.Kind)
 		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld
 		if limit, ok := r.deferral(listed.Kind, now); ok {
 			nextAt = limit.until
@@ -492,7 +508,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		}
 		return nil
 	}
-	now := r.now().UTC()
+	now := r.nowFor(listed.Kind)
 	var row record.OutboxRow
 	var claimed bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -531,7 +547,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// renewal committed is logged once at Warn before its settle.
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
-	ended := r.now().UTC()
+	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "lease_until", leaseUntil, "ended", ended)
@@ -648,7 +664,7 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 		if renewal.ended() {
 			return
 		}
-		now := r.now().UTC()
+		now := r.nowFor(row.Kind)
 		r.renewOnce(ctx, row, renewal, now)
 		if lifecycle {
 			r.warnHeld(ctx, row, renewal, now)

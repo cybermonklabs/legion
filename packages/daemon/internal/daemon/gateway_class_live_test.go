@@ -260,7 +260,7 @@ func newMarkLive(t *testing.T) *markLive {
 	path := writeGatewayClassKindConfig(t, filepath.Join(env["LEGION_E2E_WORK"], "daemon"), gatewayClassKindFile{
 		project: pick.project, namespace: r.namespace, dsn: env["LEGION_E2E_STORE_DSN"], host: host, image: env["LEGION_E2E_IMAGE"],
 		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"], natsURL: env[liveNATSURLEnv],
-		dispatchURL: dispatchURL, envoyURL: envoyURL,
+		dispatchURL: dispatchURL, envoyURL: envoyURL, broker: kindBrokerFromEnv(t),
 	})
 	if body, err := os.ReadFile(path); err == nil {
 		_ = os.WriteFile(filepath.Join(r.evidence, "legion.yaml"), body, 0o600)

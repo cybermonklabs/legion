@@ -271,9 +271,6 @@ type Options struct {
 	// that identity has neither, and waits for the pod's update round (relaunch's
 	// listenerCredential).
 	ListenerBroker bool
-	// ControllerOnlyExchange is the effective controller-only setting, false beside the global
-	// Dispatch broker. Issue pods still need the shared Dispatch and Envoy bearers.
-	ControllerOnlyExchange bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
@@ -529,6 +526,11 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// RepositoryRenames is the deployment's repository equivalence (`repository_renames`): a
+	// configured pair's two names are one repository, so a launch keeps a pod still in
+	// workspace-init that fills the other name of its own repository (relaunch). The zero value
+	// compares names without case alone.
+	RepositoryRenames ghrepo.Renames
 	// Paused is the project's pause flag: the id of the open pause and true while the project is
 	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
 	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
@@ -662,24 +664,20 @@ type PodResources struct {
 	Issue, Controller corev1.ResourceRequirements
 }
 
-// DispatchCredential is the Dispatch credential a launch's role holds, in exactly one of two ways.
+// DispatchCredential is the Dispatch credential a launch's role holds.
 //
-// Bearer is the shared Dispatch bearer (dispatch_token_file): every launch but the controller's
-// under Options.ControllerOnlyExchange (dispatchBrokered) carries it as DISPATCH_TOKEN in its start
-// command's Files, which the launcher writes into the generation's private directory, and its role
-// reads it through DISPATCH_TOKEN_FILE.
-//
-// Broker is dispatch_token_broker: a launch into a pod that carries an exchange identity
-// (launch.trades) carries no Dispatch token at all, and its role is told DISPATCH_TOKEN_BROKER=1,
-// under which its Dispatch client trades that identity at the secrets broker for a token of its
-// own session. It needs AgentSecrets.ExchangeAudience, so every pod a launch builds carries the
-// identity. Transition, given only with Broker, is the shared token
-// dispatch_token_transition_file holds: a launch that keeps a live pod built before the identity
-// carries it as a launch carries Bearer, since a role of such a pod has no identity to trade until
-// its update round replaces the pod; with no Transition such a launch is refused, nothing of the
-// pod touched, and waits for that round (runtime.ErrAwaitingPodRound).
+// Broker is dispatch_token_broker, which every launch of a daemon that writes Dispatch runs under:
+// a launch into a pod that carries an exchange identity (launch.trades) carries no Dispatch token
+// at all, and its role is told DISPATCH_TOKEN_BROKER=1, under which its Dispatch client trades that
+// identity at the secrets broker for a token of its own session. It needs
+// AgentSecrets.ExchangeAudience, so every pod a launch builds carries the identity. Transition,
+// given only with Broker, is the shared token dispatch_token_transition_file holds: a launch that
+// keeps a live pod built before the identity carries it as DISPATCH_TOKEN in its start command's
+// Files, which the launcher writes into the generation's private directory and its role reads
+// through DISPATCH_TOKEN_FILE, since a role of such a pod has no identity to trade until its update
+// round replaces the pod; with no Transition such a launch is refused, nothing of the pod touched,
+// and waits for that round (runtime.ErrAwaitingPodRound).
 type DispatchCredential struct {
-	Bearer     string
 	Broker     bool
 	Transition string
 }
@@ -704,8 +702,7 @@ type DispatchTokens struct {
 // pod's `agent-secrets` client calls, and the audience and lifetime of the projected token each
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
 // variables, or the shim flags. ExchangeAudience is the audience of a second projected token
-// every enrolled pod carries, or only the controller's pod under ControllerOnlyExchange.
-// Empty, no pod carries an exchange identity.
+// every enrolled pod carries. Empty, no pod carries an exchange identity.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration

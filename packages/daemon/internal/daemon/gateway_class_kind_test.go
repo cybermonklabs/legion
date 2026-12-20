@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -55,26 +57,14 @@ const (
 // markRefusedLog, markGoneLog in gateway_class_row_test.go).
 const markUnneededPrefix = "sandbox runtime: the template already carries the mark the record needs (counter "
 
-// gatewayClassKindResources is the proof's runtime.kubernetes reservations: a tenth of a CPU and a
-// quarter of a GiB requested by each issue pod, the controller's pod and the repository cache, so
-// the dozen issue pods of the proof's run fit on the one node of a kind cluster on a GitHub-hosted
-// runner (4 CPUs, 16 GiB) beside the control plane, Agent Sandbox's controller and the image
-// probe's pod, whose reservation is the daemon's own. The agent is a sleep stub, so the pods need
-// little but the launcher and the provision's git and jj.
-const gatewayClassKindResources = `    resources:
-      issue: {cpu: 1, cpu_request: 100m, memory: 1Gi, memory_request: 256Mi, ephemeral_storage: 4Gi, ephemeral_storage_request: 256Mi}
-      controller: {cpu: 1, cpu_request: 100m, memory: 1Gi, memory_request: 256Mi, ephemeral_storage: 4Gi, ephemeral_storage_request: 256Mi}
-    repository_cache:
-      volume: 1Gi
-      resources: {cpu: 1, cpu_request: 100m, memory: 1Gi, memory_request: 256Mi, ephemeral_storage: 4Gi, ephemeral_storage_request: 256Mi}
-`
-
 // gatewayClassKindFile is what the proof's legion.yaml names: the project and the namespace of
 // its pods, the store, the driver container's own address on the kind network (host), which every
 // pod dials the worker stream and the stand-ins at, the worker image, the cluster as kubeconfig's
-// kubeContext, and the NATS, Dispatch and Envoy listener the daemon is pointed at.
+// kubeContext, the NATS, Dispatch and Envoy listener the daemon is pointed at, and the run's kind
+// broker (lib/kind-broker.sh), which is its runtime.kubernetes.agent_secrets.
 type gatewayClassKindFile struct {
 	project, namespace, dsn, host, image, kubeconfig, kubeContext, natsURL, dispatchURL, envoyURL string
+	broker                                                                                        kindBroker
 }
 
 // writeGatewayClassKindConfig writes the proof's legion.yaml, and the token files it names, under
@@ -94,7 +84,7 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 		t.Fatal(err)
 	}
 	for file, body := range map[string]string{
-		"envoy-token": "placeholder-envoy-token", "operator-token": testOperatorToken, "dispatch-token": workflowDispatchToken,
+		"envoy-token": "placeholder-envoy-token", "operator-token": testOperatorToken,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(body+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -104,52 +94,54 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := fmt.Sprintf(`project: %[1]s
-controller: daemon
-postgres_dsn: %[2]s
-state_dir: %[3]s
-bind: 0.0.0.0
-advertise_host: %[4]s
-port: %[5]d
-worker_stream_port: %[6]d
-daemon_url: http://%[4]s:%[5]d
-envoy_url: %[7]s
-envoy_token_file: ./envoy-token
-operator_token_file: ./operator-token
-dispatch_url: %[8]s
-dispatch_token_file: ./dispatch-token
-nats_urls: [%[9]s]
-admission_cap: 12
-admission_p0_bound: 1
-worker_wakes_per_minute: 0
-worker_boot_timeout_seconds: 900
-worker_boot_registration_deadline_intervals: 4
-gates:
-  design: []
-leak_check:
-  repository: %[10]s
-  manifest_sha256: %[11]s
-projects:
-  %[1]s: {}
-github_apps:
-  implement: { app_id: "1", private_key_command: "echo placeholder-private-key" }
-  review: { app_id: "2", private_key_command: "echo placeholder-private-key" }
-runtime:
-  kubernetes:
-    namespace: %[12]s
-    image: %[13]s
-    storage_class: standard
-    issue_volume: 1Gi
-    kubeconfig: %[14]s
-    context: %[15]s
-    session_store: postgres
-    session_dsn_secret: SESSION_DSN
-    idle_release: {idle_minutes: 0}
-%[16]s`, f.project, f.dsn, filepath.Join(dir, "state"), f.host, gatewayClassKindPort, gatewayClassKindStreamPort, f.envoyURL,
-		f.dispatchURL, f.natsURL, leakCheck.Repository.String(), leakCheck.ManifestSHA256, f.namespace, f.image, f.kubeconfig, f.kubeContext,
-		gatewayClassKindResources)
+	reservation := map[string]any{
+		"cpu": "1", "cpu_request": "100m", "memory": "1Gi", "memory_request": "256Mi",
+		"ephemeral_storage": "4Gi", "ephemeral_storage_request": "256Mi",
+	}
+	file := map[string]any{
+		"project": f.project, "controller": string(config.ControllerLaunchDaemon), "postgres_dsn": f.dsn,
+		"state_dir": filepath.Join(dir, "state"), "bind": "0.0.0.0", "advertise_host": f.host,
+		"port": gatewayClassKindPort, "worker_stream_port": gatewayClassKindStreamPort,
+		"daemon_url": fmt.Sprintf("http://%s:%d", f.host, gatewayClassKindPort),
+		"envoy_url":  f.envoyURL, "envoy_token_file": "./envoy-token", "operator_token_file": "./operator-token",
+		// The daemon is on dispatch_token_broker, as every daemon that writes Dispatch is: it
+		// trades its own Dispatch token at the package's scratch broker (bootEnviron), and its
+		// runtime.kubernetes.agent_secrets is the run's kind broker (lib/kind-broker.sh).
+		"dispatch_url": f.dispatchURL, "dispatch_token_broker": true,
+		"nats_urls": []string{f.natsURL}, "admission_cap": 12, "admission_p0_bound": 1,
+		"worker_wakes_per_minute": 0, "worker_boot_timeout_seconds": 900, "worker_boot_registration_deadline_intervals": 4,
+		"gates":      map[string]any{"design": []string{}},
+		"leak_check": map[string]any{"repository": leakCheck.Repository.String(), "manifest_sha256": leakCheck.ManifestSHA256},
+		"projects":   map[string]any{f.project: map[string]any{}},
+		"github_apps": map[string]any{
+			"implement": map[string]string{"app_id": "1", "private_key_command": "echo placeholder-private-key"},
+			"review":    map[string]string{"app_id": "2", "private_key_command": "echo placeholder-private-key"},
+		},
+		"runtime": map[string]any{"kubernetes": map[string]any{
+			"namespace": f.namespace, "image": f.image, "storage_class": "standard", "issue_volume": "1Gi",
+			"kubeconfig": f.kubeconfig, "context": f.kubeContext, "session_store": "postgres", "session_dsn_secret": "SESSION_DSN",
+			"idle_release": map[string]int{"idle_minutes": 0},
+			"resources": map[string]any{
+				"issue": reservation, "controller": reservation,
+			},
+			"repository_cache": map[string]any{"volume": "1Gi", "resources": reservation},
+			// The pods run as the broker's worker account and trust the run's CA (kindBroker); the
+			// controller's pod, which names no account of its own, runs as that account too.
+			"pod":           f.broker.trustedBy(map[string]any{"env": map[string]string{}}),
+			"agent_secrets": f.broker.agentSecrets(),
+		}},
+	}
+	var body bytes.Buffer
+	encoder := yaml.NewEncoder(&body)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(file); err != nil {
+		t.Fatalf("encode the proof's legion.yaml: %v", err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatalf("close the proof's legion.yaml encoder: %v", err)
+	}
 	path := filepath.Join(dir, "legion.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(path, body.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -188,6 +180,7 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 		project: "GWMARK", namespace: "legion", dsn: "postgres://postgres:p@legion-gateway-class-pg:5432/gw_head?sslmode=disable",
 		host: "192.0.2.10", image: image, kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", ""), kubeContext: "test",
 		natsURL: "nats://legion-gateway-class-nats-head:4222", dispatchURL: "http://192.0.2.10:18080", envoyURL: "http://192.0.2.10:18090",
+		broker: kindBroker{URL: "https://192.0.2.2:30443", TokenFile: filepath.Join(dir, "broker-token")},
 	})
 	cfg, err := config.Load(path, nil)
 	if err != nil {
@@ -223,6 +216,12 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if !slices.Equal(cfg.NatsURLs, []string{"nats://legion-gateway-class-nats-head:4222"}) || cfg.DispatchURL != "http://192.0.2.10:18080" {
 		t.Errorf("nats_urls %v, dispatch_url %s", cfg.NatsURLs, cfg.DispatchURL)
 	}
+	if !cfg.DispatchTokenBroker || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience != kindBrokerExchangeAudience {
+		t.Errorf("the proof is not on the broker: dispatch_token_broker %t, agent_secrets %+v (want exchange_audience %q)", cfg.DispatchTokenBroker, k.AgentSecrets, kindBrokerExchangeAudience)
+	}
+	if k.Pod.ServiceAccount != kindBrokerPodAccount {
+		t.Errorf("the pods run as %q, want the broker's worker account %q", k.Pod.ServiceAccount, kindBrokerPodAccount)
+	}
 	if token, err := os.ReadFile(cfg.OperatorTokenFile); err != nil || strings.TrimSpace(string(token)) != testOperatorToken {
 		t.Errorf("the operator token file holds %q (%v), want the harness's own", token, err)
 	}
@@ -246,7 +245,7 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads, err := readSandbox(cfg, project, sandbox.DispatchCredential{Bearer: workflowDispatchToken}, "", lookup(nil), quietLogger())
+	reads, err := readSandbox(cfg, project, sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}, "", lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("the boot's read of the runtime's options: %v", err)
 	}

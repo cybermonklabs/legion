@@ -342,7 +342,7 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, r.cfg, log, r.o) }()
+	go func() { done <- run(ctx, r.cfg, log, bootEnviron(r.cfg, r.o)) }()
 	defer func() {
 		letGo()
 		cancel()
@@ -448,7 +448,7 @@ func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, r.cfg, log, r.o) }()
+	go func() { done <- run(ctx, r.cfg, log, bootEnviron(r.cfg, r.o)) }()
 	defer func() {
 		release()
 		cancel()

@@ -41,17 +41,18 @@
 # Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release, kind's binary and
 # the static drivers it builds are amd64 only — as
 #   bash scripts/e2e/gateway-class-kind.sh
-# with docker, go, kubectl, curl, jq, zstd, diff and a tar that supports --zstd installed. It
-# installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
-# unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. The
-# pods run the worker image of the checkout's own commit: LEGION_E2E_IMAGE names it by digest, and
-# where it is unset the run reads the digest of `ghcr.io/cybermonklabs/legion-worker:sha-<the
-# first 12 hex of HEAD>`, which a dispatch of `.github/workflows/worker-image.yaml` on the branch
-# publishes (e2e.yaml's head-worker-image job makes it before the proof starts), and fails naming
-# the tag when the registry has none; so .github/e2e-scripts.json marks the proof dispatch_only,
-# with head_worker_image. The cluster, the Postgres and the NATS servers are the run's own,
-# every kubectl call names the cluster's kubeconfig and context, and all of them go on any exit.
+# with docker, go, bun, openssl, kubectl, curl, jq, zstd, diff, sha256sum, sha512sum and a tar that
+# supports --zstd installed. It installs kind v0.33.0 by sha256 and makes the cluster on that
+# release's node image as .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's
+# kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary, which then makes it on
+# that kind's own default. The pods run the worker image of the checkout's own commit:
+# LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
+# `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
+# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
+# makes it before the proof starts), and fails naming the tag when the registry has none; so
+# .github/e2e-scripts.json marks the proof dispatch_only, with head_worker_image. The cluster, the
+# Postgres and the NATS servers are the run's own, every kubectl call names the cluster's
+# kubeconfig and context, and all of them go on any exit.
 # GATEWAY_CLASS_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the
 # transcript, the drivers' build log and each driver's output, legion.yaml, daemon log, pod and
 # Sandbox watch events, observations and gateway_class rows, the cluster's objects after each
@@ -75,6 +76,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/nats-image.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
 . "$root/scripts/e2e/lib/controller-rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against, as
 # .github/ci-images.yaml copies it.
@@ -108,6 +111,7 @@ cleanup() {
     docker rm -f -v "$cluster-$name" "$cluster-nats-$name" >/dev/null 2>&1 || true
   done
   docker rm -f -v "$pg" >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$ended" "$evidence"
   rm -rf "$work"
   run_verdict "$status" \
@@ -236,6 +240,7 @@ drive() {
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work/run-$name" -e LEGION_E2E_EVIDENCE="$evidence/$name" \
     -e LEGION_E2E_NAMESPACE="$namespace" -e LEGION_E2E_RESOLVED_ONLY="$work/resolved-only.json" \
+    -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     --env-file "$work/driver-$name.env" \
     -e LEGION_E2E_NATS_URL="nats://$nats:4222" -e GATEWAY_CLASS_CONTROL="$control" -- \
     sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=40m -test.v -test.run "^$1\$"' \
@@ -327,6 +332,16 @@ kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
+# The daemon is on dispatch_token_broker: it trades its own Dispatch token at the driver's
+# in-process scratch broker (the Dispatch stand-in answers its whoami), and its
+# runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker, where
+# every pod it launches, in the head's namespace and in each control's, trades its exchange
+# identity. The controls' namespaces are listed so the broker serves their legion-worker account too.
+begin broker
+kind_broker_pod_namespaces="legion legion-control-a legion-control-b legion-control-c"
+kind_broker_start "$root" "$work" "$image"
+pass
+
 begin store
 docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" -c max_connections=300 >/dev/null
 for _ in $(seq 1 60); do
@@ -368,7 +383,7 @@ begin controls
 kind_k -n legion delete sandboxes --all --wait=false >/dev/null
 pids=()
 for control in a b c; do
-  kind_k create namespace "legion-control-$control" >/dev/null
+  kind_k create namespace "legion-control-$control" >/dev/null 2>&1 || true
   drive "control-$control" "$control" "legion-control-$control" >"$evidence/driver-control-$control.log" 2>&1 &
   pids+=("$!")
 done
@@ -392,5 +407,13 @@ pass
 
 begin control-c
 expect_control control-c "${statuses[2]}" "case-4-inherited-priority=case-4 within-30s"
+pass
+
+# The proof went through the broker: the daemon registered at least one pod's session there, so the
+# pods trade their identity at it rather than carrying a shared token.
+begin broker-registrations
+registrations=$(kind_broker_registrations)
+[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
+note "the broker wrote $registrations registrations of pods' sessions"
 pass
 run_end

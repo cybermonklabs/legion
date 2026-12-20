@@ -29,6 +29,7 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/pgdsn",
     ],
 )

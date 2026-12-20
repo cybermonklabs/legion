@@ -445,7 +445,7 @@
       "omp": false,
       "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener and this head's worker image; it needs no external credential.",
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; it needs no external credential.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -734,11 +734,11 @@
       "script": "gateway-class-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
-      "bun": false,
+      "bun": true,
       "omp": false,
       "evidence_variable": "GATEWAY_CLASS_EVIDENCE_DIR",
       "timeout_minutes": 90,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, kubectl, curl, jq, zstd, diff and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/gateway-class-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with Agent Sandbox v1.0.3 and gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), starts a Postgres and NATS servers of its own on the kind network from this repository's ci package, builds four static drivers (the checkout's and three negative controls' from scratch copies), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>); it needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head, and `gh workflow run e2e.yaml --ref <branch> -f script=gateway-class-kind` checks that head out, while the e2e label's merge commit and the nightly's main have no image built for them.",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, bun, openssl, kubectl, curl, jq, zstd, diff, sha256sum, sha512sum and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/gateway-class-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with Agent Sandbox v1.0.3 and gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot (autogke-disallow-privilege refuses its privileged node container), starts a Postgres and NATS servers of its own on the kind network from this repository's ci package, runs lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes, builds four static drivers (the checkout's and three negative controls' from scratch copies), and runs the worker image ghcr.io/cybermonklabs/legion-worker publishes for the checkout's own commit (sha-<12 hex of HEAD>); it needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes that image for the branch's head, and `gh workflow run e2e.yaml --ref <branch> -f script=gateway-class-kind` checks that head out, while the e2e label's merge commit and the nightly's main have no image built for them.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -923,7 +923,7 @@
       "omp": false,
       "evidence_variable": "ROLE_PROFILE_KIND_EVIDENCE_DIR",
       "timeout_minutes": 340,
-      "why_hosted": "Run bash scripts/e2e/role-profile-kind.sh from an amd64 Linux checkout with docker, go, git, bun, jq, kubectl, curl, zstd and a tar with --zstd. The script installs pinned kind, Agent Sandbox and gVisor on its own cluster, which a Legion issue pod cannot create. Five projects cover plain repository role files, replace mode, overlay mode, absent files and this checkout's own role files. It reads each role's first model request on the checkout's worker image. The branch's sha-<first 12 hex> image must exist, so this is dispatch_only and head_worker_image. Every model and GitHub API is a stand-in; no secret is required.",
+      "why_hosted": "Run bash scripts/e2e/role-profile-kind.sh from an amd64 Linux checkout with docker, go, git, bun, openssl, jq, kubectl, curl, zstd and a tar with --zstd. The script installs pinned kind, Agent Sandbox and gVisor on its own cluster, which a Legion issue pod cannot create. Five projects cover plain repository role files, replace mode, overlay mode, absent files and this checkout's own role files. It reads each role's first model request on the checkout's worker image. The branch's sha-<first 12 hex> image must exist, so this is dispatch_only and head_worker_image. Every model and GitHub API is a stand-in, and the secrets broker is lib/kind-broker.sh's fake under a CA the run makes; no secret is required.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -932,24 +932,11 @@
       "script": "claude-plugin-layout-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
-      "bun": false,
+      "bun": true,
       "omp": false,
       "evidence_variable": "CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR",
       "timeout_minutes": 150,
-      "why_hosted": "An amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, and private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and proves five real Claude launches with one shared fixture-tested evidence reader, including configured-role steps on both layouts. It saves every launch verdict before failing; a launch-only control fails all three older-image launches while both current-image launches pass. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload.",
-      "jj": false,
-      "dispatch_only": true,
-      "head_worker_image": true
-    },
-    {
-      "script": "controller-exchange.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": ["patch"],
-      "bun": false,
-      "omp": false,
-      "evidence_variable": "CONTROLLER_EXCHANGE_EVIDENCE_DIR",
-      "timeout_minutes": 300,
-      "why_hosted": "A secret-free amd64 Linux kind proof with Docker, actual cluster-issued identities, real cipherd and Dispatch, and head-image agents calling the real clients. Runs the five configurations, base comparison, resume, replacement, both load refusals and four independent compiled source mutations. Requires kind's privileged node, which an issue pod cannot create.",
+      "why_hosted": "An amd64 Linux runner with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, private Postgres, and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA the run makes. No Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and proves five real Claude launches with one shared fixture-tested evidence reader, including configured-role steps on both layouts. It saves every launch verdict before failing; a launch-only control fails all three older-image launches while both current-image launches pass. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -958,11 +945,11 @@
       "script": "automatic-upgrade-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
-      "bun": false,
+      "bun": true,
       "omp": false,
       "evidence_variable": "AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR",
       "timeout_minutes": 300,
-      "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, jq, kubectl, curl, zstd and a tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/automatic-upgrade-kind.sh. As role-profile-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor on a kind cluster of its own, which a Legion issue pod may not make. It boots the whole daemon on its Sandbox runtime, upgrades it to a second worker image it builds from the first with docker and loads into the kind node, and reads the idle release's refusal and release, two update rounds and the implementer's resume, then runs each of its four negative controls on the same cluster. The image it starts from is the one ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), so it is dispatch_only: `gh workflow run e2e.yaml --ref <branch> -f script=automatic-upgrade-kind` checks out the branch's head, whose image worker-image.yaml publishes. Its git server and its model are the driver's own, so it needs no secret.",
+      "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, bun, openssl, jq, kubectl, curl, zstd and a tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/automatic-upgrade-kind.sh. As role-profile-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor on a kind cluster of its own, which a Legion issue pod may not make. It boots the whole daemon on its Sandbox runtime, upgrades it to a second worker image it builds from the first with docker and loads into the kind node, and reads the idle release's refusal and release, two update rounds and the implementer's resume, then runs each of its four negative controls on the same cluster. The image it starts from is the one ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), so it is dispatch_only: `gh workflow run e2e.yaml --ref <branch> -f script=automatic-upgrade-kind` checks out the branch's head, whose image worker-image.yaml publishes. Its git server, its model and its secrets broker (lib/kind-broker.sh's fake, which bun bundles, under a CA the run makes) are its own, so it needs no secret.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -1008,10 +995,6 @@
     {
       "script": "mode-switch.sh",
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules; every pane runs on the driver's stand-in, no model reader runs, and its two controls build the driver from a scratch copy of the checkout with one mutation; each run captures texts for the person or agent who runs the check to inspect"
-    },
-    {
-      "script": "stalled-work.sh",
-      "needs": "a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, awk, tar, python3 and bun with this repository's node_modules for part one, which runs no model; its four controls build the driver from a scratch copy of the checkout with one mutation"
     },
     {
       "script": "claude-backend-tmux.sh",
