@@ -1023,6 +1023,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
 		}}})
 	}
+	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
+	appEnv = append(appEnv, brokerEnv...)
+	appMounts = append(appMounts, brokerMounts...)
+	appVolumes = append(appVolumes, brokerVolumes...)
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless

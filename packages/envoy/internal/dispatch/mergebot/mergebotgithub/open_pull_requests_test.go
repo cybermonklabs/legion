@@ -214,3 +214,50 @@ func TestOpenPullRequestsReadsEachHeadsMergeBotCheckOnItsPage(t *testing.T) {
 		t.Errorf("the list sent the queries after %q and the other reads %v; want 3 queries, one a page, and nothing else", queries, others)
 	}
 }
+
+// While a mode writes, the start sweep's list takes the merge-bot runs of the writer App
+// (WithWriterApp) as the bot's, not those of the reads' own App, as MergeBotCheck does: it asks
+// GitHub for the writer App's suites and counts that App's runs alone, also beside a client that
+// knows no App id.
+func TestOpenPullRequestsReadsTheWriterAppsRuns(t *testing.T) {
+	const writer = 5341240
+	for _, row := range []struct {
+		name  string
+		reads int64
+	}{
+		{"beside the reads' own App", 42},
+		{"beside a client with no App id", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var asked []any
+			reads := mergebotgithub.New(listClient(t, row.reads, func(w http.ResponseWriter, r *http.Request) {
+				var body listQuery
+				if r.URL.Path != "/graphql" || json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				mu.Lock()
+				asked = append(asked, body.Variables["app"])
+				mu.Unlock()
+				suites := []map[string]any{
+					checkSuiteNode(42, "head-3", false, checkRunNode(21, "merge-bot", "FAILURE")),
+					checkSuiteNode(writer, "head-3", false, checkRunNode(20, "merge-bot", "SUCCESS")),
+				}
+				commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": "head-3",
+					"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": suites}}}}}
+				answer, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
+					"nodes": []any{map[string]any{"number": 3, "headRefOid": "head-3", "commits": commits}}, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": "c1"}}}}})
+				_, _ = w.Write(answer)
+			})).WithWriterApp(writer, "legion-implementer")
+			got, err := reads.OpenPullRequests(t.Context(), repo)
+			mu.Lock()
+			defer mu.Unlock()
+			want := []mergebot.HeadCheck{{Number: 3, Head: "head-3", Check: "success", Read: true}}
+			if err != nil || !slices.Equal(got, want) || !slices.Equal(asked, []any{float64(writer)}) {
+				t.Fatalf("the list read by App %d with writer App %d = %v, %v, asking for the suites of Apps %v; want %v, asking for App %d's", row.reads, writer, got, err, asked, want, writer)
+			}
+		})
+	}
+}

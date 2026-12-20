@@ -1,4 +1,5 @@
 -- 20261217070054_check_state_sets_unpublished.up.sql
+-- replaces: 20261217070054_check_state_sets_unpublished.up.sql sha256:3398aab0aa0e3e05b44ef0abff412de7508d82e852d699255a07ae855f39363c
 --
 -- The rows of check_state_sets that no check.state_changed event carried (event_seq 0), each by
 -- its issue: 20261217070053_check_states_unpublished's index on check_state_sets, for the same
@@ -11,6 +12,7 @@
 -- check_states, and no settle, which writes both tables in either order, can close a lock cycle
 -- with it (20261217070053's header says why). It reads, rewrites and refuses no row, and the
 -- release before this one neither reads nor depends on the index, so it rolls beside this one, and
--- a rollback past it is an image rollback alone (cmd/dispatch/README.md, "Database migrations").
+-- a rollback past it is an image rollback alone (internal/dispatch/store/README.md, "Rolling
+-- releases").
 -- squawk-ignore require-concurrent-index-creation
 create index check_state_sets_unpublished on check_state_sets (issue_key) where event_seq = 0;

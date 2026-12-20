@@ -418,7 +418,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 				<-release
 			}
 		})
-		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		// Registered after the shutdown, so it runs before it: a test that fails while the
 		// settlement is held still lets it finish.
 		testcleanup.Add(t, releaseSettlement)
@@ -527,7 +527,7 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 				(*cancelClose.Load())()
 			}
 		})
-		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A close its client hangs up on", "Context\n")

@@ -10,7 +10,8 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
@@ -1384,9 +1385,12 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // The budget is read on `performance.now()` and waited out on `setTimeout`, both of which Bun's
+  // fake clock holds, and the stand-in refuses in promise jobs alone: so the row moves the clock to
+  // a millisecond before the budget ends and reads the claim still trying, then onto its end.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
+    jest.useFakeTimers();
     let calls = 0;
-    const started = performance.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: async () => {
@@ -1394,18 +1398,33 @@ describe("EnvoyClient", () => {
         throw new Error("connection reset");
       },
     });
-    await expect(
-      client.setRole({
+    let outcome: unknown = "still trying";
+    void client
+      .setRole({
         sessionID: "ses_worker",
         role: "controller",
         retryUnansweredConditionally: true,
       })
-    ).rejects.toThrow();
+      .then(
+        () => {
+          outcome = "claimed";
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
+    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
+      await turn();
+      jest.advanceTimersByTime(1);
+    }
+    await turn();
+    expect(outcome).toBe("still trying");
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(outcome).toBeInstanceOf(Error);
     expect(calls).toBeGreaterThan(4);
-    const elapsed = performance.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(30_000);
-    expect(elapsed).toBeLessThan(40_000);
-  }, 45_000);
+  });
 
   test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
     for (const takeover of [false, true]) {
@@ -1479,6 +1498,10 @@ describe("EnvoyClient", () => {
   });
 
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
+    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
+    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
+    useRowGuard(10_000);
+    jest.useFakeTimers();
     const paths: string[] = [];
     const started = Date.now();
     const client = createEnvoyClient({
@@ -1497,12 +1520,25 @@ describe("EnvoyClient", () => {
         });
       },
     });
-    const result = await client.setRole({
-      sessionID: "ses_worker",
-      role: "controller",
-      retryUnansweredConditionally: true,
+    let outcome: unknown;
+    void client
+      .setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+      })
+      .then(
+        (result) => {
+          outcome = result;
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    await turnsUntil("the claim to settle", () => outcome !== undefined, {
+      each: () => jest.advanceTimersByTime(1),
     });
-    expect(result.claimed).toBe(true);
+    expect(outcome).toMatchObject({ claimed: true });
     expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
@@ -2655,25 +2691,36 @@ describe("EnvoyClient", () => {
 
   // A refused connection, or a name that does not resolve, reached no listener, so nothing was
   // stored: the send is refused, in the transport's own words, never "may or may not have
-  // arrived" with a resend to make.
-  test("a send to a listener that refuses its connection on every attempt is refused, not unconfirmed", async () => {
-    let calls = 0;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: (async () => {
-        calls += 1;
-        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
-      }) as unknown as typeof fetch,
-    });
-    const error = await client
-      .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
-      .catch((caught: unknown) => caught);
-    expect(calls).toBe(2);
-    expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
-    expect((error as Error).message).toBe(
-      "POST http://listener/v1/messages/send got no answer: ECONNREFUSED"
-    );
-  });
+  // arrived" with a resend to make. Bun 1.4 rejects the fetch with a TypeError (`ECONNREFUSED`),
+  // and Bun 1.3 with a plain Error: `ConnectionRefused` for a refused port, and for a name that
+  // does not resolve `ConnectionRefused` and `FailedToOpenSocket` on alternate lookups (measured on
+  // Bun 1.4.4 and 1.3.14).
+  test.each([
+    ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
+    ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
+    ["Bun 1.3, a name that does not resolve", Error, ["ConnectionRefused", "FailedToOpenSocket"]],
+  ] as const)(
+    "a send to a listener that refuses its connection on every attempt (%s) is refused, not unconfirmed",
+    async (_, Thrown, codes) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const code = codes[calls % codes.length];
+          calls += 1;
+          throw Object.assign(new Thrown("Unable to connect"), { code });
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
+        .catch((caught: unknown) => caught);
+      expect(calls).toBe(2);
+      expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
+      expect((error as Error).message).toBe(
+        `POST http://listener/v1/messages/send got no answer: ${codes[1]}`
+      );
+    }
+  );
 
   test("a send whose 2xx answer does not parse is not confirmed delivered", async () => {
     const recorded = recordFetch([new Response("{", { status: 200 })]);
