@@ -7766,9 +7766,18 @@ type r4ComparisonConfig struct {
 	// LogLeftLineFeeds names log attributes by path (log:<stream>[<index>].<attr>) whose left value
 	// every later check of the attribute reads with each lone CR written as LF.
 	LogLeftLineFeeds map[string]bool
-	effect           *identifierEffectContext
+	// DrawFaults are the wake draws r4BindDraws could not bind, each a difference.
+	DrawFaults []r4DrawFault
+	effect     *identifierEffectContext
 	// Control marks a comparator control, as identifierComparisonConfig.Control does.
 	Control bool
+}
+
+// r4DrawFault is a wake draw that would not bind to the other side's draw of the same report
+// (r4BindDraws): the answer whose window holds it, the envelope member, both values and the
+// binder's reason, such as the left draw already bound to another report's.
+type r4DrawFault struct {
+	Answer, Member, Left, Right, Reason string
 }
 
 // r4Control is cfg as a comparator control's (r4ComparisonConfig.Control).
@@ -7912,6 +7921,13 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	}
 	identifierCompatVersionDiffs(cfg.CompatRules, cfg.CompatPaths, &res)
 	res.Differences = append(res.Differences, cfg.CompatErrors...)
+	for _, fault := range cfg.DrawFaults {
+		at := "answer:" + fault.Answer + ": wake-draw:" + fault.Member
+		res.differ(fmt.Sprintf("%s left=%q right=%q does not bind as one report's draw: %s", at, fault.Left, fault.Right, fault.Reason), identifierDifferenceFact{
+			Kind: "wake-draw", Location: at, Detail: "wake draw that does not bind as one report's draw",
+			Left: identifierFactOf(fault.Left), Right: identifierFactOf(fault.Right),
+		})
+	}
 	scoped, pathsUsed := identifierScopedPathRules(cfg.CompatPaths)
 	ownLeft, ownRight := identifierObservationTakeOuts(left, right, cfg, &res)
 	if cfg.IDBinder == nil {
@@ -14254,10 +14270,10 @@ func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResul
 // the stream positions of a pair of notifications bind where the two differ: the outbox, the
 // listener and the announcer publish to one stream at once, so only each source's own order is the
 // order its code sent in, and the interleaving of the sources is set aside. Each wake report is
-// published on a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:686 at B and H,
-// :398 at W; the agent delivery's report, unplaceable_delivery.go:267 at B and H; the sweep's,
-// role_keep_sweep.go:747 at B and H; listener_ready's, wake.go:738 at B and H, :433 at W), so only
-// its shared copy's place before its project copy (storeWakeCopies, wake.go:429 then :447 at B and
+// published on a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:687 at B and H,
+// :398 at W; the agent delivery's report, unplaceable_delivery.go:345 at B and H; the sweep's,
+// role_keep_sweep.go:765 at B and H; listener_ready's, wake.go:742 at B and H, :433 at W), so only
+// its shared copy's place before its project copy (storeWakeCopies, wake.go:429 then :448 at B and
 // H) is an order its code fixes, and every other order of a wake is set aside. It reads them once
 // and records on res each fault that leaves a side with no such order: a notification with no
 // stream sequence or one outside its window's range, which runs from past its stream head through
@@ -16807,13 +16823,12 @@ func identifierSameMint(first, mint map[string]any, keys map[string]*rsa.PublicK
 }
 
 // identifierPairCalls pairs the calls of one log one to one: a notification, or an agent-stream
-// frame, with the other side's of the same subject, the left subject's tokens written through the
-// pairs the binder holds, in each side's order within that subject; a call of any other log with
-// the other side's call at its place in the log. A stack's responders on two control subjects take
-// their frames on goroutines of their own, so only the order within one subject is the order
-// Dispatch sent them in. It answers the pairs, by their indexes, and each side's calls left
-// unpaired, each of which differs: a call past the other side's last call, a wake past W's last
-// call among them, is a call the other side never made.
+// frame, with the other side's of the same key (identifierNotificationPairKey), in each side's
+// order within that key; a call of any other log with the other side's call at its place in the
+// log. A stack's responders on two control subjects take their frames on goroutines of their own,
+// so only the order within one subject is the order Dispatch sent them in. It answers the pairs, by
+// their indexes, and each side's calls left unpaired, each of which differs: a call past the other
+// side's last call, a wake past W's last call among them, is a call the other side never made.
 func identifierPairCalls(log string, l, r []map[string]any, binder *identifierIDBinder) (pairs [][2]int, lFree, rFree []int) {
 	if log != "nats" && log != "agent-stream" {
 		for i := range max(len(l), len(r)) {
@@ -16828,26 +16843,13 @@ func identifierPairCalls(log string, l, r []map[string]any, binder *identifierID
 		}
 		return pairs, lFree, rFree
 	}
-	subject := func(call map[string]any, left bool) string {
-		s, _ := call["subject"].(string)
-		if !left {
-			return s
-		}
-		var b strings.Builder
-		for _, token := range identifierEmbeddedTokens(s) {
-			if mapped, bound := binder.leftToRight[token]; bound && binder.leftSource[token] != "" {
-				token = mapped
-			}
-			b.WriteString(token)
-		}
-		return b.String()
-	}
 	waiting := map[string][]int{}
 	for j, call := range r {
-		waiting[subject(call, false)] = append(waiting[subject(call, false)], j)
+		key := identifierNotificationPairKey(call, false, binder)
+		waiting[key] = append(waiting[key], j)
 	}
 	for i, call := range l {
-		key := subject(call, true)
+		key := identifierNotificationPairKey(call, true, binder)
 		if queue := waiting[key]; len(queue) > 0 {
 			pairs = append(pairs, [2]int{i, queue[0]})
 			waiting[key] = queue[1:]
@@ -16860,6 +16862,60 @@ func identifierPairCalls(log string, l, r []map[string]any, binder *identifierID
 	}
 	slices.Sort(rFree)
 	return pairs, lFree, rFree
+}
+
+// identifierSharedWakeSubject is the wake subject every listener stores each wake report on
+// (bus.LegionWakeTopic). bus.IsLegionWakeSubject also takes a project's wake subject, whose
+// notifications keep their stream order.
+const identifierSharedWakeSubject = "notifications.legion.wake"
+
+// identifierNotificationPairKey is what a notification or an agent-stream frame pairs by: its
+// subject, and on identifierSharedWakeSubject also the report it carries (identifierWakeIdentity),
+// a left value's tokens written through the pairs binder holds. Each wake report is the publish of
+// a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:687 at B 7e7470c1 and H, :398
+// at W 6cece6d2; the agent delivery's report on the durable's delivery goroutine,
+// unplaceable_delivery.go:345 at B and H, :254 at W), so two reports on that subject keep no order
+// between them; r4BindDraws binds a report's draws by the same key.
+func identifierNotificationPairKey(call map[string]any, left bool, binder *identifierIDBinder) string {
+	through := func(s string) string {
+		if !left {
+			return s
+		}
+		var b strings.Builder
+		for _, token := range identifierEmbeddedTokens(s) {
+			if mapped, bound := binder.leftToRight[token]; bound && binder.leftSource[token] != "" {
+				token = mapped
+			}
+			b.WriteString(token)
+		}
+		return b.String()
+	}
+	subject, _ := call["subject"].(string)
+	key := through(subject)
+	if subject == identifierSharedWakeSubject {
+		for _, named := range identifierWakeIdentity(call) {
+			key += "\x00" + through(named)
+		}
+	}
+	return key
+}
+
+// identifierWakeIdentity is what a wake report's notification names, from the wakeReport its
+// envelope's payload encodes (cmd/listener/wake.go:151-157 at W 6cece6d2, :174-181 at B 7e7470c1
+// and H): its kind, and the role, session and topic it names. It is nil where the payload is no
+// JSON object with a kind.
+func identifierWakeIdentity(call map[string]any) []string {
+	text, _ := identifierPublishEnvelope(call)["payload"].(string)
+	decoded, err := decodeStrictJSON([]byte(text))
+	report, _ := decoded.(map[string]any)
+	kind, _ := report["kind"].(string)
+	if err != nil || kind == "" {
+		return nil
+	}
+	role, _ := report["role"].(string)
+	session, _ := report["session"].(string)
+	topic, _ := report["topic"].(string)
+	return []string{kind, role, session, topic}
 }
 
 func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) {
@@ -20138,6 +20194,111 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("shared-wake-subject-reports-pair-by-what-each-reports", func(t *testing.T) {
+		const projectWake = "notifications.legion.P.wake"
+		const session, other = "0195d1a0-3242-7000-8000-00000000a2f4", "0195d1a0-3242-7000-8000-00000000a2f5"
+		draw := func(digit string) string { return strings.Repeat(digit, 32) }
+		lFresh, rFresh := "legion.wake."+draw("b"), "legion.wake."+draw("c")
+		// wake is one copy of a wake report of B's and H's form: its event id keyed from its dedupe
+		// key (keyedEventID), its payload the wakeReport's text.
+		type wake struct{ subject, key, trace, payload string }
+		at := func(win identifierTimeWindow) int64 { return win.Start.Add(500 * time.Millisecond).UnixMilli() }
+		roleWake := func(win identifierTimeWindow, key, trace, role string, kept bool) wake {
+			return wake{identifierSharedWakeSubject, key, trace, fmt.Sprintf(`{"kind":"role_message","role":%q,"at":%d,"kept":%t}`, role, at(win), kept)}
+		}
+		agentWake := func(win identifierTimeWindow, s string, event int, trace string) wake {
+			return wake{identifierSharedWakeSubject, fmt.Sprintf("legion.wake.agent.%s.dispatch-%d", s, event), trace,
+				fmt.Sprintf(`{"kind":"agent_message","session":%q,"at":%d}`, s, at(win))}
+		}
+		on := func(w wake, subject string) wake {
+			w.subject = subject
+			return w
+		}
+		side := func(win identifierTimeWindow, head int64, wakes ...wake) identifierObservedAnswer {
+			var calls []map[string]any
+			for i, w := range wakes {
+				event := identifierKeyedEventID(w.key)
+				data, err := json.Marshal(map[string]string{
+					"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": w.key,
+					"topic": w.subject, "trace_id": w.trace, "payload": w.payload,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				msgID := w.key
+				if w.subject != identifierSharedWakeSubject {
+					msgID += ":" + w.subject
+				}
+				calls = append(calls, note(head+int64(i)+1, w.subject, string(data), header("Nats-Msg-Id", msgID)))
+			}
+			return answerOf(delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil))
+		}
+		// The binder holds the message event each agent report names and the draw in each side's
+		// role report's fresh key, which a project copy's Nats-Msg-Id carries with its subject.
+		compareIn := func(l, r identifierObservedAnswer) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			for _, pair := range [][3]string{{"3", "7", "events.id"}, {draw("b"), draw("c"), "listener wake dedupe_key"}} {
+				if err := binder.BindPair(pair[0], pair[1], pair[2]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{Mode: compareBToH, IDBinder: binder})
+		}
+		keyed := func(res identifierComparisonResult, i int) bool {
+			return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+				return b.Path == fmt.Sprintf("effect:nats-calls[%d].data.json.event_id", i) && b.Source == "wake event_id keyed from its bound dedupe_key"
+			})
+		}
+		lRole, lAgent := roleWake(lWin, lFresh, draw("5"), "r4-role", true), agentWake(lWin, session, 3, draw("6"))
+		rRole, rAgent := roleWake(rWin, rFresh, draw("7"), "r4-role", true), agentWake(rWin, session, 7, draw("8"))
+		l := side(lWin, 10, lRole, lAgent)
+		if res := compareIn(l, side(rWin, 40, rRole, rAgent)); !res.Equal {
+			t.Errorf("a role report and an agent report in one order on both sides must compare equal: %v", res.Differences)
+		}
+		if res := compareIn(l, side(rWin, 40, rAgent, rRole)); !res.Equal || !keyed(res, 0) || !keyed(res, 1) {
+			t.Errorf("a role report and an agent report in the other order must pair by what each reports, each binding its own ids: %v", res.Differences)
+		}
+		for name, c := range map[string]struct {
+			r  identifierObservedAnswer
+			at []string
+		}{
+			"a-report-the-right-side-lacks": {side(rWin, 40, rAgent), []string{"effect:nats-calls-left[0]"}},
+			"a-report-the-left-side-lacks":  {side(rWin, 40, rAgent, rRole, agentWake(rWin, other, 8, draw("9"))), []string{"effect:nats-calls-right[2]"}},
+			"a-report-whose-kept-changed":   {side(rWin, 40, rAgent, roleWake(rWin, rFresh, draw("7"), "r4-role", false)), []string{"effect:nats-calls[0].data.json.payload"}},
+			"a-report-of-another-role": {side(rWin, 40, rAgent, roleWake(rWin, rFresh, draw("7"), "r4-other-role", true)),
+				[]string{"effect:nats-calls-left[0]", "effect:nats-calls-right[1]"}},
+		} {
+			res := compareIn(l, c.r)
+			for _, want := range c.at {
+				if res.Equal || !located(res, want) {
+					t.Errorf("%s must fail at %s: %v", name, want, res.Differences)
+				}
+			}
+		}
+		// A project's wake subject and an agent's keep their stream order.
+		project := side(lWin, 10, on(lRole, projectWake), on(lAgent, projectWake))
+		if res := compareIn(project, side(rWin, 40, on(rRole, projectWake), on(rAgent, projectWake))); !res.Equal {
+			t.Errorf("two reports in one order on a project's wake subject must compare equal: %v", res.Differences)
+		}
+		if res := compareIn(project, side(rWin, 40, on(rAgent, projectWake), on(rRole, projectWake))); res.Equal {
+			t.Error("two reports in the other order on a project's wake subject must fail")
+		}
+		agent := "notifications.agent." + session
+		copies := func(win identifierTimeWindow, head int64, events ...int) identifierObservedAnswer {
+			var calls []map[string]any
+			for i, event := range events {
+				calls = append(calls, note(head+int64(i)+1, agent, fmt.Sprintf(`{"event_id":"dispatch-%d","k":"%d"}`, event, event), nil))
+			}
+			return answerOf(delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil))
+		}
+		if res := compareIn(copies(lWin, 10, 1, 2), copies(rWin, 40, 1, 2)); !res.Equal {
+			t.Errorf("two copies in one order on an agent's subject must compare equal: %v", res.Differences)
+		}
+		if res := compareIn(copies(lWin, 10, 1, 2), copies(rWin, 40, 2, 1)); res.Equal {
+			t.Error("two copies in the other order on an agent's subject must fail")
+		}
+	})
+
 	t.Run("call-content-lengths-bind-to-each-side's-own-body", func(t *testing.T) {
 		send := func(win identifierTimeWindow, body string, length int) identifierObservedAnswer {
 			return answerOf(delta(win, 0, nil, map[string][]map[string]any{"listener": {identifierProbeCall(http.MethodPost, "/v1/messages/send", http.StatusOK, &identifierCapturedRequest{
@@ -21600,19 +21761,28 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if !drawnWith(res) || located(res, trace) {
 			t.Fatalf("W's and B's reports of one subject and payload must bind their trace draws: %v", res.Differences)
 		}
-		for name, c := range map[string]struct{ l, r identifierObservedAnswer }{
+		// A report with no counterpart pairs with no notification of the other side
+		// (identifierNotificationPairKey), so it fails as a call the other side never made.
+		for name, c := range map[string]struct {
+			l, r identifierObservedAnswer
+			at   []string
+		}{
 			"a-draw-repeated-on-two-reports-of-one-side": {
 				side(lWin, w(draw("a"), ada, draw("5")), w(draw("b"), bob, draw("5"))),
-				side(rWin, b(101, ada, draw("6")), b(102, bob, draw("7"))),
+				side(rWin, b(101, ada, draw("6")), b(102, bob, draw("7"))), []string{trace},
 			},
-			"a-report-with-no-counterpart": {side(lWin, w(draw("a"), ada, draw("5"))), side(rWin, b(101, bob, draw("6")))},
+			"a-report-with-no-counterpart": {side(lWin, w(draw("a"), ada, draw("5"))), side(rWin, b(101, bob, draw("6"))),
+				[]string{"effect:nats-calls-left[0]", "effect:nats-calls-right[0]"}},
 			"two-reports-of-one-side-reporting-alike": {
 				side(lWin, w(draw("a"), ada, draw("5")), w(draw("b"), ada, draw("8"))),
-				side(rWin, b(101, ada, draw("6")), b(102, ada, draw("7"))),
+				side(rWin, b(101, ada, draw("6")), b(102, ada, draw("7"))), []string{trace},
 			},
 		} {
-			if res := compare(c.l, c.r, identifierComparisonConfig{}); drawnWith(res) || !located(res, trace) {
-				t.Errorf("%s: the trace_id must stay a difference: %v", name, res.Differences)
+			res := compare(c.l, c.r, identifierComparisonConfig{})
+			for _, at := range c.at {
+				if drawnWith(res) || !located(res, at) {
+					t.Errorf("%s: the trace_id must stay unbound and the report a difference at %s: %v", name, at, res.Differences)
+				}
 			}
 		}
 	})
