@@ -1051,9 +1051,17 @@ func laneKeepFailureEndedAtError(error) slog.Level { return slog.LevelDebug }
 // at ERROR (keepFailureAtError); the role lane, whose own lines end or hold the message, gives its
 // keep's failure line the level it decides (laneKeepFailure, laneKeepFailureEndedAtError).
 func keepRoleMessageAt(parent context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, failed keepFailureLevel) (keptRoleCopy, error) {
+	kept, _, err := keepRoleMessageFrom(parent, cfg, role, item, keep, "", failed)
+	return kept, err
+}
+
+// keepRoleMessageFrom is keepRoleMessageAt making the keep pending names again, under that message
+// id, where pending is not empty (storeKeptRoleCopyFrom), and reports a copy under it that had
+// ended already.
+func keepRoleMessageFrom(parent context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, pending string, failed keepFailureLevel) (keptRoleCopy, bool, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), parent, roleKeepPublishWindow)
 	defer cancel()
-	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, keep)
+	kept, ended, err := storeKeptRoleCopyFrom(ctx, cfg, role, item, cfg.keepPublish, keep, pending)
 	if err != nil {
 		line, level := roleKeepFailedLine, failed(err)
 		if errors.Is(parent.Err(), context.Canceled) && keepFailureHolds(err) {
@@ -1063,9 +1071,9 @@ func keepRoleMessageAt(parent context.Context, cfg listenerDeliveryHandlerConfig
 			slog.String("role", role),
 			slog.String("event_id", item.EventID),
 			slog.String("error", err.Error()))
-		return keptRoleCopy{}, err
+		return keptRoleCopy{}, false, err
 	}
-	return kept, nil
+	return kept, ended, nil
 }
 
 // storeKeptRoleCopy is the keep itself, within ctx, through publish.
@@ -1108,17 +1116,35 @@ func keepRoleMessageAt(parent context.Context, cfg listenerDeliveryHandlerConfig
 // its text unchanged, so the role lane's stop rule never reads it as proof that no copy was stored
 // (keepProvesNoCopy).
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
+	kept, _, err := storeKeptRoleCopyFrom(ctx, cfg, role, item, publish, keep, "")
+	return kept, err
+}
+
+// storeKeptRoleCopyFrom is storeKeptRoleCopy, which marks each failure that leaves a stored copy
+// possible with the message id it was keeping under (keepPendingError). Where pending names such an
+// id, it makes that keep again under it, its earlier send counted as one that went out unanswered:
+// a copy there that stands is the keep's answer, and a valid copy there that has ended already is
+// returned and reported ended, the delivery of that earlier keep, with no :after: link after it,
+// which only a keep of its own may start. No kept record there leads on to the next link, as it
+// does for any keep.
+func storeKeptRoleCopyFrom(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep, pending string) (keptRoleCopy, bool, error) {
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	first := bus.KeptMsgID(item.DedupeKey, role)
-	msgID := first
+	msgID := cmp.Or(pending, first)
 	// ownSend records whether an unanswered send under msgID may have stored this keep's copy,
 	// so a later failure still says maybe stored and a duplicate is read back as possibly its own.
-	ownSend := false
-	fail := func(err error) (keptRoleCopy, error) {
+	ownSend := pending != ""
+	fail := func(err error) error {
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
 		}
-		return keptRoleCopy{}, err
+		return err
+	}
+	unsettled := func(err error) (keptRoleCopy, bool, error) {
+		if keepProvesNoCopy(err) {
+			return keptRoleCopy{}, false, err
+		}
+		return keptRoleCopy{}, false, &keepPendingError{msgID: msgID, err: err}
 	}
 	for {
 		published := cfg.now()
@@ -1130,23 +1156,41 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			continue
 		}
 		if err != nil {
-			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
+			return unsettled(fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err)))
 		}
 		if !ack.Duplicate {
-			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
+			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, false, nil
 		}
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, msgID, item.DedupeKey, ack.Sequence)
 		if err != nil {
-			_, err = fail(fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err))
-			return keptRoleCopy{}, keptCopyUnreadError{err}
+			return unsettled(keptCopyUnreadError{fail(fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err))})
 		}
-		if inside {
+		switch {
+		case inside:
 			held.repeat = !ownSend || held.item.EventID != item.EventID
-			return held, nil
+			return held, false, nil
+		case held.sequence != 0 && msgID == pending:
+			return held, true, nil
 		}
 		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
 	}
 }
+
+// keepPendingError is the failure of a keep that leaves a stored copy possible, err, with the
+// message id it was keeping under, bus.KeptMsgID or the :after: link it had reached, and the reason
+// the role lane kept the message for (keepRoleLaneMessageFrom). The lane makes that keep again under
+// that id (roleHeld.keepAnswered): a keep of its own would start from the first id and, once the
+// earlier copy's window ended or its lane's cursor passed it, store another copy under the next
+// link beside it. Its text and the errors it wraps are err's.
+type keepPendingError struct {
+	msgID  string
+	reason roleKeepReason
+	err    error
+}
+
+func (e *keepPendingError) Error() string { return e.err.Error() }
+
+func (e *keepPendingError) Unwrap() error { return e.err }
 
 // errKeptCopyUnread is wrapped by a keep's failure to read the copy the stream answered its
 // publish a duplicate of (storeKeptRoleCopy): the lane holds a copy under the keep's id.
@@ -1189,7 +1233,8 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // Only two transitions select the next `:after:` link: the stream authoritatively holds no kept
 // record at seq, and a valid copy whose keep window ended
 // (keptCopyExpired) or that its lane's cursor has passed. A valid copy still on its lane inside
-// its keep window is returned held. The copy is read field by field, as the walk reads it
+// its keep window is returned held; one that ended is returned too, not held, and no record
+// returns the zero copy. The copy is read field by field, as the walk reads it
 // (roleFrame.envelope), so an expects_reply word this build does not know is still held here.
 func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, msgID, dedupeKey string, seq uint64) (keptRoleCopy, bool, error) {
 	stored, lane, err := readKeptRoleAt(ctx, cfg.client, role, seq)
@@ -1209,17 +1254,15 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if stored.MsgID != msgID || item.Topic == "" || item.EventID == "" || item.DedupeKey != dedupeKey || !sameRole {
 		return keptRoleCopy{}, false, fmt.Errorf("%w: role %s's kept record at %d is not this message's kept copy", errLateFrameUnsettled, role, seq)
 	}
+	copied := keptRoleCopy{item: item, until: keptCopyDeadline(stored).UnixMilli(), sequence: seq}
 	if keptCopyExpired(cfg.now(), stored) {
-		return keptRoleCopy{}, false, nil
+		return copied, false, nil
 	}
 	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 	if err != nil {
 		return keptRoleCopy{}, false, err
 	}
-	if seq <= cursor.Cursor.Kept {
-		return keptRoleCopy{}, false, nil
-	}
-	return keptRoleCopy{item: item, until: keptCopyDeadline(stored).UnixMilli(), sequence: seq}, true, nil
+	return copied, seq > cursor.Cursor.Kept, nil
 }
 
 // readKeptRoleAt reads exactly seq under the kept prefix. It reports no message only when no kept
@@ -1267,21 +1310,23 @@ func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq ui
 // no kept role lane (natsgrant.Edge), so its give-up is the one a keep that kept nothing leaves,
 // the publish route's 404 with its refusal's exception.
 func keepForNextHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {
-	return keepForNextHolderAt(ctx, cfg, role, item, keep, keepFailureAtError)
+	kept, _, err := keepForNextHolderAt(ctx, cfg, role, item, keep, "", keepFailureAtError)
+	return kept, err
 }
 
-// keepForNextHolderAt is keepForNextHolder with its keep's failure line at the level failed gives
-// (keepRoleMessageAt).
-func keepForNextHolderAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, failed keepFailureLevel) (keptRoleCopy, error) {
+// keepForNextHolderAt is keepForNextHolder with its keep's failure line at the level failed gives,
+// making the keep pending names again where it is not empty (keepRoleMessageFrom). A copy under it
+// that had ended already is reported ended, with no handover, since it was handed over or ended.
+func keepForNextHolderAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, pending string, failed keepFailureLevel) (keptRoleCopy, bool, error) {
 	if err := keepsNothing(cfg, role); err != nil {
-		return keptRoleCopy{}, err
+		return keptRoleCopy{}, false, err
 	}
-	kept, err := keepRoleMessageAt(ctx, cfg, role, item, keep, failed)
-	if err != nil {
-		return keptRoleCopy{}, err
+	kept, ended, err := keepRoleMessageFrom(ctx, cfg, role, item, keep, pending, failed)
+	if err != nil || ended {
+		return kept, ended, err
 	}
 	startHandover(cfg, role, runKeptRoleDrain)
-	return kept, nil
+	return kept, false, nil
 }
 
 // keepsNothing is why keepForNextHolder keeps nothing for role at this listener, decided before
@@ -1375,14 +1420,37 @@ var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: it
 // logs of the message (failed: laneKeepFailure, laneKeepFailureEndedAtError). ctx bounds the keep
 // with its own window (keepRoleMessageAt).
 func keepRoleLaneMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, reason roleKeepReason, holder string, failed keepFailureLevel) error {
-	kept, err := keepForNextHolderAt(ctx, cfg, role, item, bus.Keep{}, failed)
+	return keepRoleLaneMessageFrom(ctx, cfg, role, item, reason, holder, "", failed)
+}
+
+// rolePendingKeepEndedLine is the INFO line of a held message whose pending keep, made again under
+// its message id (keepRoleLaneMessageFrom), met its copy ended: handed over, or past its keep
+// window. That copy was the message's delivery, so the line ends the message with no new copy,
+// which a kept line would claim.
+const rolePendingKeepEndedLine = "listener role message's pending keep had already ended on its kept lane"
+
+// keepRoleLaneMessageFrom is keepRoleLaneMessage making the keep pending names again, under that
+// message id, where pending is not empty (roleHeld.keepPendingMsgID). A copy it reads standing, or
+// stores now, writes the kept line; one that had ended already writes rolePendingKeepEndedLine and
+// counts the delivery as kept. A failure that leaves a copy possible carries reason with the id it
+// leaves pending (keepPendingError).
+func keepRoleLaneMessageFrom(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, reason roleKeepReason, holder, pending string, failed keepFailureLevel) error {
+	kept, ended, err := keepForNextHolderAt(ctx, cfg, role, item, bus.Keep{}, pending, failed)
 	if err != nil {
+		var unsettled *keepPendingError
+		if errors.As(err, &unsettled) {
+			unsettled.reason = reason
+		}
 		return err
+	}
+	line := "listener kept role message for the role's next holder"
+	if ended {
+		line = rolePendingKeepEndedLine
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
 		metricStatus: roleKeptDeliveryStatus,
 		log: func(logger *logging.Logger) {
-			logger.DeliveryLog(slog.LevelInfo, "listener kept role message for the role's next holder",
+			logger.DeliveryLog(slog.LevelInfo, line,
 				holder, item.Topic, kept.item.EventID, roleKeptDeliveryStatus,
 				slog.String("role", role),
 				slog.String("reason", string(reason)),

@@ -9,7 +9,12 @@ body: |-
   withdrawal mark withdrew that copy before it counts the message delivered, and forwards past a
   withdrawn copy, so the holder still receives the message. A late copy that no mark withdrew, on
   the subject of the holder the role's claim names, can reach that holder a second time under the
-  same event id.
+  same event id. The retry makes that check also when the holder's session record is gone and
+  another session holds the role, since a takeover copies nothing of a withdrawn copy.
+  A held role message whose keep may have stored a copy but whose answer was lost makes that same
+  keep again, under its message id, before it resolves a holder, at the hold bound and at the stop:
+  a copy that stands, or that a handover already handed out, is its one delivery, and no forward to
+  a live holder and no new copy under the next id goes beside it.
 time: 2026-12-19T13:00:00Z
 custom:
   Issue: role-lane-held-forward-judgement

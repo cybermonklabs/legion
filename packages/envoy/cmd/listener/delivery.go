@@ -300,7 +300,11 @@ type listenerDeliveryHandlerConfig struct {
 	// (takeoverRecordWindow), a pass's read of a known-session record (handoverReadBound,
 	// recordedPrincipal), the window of the relay's copy to the kept lane (roleKeepPublishWindow,
 	// relayCopyFrame) and of each withdrawal mark's publish (roleForwardTimeout,
-	// publishWithdrawalMark), the kept lane's own windows - a keep's (roleKeepPublishWindow,
+	// publishWithdrawalMark), the read of a prompt frame's withdrawal fact (roleForwardTimeout,
+	// readPromptWithdrawal) and each publish of that fact (roleForwardTimeout and its in-process
+	// pause, publishPromptWithdrawal), the late frame's duplicate check, which publishes the
+	// frame's takeover copy and reads the mark it met (roleForwardTimeout each,
+	// lateFrameWithdrawn), the kept lane's own windows - a keep's (roleKeepPublishWindow,
 	// keepRoleMessageAt), a handover's discovery of the role's lanes (roleKeepDrainWindow,
 	// keptRoleLanes), its holder resolution (roleKeepHolderWindow) and a whole handover
 	// (roleKeepHandoverWindow), but not a walk's or a lane-head read's (roleKeepDrainWindow, whose
@@ -1066,6 +1070,12 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // ends strictly past the hold bound makes no forward once more: settleBeforeTheDrop holds the
 // message at its bound, pin and all.
 //
+// A held message a keep of which may have stored it (roleHeld.keepPendingMsgID) makes that keep
+// again, under the same message id, before any resolution (roleForwarder.resumePendingKeep): a
+// copy that stands is the message's keep, whose handover reaches the role's holder, and one a
+// handover already handed out or whose window ended was its delivery, so no forward to a live
+// holder, and no keep under the next :after: id, goes beside it.
+//
 // Once the listener is stopping (roleForwarder.stopHolding), a message the lane just took is kept
 // on its role's kept lane at once, with no resolution and no slot to wait for
 // (roleForwarder.keepHeld), so the lane's drain takes every message its subscription holds within
@@ -1118,6 +1128,10 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		cfg.logger.DeliveryLog(slog.LevelInfo, rolePinDroppedLine, held.pinned, item.Topic, item.EventID, roleHeldDeliveryStatus,
 			slog.Int("attempts", held.attempts))
 		held.unpin()
+	}
+	if held.keepPendingMsgID != "" {
+		cfg.roleForwards.resumePendingKeep(ctx, item, held)
+		return
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
