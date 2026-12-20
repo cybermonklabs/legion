@@ -132,11 +132,13 @@ type HandoffCompleteResponse struct{}
 // handoffComplete is the completion route: it answers the call (answerCompletion) and writes one
 // line in the daemon's log for that answer, `api: handoff completion answered`, naming the issue,
 // the role and the claim of the grant the call redeemed (empty for a call refused before it
-// redeemed one), as `handoffId` and `handoffVersion` the handoff record the daemon wrote for it
+// redeemed one), the plan task the completion is of (empty for a call refused before its position
+// was read), as `handoffId` and `handoffVersion` the handoff record the daemon wrote for it
 // (empty and 0 where it wrote none), the key the line has always named the completion's record by,
 // so a reader of the log reads lines of every release alike, and the commit the call named, the
 // status and the refusal code it was answered with, took from arrival to answer, and each
-// next-step worker it queued (started), joined by `+` (startedWord).
+// next-step worker it queued (started), joined by `+` (startedWord). So every refused completion
+// is one line naming its issue and its task.
 // Every return of answerCompletion writes its answer through the one
 // completionAnswer, so every answer is one line and one call is one line: a client's retry is a
 // line of its own, which is how a reader of the log counts the requests one tool call made. The
@@ -147,8 +149,8 @@ type HandoffCompleteResponse struct{}
 func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	answer := &completionAnswer{ResponseWriter: w}
-	grant, req, started, recorded := s.answerCompletion(answer, r)
-	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
+	grant, req, started, recorded, task := s.answerCompletion(answer, r)
+	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim, "task", task,
 		"handoffId", recorded.ID, "handoffVersion", recorded.Version, "commit", req.Commit,
 		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", startedWord(started))
 }
@@ -217,8 +219,9 @@ func (a *completionAnswer) answered() int {
 // carries, since only the checking role's claim serves a look and a merger's owed completion
 // serves none. A completion of a done issue, which runs no phase, that names no check and is no
 // retro's report is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
-// takes (doneNotServed).
-func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started []claim.Role, wrote dispatch.Handoff) {
+// takes (doneNotServed). It also answers task, the plan task the completion is of
+// (completionPosition.task), once its position is read, for the route's line.
+func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started []claim.Role, wrote dispatch.Handoff, task string) {
 	// The completion's source time is the moment the route received it (intake.HandoffComplete.Received).
 	receivedAt := s.now().UTC()
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
@@ -257,6 +260,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
+	task = position.task
 	issue := position.issue
 	if issue == nil {
 		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")

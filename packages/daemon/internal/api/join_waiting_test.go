@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"testing"
@@ -47,11 +48,14 @@ const (
 // a rejoin, or a stopped, removed and re-added task, leaves it, and the claim runs no other run,
 // the open run the issue's seed gave it ended too: the run its completion reports
 // (record.Store.RunOfClaim) is c's ended run, which the fixture checks. Otherwise the run is open
-// and the step waits for nothing. It answers the harness, the facts it records, and the worker's
-// completion of that run, its grant minted.
-func joinWaitingFixture(t *testing.T, attests, waits bool, line joinWaitingLine) (*harness, *factRecorder, HandoffCompleteRequest) {
+// and the step waits for nothing. It answers the harness, whose server logs to the returned log,
+// the facts it records, and the worker's completion of that run, its grant minted.
+func joinWaitingFixture(t *testing.T, attests, waits bool, line joinWaitingLine) (*harness, *lockedLog, *factRecorder, HandoffCompleteRequest) {
 	t.Helper()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	logged := &lockedLog{}
+	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logged, nil))
+	})
 	const key = joinWaitingKey
 	role, place, ran, stands, word, verdict := claim.RolePlanner, 1, phase.Planning, phase.Planning, "plan", ""
 	steps := []record.PlanStep{
@@ -138,7 +142,7 @@ func joinWaitingFixture(t *testing.T, attests, waits bool, line joinWaitingLine)
 	}
 	req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "Worked c.", Verdict: verdict, Commit: "head-c",
 		Report: worker.report(word, 1)}
-	return h, facts, req
+	return h, logged, facts, req
 }
 
 // joinWaitingRefusal is the workflow core's answer to a current completion of c while c waits for
@@ -163,8 +167,12 @@ var joinWaitingRefusal = &intake.Refusal{Status: http.StatusConflict, Code: "HAN
 //
 // The control is the planner's completion while its run is open and c's step waits for nothing.
 //
+// Every answer, a refusal or not, writes one line `api: handoff completion answered` naming the
+// issue, the task the completion is of and the code it was answered with, so each refused report is
+// one log line that names its issue and its task.
+//
 // The faults it catches: a route that refuses a join wait itself (ATTESTATION_WAITING, where the
-// core answers), and a route that writes before the core judges.
+// core answers), a route that writes before the core judges, and an answer line without the task.
 func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) {
 	for _, attests := range []bool{true, false} {
 		name := "a plan that attests"
@@ -193,7 +201,7 @@ func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) 
 					nil, false, []string{"processed_events"}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					h, facts, req := joinWaitingFixture(t, attests, tc.waits, tc.line)
+					h, logged, facts, req := joinWaitingFixture(t, attests, tc.waits, tc.line)
 					facts.refusal, facts.unspent = tc.refusal, tc.unspent
 					before := testdb.TableRows(t, h.store.Pool())
 					answer := h.complete(req)
@@ -213,6 +221,13 @@ func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) 
 					}
 					if !slices.Equal(changed, tc.changed) {
 						t.Fatalf("the completion changed the rows of %q; want %q: the route writes nothing before the workflow, and only a taken or spent answer keeps the key's mark", changed, tc.changed)
+					}
+					code := `code=""`
+					if tc.refusal != nil {
+						code = "code=" + tc.refusal.Code
+					}
+					if lines := logged.lines(`msg="api: handoff completion answered"`, "issue="+joinWaitingKey+" ", " task=c ", code); len(lines) != 1 {
+						t.Fatalf("the answer lines naming issue %s, task c and %s are %q; want one. The log:\n%s", joinWaitingKey, code, lines, logged.String())
 					}
 				})
 			}

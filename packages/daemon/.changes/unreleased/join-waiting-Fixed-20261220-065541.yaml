@@ -11,7 +11,8 @@ body: |-
     current one is now answered `HANDOFF_JOIN_WAITING` rather than `ATTESTATION_WAITING`, and a
     completion of a step the task already left is judged as any such completion. The workflow core
     reads this after its rule 9a, so a completion of another place or another run stays
-    `HANDOFF_NOT_CURRENT_STEP`.
+    `HANDOFF_NOT_CURRENT_STEP`. The `api: handoff completion answered` line gains `task`, the plan
+    task the completion is of, so each refused completion is one line naming its issue and its task.
 time: 2026-12-20T06:55:41Z
 custom:
     Issue: INFRA-6532
