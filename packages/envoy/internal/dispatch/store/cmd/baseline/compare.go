@@ -21,18 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// finding is one check's failure: the check's name and what it found.
 type finding struct {
 	check, text string
 }
 
-// column names one column of a table of the compared databases.
 type column struct {
 	Schema, Table, Column string
 }
 
-// String is the column as a finding names it: table.column, its schema first where it is not
-// public.
 func (c column) String() string {
 	if c.Schema == "public" {
 		return c.Table + "." + c.Column
@@ -40,7 +36,6 @@ func (c column) String() string {
 	return c.Schema + "." + c.Table + "." + c.Column
 }
 
-// sortedColumns is the columns of varying in name order.
 func sortedColumns(varying map[column][]key) []column {
 	return slices.SortedFunc(maps.Keys(varying), func(a, b column) int { return cmp.Compare(a.String(), b.String()) })
 }
@@ -60,8 +55,6 @@ func (k key) values() []string {
 	return values
 }
 
-// tableInfo is what a comparison reads of a table: its name, quoted for a statement, its columns in
-// their order, and the columns of its primary key.
 type tableInfo struct {
 	schema, name string
 	sql          string
@@ -71,7 +64,6 @@ type tableInfo struct {
 	key []int
 }
 
-// columnInfo is one column of a table: its name, quoted for a statement, and its type.
 type columnInfo struct {
 	name, sql, typ string
 }
@@ -84,7 +76,6 @@ func (t tableInfo) column(name string) (columnInfo, bool) {
 	return t.columns[i], true
 }
 
-// keyText is the expression of a row's key as a text array, as keyOf encodes it.
 func (t tableInfo) keyText() string {
 	parts := make([]string, len(t.key))
 	for i, at := range t.key {
@@ -93,9 +84,6 @@ func (t tableInfo) keyText() string {
 	return "array[" + strings.Join(parts, ", ") + "]"
 }
 
-// keyClause is the condition that picks the rows of keys: `id IN ('1'::integer, …)`, or
-// `(a, b) IN (('x'::text, '1'::integer), …)` for a key of more columns, each value cast to its
-// column's type.
 func (t tableInfo) keyClause(keys []key) (string, error) {
 	if len(t.key) == 0 {
 		return "", fmt.Errorf("the table %s has no primary key, so no row of it can be named", t.sql)
@@ -126,7 +114,6 @@ func (t tableInfo) keyClause(keys []key) (string, error) {
 	return left + " IN (" + strings.Join(rows, ", ") + ")", nil
 }
 
-// describeTable reads the table schema.name of q's database.
 func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string) (tableInfo, error) {
 	var oid uint32
 	table := tableInfo{schema: schema, name: name}
@@ -169,9 +156,8 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 // tableRows is a table read whole: its description and its rows, each cell as text, nil for a
 // null, in its key's order, or in the order of their text where it has no key.
 type tableRows struct {
-	info tableInfo
-	rows []row
-	// byKey is each row's index in rows by its key, where the table has one.
+	info  tableInfo
+	rows  []row
 	byKey map[key]int
 }
 
@@ -223,7 +209,6 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	return tables, nil
 }
 
-// tableName is c's table as a finding names it.
 func (c column) tableName() string {
 	if c.Schema == "public" {
 		return c.Table
@@ -231,7 +216,6 @@ func (c column) tableName() string {
 	return c.Schema + "." + c.Table
 }
 
-// readRows reads every row of info's table on conn.
 func readRows(ctx context.Context, conn *pgx.Conn, info tableInfo) (*tableRows, error) {
 	selected := make([]string, len(info.columns))
 	for i, c := range info.columns {
@@ -289,7 +273,6 @@ func rowText(cells []*string) string {
 	return string(encoded)
 }
 
-// cellText is a cell as a finding prints it.
 func cellText(cell *string) string {
 	if cell == nil {
 		return "null"
@@ -297,17 +280,12 @@ func cellText(cell *string) string {
 	return strconv.Quote(*cell)
 }
 
-// cellDifference is a cell of a row both databases hold that differs between them.
 type cellDifference struct {
 	column column
 	key    key
 	a, b   *string
 }
 
-// diffTables compares a and b, the tables of two databases labelled aLabel and bLabel: each cell of
-// a row both hold whose values differ comes back as a difference, but those skip names, and every
-// other difference, a table, a column or a row one side holds alone, or a row of a table with no
-// key, as a problem's text.
 func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(column, key) bool) ([]cellDifference, []string) {
 	var cells []cellDifference
 	var problems []string
@@ -362,11 +340,8 @@ func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(col
 	return cells, problems
 }
 
-// shownPerTable is how many differences of one table a finding names before it counts the rest.
 const shownPerTable = 10
 
-// capped is the first shownPerTable of a table's problems, each naming the table, and a count of
-// the rest.
 func capped(table string, problems []string) []string {
 	var shown []string
 	for i, problem := range problems {
@@ -379,10 +354,6 @@ func capped(table string, problems []string) []string {
 	return shown
 }
 
-// varyingColumns is each column of every table but schema_migrations whose cells differ between
-// the databases first and second names, with the key of each row whose cell differs, in key order.
-// It fails where the two differ in anything else: a table, a column or a row one holds alone, or the
-// rows of a table with no primary key, whose cells no key names.
 func varyingColumns(ctx context.Context, first, second string) (map[column][]key, error) {
 	a, err := readTables(ctx, first)
 	if err != nil {
@@ -403,7 +374,6 @@ func varyingColumns(ctx context.Context, first, second string) (map[column][]key
 	return varying, nil
 }
 
-// skipVarying names each cell of varying.
 func skipVarying(varying map[column][]key) func(column, key) bool {
 	return func(c column, k key) bool { return slices.Contains(varying[c], k) }
 }
@@ -490,16 +460,12 @@ func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) [
 	return findings
 }
 
-// versionRows is a schema_migrations table read by its columns' names: each row's cells as text,
-// nil for a null, by its version, and the versions in order.
 type versionRows struct {
 	columns  []string
 	rows     map[string][]*string
 	versions []string
 }
 
-// cell is the cell of column of the row of version, and whether the table has that column and that
-// row.
 func (v versionRows) cell(version, column string) (*string, bool) {
 	i := slices.Index(v.columns, column)
 	row, ok := v.rows[version]
@@ -509,13 +475,10 @@ func (v versionRows) cell(version, column string) (*string, bool) {
 	return row[i], true
 }
 
-// recordCells is what pgmigrate.Record writes of a file that records identity and applied, by its
-// columns, in their order.
 func recordCells(identity pgmigrate.Identity, applied string) [][2]string {
 	return [][2]string{{"name", identity.Name}, {"checksum", identity.Checksum}, {"applied_checksum", applied}}
 }
 
-// versionColumns is each column of the version table of conn's database, in its order.
 func versionColumns(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 	rows, err := conn.Query(ctx, `select a.attname from pg_attribute a
 		where a.attrelid = 'public.schema_migrations'::regclass and a.attnum > 0 and not a.attisdropped
@@ -526,8 +489,6 @@ func versionColumns(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// readVersionRows reads the version table of the database databaseURL names on columns, or on every
-// column it has where columns is nil, and fails on a column it lacks.
 func readVersionRows(ctx context.Context, databaseURL string, columns []string) (versionRows, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -714,8 +675,6 @@ var dumpFlags = []string{
 	"--restrict-key=" + restrictKey, "--exclude-table=public.schema_migrations",
 }
 
-// pgDump runs pg_dump, from PATH, with dumpFlags and args over the database databaseURL names, and
-// answers what it wrote.
 func pgDump(ctx context.Context, databaseURL string, args ...string) (string, error) {
 	program, err := exec.LookPath("pg_dump")
 	if err != nil {
@@ -772,8 +731,6 @@ func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (s
 	return schema, nil
 }
 
-// writeWholeDiff writes every line one of two texts holds and the other does not, under its side's
-// sign: the whole diff, where a finding prints dbcompare.SchemaDiff's first lines alone.
 func writeWholeDiff(w io.Writer, aName, a, bName, b string) {
 	if a == b {
 		_, _ = fmt.Fprintln(w, "(none)")
@@ -790,8 +747,6 @@ func writeWholeDiff(w io.Writer, aName, a, bName, b string) {
 	_, _ = io.WriteString(w, diff)
 }
 
-// compareSchemas compares the schemas of a and b after one round trip of each, which logs what
-// each trip absorbed.
 func compareSchemas(ctx context.Context, log io.Writer, aLabel, a, bLabel, b string) []finding {
 	aSchema, err := roundTrip(ctx, log, aLabel, a)
 	if err != nil {
@@ -807,8 +762,6 @@ func compareSchemas(ctx context.Context, log io.Writer, aLabel, a, bLabel, b str
 	return nil
 }
 
-// catalogFacts are what a comparison reads of a database's catalog besides its schema: each
-// extension's version, each index that is not valid or not ready, and each sequence's state.
 type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
@@ -864,8 +817,6 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-// compareCatalogs compares the extensions and the sequences of a and b, and finds each index of
-// either that is not valid or not ready.
 func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string) []finding {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {
@@ -910,8 +861,6 @@ func orAbsent(value string, ok bool) string {
 	return value
 }
 
-// checkKinds holds each varying cell of each database of labelled to its column's kind's
-// assertion; a column of no kind has no assertion to hold, and kindsOf found it already.
 func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]key, found map[column]*kind) []finding {
 	var findings []finding
 	for _, database := range labelled {
@@ -931,9 +880,6 @@ func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]
 	return findings
 }
 
-// varyingAndKinds reads the columns that vary between the databases first and second, logs each
-// with its kind and its sources in migrations' files, and answers them, their kinds, and a finding
-// for each column of no kind.
 func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, migrations []pgmigrate.Migration) (map[column][]key, map[column]*kind, []finding) {
 	varying, err := varyingColumns(ctx, first, second)
 	if err != nil {
@@ -950,16 +896,6 @@ func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, m
 	return varying, found, findings
 }
 
-// compareHistory is the history half's comparison of a baseline with the set of the commit it was
-// cut from: a1 and a2, empty databases that commit's runner migrated; b, an empty database this
-// binary's runner migrated over that commit's files and the baseline, whose migration answered
-// bMigrated; source, that commit's set as its runner records it; baseline, the baseline. It checks
-// the manifest's coverage; that b migrated; that each column varying between a1 and a2 has a kind,
-// whose assertion holds on each varying cell of a1 and b; that every other cell of every table is
-// equal in a1 and b; that their schemas are equal after one round trip of each, the version
-// table's definition aside; that their extensions and sequences are equal and every index valid
-// and ready; and that b's version table holds the baseline's row, the pinned record of each file
-// the baseline covers, and a1's every other row on a1's columns but applied_at.
 func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigrated error, source []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
 	findings := checkCoverage(source, baseline)
 	if bMigrated != nil {
@@ -977,15 +913,6 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 	return append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
 }
 
-// compareUpgrade is the upgrade half's comparison: c, a database the newest baseline's release
-// migrated from empty, whose version table read c0 then, and which this binary's migration then
-// moved forward, answering cMigrated; fresh1 and fresh2, empty databases this binary migrated;
-// source and baseline as compareHistory takes them; head, this binary's set. It checks the
-// manifest's coverage; that head's plan over c0's versions runs no baseline, and that c migrated;
-// that c's version table keeps each row of c0 and adds exactly the versions c0 lacked; that each
-// column varying between fresh1 and fresh2 has a kind, whose assertion holds on each varying cell
-// of c and fresh1; that every other cell, the schemas, the extensions, the indexes and the
-// sequences of c equal fresh1's; and that neither c nor fresh1 owes or refuses a version.
 func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration) []finding {
 	findings := checkCoverage(source, baseline)
 	recorded := map[int]bool{}
@@ -1018,7 +945,6 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 	return findings
 }
 
-// checkNothingOwed finds each version head owes or refuses on the database databaseURL names.
 func checkNothingOwed(ctx context.Context, label, databaseURL string, head []pgmigrate.Migration) []finding {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {

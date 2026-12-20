@@ -21,20 +21,14 @@ import (
 // lines (directivePrefix), so the statement rule holds them byte for byte once the file lands.
 const baselineMarker = directivePrefix + "baseline"
 
-// The directive lines of a baseline's header, each read whole, as replacesForm reads a replaces
-// line, without a trailing carriage return.
 var (
 	baselineFromForm    = regexp.MustCompile(`^-- pgmigrate:from ([0-9a-f]{40})$`)
 	baselineReleaseForm = regexp.MustCompile(`^-- pgmigrate:release ([0-9a-f]{40})$`)
 	coversForm          = regexp.MustCompile(`^-- pgmigrate:covers ([^\s/]+\.up\.sql) sha256:([0-9a-f]{64}) applied sha256:([0-9a-f]{64})$`)
 )
 
-// baselineDirectives are the directives a baseline's header holds, which no other line of any file
-// may hold: misplacedMarker refuses each of them outside a baseline's header.
 var baselineDirectives = []string{baselineMarker, directivePrefix + "from", directivePrefix + "release", directivePrefix + "covers"}
 
-// coversFirstLine is the line of a baseline's first covers line: the marker, the source commit and
-// the release come first.
 const coversFirstLine = 4
 
 // Baseline is what a baseline's header names. From is the commit of main whose files the cut read,
@@ -76,11 +70,6 @@ func IsBaselineText(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == baselineMarker
 }
 
-// readBaseline reads the header of the baseline name, of version version and text sql, whose first
-// line is the marker, and answers it with the number of lines it takes. It refuses a second or third
-// line that does not name a commit in its form, no covers line, a covers line that is malformed,
-// names a file of no version, or does not name a version above the line before it. A covers line
-// further down is refused by misplacedMarker, as every header line is outside a header.
 func readBaseline(name, sql string) (*Baseline, int, error) {
 	lines := strings.SplitN(sql, "\n", coversFirstLine)
 	line := func(n int) string {
@@ -249,7 +238,6 @@ func (w withoutBaselines) filter(entries []fs.DirEntry) []fs.DirEntry {
 	return slices.DeleteFunc(entries, func(entry fs.DirEntry) bool { return w.baseline(path.Join(w.dir, entry.Name())) })
 }
 
-// withoutBaselinesDir is dir opened through WithoutBaselines, whose listing leaves out each baseline.
 type withoutBaselinesDir struct {
 	fs.ReadDirFile
 	w withoutBaselines
@@ -397,8 +385,6 @@ func UnrecordedCovers(ctx context.Context, q versionTable, table string, baselin
 	return missing, nil
 }
 
-// baselineDirectiveAt answers the baseline directive text, a comment, begins with, where it begins
-// with one, followed by its end or a space.
 func baselineDirectiveAt(text string) (string, bool) {
 	for _, directive := range baselineDirectives {
 		if rest, ok := strings.CutPrefix(text, directive); ok && (rest == "" || rest[0] == ' ') {

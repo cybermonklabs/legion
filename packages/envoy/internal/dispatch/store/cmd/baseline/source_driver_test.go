@@ -79,8 +79,6 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	}
 }
 
-// applySourceTexts refuses metadata that omits a version, names an extra version, or gives a
-// checksum the retained file does not accept.
 func TestApplySourceTextsRefusesIncompleteExtraAndRefusedMetadata(t *testing.T) {
 	t.Parallel()
 	set := crafted{
@@ -115,10 +113,6 @@ func TestApplySourceTextsRefusesIncompleteExtraAndRefusedMetadata(t *testing.T) 
 	}
 }
 
-// An unchanged older checkpoint still proves against its pinned source under a later head that adds
-// a new migration and changes its applied-text policy; an older release exposing only Open and
-// Migrate still builds for the upgrade half; and a manifest pinning an accepted-by-file applied
-// text that differs from what the source runner actually records fails the history half.
 func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -157,7 +151,6 @@ func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The later head adds version 2 and uses a different applied-text policy (version 2's own text).
 	p := &proof{
 		log: &testLog{t: t}, server: server, repo: repo.dir, scratch: t.TempDir(),
 		head: headSet{migrations: laterHead, migrate: func(ctx context.Context, opened *store.Store) error {
@@ -175,8 +168,6 @@ func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(
 		t.Fatalf("upgrade from Open/Migrate-only release under later head: %v%s", err, findingsOf(findings))
 	}
 
-	// Control: pinning edited1's checksum (which the file accepts, but the source runner does not
-	// record) loads cleanly and fails the history proof on both coverage and versions.
 	wrongText := strings.Replace(text, " applied sha256:"+pgmigrate.Checksum([]byte(original1))+"\n", " applied sha256:"+pgmigrate.Checksum([]byte(edited1))+"\n", 1)
 	if wrongText == text {
 		t.Fatal("failed to rewrite manifest applied checksum for control")

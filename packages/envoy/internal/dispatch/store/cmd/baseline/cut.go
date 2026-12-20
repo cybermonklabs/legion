@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// cutInputs are what a cut reads: the server its replays run on; the checkout whose main holds
-// from, the commit whose files it replays, and release, the release the proof of an upgrade
-// migrates first; the version of the last file it covers; the baseline's own version; and the
-// guards it repeats.
 type cutInputs struct {
 	server        string
 	repo          string
@@ -32,8 +28,6 @@ type cutInputs struct {
 	guards        []guard
 }
 
-// runCut is `baseline cut` over args: it writes the baseline cutBaseline makes into the checkout's
-// migrations, or into --out, a file it creates, and exits 0 where it wrote it and 2 otherwise.
 func runCut(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("baseline cut", flag.ContinueOnError)
 	server := flags.String("database-url", "", "the URL of the Postgres server to replay the files on (required)")
@@ -76,12 +70,10 @@ func runCut(args []string, stdout, stderr io.Writer) int {
 	return exitDone
 }
 
-// baselineName is the file name of the baseline of version.
 func baselineName(version int) string {
 	return strconv.Itoa(version) + "_baseline.up.sql"
 }
 
-// writeNewFile writes text to path, a file it creates: a cut removes and replaces no file.
 func writeNewFile(path, text string) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
@@ -97,29 +89,6 @@ func writeNewFile(path, text string) error {
 	return nil
 }
 
-// cutBaseline makes the text of the baseline in, logging to log what it found:
-//
-//  1. Both commits must be commits of main and the release an ancestor of the source commit, so
-//     the release holds no file the source commit lacks. The source commit's set, as its runner
-//     records it (the applied texts its pinned driver reports), must hold an ordinary file of the
-//     cut's version, and the baseline's version must be a valid UTC timestamp above every version.
-//  2. Two empty databases each take the files at most the cut (store.Store.MigrateSet). Each column
-//     whose cells differ between them takes its kind from its sources (kindOf); in the first, each
-//     such cell is set to its kind's fixed literal with no trigger firing, each keyed table is
-//     rewritten in its key's order with no index left marked clustered, and what the dump's flags
-//     would drop with no finding in the proof is refused (refuseWhatTheDumpDrops).
-//  3. pg_dump writes the first's pre-data, data and post-data sections with dumpFlags, each without
-//     the lines that name a session's settings, pg_dump's restrict key or the servers' versions
-//     (dumpSection).
-//  4. The text is the marker, the two commits and a manifest line for each ordinary file at most
-//     the cut, with what its runner records of it, or an older baseline's pinned record for a file
-//     that one covers; then check_function_bodies off for the load's transaction, since a LANGUAGE
-//     sql body is checked at creation and functions come before tables; the pre-data section; each
-//     guard's statements (guardStatements); the data section; an UPDATE of each varying column that
-//     computes each varying cell again with its kind's expression; and the post-data section. It
-//     refuses a text that holds CONCURRENTLY, which no statement of a transaction may, or that
-//     pgmigrate.Load refuses beside the source commit's set.
-//
 // The replay is one deterministic run, the literals stand in for every value that varies, and the
 // rewrite fixes each keyed table's row order, so identical inputs, with the same pg_dump and server
 // major versions, give identical bytes.
@@ -236,6 +205,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	for _, c := range covers {
 		text.WriteString(c.Line() + "\n")
 	}
+	// LANGUAGE sql bodies are checked at creation, but pg_dump puts functions before tables.
 	text.WriteString("SET LOCAL check_function_bodies = false;\n")
 	text.WriteString(sections[0])
 	for _, statement := range guarded {
@@ -259,7 +229,6 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	return baseline, nil
 }
 
-// commitOfMain is the full hash of commit, which flag gave, once main holds it.
 func commitOfMain(ctx context.Context, repo, flag, commit string) (string, error) {
 	resolved, err := resolveCommit(ctx, repo, flag, commit)
 	if err != nil {
@@ -271,9 +240,6 @@ func commitOfMain(ctx context.Context, repo, flag, commit string) (string, error
 	return resolved, nil
 }
 
-// coveredBy is the manifest of a baseline of version, cut at cut from source, a whole set as its
-// runner records it, and the files a replay through the cut applies. It refuses a cut that is no
-// ordinary file's version and a version at or below the set's highest.
 func coveredBy(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Covered, []pgmigrate.Migration, error) {
 	older := map[int]pgmigrate.Covered{}
 	var cutFile bool
@@ -316,8 +282,6 @@ func coveredBy(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Cove
 	return covers, prefix, nil
 }
 
-// copyFiles copies each file of migrations, and its rollback script, from files' migrations/ into
-// dir's.
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {
 	target := filepath.Join(dir, "migrations")
 	if err := os.MkdirAll(target, 0o755); err != nil {
@@ -341,7 +305,6 @@ func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error 
 	return nil
 }
 
-// replay migrates the database databaseURL names over files with this binary's runner.
 func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 	opened, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -544,9 +507,6 @@ var whatTheDumpDrops = []string{
 		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> current_user::regrole`,
 }
 
-// refuseWhatTheDumpDrops refuses a replay, the database databaseURL names, that made an object the
-// dump would drop a part of (whatTheDumpDrops), or changed the owner, privileges or comment of
-// schema public from before, read in the same database before its replay, naming each.
 func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publicSchema) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -585,8 +545,6 @@ func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publ
 // so it stays.
 var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + restrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
 
-// dumpSection is pg_dump's section of the database databaseURL names, taken with dumpFlags,
-// without its session lines (sessionLine).
 func dumpSection(ctx context.Context, databaseURL, section string) (string, error) {
 	dump, err := pgDump(ctx, databaseURL, "--section="+section)
 	if err != nil {

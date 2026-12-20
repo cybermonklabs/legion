@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The crafted set of the runner's baseline tests: ordinary files 10, 20, 30, 50, 60 and 80, a file
-// 25 merged after both cuts with a lower version, and two baselines, 40 covering 10, 20 and 30, and
-// 70 covering 10, 20, 30, 50 and 60. Each ordinary file creates a table of its own and inserts one
-// row; each baseline creates the tables of the files it covers with their rows, and a table named
-// for itself, so which baseline ran, and how often, is in the schema. File 20 was edited after the
-// baselines pinned it, by a comment and a replaces line naming the text they pinned, so what a
-// runner records of the file now differs from the pinned record in its applied text.
 var (
 	baselineRunnerOrdinary = []int{10, 20, 25, 30, 50, 60, 80}
 	baselineRunnerCovers   = map[int][]int{40: {10, 20, 30}, 70: {10, 20, 30, 50, 60}}
@@ -41,8 +34,6 @@ func baselineRunnerFileSQL(version int) string {
 
 func baselineRunnerName(version int) string { return fmt.Sprintf("%04d_f.up.sql", version) }
 
-// baselineRunnerOrdinarySet is the crafted set's ordinary files, file 20 as edited where edited is
-// true and as first written where it is false.
 func baselineRunnerOrdinarySet(edited bool) fstest.MapFS {
 	set := fstest.MapFS{}
 	for _, v := range baselineRunnerOrdinary {
@@ -55,8 +46,6 @@ func baselineRunnerOrdinarySet(edited bool) fstest.MapFS {
 	return set
 }
 
-// baselineText is a baseline's text: its marker, two commits, a covers line for each of covers,
-// then body.
 func baselineText(covers []pgmigrate.Covered, body string) string {
 	var text strings.Builder
 	text.WriteString("-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) + "\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n")
@@ -67,8 +56,6 @@ func baselineText(covers []pgmigrate.Covered, body string) string {
 	return text.String()
 }
 
-// baselineRunnerSet is the crafted set, its baselines among it, and the record each covers line
-// pins, by version.
 func baselineRunnerSet(t *testing.T) (fstest.MapFS, map[int]pgmigrate.Covered) {
 	t.Helper()
 	ordinary, err := pgmigrate.LoadBuilt(baselineRunnerOrdinarySet(false), "migrations")
@@ -126,7 +113,6 @@ func versionsOfRows(rows []versionRow) []int64 {
 	return versions
 }
 
-// checkpointsRan answers each baseline whose table the schema holds.
 func checkpointsRan(t *testing.T, store *Store) []int {
 	t.Helper()
 	ran := []int{}
@@ -143,8 +129,6 @@ func checkpointsRan(t *testing.T, store *Store) []int {
 	return ran
 }
 
-// requireEveryFileOnce holds each ordinary file of versions to its table and its one row: applied
-// once, by itself or by the baseline that covers it.
 func requireEveryFileOnce(t *testing.T, store *Store, versions ...int) {
 	t.Helper()
 	for _, v := range versions {
@@ -178,14 +162,6 @@ func checkCraftedVersions(t *testing.T, store *Store, set fstest.MapFS) *pgmigra
 	return check
 }
 
-// An empty table runs only the newest baseline at most the target, records exactly each covered
-// file's pinned record, the edited file's first identity among them, and applies each file the
-// baseline does not cover once, the late lower file included. A table that records any version
-// runs no baseline: migrated file by file through the whole prefix, it records the baselines and
-// leaves each earlier row as it was, applied_at included; through part of the prefix, it applies
-// the files it lacks and then records the baselines; recording only a version no file has, it
-// applies every file; recording no names, it gets Reconcile's fills. After each full run the set
-// leaves nothing pending and refuses nothing.
 func TestABaselineRunsOnlyOnAnEmptyTable(t *testing.T) {
 	t.Parallel()
 	set, pinned := baselineRunnerSet(t)
@@ -284,10 +260,6 @@ func deref(s *string) string {
 	return *s
 }
 
-// MigrateThrough's target bounds the baselines as it bounds every file: no row above it, on an
-// empty table or on one that records a version. Between the two baselines the older one runs, or
-// is recorded, and the newer is neither run nor recorded; at the newer, on an empty table, it runs
-// and records the older in its transaction.
 func TestABaselineHoldsMigrateThroughTargets(t *testing.T) {
 	t.Parallel()
 	set, _ := baselineRunnerSet(t)
@@ -331,11 +303,6 @@ func TestABaselineHoldsMigrateThroughTargets(t *testing.T) {
 	}
 }
 
-// Two boots on one empty table: the second is held after its preparation read the table empty, the
-// first migrates the whole set, then the second goes on. Its read under the migration key finds the
-// first's rows, so the baseline runs once and every covered row is there once. A boot held so while
-// another records an ordinary version, as an earlier release's boot would, runs no baseline either
-// and applies the rest file by file.
 func TestTwoBootsOnAnEmptyTableRunTheBaselineOnce(t *testing.T) {
 	t.Parallel()
 	set, _ := baselineRunnerSet(t)
@@ -398,8 +365,6 @@ func openStoreAt(t *testing.T, url string) *Store {
 	return store
 }
 
-// A baseline that fails after its first statement leaves neither that statement's table nor any
-// row of schema_migrations: its statements and its records are one transaction.
 func TestAFailedBaselineLeavesNoSchemaAndNoRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -442,8 +407,8 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	firstText := pgmigrate.Checksum([]byte(baselineRunnerFileSQL(20)))
 	for name, applied := range map[string]map[int]string{
 		"the source runner's accepted earlier text": {20: firstText},
-		"a text the retained file refuses":           {20: pgmigrate.Checksum([]byte("another text"))},
-		"a version the retained set lacks":           {9999: firstText},
+		"a text the retained file refuses":          {20: pgmigrate.Checksum([]byte("another text"))},
+		"a version the retained set lacks":          {9999: firstText},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

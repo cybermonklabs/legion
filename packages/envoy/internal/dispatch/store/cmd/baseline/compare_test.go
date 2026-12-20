@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// comparisonSet is the crafted pre-baseline set of the comparison's controls: in a first file of
-// its own, the table a_t with an index and no varying cell; then a seed row, a sequence that seed
-// advanced, a now() cell and a pg_current_xact_id() cell; and, in its last file, a LANGUAGE sql
-// function whose quoted body reads a_t, which pg_dump writes before that table, so a load of the
-// dump fails unless check_function_bodies is off.
+// pg_dump writes the quoted SQL function before the table its body reads, so loading the dump
+// requires check_function_bodies to be off.
 func comparisonSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_a.up.sql": "create table a_t (id integer primary key, v text);\ncreate index a_t_v on a_t (v);\n",
@@ -28,10 +25,6 @@ func comparisonSet(t *testing.T) crafted {
 	})
 }
 
-// Each check of the proof finds what it is there to find, on the crafted set and its cut: the
-// unchanged baseline gives no finding in either half, nor does a later file of the head that
-// writes now() into a new table, nor a column added to B's or C's schema_migrations alone; and each
-// control fails the check it names.
 func TestTheComparisonFindsEachControl(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
@@ -173,7 +166,6 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	})
 }
 
-// removeLine is text without its line that begins with line, failing t where text holds none.
 func removeLine(t *testing.T, text, line string) string {
 	t.Helper()
 	at := strings.Index(text, line)
@@ -184,7 +176,6 @@ func removeLine(t *testing.T, text, line string) string {
 	return text[:at] + text[at+end+1:]
 }
 
-// execOn runs statement on the database databaseURL names.
 func execOn(t *testing.T, databaseURL, statement string) {
 	t.Helper()
 	ctx := context.Background()
@@ -198,8 +189,6 @@ func execOn(t *testing.T, databaseURL, statement string) {
 	}
 }
 
-// execInTransaction runs text, statements and all, in one transaction on the database
-// databaseURL names, as a scratch runner that executes a baseline would, and answers its error.
 func execInTransaction(ctx context.Context, databaseURL, text string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {

@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// The commits a crafted baseline's header names.
 var (
 	craftedFrom    = strings.Repeat("a", 40)
 	craftedRelease = strings.Repeat("b", 40)
 )
 
-// baselineText is a baseline's text: the marker, the crafted commits, a covers line for each of
-// covers and then body.
 func baselineText(covers []Covered, body string) string {
 	var text strings.Builder
 	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + craftedFrom + "\n" + directivePrefix + "release " + craftedRelease + "\n")
@@ -33,7 +30,6 @@ func baselineText(covers []Covered, body string) string {
 	return text.String()
 }
 
-// coveredRecords is CoveredRecord of each migration of migrations whose version is one of versions.
 func coveredRecords(migrations []Migration, versions ...int) []Covered {
 	var covers []Covered
 	for _, m := range migrations {
@@ -44,8 +40,6 @@ func coveredRecords(migrations []Migration, versions ...int) []Covered {
 	return covers
 }
 
-// The crafted ordinary files of the loader's tests: 0002_b's text is an edit of its first text, so
-// what a runner records of it is the first text's identity and the edit's own text.
 const (
 	craftedA      = "create table a ();"
 	craftedBFirst = "create table b ();"
@@ -58,7 +52,6 @@ func craftedOrdinary() map[string]string {
 	return map[string]string{"0001_a.up.sql": craftedA, "0002_b.up.sql": craftedB, "0003_c.up.sql": craftedC}
 }
 
-// withFile is files with name's text set to text, or left out where text is empty.
 func withFile(files map[string]string, name, text string) map[string]string {
 	out := make(map[string]string, len(files)+1)
 	for n, t := range files {
@@ -80,9 +73,6 @@ func mapFS(files map[string]string) fstest.MapFS {
 	return set
 }
 
-// A baseline loads with the record a runner writes of each file it covers, pinned: 0002_b's
-// identity is its first text's, the one its replaces line names, and its applied text its own.
-// LoadBuilt reads the same, since none of it parses SQL.
 func TestABaselineLoadsWithItsPinnedRecords(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())
@@ -109,8 +99,6 @@ func TestABaselineLoadsWithItsPinnedRecords(t *testing.T) {
 	}
 }
 
-// Load refuses a baseline its set refuses, each refusal naming the file and the line. The control
-// is the crafted baseline, which loads.
 func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())
@@ -225,10 +213,6 @@ func TestExecRefusesABaseline(t *testing.T) {
 	}
 }
 
-// A covered file edited later by a comment, with a replaces line naming the text the baseline
-// pinned, as CheckEdits permits: Load still accepts the pinned identity and applied text, though
-// CoveredRecord of the edited file gives another applied text. A baseline keeps the record it was
-// cut with.
 func TestABaselineManifestSurvivesAPermittedEditOfACoveredFile(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())
@@ -245,9 +229,6 @@ func TestABaselineManifestSurvivesAPermittedEditOfACoveredFile(t *testing.T) {
 	}
 }
 
-// planSet is the set of the plan tests: ordinary files 10, 20, 30, 50, 60 and 80, a file 25 merged
-// after both cuts with a lower version, and two baselines, 40 covering 10, 20 and 30, and 70
-// covering 10, 20, 30, 50 and 60.
 func planSet() []Migration {
 	var set []Migration
 	for _, v := range []int{10, 20, 25, 30, 50, 60, 80} {
@@ -273,9 +254,6 @@ func versionsOf(migrations []Migration) []int {
 	return versions
 }
 
-// PlanRun gives the newest baseline at most the target to an empty table, and to no other table:
-// a table that records any version, one no file has among them, steps through what it lacks, each
-// baseline as a step that records it. No step and no baseline is above the target.
 func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 	t.Parallel()
 	set := planSet()
@@ -336,8 +314,6 @@ func TestABaselinePlanRunsOnlyOnAnEmptyTable(t *testing.T) {
 	})
 }
 
-// A file merged after the cut with a version below it is no file the baseline covers: an empty
-// table applies it once, after the baseline.
 func TestABaselinePlanAppliesALateLowerFile(t *testing.T) {
 	t.Parallel()
 	plan := PlanRun(planSet(), map[int]bool{}, math.MaxInt)
@@ -349,8 +325,6 @@ func TestABaselinePlanAppliesALateLowerFile(t *testing.T) {
 	}
 }
 
-// WithoutBaselines leaves the baseline out of its directory's listing and refuses to open it, and
-// gives every other file byte for byte.
 func TestWithoutBaselinesLeavesOutOnlyTheBaseline(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -396,9 +370,6 @@ func TestWithoutBaselinesLeavesOutOnlyTheBaseline(t *testing.T) {
 	}
 }
 
-// RecordBaseline writes a row for each covered file with exactly its pinned record, the older
-// baseline's row and the baseline's own, as Record writes them; UnrecordedCovers then answers no
-// version, and the one version a test deletes once it is deleted.
 func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

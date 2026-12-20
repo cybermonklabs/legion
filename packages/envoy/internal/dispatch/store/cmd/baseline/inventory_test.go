@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The inventory judges a version table's COPY text, read by a real COPY on the test server, with
-// the runner's own judgment and plan: a table that records every file is eligible; one that lacks
-// a covered version names it and is not; one whose checksum the file does not accept names that
-// row and is not; an empty table takes the baseline at its next boot and is eligible; and a field
-// holding an escape the format does not take is no answer.
 func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)

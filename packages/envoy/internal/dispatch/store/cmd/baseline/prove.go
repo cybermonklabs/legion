@@ -16,17 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// errNothingCompared is the proof's failure over a set that holds no baseline.
 var errNothingCompared = errors.New("the set holds no baseline, so nothing was compared")
 
-// headSet is the set a proof holds its baselines to, as its runner reads it, and the migration of
-// a store over it.
 type headSet struct {
 	migrations []pgmigrate.Migration
 	migrate    func(ctx context.Context, opened *store.Store) error
 }
 
-// embeddedHead is this binary's embedded set, as Migrate applies it, and Migrate.
 func embeddedHead() (headSet, error) {
 	migrations, err := store.EmbeddedMigrations()
 	if err != nil {
@@ -35,9 +31,6 @@ func embeddedHead() (headSet, error) {
 	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error { return opened.Migrate(ctx) }}, nil
 }
 
-// runProve is `baseline prove` over args, holding head's baselines to their pinned commits: the
-// history of each, then the upgrade from the newest one's release. It exits 0 where every check
-// holds, 1 on a finding or a set that holds no baseline, and 2 where it has no answer.
 func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
 	flags := flag.NewFlagSet("baseline prove", flag.ContinueOnError)
 	server := flags.String("database-url", "", "the URL of the Postgres server to make the proof's databases on (required)")
@@ -102,8 +95,6 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 	return exitDone
 }
 
-// proof proves the baselines of head on the server, from the commits of the checkout repo the
-// baselines pin, in scratch, a directory it may fill, logging to log.
 type proof struct {
 	log     io.Writer
 	server  string
@@ -113,9 +104,6 @@ type proof struct {
 	sources map[string]sourceBuild
 }
 
-// baselines is each baseline of the head's set, in version order, once main holds each one's
-// source commit and the newest one's release: the inputs of every check. It fails with
-// errNothingCompared where the set holds none.
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
 	var baselines []pgmigrate.Migration
 	for _, m := range p.head.migrations {
@@ -196,7 +184,6 @@ func (p *proof) sourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgm
 	return files, set, nil
 }
 
-// build builds the driver of commit in dir, logging how long it took.
 func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
 	began := time.Now()
 	driver, err := buildDriver(ctx, p.repo, commit, dir)
@@ -207,7 +194,6 @@ func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
 	return driver, nil
 }
 
-// database makes an empty database, whose drop the returned function makes.
 func (p *proof) database(ctx context.Context) (scratchDatabase, func(), error) {
 	database, err := createDatabase(ctx, p.server, "baseline_prove")
 	if err != nil {
@@ -220,7 +206,6 @@ func (p *proof) database(ctx context.Context) (scratchDatabase, func(), error) {
 	}, nil
 }
 
-// drive migrates database with the driver at driver, logging how long it took under label.
 func (p *proof) drive(ctx context.Context, driver string, database scratchDatabase, label string) error {
 	began := time.Now()
 	if err := runDriver(ctx, driver, database.url); err != nil {
@@ -230,8 +215,6 @@ func (p *proof) drive(ctx context.Context, driver string, database scratchDataba
 	return nil
 }
 
-// migrate opens a store on database and migrates it with migrate, logging how long it took under
-// label, and answers the migration's error; a store it cannot open is an error of its own.
 func (p *proof) migrate(ctx context.Context, database scratchDatabase, label string, migrate func(context.Context, *store.Store) error) (migrated, err error) {
 	opened, err := store.Open(ctx, database.url)
 	if err != nil {
@@ -293,9 +276,6 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	return findings, nil
 }
 
-// upgrade is the upgrade half of newest, the newest baseline: C, an empty database its release's
-// runner migrated, whose version table it reads then (C0), then this binary's migration of C,
-// against two empty databases this binary migrated, compared by compareUpgrade.
 func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]finding, error) {
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
@@ -348,15 +328,11 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	return findings, nil
 }
 
-// The checks of each half, in the order its verdicts print.
 var (
 	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
 	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
 )
 
-// report prints the verdict of each of checks over findings, the checks of the half named half:
-// ok, or each of its findings. A failed migration, or columns that vary in more than cells, stops
-// the comparison, so each check after it did not run.
 func (p *proof) report(half string, checks []string, findings []finding) {
 	var stopped bool
 	for _, check := range checks {

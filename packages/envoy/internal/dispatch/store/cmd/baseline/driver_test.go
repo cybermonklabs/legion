@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// driverCommitEnv names the commit TestTheDriverBuildsAtACommit builds: a release the proof pins,
-// such as the one production runs.
 const driverCommitEnv = "BASELINE_DRIVER_COMMIT"
 
-// The proof's driver builds from an archive of a commit of this checkout's history, and its run
-// migrates an empty database through every file of that commit's set, which then owes no version
-// and refuses none. It builds the commit driverCommitEnv names, and skips without it: a build of
-// an earlier commit is the proof's own work, which a test of the package's other parts does not
-// repeat.
 func TestTheDriverBuildsAtACommit(t *testing.T) {
 	t.Parallel()
 	commit := os.Getenv(driverCommitEnv)

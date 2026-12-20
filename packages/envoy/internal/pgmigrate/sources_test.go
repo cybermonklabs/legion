@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// ColumnSources names each place of the ordinary files where a statement writes a value into a
-// listed column, with the line its expression starts on and the functions that expression calls:
-// an insert's value at the column's position in each row or each branch of a union, every value of
-// an insert with no column list, an update's or an upsert's set, and the column's default, generated
-// expression or USING expression in a create table or an alter table. A call inside a function's
-// body or a DO block is a string to the parser and no place. It parses only the statements that
-// name a listed table, so a statement the parser refuses fails the read only on such a table.
 func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 	t.Parallel()
 	const a = "0001_a.up.sql"

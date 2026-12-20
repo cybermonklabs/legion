@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Every statement of the shipped set that writes one of the eight columns whose values differ
-// between two replays of it parses, and each column's sources call the functions of exactly the
-// kind the measurement of two replays named: no other test parses the statements of those tables.
 func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 	t.Parallel()
 	set, err := store.EmbeddedMigrations()
@@ -49,12 +46,6 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 	}
 }
 
-// The cut's baseline computes a fill table's pg_current_xact_id() cell and a now() cell again in
-// its load's transaction, so each kind's assertion holds on a database the runner loads it into. A
-// copy of the baseline without the UPDATE line of either cell, which then holds the dump's fixed
-// literal, and a copy that freezes the cell at the value a replay wrote, a committed transaction
-// of this server and a real transaction time, each loads and fails its kind's assertion, naming
-// the table and the column.
 func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
@@ -151,11 +142,6 @@ drop function bytea_refuse();
 create table guarded_t (id integer primary key);
 `
 
-// The cut repeats a guard its declarations name, a crafted one in place of the shipped set's: its
-// baseline, loaded through the runner on a database whose bytea_output is escape, fails with the
-// guard's own message and stores nothing, and it loads on a plain database. The same baseline
-// without the guard's statements loads on the escape database too, and a declared statement the
-// file does not hold stops the cut, naming it.
 func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)

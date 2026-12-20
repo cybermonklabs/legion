@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// cutVersion is the version every crafted baseline takes: above every file of the crafted sets,
-// the earlier-texts files among them.
 const cutVersion = 20261210000000
 
 // cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
@@ -37,16 +35,11 @@ func cutSet(t *testing.T) crafted {
 	})
 }
 
-// cutArgs is the command line of a cut over repo.
 func cutArgs(server, repo, from, release string, cut, version int, out string) []string {
 	return []string{"cut", "--database-url", server, "--repo", repo, "--from", from, "--release", release,
 		"--cut", strconv.Itoa(cut), "--version", strconv.Itoa(version), "--out", out}
 }
 
-// Two cuts of one commit through one version write the same bytes, which Load reads as a baseline
-// that pins what the source commit's runner records of each file it covers, the earlier text of a
-// file the store's earlier-texts rule names among them, computes each replay-varying cell again,
-// and marks no index clustered. Each refusal row exits 2 and names its cause, and writes nothing.
 func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
@@ -196,8 +189,6 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	}
 }
 
-// refusalSet is the set each refusal row of the cut adds one file to: a table with a column and a
-// trigger, a function, a type and a schema, the objects those files name.
 func refusalSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table t (id integer primary key, c text);\n" +
@@ -209,7 +200,6 @@ func refusalSet(t *testing.T) crafted {
 	})
 }
 
-// loginOf is the role the server's URL logs in as.
 func loginOf(t *testing.T, server string) string {
 	t.Helper()
 	database := testDatabase(t, server)
@@ -237,7 +227,6 @@ func equalCovers(a, b []pgmigrate.Covered) bool {
 	return true
 }
 
-// schemaDiffOf is the whole diff of two texts.
 func schemaDiffOf(a, b string) string {
 	var diff strings.Builder
 	writeWholeDiff(&diff, "first", a, "second", b)

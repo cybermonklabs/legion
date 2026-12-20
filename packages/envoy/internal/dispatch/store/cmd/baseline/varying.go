@@ -59,13 +59,8 @@ var transactionID = kind{
 	},
 }
 
-// kinds are the kinds a varying column can take.
 var kinds = []*kind{&transactionTime, &transactionID}
 
-// kindOf is the kind of c from its sources, each place of the set that writes it
-// (pgmigrate.ColumnSources): the one kind whose functions the sources call. It fails where they
-// call the functions of no kind, as a value of clock_timestamp() or random() does, or of two,
-// naming the table, the column and each source.
 func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 	var found []*kind
 	for _, k := range kinds {
@@ -91,7 +86,6 @@ func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 		c, what, describeSources(sources), strings.Join(names, "; "))
 }
 
-// describeSources names each source by its file, line, text and calls.
 func describeSources(sources []pgmigrate.ColumnSource) string {
 	if len(sources) == 0 {
 		return "no statement of the set writes it"
@@ -103,9 +97,6 @@ func describeSources(sources []pgmigrate.ColumnSource) string {
 	return strings.Join(described, "; ")
 }
 
-// kindsOf is the kind of each column of varying, from the sources of migrations' files, and a line
-// for each column that records its table, column, kind, the cells that vary and its sources, the
-// record of each varying column the proof logs. Each column of no kind is an error of its own.
 func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[column]*kind, []string, []error) {
 	columns := sortedColumns(varying)
 	var listed []pgmigrate.TableColumn
@@ -137,9 +128,6 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 	return found, records, problems
 }
 
-// checkKind reads, on the database databaseURL names, labelled label, each cell of c at keys on
-// which k's assertion does not hold, and answers a finding naming the table, the column and the
-// row for each, and for each row of keys the database lacks.
 func checkKind(ctx context.Context, databaseURL, label string, c column, k *kind, keys []key) ([]finding, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -210,10 +198,6 @@ var guards = []guard{{
 	},
 }}
 
-// guardStatements is each statement of declared that a file of source at most cut holds, in their
-// order, each as pgmigrate.Statements splits it, without its semicolon. It refuses a declared
-// statement its file holds not once. A guard of a file the cut does not cover is no part of the
-// baseline.
 func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([]string, error) {
 	var statements []string
 	for _, g := range declared {

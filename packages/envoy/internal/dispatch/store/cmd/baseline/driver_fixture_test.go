@@ -11,8 +11,6 @@ func writeFixtureModule(repo string, firstText bool) error {
 	return writeFixtureModuleNamed(repo, firstText, true)
 }
 
-// writeFixtureModuleNamed writes the fixture store package into repo, omitting EmbeddedMigrations
-// when exportEmbedded is false so a crafted pre-baseline release exposes only Open and Migrate.
 func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error {
 	dir := filepath.Join(repo, "packages", "envoy")
 	storeDir := filepath.Join(dir, "internal", "dispatch", "store")

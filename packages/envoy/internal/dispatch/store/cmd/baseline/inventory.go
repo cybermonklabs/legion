@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// runInventory is `baseline inventory` over args: it judges the version table --recorded holds
-// against this binary's embedded set, or --migrations', and exits 0 where the database is eligible,
-// 1 where it is not, and 2 where it has no answer.
 func runInventory(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("baseline inventory", flag.ContinueOnError)
 	recordedFile := flags.String("recorded", "", "a file of `COPY (select version, name, checksum, applied_checksum from schema_migrations order by version) TO STDOUT`'s text (required)")
@@ -186,10 +183,6 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	return eligible
 }
 
-// writeHighestCut writes the highest version a cut of ordinary, a set's ordinary files in version
-// order, may take over a table that records versions and whose runner refuses refused: the last of
-// the files from the first on that the table records and its runner accepts, and the first that it
-// lacks or refuses; or that every file qualifies. A table that records nothing bounds no cut.
 func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, versions, refused map[int]bool, empty bool) {
 	if empty {
 		line("no row bounds a cut")
@@ -216,7 +209,6 @@ func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, 
 	}
 }
 
-// countedFiles is names counted and listed: "no file", "1 file: a" or "2 files: a, b".
 func countedFiles(names []string) string {
 	switch len(names) {
 	case 0:

@@ -44,17 +44,14 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// The command's exits.
 const (
 	exitDone     = 0
 	exitFinding  = 1
 	exitNoAnswer = 2
 )
 
-// urlFlag is the flag that names the server, as a refusal of its value names it.
 const urlFlag = "--database-url"
 
-// usage is the command's synopsis, printed with a refusal of its subcommand.
 const usage = `usage:
   baseline cut --database-url <server> --repo <checkout> --from <commit> --release <commit> --cut <version> --version <version> [--out <file>]
   baseline inventory --recorded <file> [--migrations <dir>] [--label <name>]
@@ -64,8 +61,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run is the command over args: its subcommand's lines to stdout, each failure to stderr, and its
-// exit.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -112,8 +107,6 @@ func serverOf(serverURL string) (url.URL, error) {
 	return *server, nil
 }
 
-// databaseURLOf is the URL of the database name on the server serverURL names, which serverOf has
-// accepted.
 func databaseURLOf(serverURL, name string) string {
 	server, _ := serverOf(serverURL)
 	return testdb.DatabaseURL(server, name)
@@ -155,9 +148,6 @@ func createDatabase(ctx context.Context, serverURL, prefix string) (scratchDatab
 // would otherwise hold forever.
 const dropTimeout = 2 * time.Minute
 
-// drop drops the database over a connection of its own to the server serverURL names, trying
-// again while a session of it is still exiting (testdb.Drop). A failure names the database, so a
-// person can drop it by hand.
 func (d scratchDatabase) drop(ctx context.Context, serverURL string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTimeout)
 	defer cancel()

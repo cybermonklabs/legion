@@ -36,7 +36,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// testServer is the server DISPATCH_TEST_DATABASE_URL names; a test without it skips outside CI.
 func testServer(t *testing.T) string {
 	t.Helper()
 	server := os.Getenv(databaseURLEnv)
@@ -46,8 +45,6 @@ func testServer(t *testing.T) string {
 	return server
 }
 
-// testDatabase is an empty database of the test's own on server, made as the command makes each of
-// its databases (createDatabase), and dropped when the test ends.
 func testDatabase(t *testing.T, server string) scratchDatabase {
 	t.Helper()
 	database, err := createDatabase(context.Background(), server, "baseline_test")
@@ -105,17 +102,14 @@ func migrated(t *testing.T, server string, set crafted) scratchDatabase {
 	return database
 }
 
-// crafted is a crafted migration set, each file's text by its name.
 type crafted map[string]string
 
-// with is c and more, more's file where both hold one name.
 func (c crafted) with(more crafted) crafted {
 	merged := maps.Clone(c)
 	maps.Copy(merged, more)
 	return merged
 }
 
-// without is c without each of names.
 func (c crafted) without(names ...string) crafted {
 	left := maps.Clone(c)
 	for _, name := range names {
@@ -124,7 +118,6 @@ func (c crafted) without(names ...string) crafted {
 	return left
 }
 
-// fs is c laid out as the store's embedded set is, its files under migrations/.
 func (c crafted) fs() fstest.MapFS {
 	files := fstest.MapFS{}
 	for name, text := range c {
@@ -156,7 +149,6 @@ func (c crafted) appliedTexts(t *testing.T) map[int]string {
 	return applied
 }
 
-// migration is the migration of set named name.
 func migration(t *testing.T, set []pgmigrate.Migration, name string) pgmigrate.Migration {
 	t.Helper()
 	for _, m := range set {
@@ -174,8 +166,6 @@ func editedFixtureFile() crafted {
 	return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original + "-- an accepted comment edit\n"}
 }
 
-// scratchRepo is a git repository of the test's own, under its temporary directory, whose commits
-// hold crafted sets where a checkout of this repository holds the store's migrations.
 type scratchRepo struct {
 	t   *testing.T
 	dir string
@@ -191,8 +181,6 @@ func newScratchRepo(t *testing.T) *scratchRepo {
 	return repo
 }
 
-// git runs git in the repository, with an identity and no hooks of the machine's, and answers its
-// output trimmed.
 func (r *scratchRepo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=ACME", "-c", "user.email=ci@example.com",
@@ -205,8 +193,6 @@ func (r *scratchRepo) git(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commit makes the repository's migrations directory hold set alone, commits it on the branch
-// checked out, and answers the commit.
 func (r *scratchRepo) commit(set crafted) string {
 	r.t.Helper()
 	dir := filepath.Join(r.dir, filepath.FromSlash(migrationsPath))
@@ -226,15 +212,11 @@ func (r *scratchRepo) commit(set crafted) string {
 	return r.git("rev-parse", "HEAD")
 }
 
-// setMain points the repository's refs/remotes/origin/main, which the command reads as main, at
-// commit.
 func (r *scratchRepo) setMain(commit string) {
 	r.t.Helper()
 	r.git("update-ref", "refs/remotes/origin/main", commit)
 }
 
-// sideCommit commits set on a branch of its own from parent, which main never reaches, and checks
-// main out again.
 func (r *scratchRepo) sideCommit(parent string, set crafted) string {
 	r.t.Helper()
 	r.git("checkout", "-q", "-b", "side", parent)
@@ -243,7 +225,6 @@ func (r *scratchRepo) sideCommit(parent string, set crafted) string {
 	return commit
 }
 
-// testLog is an io.Writer that logs each line written to it on t.
 type testLog struct {
 	t       *testing.T
 	pending bytes.Buffer
@@ -261,8 +242,6 @@ func (l *testLog) Write(p []byte) (int, error) {
 	}
 }
 
-// runCommand runs the command over args and answers its exit and what it wrote to stdout and
-// stderr, which it logs.
 func runCommand(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -271,7 +250,6 @@ func runCommand(t *testing.T, args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// findingsOf names each finding, for a failure's message.
 func findingsOf(findings []finding) string {
 	var text strings.Builder
 	for _, f := range findings {
@@ -280,7 +258,6 @@ func findingsOf(findings []finding) string {
 	return text.String()
 }
 
-// hasFinding says whether findings hold one of check whose text holds each of words.
 func hasFinding(findings []finding, check string, words ...string) bool {
 	for _, f := range findings {
 		if f.check != check {

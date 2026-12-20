@@ -75,16 +75,12 @@ func ColumnSources(migrations []Migration, columns []TableColumn) (map[TableColu
 	return sources, nil
 }
 
-// columnPlace is one place a statement writes a listed column: the byte offset in its file of the
-// written expression's start and the functions that expression calls.
 type columnPlace struct {
 	column TableColumn
 	offset int
 	calls  []string
 }
 
-// filePlaces reads every place of migration's file that writes a column of listed, a table's
-// columns under its name, in the order of their offsets.
 func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace, error) {
 	sql := migration.SQL
 	blanked := WithoutComments(sql)
@@ -117,8 +113,6 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 	return places, nil
 }
 
-// statementSpans is the byte range in text of each statement, each running from just after the
-// semicolon before it to its own semicolon or the end of text, split where Statements splits text.
 func statementSpans(text string) [][2]int {
 	var spans [][2]int
 	from := 0
@@ -131,8 +125,6 @@ func statementSpans(text string) [][2]int {
 	return append(spans, [2]int{from, len(text)})
 }
 
-// namesListedTable reports whether lower, a statement's text in lower case, holds the name of a
-// table of listed as a word: one that no character an identifier continues with touches.
 func namesListedTable(lower string, listed map[string][]string) bool {
 	for table := range listed {
 		word := strings.ToLower(table)
@@ -152,8 +144,6 @@ func namesListedTable(lower string, listed map[string][]string) bool {
 	return false
 }
 
-// placeReader collects the places of one parsed statement, whose text runs from byte from of its
-// file for size bytes, its first byte that is no space at start.
 type placeReader struct {
 	listed            map[string][]string
 	from, size, start int
@@ -162,7 +152,6 @@ type placeReader struct {
 	unplaced string
 }
 
-// visit reads the places of one node of the statement's tree.
 func (r *placeReader) visit(m protoreflect.Message) {
 	switch n := m.Interface().(type) {
 	case *pg_query.InsertStmt:
@@ -217,8 +206,6 @@ func (r *placeReader) visit(m protoreflect.Message) {
 	}
 }
 
-// columnsOf answers relation's name and its listed columns, none for a table of a schema other
-// than public.
 func (r *placeReader) columnsOf(relation *pg_query.RangeVar) (string, []string) {
 	if schema := relation.GetSchemaname(); schema != "" && schema != "public" {
 		return "", nil
@@ -226,7 +213,6 @@ func (r *placeReader) columnsOf(relation *pg_query.RangeVar) (string, []string) 
 	return relation.GetRelname(), r.listed[relation.GetRelname()]
 }
 
-// addSets adds the expression each SET target of a listed column assigns.
 func (r *placeReader) addSets(table string, columns []string, targets []*pg_query.Node) {
 	for _, node := range targets {
 		target := node.GetResTarget()
@@ -255,8 +241,6 @@ func (r *placeReader) addSets(table string, columns []string, targets []*pg_quer
 	}
 }
 
-// addColumnDef adds the default and the generated expression of definition where it defines a
-// listed column.
 func (r *placeReader) addColumnDef(table string, columns []string, definition *pg_query.ColumnDef) {
 	if !slices.Contains(columns, definition.GetColname()) {
 		return
@@ -272,7 +256,6 @@ func (r *placeReader) addColumnDef(table string, columns []string, definition *p
 	}
 }
 
-// add records each of expressions as a place that writes column of table.
 func (r *placeReader) add(table, column string, expressions ...*pg_query.Node) {
 	for _, expression := range expressions {
 		start, calls := expressionFacts(expression)
@@ -286,7 +269,6 @@ func (r *placeReader) add(table, column string, expressions ...*pg_query.Node) {
 	}
 }
 
-// unplace notes a column of table whose written expression no position matched.
 func (r *placeReader) unplace(table, column string) {
 	if r.unplaced == "" {
 		r.unplaced = "column " + column + " of " + table
@@ -334,7 +316,6 @@ func selectExpressions(selected *pg_query.SelectStmt, at int) (expressions []*pg
 	return expressions, true
 }
 
-// expandsStar reports whether target is a * or a name.* of a select's targets.
 func expandsStar(target *pg_query.Node) bool {
 	fields := target.GetColumnRef().GetFields()
 	if indirection := target.GetAIndirection(); indirection != nil {
@@ -383,7 +364,6 @@ func sqlValueFunctionName(op pg_query.SQLValueFunctionOp) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(op.String(), "SVFOP_"), "_N"))
 }
 
-// walk calls visit with m and then with each message under it.
 func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
 	visit(m)
 	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
@@ -401,8 +381,6 @@ func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
 	})
 }
 
-// lineAt answers the 1-based line of text that holds byte offset, and that line trimmed of
-// surrounding space.
 func lineAt(text string, offset int) (int, string) {
 	start := strings.LastIndexByte(text[:offset], '\n') + 1
 	end := len(text)

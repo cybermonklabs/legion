@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// craftedHead is the head a proof holds a crafted set to: its files as Load reads them, migrated
-// with MigrateSet.
 func craftedHead(t *testing.T, set crafted) func() (headSet, error) {
 	return func() (headSet, error) {
 		migrations, err := pgmigrate.Load(set.fs(), "migrations")
@@ -27,9 +25,6 @@ func craftedHead(t *testing.T, set crafted) func() (headSet, error) {
 	}
 }
 
-// The proof compares nothing over a set that holds no baseline, and fails saying so; and it
-// refuses a baseline whose source commit is a commit of a side branch, not of main, naming the
-// commit, before it builds anything.
 func TestTheProveRefusesItsInputs(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -62,8 +57,6 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	}
 }
 
-// checkoutRoot is the root of the checkout the test runs in, whose history holds the commits each
-// embedded baseline pins.
 func checkoutRoot(t *testing.T) string {
 	t.Helper()
 	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
@@ -75,7 +68,6 @@ func checkoutRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// embeddedProof is the proof of this binary's embedded set over the checkout the test runs in.
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	t.Helper()
 	server := testServer(t)
@@ -91,9 +83,6 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	return p, baselines
 }
 
-// Each baseline of this binary's set equals its history: a database the runner of the commit it
-// was cut from migrated from empty, against one this binary's runner migrated from empty over that
-// commit's files and the baseline.
 func TestTheBaselineEqualsItsHistory(t *testing.T) {
 	t.Parallel()
 	p, baselines := embeddedProof(t)
@@ -108,9 +97,6 @@ func TestTheBaselineEqualsItsHistory(t *testing.T) {
 	}
 }
 
-// A database the newest baseline's release migrated from empty takes this binary's migration with
-// no baseline run, keeps each row it recorded, and ends equal to a database this binary migrated
-// from empty.
 func TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated(t *testing.T) {
 	t.Parallel()
 	p, baselines := embeddedProof(t)

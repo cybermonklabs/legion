@@ -17,7 +17,6 @@ import (
 	"sync"
 )
 
-// migrationsPath is where a commit of this repository holds Dispatch's migrations.
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
 
 // mainRef is the ref a commit must be an ancestor of to be one of main: every CI leg fetches
@@ -181,8 +180,6 @@ func driverAppliedTexts(ctx context.Context, driver string) (map[int]string, err
 	return applied, nil
 }
 
-// archivedSet extracts the migrations of commit, a commit of the checkout repo, into dir and
-// answers them as the store's embedded set lays its files out, under migrations/.
 func archivedSet(ctx context.Context, repo, commit, dir string) (fs.FS, error) {
 	if err := extractArchive(ctx, repo, commit+":"+path.Dir(migrationsPath), []string{path.Base(migrationsPath)}, dir); err != nil {
 		return nil, err
@@ -216,7 +213,6 @@ func extractArchive(ctx context.Context, repo, treeish string, paths []string, d
 	return nil
 }
 
-// extractTar writes each entry of the tar stream r under dir.
 func extractTar(r io.Reader, dir string) error {
 	entries := tar.NewReader(r)
 	for {
@@ -258,7 +254,6 @@ func extractTar(r io.Reader, dir string) error {
 	}
 }
 
-// writeEntry writes the rest of r to a new file at target.
 func writeEntry(target string, r io.Reader) error {
 	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
@@ -271,7 +266,6 @@ func writeEntry(target string, r io.Reader) error {
 	return file.Close()
 }
 
-// resolveCommit is the full hash of commit in the checkout repo; flag names the flag that gave it.
 func resolveCommit(ctx context.Context, repo, flag, commit string) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", "--quiet", commit+"^{commit}").Output()
 	if err != nil {
@@ -293,8 +287,6 @@ func onMain(ctx context.Context, repo, commit string) error {
 	return nil
 }
 
-// isAncestor says whether commit is an ancestor of descendant, or descendant itself, in the
-// checkout repo.
 func isAncestor(ctx context.Context, repo, commit, descendant string) (bool, error) {
 	var stderr bytes.Buffer
 	check := exec.CommandContext(ctx, "git", "-C", repo, "merge-base", "--is-ancestor", commit, descendant)
