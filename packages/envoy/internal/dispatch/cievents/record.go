@@ -43,7 +43,7 @@ const (
 	GapSuiteShort = "suite_short"
 	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
 	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
-	// newer status of it may have been lost in the gap (INFRA-6722's ruling 3).
+	// newer status of it may have been lost in the gap.
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
 )
 

@@ -104,7 +104,7 @@ func statusesOf(head Head, context string) []cievidence.Status {
 }
 
 // The newest status of each context is kept in every state, pending included, with its sender as
-// its creator (plan D17; INFRA-6722's ruling 1): success, then a newer pending; an older failure
+// its creator (plan D17): success, then a newer pending; an older failure
 // leaves pending; at an equal created_at the higher id wins; a newer status whose sender is ghost,
 // then a newer one with no sender, each replace the row with an unknown creator. Mutants:
 // terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
@@ -171,7 +171,7 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 // A status context last stored before the greatest gap_to of the recorded lane gaps reads as an
 // incomplete read at an open pull request's current head and at a merge-group head (a merge_group
 // workflow run stored in the last 30 days), and not at a former head, a merged head, or a head whose
-// merge-group run is older than 30 days (plan D5; INFRA-6722's ruling 3). A newer delivery of that
+// merge-group run is older than 30 days (plan D5). A newer delivery of that
 // context, or an answer for it, stored after the gap clears it; an answer for another context of the
 // head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
 // rule kept to open pull requests' current heads (the merge-group head's context is not touched;
