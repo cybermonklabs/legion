@@ -9,6 +9,7 @@ import {
   setSignIns,
 } from "./fake-broker-helpers";
 import { answerTo, keyedWrite } from "./keyed-writes";
+import { expectColumnFills } from "./layout-check";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 
@@ -176,6 +177,13 @@ test("the machine-login page finds a pending login by its typed code and Approve
 
     await page.goto("/credentials/machine");
     const code = page.getByLabel("Code shown on the machine");
+    // The lookup's error and the looked-up login draw only after a lookup, which no layout row's
+    // recording makes, so their width is read here.
+    await code.fill("zzzz9999");
+    await page.getByRole("button", { name: "Look up" }).click();
+    await expect(page.getByText("no pending machine login has this code")).toBeVisible();
+    await expectColumnFills(page);
+
     await code.fill(typedCode);
     await expect(code).toHaveValue("WXYZ-4321");
     await page.getByRole("button", { name: "Look up" }).click();
@@ -186,6 +194,7 @@ test("the machine-login page finds a pending login by its typed code and Approve
     await expect(
       page.getByText("Approving lets worker-7.example.com start agent sessions as you.")
     ).toBeVisible();
+    await expectColumnFills(page);
 
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(

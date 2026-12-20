@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // idleRigUnpushed is what the rig's shim reads in a workspace that holds one commit no branch or
@@ -522,7 +523,7 @@ func TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays(t *testing.T) {
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(rig.issues, workflow.Config{Project: rig.issue.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
 	if result, err := intake.ApplyFact(ctx, rig.pool, "wake", "role-message-1", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(rig.token), At: time.Now().UTC(), Report: "role-message-1"}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the listener's report of a role message = %#v, %v", result, err)

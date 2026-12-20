@@ -439,6 +439,22 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	// existingNetwork, databaseName and databaseUser are optional plain strings, not secret: the
+	// network decides which resources register and the lookup compares it before anything does, and
+	// the two names are the consumer's configuration. databasePassword, the login's password on an
+	// instance another program owns, is an optional secret string Input, which a consumer takes
+	// from that program's stack or its secret store.
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser"} {
+		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	databasePassword := dispatch.InputProperties["databasePassword"]
+	require.Equal(t, "string", databasePassword.Type)
+	require.False(t, databasePassword.Plain)
+	require.True(t, databasePassword.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "databasePassword")
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)

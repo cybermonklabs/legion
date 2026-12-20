@@ -16,9 +16,20 @@ import { ReferenceReadsHeld } from "./reference-reads-held";
  * (`plain-text.tsx`, `markdown-engine.ts`'s `candidateTarget`).
  */
 
-/** The keys of a project list. */
+/** The key set `projectKeys` answered last. */
+let lastKeys: ReadonlySet<string> | undefined;
+
+/** The keys of a project list: the set it answered last while the list names the same keys. A
+ *  reader is drawn again whenever its selected data is another object, and every body on the
+ *  page reads this, so a read of the list that changes a project's other fields - its counts, its
+ *  settings - draws no body again. */
 function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
-  return new Set(projects.map((project) => project.key));
+  const keys = new Set(projects.map((project) => project.key));
+  if (lastKeys?.size === keys.size && [...keys].every((key) => lastKeys?.has(key))) {
+    return lastKeys;
+  }
+  lastKeys = keys;
+  return keys;
 }
 
 /** The keys of the projects the page holds, or undefined while it holds no list: observed, and

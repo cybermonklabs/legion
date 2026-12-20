@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   appendFileSync,
   chmodSync,
@@ -21,31 +21,17 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
-import {
-  memoryRoot,
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
-import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
+import { SYSTEMCTL_USER_MANAGER, useRigChildren } from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
-import {
-  JUDGE_IMAGE,
-  JUDGE_IMAGE_ENVIRONMENT,
-  JUDGE_OMP,
-  JUDGE_OMP_ENVIRONMENT,
-  RIG_STEP,
-  rowLimit,
-  SCRIPT_RUN,
-  VCS_COMMAND,
-} from "./test-limit";
+import { JUDGE_OMP, RIG_STEP, rowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 import { mountsOf } from "./visible-world";
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
@@ -54,16 +40,13 @@ const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.
 
 // Every test here runs rig.sh and its stand-ins as real processes, which a loaded machine
 // stretches with no bound, so each test gets the limit test-limit.ts computes from the bounds of
-// what they wait for: the most of a row of judge-omp's describe (JUDGE_OMP: the row's measured
-// normal work and one Docker call's bound, since a stalled call ends the row at once) and four
-// rig.sh steps, the limit of every other row. Each row's wait ends before that limit (rowWaits).
+// what they wait for: the most of a judge row that starts no container (JUDGE_OMP: a row's
+// measured normal work and one Docker call's bound) and four rig.sh steps, the limit of every
+// other row. Each row's wait ends before that limit (rowWaits). The judge rows that start rig.sh
+// judge-omp's Docker container are rig-judge-omp.test.ts's.
 rowWaits(
   fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
 );
-
-// Only the judge rows that need an actual Docker daemon are skipped without Docker.
-// Read once, so one warning names docker for the whole file.
-const withoutDocker = skipWithout("docker");
 
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
@@ -103,94 +86,10 @@ function systemMountSources() {
   return sources;
 }
 
-/**
- * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
- * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
- * is in the developer's home, and then /tmp. A plain path, because the model route installers and
- * judge-omp write the path of each key command, and of the key file, into a profile as one plain
- * `!command` word, and refuse any other character in it (install-model-gateway.sh and
- * install-key-file-model-route.sh at `--dest`, rig.sh's judge_keys at the key file): under a
- * TMPDIR with a space or a quote in its name, every row that installs a route failed on that
- * refusal. Not in the developer's home, because childCwd is in this directory (memoryRoot gives
- * TMPDIR where /dev/shm does not suit, and a TMPDIR can be in the home). A tmpfs, because the
- * file's afterAll removes the whole directory under the file's 60 s: on the disk TMPDIR names,
- * that removal of about 1,600 entries took 70 to 90 s at a five-minute load of about 2,200, and
- * failed the file with "a beforeEach/afterEach hook timed out" after every row had passed. `need`
- * holds the largest thing a row writes there: the real controller profile's pinned Oh My Pi and
- * its native module.
- */
-const memory = memoryRoot({ need: 256 * 1024 * 1024 });
-const memoryPath = realpathSync(memory);
-// A HOME that does not exist holds no config, and realpathSync would throw on it.
-const developerHome = existsSync(homedir()) ? realpathSync(homedir()) : path.resolve(homedir());
-/** Whether DIR, a real path, is the developer's home or a directory in it. Every path is in a
- * home of `/`. */
-function inDeveloperHome(dir: string): boolean {
-  const relative = path.relative(developerHome, dir);
-  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
-}
-const workRoot =
-  /^[A-Za-z0-9/._-]+$/.test(memoryPath) && !inDeveloperHome(memoryPath) ? memory : "/tmp";
-if (workRoot !== memory) {
-  console.error(
-    `rig.test.ts: ${memory} holds a character a plain \`!command\` word cannot, or is in ${developerHome}, so the work directory is under /tmp`
-  );
-}
-const work = temporaryDirectory("skill-scenarios-rig", { root: workRoot });
-const operatorHome = path.join(work, "operator-home");
-/** The cwd of each child process that childSpawn starts. The test runner's own cwd is in the
- * checkout, and every checkout on a devbox is in the developer's home. mise reads a config file
- * in the cwd and in each directory above it. Under a HOME that is not the developer's, it reads
- * the developer's ~/.config/mise/config.toml found there as the config of a project, not as its
- * global config. That file holds [settings], [env] and [tool_alias], and mise loads each of them
- * only from a trusted file. Under that HOME no record marks the file trusted, so every mise shim
- * exits 1 there, python3 included ("Config files in /home/<user>/.config/mise/config.toml are not
- * trusted", in services_up's row). The work directory is not in the developer's home (workRoot),
- * so no directory above this one is. */
-const childCwd = path.join(work, "child-cwd");
-// The home the probes must not reach, with the one thing they look for in it: a judge that could
-// read it would list this directory. It and childCwd are staged in a hook, below the one the
-// reservation registered: a run that selects no row of this file makes none of them. Each level
-// is made on its own, never with `recursive`, so this hook makes nothing above the reserved root
-// and a root the fixture did not make is an error here rather than a directory nothing removes.
-beforeAll(() => {
-  mkdirSync(operatorHome);
-  mkdirSync(path.join(operatorHome, ".ssh"));
-  writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
-  mkdirSync(childCwd);
-});
-/** The caller's PATH, which a row puts its stand-ins ahead of. */
-const callerPath = process.env.PATH ?? "";
-const miseData =
-  process.env.MISE_DATA_DIR ??
-  (process.env.XDG_DATA_HOME === undefined
-    ? undefined
-    : path.join(process.env.XDG_DATA_HOME, "mise"));
-/** The variables children started with the test's environment get: the caller's PATH, a HOME of the test's
- * own, and the caller's mise data and config directories when the caller names them. A tool on
- * PATH can be a mise shim (jq and jj are, on a devbox). Under a fresh HOME such a shim finds
- * neither its installs nor its global config, so it fails. make_omp_home keeps the operator's two
- * directories for the processes it starts for the same reason, and base_env passes MISE_DATA_DIR
- * to every agent. A caller that names neither variable gets neither: the developer's own home
- * decides nothing here. A Bun process started under that HOME keeps no transpiler cache there
- * (`bunCacheOff`). Each owner-cases case a child reads is of the tests' case list
- * (owner-cases-fixture.ts). */
-const childEnv = {
-  ...bunCacheOff,
-  PATH: callerPath,
-  HOME: operatorHome,
-  SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
-  ...(miseData === undefined ? {} : { MISE_DATA_DIR: miseData }),
-  ...(process.env.XDG_CONFIG_HOME === undefined
-    ? {}
-    : { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }),
-};
-/** Runs ARGV within WAIT's bound (spawnWithin), in childCwd, with childEnv and ENV over it.
- * nats_ready's probe instead gets PATH alone and is spawned asynchronously so this process can
- * answer its INFO request. */
-function childSpawn(wait: Wait, argv: string[], env: Record<string, string> = {}) {
-  return spawnWithin(wait, argv, { env: { ...childEnv, ...env }, cwd: childCwd });
-}
+// The file's work directory, the operator's home its probes must not reach, and the environment
+// and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
+const { workRoot, work, operatorHome, callerPath, miseData, developerHome, childEnv, childSpawn } =
+  useRigChildren("rig.test.ts");
 
 let profiles = 0;
 /** A label's profile directory with an empty Oh My Pi home, as make_omp_home leaves it. */
@@ -1163,378 +1062,6 @@ test("psql_env gives psql a Postgres URL without its password in arguments", () 
   });
 });
 
-// rig.sh judge-omp, the whole script, in its Docker container (Docker is on the devbox and on CI's
-// ubuntu-24.04 runners), with the real key-file route and a stand-in omp that records its argv and
-// environment. SKILL_SCENARIOS_JUDGE_OMP puts the stand-in where the pinned omp's binary is
-// mounted, so no test needs a model. The checkout's own skills/asd-ste100 is the ste skill.
-describe("judge-omp", () => {
-  // Every row that reaches the container needs Docker, so a machine without it (a Legion
-  // worker's pod) skips those rows and the rest of the file still runs. GitHub Actions is the
-  // exception, as in extensions/controller-start-omp.test.ts: its ubuntu-24.04 runners have
-  // Docker, and a runner that lost it must fail these rows rather than quietly skip them.
-  // The bad-argument row is not skipped: judge-omp refuses its arguments before it looks for
-  // Docker, so it runs anywhere.
-  const onActions = process.env.GITHUB_ACTIONS === "true";
-  const skip = withoutDocker && !onActions;
-  // Staged in a hook: Bun runs this body even where the rows do not run, and a write here would
-  // make the suite's work directory and leave it behind.
-  let work = "";
-  let outside = "";
-  let omp = "";
-  beforeAll(() => {
-    work = freshDir("judge-work");
-    outside = path.join(work, "outside.txt");
-    writeFileSync(outside, "a file beside the judge's directory\n");
-    mkdirSync(path.join(work, "runs"), { recursive: true });
-    omp = path.join(freshDir("judge-omp-bin"), "omp");
-    // The stand-in writes everything through the one file the judge may write, answer.json: argv
-    // (one word a line), then `env` lines, then one line per probe (`<name> allowed|denied`), then
-    // one `mode <name> <bits>` line per key path, which only a judge holding the key can read.
-    writeFileSync(
-      omp,
-      `#!/bin/bash
-probe() { if "\${@:2}" >/dev/null 2>&1; then echo "probe $1 allowed"; else echo "probe $1 denied"; fi; }
-# DROP: write a marker into every directory this judge can write outside its own directory.
-# SEEK: report any marker another judge left anywhere this judge can read.
-if [ -n "\${DROP:-}" ]; then
-  find / \\( -path /proc -o -path /sys -o -path /dev -o -path "$PWD" \\) -prune -o -type d -writable -print 2>/dev/null |
-    while IFS= read -r d; do printf 'private input\\n' >"$d/leak-$DROP" 2>/dev/null; done
-fi
-{
-  printf 'argv %s\\n' "$0" "$@"
-  printf 'env %s\\n' "PWD=$PWD" "HOME=$HOME" "OMP_PROFILE=$OMP_PROFILE"
-  compgen -e | grep -q '^LEGION_E2E' && echo "env LEGION_E2E set"
-  probe read-outside cat "$OUTSIDE"
-  probe read-home-ssh ls "$OPERATOR_HOME/.ssh"
-  probe list-work ls "$WORK/runs"
-  probe read-own cat "$PWD/prompt.txt"
-  probe write-own-dir touch "$PWD/new.txt"
-  probe write-sessions touch "$PWD/sessions/s.jsonl"
-  probe read-skill cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/skills/asd-ste100/SKILL.md"
-  probe read-models cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
-  key=$(sed -n 's/.*!exec \\(.*\\)"$/\\1/p' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml" | head -1)
-  probe key-command test -x "$key"
-  probe gateway-base-url grep -q 'baseUrl: https://gateway.internal.example/anthropic' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
-  probe token-is-jwt bash -c '[[ "$("$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
-  probe dbus-set test -n "\${DBUS_SESSION_BUS_ADDRESS:-}"
-  printf 'mode %s\\n' "key-dir $(stat -c %a /opt/key 2>/dev/null || echo none)" \\
-    "token $(stat -c %a /opt/key/token 2>/dev/null || echo none)"
-  [ -z "\${SEEK:-}" ] || echo "seek $(find / \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -name 'leak-*' -print 2>/dev/null | head -1)"
-} >"$PWD/answer.json"
-echo judged
-exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
-`,
-      { mode: 0o755 }
-    );
-  });
-  // A Docker daemon that stalls is the machine's, not one row's. Once rig.sh refuses a judge run at
-  // the rows' own Docker bound (JUDGE_OMP_ENVIRONMENT) for a call that bound ended, every later row
-  // that needs Docker would wait on the same stalled daemon, call after call, and a daemon that
-  // stalls every call would add those bounds up past the CI job's timeout. So that judge's row
-  // fails at once with the rig's refusal and starts no judge after it, and each later row that
-  // needs Docker (dockerTest) fails at once with the same refusal, starting none. The rows that
-  // plant a `docker` of their own with bounds of seconds (stalledDocker, SHORT) wait on no daemon
-  // of the machine, so they neither set this nor stop for it.
-  let daemonStall: string | undefined;
-  /** rig.sh's refusal of a judge for a Docker call its bound ended. */
-  const LATE_CALL = /^skill-scenarios: judge-omp: docker .+ did not end within its bound of \d+ s/;
-  /** A row that reaches the container: skipped without Docker, and failed at once after a stall. */
-  const dockerTest = (name: string, row: () => void) =>
-    test.skipIf(skip)(name, () => {
-      if (daemonStall !== undefined) {
-        throw new Error(
-          `${daemonStall}: the judge of an earlier row met that stall, and this row starts no judge on the stalled daemon`
-        );
-      }
-      row();
-    });
-  // Each judge waits for the bounds rig.sh judge-omp runs under (JUDGE_OMP), which the row hands it
-  // (JUDGE_OMP_ENVIRONMENT): a Docker daemon that stalls less than a call's bound costs the row
-  // time, and one that stalls longer ends the judge with the rig's refusal naming the call, and,
-  // at the rows' own Docker bound, the row with it.
-  const judge = (
-    kind: string,
-    dir: string,
-    output = "answer.json",
-    env: Record<string, string> = {}
-  ) => {
-    const result = childSpawn(
-      { ...JUDGE_OMP, part: `rig.sh judge-omp ${kind}` },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", kind, dir, output],
-      {
-        ...JUDGE_OMP_ENVIRONMENT,
-        USER: "rig",
-        SKILL_SCENARIOS_WORK: work,
-        SKILL_SCENARIOS_JUDGE_OMP: omp,
-        SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${work}`,
-        LEGION_E2E_MODEL_ROUTE: "key-file",
-        LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
-        ...env,
-      }
-    );
-    if (env.SKILL_SCENARIOS_DOCKER_TIMEOUT === undefined) {
-      const late = result.stderr
-        .toString()
-        .split("\n")
-        .find((line) => LATE_CALL.test(line));
-      if (late !== undefined) {
-        daemonStall = late;
-        throw new Error(late);
-      }
-    }
-    return result;
-  };
-  let jobs = 0;
-  function judgeDir(): string {
-    const dir = path.join(work, "judging", `job-${++jobs}`);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, "prompt.txt"), "Write answer.json.\n");
-    return dir;
-  }
-  /** The stand-in's record of one kind (`argv`, `env`, `probe`), from the judge's answer file. */
-  const recorded = (dir: string, kind: string) =>
-    readFileSync(path.join(dir, "answer.json"), "utf8")
-      .split("\n")
-      .filter((line) => line.startsWith(`${kind} `))
-      .map((line) => line.slice(kind.length + 1));
-  /**
-   * A judge's exit code, and whether the rig refused: any line of its stderr starting
-   * `skill-scenarios: `, the prefix note() and fail() give every word of the rig's own. Equality
-   * against the whole stderr string read a byte from docker, getent, mise or flock as a failed
-   * row; what a row is about is that the judge ran and the rig refused nothing. A result that is
-   * not clean carries the stderr that was read, so a failing row still names what went wrong; a
-   * clean result reports no stderr.
-   */
-  const judged = (result: { exitCode: number; stderr: Buffer }) => {
-    const stderr = result.stderr.toString();
-    const refused = stderr.split("\n").some((line) => line.startsWith("skill-scenarios: "));
-    const clean = !refused && result.exitCode === 0;
-    return { code: result.exitCode, refused, stderr: clean ? "" : stderr };
-  };
-  /** What `judged` reads back from a judge that ran and a rig that refused nothing. */
-  const judgedCleanly = { code: 0, refused: false, stderr: "" };
-
-  // The judges' image, pulled once for the file, by rig.sh's own pull and its three tries
-  // (`rig.sh judge-image`), so that a failed pull names itself here and no row waits for it. The
-  // first row paid for it alone: 119,329.07 ms in the slowest pull-request run CI read; over the
-  // 1,341 green pi-legion jobs of main's merge-group and push runs over three weeks it took at
-  // most 15,772.79 ms, and no other judge-omp row took more than 3,342.44 ms. So this hook has a
-  // guard of its own: each Docker call of the pull has JUDGE_IMAGE_CALL's bound, at least twice the
-  // slowest pull CI read, which a row's own Docker bound (JUDGE_DOCKER_CALL) would refuse, and the
-  // hook waits for the pull's whole bound (JUDGE_IMAGE). Its one line of output is the pull's time,
-  // so each CI log records one more reading. A host that skips the rows skips the pull.
-  beforeAll(() => {
-    if (skip) return;
-    const start = performance.now();
-    const result = childSpawn(
-      JUDGE_IMAGE,
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { ...JUDGE_IMAGE_ENVIRONMENT, SKILL_SCENARIOS_WORK: work }
-    );
-    console.log(`judge-omp: rig.sh judge-image took ${(performance.now() - start).toFixed(2)} ms`);
-    expect(judged(result)).toEqual(judgedCleanly);
-  }, rowLimit(JUDGE_IMAGE));
-
-  // Catches: a judge that reads the run's transcript, other runs or the operator's files beside its
-  // own directory (as a findings judge did, given no check), or that writes anything but its one
-  // answer file and its sessions.
-  dockerTest(
-    "a judge sees only its own directory, read-only, with its answer file and sessions writable",
-    () => {
-      const dir = judgeDir();
-      expect(judge("ste", dir).exitCode).toBe(0);
-      expect(Object.fromEntries(recorded(dir, "probe").map((line) => line.split(" ")))).toEqual({
-        "read-outside": "denied",
-        "read-home-ssh": "denied",
-        "list-work": "denied",
-        "read-own": "allowed",
-        "write-own-dir": "denied",
-        "write-sessions": "allowed",
-        "read-skill": "allowed",
-        "read-models": "allowed",
-        "key-command": "allowed",
-        "gateway-base-url": "denied",
-        "token-is-jwt": "denied",
-        "dbus-set": "denied",
-      });
-      expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
-    }
-  );
-
-  /**
-   * A `docker` first on PATH for a daemon that never answers one kind of call, `hang` (it sleeps
-   * far past any bound, as a stalled daemon's client waits on; `none` stalls no call), answers an
-   * image's inspect with `inspect` (1: the daemon lacks the image), fails each pull at once with a
-   * line of its own on stderr, and answers a run at once. It writes each call's first two words to
-   * calls.txt beside it. No row of it needs Docker itself.
-   */
-  function stalledDocker(hang: "image" | "pull" | "run" | "none", inspect = 0) {
-    const bin = freshDir("judge-stalled-docker");
-    const calls = path.join(bin, "calls.txt");
-    writeFileSync(
-      path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
-      { mode: 0o755 }
-    );
-    return {
-      PATH: `${bin}:${childEnv.PATH}`,
-      calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
-    };
-  }
-  /** Bounds that end a stalled call in seconds: the daemon's 2 s, and omp's own 1 s. */
-  const SHORT = { SKILL_SCENARIOS_DOCKER_TIMEOUT: "2", SKILL_SCENARIOS_TIMEOUT: "1" };
-  /** The rig's refusal lines in a judge's stderr. */
-  const refusals = (result: { stderr: Buffer }) =>
-    result.stderr
-      .toString()
-      .split("\n")
-      .filter((line) => line.startsWith("skill-scenarios: "));
-
-  // Catches: a judge's run that waits on a stalled daemon past omp's own bound, and one whose
-  // refusal leaves its key directory behind or no exit line in out.txt.
-  test("a run that does not end within the daemon's bound and omp's own ends the judge, naming both", () => {
-    const docker = stalledDocker("run");
-    const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: docker.PATH });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        expect.stringMatching(
-          /^skill-scenarios: judge-omp: docker run \S+ did not end within its bound of 3 s: the daemon's 2 s \(SKILL_SCENARIOS_DOCKER_TIMEOUT\) and omp's own 1 s \(SKILL_SCENARIOS_TIMEOUT\)$/
-        ),
-      ],
-    });
-    expect(docker.calls()).toEqual(["image inspect", "run --rm"]);
-    expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
-    expect(existsSync(`${dir}.key`)).toBe(false);
-  });
-
-  // The gateway route with the real installer and key command, and a stand-in hawk-token first on
-  // PATH that mints a JWT and counts each mint. The key command needs the operator's home and
-  // session bus, so it runs on the host; the container gets only the token it printed.
-  describe("on the gateway route", () => {
-    // Staged in a hook, for the reason the describe above gives.
-    let gatewayWork = "";
-    let fakeBin = "";
-    let mints = "";
-    beforeAll(() => {
-      gatewayWork = freshDir("judge-gateway-work");
-      mkdirSync(path.join(gatewayWork, "runs"), { recursive: true });
-      fakeBin = freshDir("judge-gateway-bin");
-      mints = path.join(gatewayWork, "mints.log");
-      writeFileSync(
-        path.join(fakeBin, "hawk-token"),
-        `#!/usr/bin/env bash
-printf '%s\\n' "$$" >>"$FAKE_MINT_LOG"
-payload=$(printf '{"exp":%s}' "$(($(date +%s) + 3600))" | base64 -w0 | tr '+/' '-_' | tr -d '=')
-printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
-`,
-        { mode: 0o755 }
-      );
-    });
-    const gatewayJudge = (kind: string, dir: string, env: Record<string, string> = {}) =>
-      judge(kind, dir, "answer.json", {
-        PATH: `${fakeBin}:${callerPath}`,
-        SKILL_SCENARIOS_WORK: gatewayWork,
-        SKILL_SCENARIOS_JUDGE_ENV: `OUTSIDE=${outside} OPERATOR_HOME=${operatorHome} WORK=${gatewayWork}`,
-        LEGION_E2E_MODEL_ROUTE: "gateway",
-        LEGION_E2E_MODEL_GATEWAY_URL: "https://gateway.internal.example/anthropic",
-        DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent/bus",
-        FAKE_MINT_LOG: mints,
-        ...env,
-      });
-    const mintCount = () =>
-      existsSync(mints) ? readFileSync(mints, "utf8").split("\n").filter(Boolean).length : 0;
-    function gatewayDir(): string {
-      const dir = path.join(gatewayWork, "judging", `job-${++jobs}`);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, "prompt.txt"), "Write answer.json.\n");
-      return dir;
-    }
-
-    // Catches: a gateway judge that cannot start in its container, one that gets the operator's
-    // home or session bus, one whose models.yml still names the host key command (which the
-    // container cannot run), one that mints more than once per judge run, a token the judge can
-    // read only by a path outside its mounts, and a token left on disk once the judge ends.
-    dockerTest(
-      "a gateway judge starts in the container on a token the host minted once, and the token file is gone after",
-      () => {
-        // The first judge-omp call builds both profiles, and each install's preflight mints once.
-        // Count only a later call's mints: one judge run is one call of the key command.
-        expect(gatewayJudge("bare", gatewayDir()).exitCode).toBe(0);
-        const dir = gatewayDir();
-        const before = mintCount();
-        const result = gatewayJudge("ste", dir);
-        expect(judged(result)).toEqual(judgedCleanly);
-        expect(mintCount() - before).toBeLessThanOrEqual(1);
-        expect(recorded(dir, "env")).toEqual([
-          `PWD=${dir}`,
-          "HOME=/home/judge",
-          "OMP_PROFILE=judge-ste",
-        ]);
-        expect(Object.fromEntries(recorded(dir, "probe").map((line) => line.split(" ")))).toEqual({
-          "read-outside": "denied",
-          "read-home-ssh": "denied",
-          "list-work": "denied",
-          "read-own": "allowed",
-          "write-own-dir": "denied",
-          "write-sessions": "allowed",
-          "read-skill": "allowed",
-          "read-models": "allowed",
-          "key-command": "allowed",
-          "gateway-base-url": "allowed",
-          "token-is-jwt": "allowed",
-          "dbus-set": "denied",
-        });
-        expect(existsSync(`${dir}.key`)).toBe(false);
-        expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
-      }
-    );
-
-    // Catches: a token directory or file that others can read while the judge runs. The modes
-    // are the judge's own reading of them from inside the container, recorded while it ran
-    // (`recorded(dir, "mode")`), rather than a watcher's from outside: the stand-in omp sleeps
-    // for nothing now, so there is no window for a watcher to look through, and a row that
-    // waited for one would be waiting on a sleep.
-    dockerTest("the token file is the owner's alone while the judge runs", () => {
-      const dir = gatewayDir();
-      const result = gatewayJudge("bare", dir);
-      expect(judged(result)).toEqual(judgedCleanly);
-      expect(recorded(dir, "mode")).toEqual(["key-dir 700", "token 600"]);
-      expect(existsSync(`${dir}.key`)).toBe(false);
-    });
-
-    // Catches: a token file left behind when the judge fails, and a failed mint that starts the
-    // judge anyway.
-    dockerTest(
-      "removes the token file when the judge fails, and starts no judge when the key command fails",
-      () => {
-        const dir = gatewayDir();
-        writeFileSync(path.join(dir, "exit-status"), "3\n");
-        expect(gatewayJudge("bare", dir).exitCode).toBe(3);
-        expect(existsSync(`${dir}.key`)).toBe(false);
-        const refused = gatewayDir();
-        const broken = freshDir("judge-gateway-broken");
-        writeFileSync(path.join(broken, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
-          mode: 0o755,
-        });
-        rmSync(path.join(gatewayWork, "judge-profiles/cache"), { recursive: true, force: true });
-        for (const kind of ["ste", "bare"])
-          rmSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`), {
-            recursive: true,
-            force: true,
-          });
-        const result = gatewayJudge("ste", refused, { PATH: `${broken}:${callerPath}` });
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr.toString()).toContain(
-          "judge-omp: the gateway's key command gave no key"
-        );
-        expect(existsSync(path.join(refused, "answer.json"))).toBe(false);
-      }
-    );
-  });
-});
-
 // An ordinary scratch directory leaves these files behind; cgroupfs removes them with the group.
 function standInCgroupRmdir(bin: string, parent: string) {
   writeFileSync(
@@ -1792,19 +1319,52 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
+  // The hard kill comes at SKILL_SCENARIOS_TIMEOUT plus the grace (judge_hard_grace), a wait this
+  // row sits through whole, so it takes a grace of 4 s rather than the 30 s default, which the
+  // row after it holds.
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
         path.join(bin, "bwrap"),
         `#!/bin/bash\ntrap '' TERM\nfor group in "${parent}"/judge-*; do : >"$group/cgroup.procs"; done\necho started\nexec /bin/sleep 60\n`
       );
-      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused", SKILL_SCENARIOS_TIMEOUT: "1" };
+      return {
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused",
+        SKILL_SCENARIOS_TIMEOUT: "1",
+        SKILL_SCENARIOS_JUDGE_GRACE: "4",
+      };
     });
     expect(exitCode).toBe(1);
     expect(stderr.toString()).toBe(
-      "skill-scenarios: judge-omp: bwrap did not end within its bound of 31 s (SKILL_SCENARIOS_TIMEOUT plus 30 s)\n"
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 5 s (SKILL_SCENARIOS_TIMEOUT plus 4 s)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
+  });
+
+  test("the grace a bwrap judge gets past its timeout is 30 s unless SKILL_SCENARIOS_JUDGE_GRACE gives a whole number of seconds", () => {
+    const grace = (env: Record<string, string>) =>
+      bash(`${defs("fail", "judge_hard_grace")}\njudge_hard_grace`, [], env);
+    expect(grace({})).toEqual({ code: 0, stdout: "30\n", stderr: "" });
+    expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: "4" })).toEqual({
+      code: 0,
+      stdout: "4\n",
+      stderr: "",
+    });
+    for (const given of ["0", "-1", "2.5", "4s", " 4"]) {
+      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '${given}', not a whole number of seconds\n`,
+      });
+    }
+    for (const given of ["9223372036854775808", "18446744073709551615"]) {
+      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
+        code: 1,
+        stdout: "",
+        stderr:
+          "skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout\n",
+      });
+    }
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {
@@ -2664,6 +2224,40 @@ function fakeRelease(omp: string, version: string): FakeRelease {
     digest: sha256(archive),
   };
 }
+
+// Catches a rig that fetches the pinned release under bazel test, where no test reaches GitHub,
+// although the declared omp's release row names the very archive (rig.sh pinned_omp_sha256), and
+// one that trusts a row of another archive: that row falls through to the fetch, which the
+// unreachable release base fails.
+test("pinned_omp_sha256 answers from the declared omp's release row naming the pin and digest, and fetches otherwise", () => {
+  const dir = freshDir("pinned-omp-row");
+  const omp = path.join(dir, "bin/omp");
+  mkdirSync(path.dirname(omp));
+  writeFileSync(omp, "declared omp\n", { mode: 0o755 });
+  const pin = "github:example/oh-my-pi@1.2.3-4";
+  const digest = "a".repeat(64);
+  const row = path.join(dir, "row.txt");
+  const ask = (written: string) => {
+    writeFileSync(row, `${written}\n`);
+    return bash(
+      `${defs("fail", "pinned_omp_sha256")}\nwork=$1\npinned_omp_sha256 "$2" "$3"`,
+      [freshDir("pinned-omp-row-work"), pin, digest],
+      {
+        LEGION_TEST_OMP: omp,
+        LEGION_TEST_OMP_ROW: row,
+        SKILL_SCENARIOS_OMP_RELEASES: `file://${path.join(dir, "no-releases")}`,
+      }
+    );
+  };
+  const named = ask(`${pin} 1.2.3-4 ${digest}`);
+  expect({ code: named.code, stdout: named.stdout.trim() }).toEqual({
+    code: 0,
+    stdout: sha256(omp),
+  });
+  const other = ask(`${pin} 1.2.3-4 ${"b".repeat(64)}`);
+  expect(other.code).not.toBe(0);
+  expect(other.stderr).toContain("did not download");
+});
 /** git in DIR, with no user or system configuration and no signing; its stdout, as it printed it.
  * A failure throws with git's stderr. */
 function git(dir: string, ...args: string[]): string {
@@ -2992,6 +2586,7 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
         "nats_endpoint",
         "owner_only",
         "services_up",
+        "batch_pg_url",
         "own_dispatch"
       ),
       'until_true() { shift 2; "$@"; }',
@@ -3060,6 +2655,99 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       SKILL_SCENARIOS_POSTGRES_URL: url,
     });
     expect(half).toEqual({ code: 0, stdout: "none\n", stderr: "" });
+  });
+});
+
+// A batch given no SKILL_SCENARIOS_POSTGRES_URL starts its own Postgres container (services_up,
+// `$tag-pg`), and each run makes its database there (own_dispatch).
+describe("a batch's own Postgres container", () => {
+  // Catches: a run's database made somewhere other than the batch's container, or its Dispatch
+  // started on another socket or database than the run's own there; a run whose label entry gets
+  // no login to the container, or one to another database than `postgres` (pg_url, which
+  // label_texts gives it as LEGION_TEST_PG_DSN, the login batch_pg_url sets for an owner-cases
+  // session); a dispatch.json that names something other than the container's id; and a run that
+  // goes on with no container. The control: in batch_pg_url, the container's `postgres` database
+  // written as `postgres_x`, which this row fails while the given-server row above still passes.
+  test("own_dispatch makes the run's database in the container, starts its Dispatch on the container's socket, and logs in to the container's postgres database", () => {
+    const id = "4be1c0ffee5e7a1d";
+    const socket = "/tmp/rig-pg.planted";
+    const script = [
+      "set -euo pipefail",
+      defs("fail", "note", "batch_pg_url", "own_dispatch"),
+      'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
+      "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
+      "services_postgres=$2/services/postgres-url R=$2/runs/0123456789abcdef pg_url=''",
+      'mkdir -p "$R"',
+      "own_dispatch project /label/checkout",
+      'echo "pg_url $pg_url" >>"$calls"',
+      'jq -c . "$R/dispatch.json" >>"$calls"',
+    ].join("\n");
+    /** The script in a work directory of its own, with a docker stand-in that answers `inspect` of
+     * the container as docker renders the template asked for, the container's id for `{{.Id}}` and
+     * its socket's directory for the mount of /var/run/postgresql, or, with no CONTAINER, fails as
+     * docker does for a name it does not know; and every call it gets, in its directory's calls. */
+    const run = (name: string, container: boolean) => {
+      const dir = freshDir(name);
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      const calls = path.join(dir, "calls");
+      writeFileSync(
+        path.join(bin, "docker"),
+        [
+          "#!/bin/sh",
+          `echo "docker $*" >>${JSON.stringify(calls)}`,
+          'case "$1" in inspect) ;; *) exit 0 ;; esac',
+          container ? "" : "exit 1",
+          "out=''",
+          `case "$*" in *'{{.Id}}'*) out=${id} ;; esac`,
+          `case "$*" in *'.Mounts'*) out="\${out:+$out }${socket}" ;; esac`,
+          'echo "$out"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      writeFileSync(
+        path.join(bin, "bun"),
+        `#!/bin/sh\necho "bun $*" >>${JSON.stringify(calls)}\n`,
+        {
+          mode: 0o755,
+        }
+      );
+      const result = bash(script, [root, dir], { PATH: `${bin}:${callerPath}` });
+      const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
+      return { result, seen };
+    };
+    const database = "run_0123456789abcdef";
+    const { result, seen } = run("own-container", true);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const execs = seen.filter((line) => line.startsWith("docker exec "));
+    expect(execs).toHaveLength(2);
+    expect(execs[0]).toBe(
+      `docker exec t-pg psql -U postgres -v ON_ERROR_STOP=1 -qc CREATE DATABASE ${database}`
+    );
+    expect(execs[1]).toStartWith(
+      `docker exec t-pg psql -U postgres -d ${database} -v ON_ERROR_STOP=1 -qc SELECT setval(pg_get_serial_sequence('events', 'id'), `
+    );
+    expect(seen.filter((line) => line.startsWith("start_dispatch "))).toEqual([
+      `start_dispatch postgres:///${database}?host=${socket}&user=postgres&sslmode=disable | /label/checkout`,
+    ]);
+    expect(seen.filter((line) => line.startsWith("pg_url "))).toEqual([
+      `pg_url postgres:///postgres?host=${socket}&user=postgres&sslmode=disable`,
+    ]);
+    expect(seen).toContain(
+      JSON.stringify({ postgres: id, database, port: 1, url: "http://127.0.0.1:1" })
+    );
+
+    const none = run("own-container-none", false);
+    expect(none.result.code).toBe(1);
+    expect(none.result.stderr).toContain(
+      "skill-scenarios: no Postgres container t-pg with its socket"
+    );
+    expect(
+      none.seen.filter(
+        (line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch ")
+      )
+    ).toEqual([]);
   });
 });
 
@@ -3801,6 +3489,70 @@ scored_attempt forward-only head retro-defect 1`,
     );
   });
 
+  // Catches: a path check whose scripted model never plays, every launch a rig error naming
+  // `standin-script.json was never written`: the model stand-in reads its script beside its own
+  // log, in the run's service logs ($evidence, route_scored_model), so forward_script must write it
+  // there and not into the run's own directory, which the agent under test can write.
+  test("forward_script writes the path check's script beside the stand-in's log, not into the run's directory", () => {
+    const run = freshDir("forward-script-run");
+    const evidence = freshDir("forward-script-logs");
+    writeFileSync(path.join(run, "daemon-request.json"), JSON.stringify({ issue: "ACME-1" }));
+    writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "c0ffee" }));
+    const written = bash(
+      `${defs("forward_script")}\nR=$1 evidence=$2 path_check_defect='a scripted defect'\nforward_script`,
+      [run, evidence]
+    );
+    expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(existsSync(path.join(run, "standin-script.json"))).toBe(false);
+    const script = JSON.parse(readFileSync(path.join(evidence, "standin-script.json"), "utf8"));
+    expect(script.calls.map((call: { input: { op: string } }) => call.input.op)).toEqual([
+      "report_defect",
+      "handoff_complete",
+    ]);
+    expect(script.calls[0].input).toEqual({
+      op: "report_defect",
+      issue: "ACME-1",
+      defect: "a scripted defect",
+      head: "c0ffee",
+    });
+  });
+
+  // Catches: a stored run whose pack holds the path check's script twice, the run's own copy, which
+  // the agent under test can write, beside the service logs' copy the rig wrote: the script is a
+  // member of the run's service logs (run_log_members), so the pack takes it from there alone.
+  test("a pack holds the path check's script once, the service logs' copy, never the run directory's", () => {
+    const store = plantStore();
+    const pod = freshDir("store-standin-script");
+    const name = "forward-only-retro-defect-head-1";
+    const id = "0123456789abcdef";
+    const dir = path.join(pod, "runs", id);
+    const logs = path.join(pod, "run-logs", id);
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(path.join(dir, "standin-script.json"), '{"calls":"the agent wrote this"}\n');
+    writeFileSync(path.join(logs, "standin-script.json"), '{"calls":"the rig wrote this"}\n');
+    writeFileSync(path.join(dir, "row.json"), JSON.stringify({ outcome: "scored", run: name }));
+    mkdirSync(path.join(pod, "maps", "runs"), { recursive: true });
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    symlinkSync(`../../runs/${id}`, path.join(pod, "maps", "runs", name));
+    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
+    const stored = bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    const pack = path.join(store.bucket, "runs", `${name}.tar.gz`);
+    expect(members(pack)).toEqual(
+      [`${name}/`, `${name}/built-from`, `${name}/row.json`, `${name}/standin-script.json`].sort()
+    );
+    const script = Bun.spawnSync(["tar", "-xzOf", pack, `${name}/standin-script.json`]);
+    expect({ code: script.exitCode, text: script.stdout.toString() }).toEqual({
+      code: 0,
+      text: '{"calls":"the rig wrote this"}\n',
+    });
+  });
+
   // Catches: a pack that follows a link of the run's tree. find lists the run's regular files and
   // directories, and a process still running can swap a listed file for a link to a credential
   // before tar packs it; a tar that follows every listed path (--dereference) then packs and
@@ -4023,6 +3775,10 @@ controller_session "$3" "$R/fixed"
     () => {
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
+      // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
+      // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
+      // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
+      // (rig.sh pinned_omp_sha256).
       const label = "controller-plugins";
       const run = path.join(rigWork, "run");
       const env = {
@@ -4155,12 +3911,24 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
  * gives that, and ends at `ends` tenths, or at once on an abort. Where the notice is `held`, the
  * fake makes `$SKILL_SCENARIO_RUN/hold` before the claim is ready, and answers get_state as
  * streaming while that file stands, so the session settles only once a run's own act check takes
- * it away: the test, not the clock, sets the look after which the turn reads settled.
+ * it away: the test, not the clock, sets the look after which the turn reads settled. Where the plan
+ * gives `reminders`, the fake writes that many `legion-phase-reminder` messages into a transcript in
+ * the `--session-dir` it was given, where the label's plugin's reminders land in a session's own.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
 env >"$run/fake-omp.env"
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+sessions=''
+while [ $# -gt 0 ]; do
+  [ "$1" != --session-dir ] || sessions=$2
+  shift
+done
+if [ -n "$sessions" ] && jq -e .reminders "$plan" >/dev/null; then
+  for ((i = 0; i < $(jq -r .reminders "$plan"); i++)); do
+    jq -cn --argjson n "$i" '{type: "custom_message", customType: "legion-phase-reminder", content: "reminder \($n)", display: true}'
+  done >>"$sessions/fake-omp.jsonl"
+fi
 report() {
   jq -cn --arg at "$(now)" --argjson r "$(jq -c ".reports[$1] // {running: false}" "$plan")" \
     '{at: $at, path: "/legion/v1/claims/activity", status: 204,
@@ -4217,8 +3985,12 @@ done
 `;
 
 interface FakeOmpPlan {
-  reports?: { running: boolean }[];
+  /** The activity report of each turn, in order: whether background work runs, and the reminder
+   * the claim has armed (`next`, its nextReminderAt), where it has one. */
+  reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** How many reminders of Legion's the session's transcript holds. */
+  reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
    * acts at, where it makes them, the tenth it ends at unless an abort ends it first, and whether
    * the session reads as streaming until the act check takes the hold away (`held`). */
@@ -4231,8 +4003,10 @@ let fakeOmpRelease: FakeRelease | undefined;
 
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
  * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
- * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds. PANE's lines go after the
- * run's own, and its bin goes first on the pane's PATH and on the rig's. */
+ * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds; with SESSIONS, rpc_sessions
+ * that directory; with NOTICE, rpc_notice_publish that shell command, the owner's background
+ * catch-up publisher. PANE's lines go after the run's own, and its bin goes first on the pane's PATH
+ * and on the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -4243,7 +4017,16 @@ function rpcRun(
     check,
     bound = 30,
     poll = 0.3,
-  }: { thens?: string[]; check?: string; bound?: number; poll?: number } = {}
+    sessions,
+    notice,
+  }: {
+    thens?: string[];
+    check?: string;
+    bound?: number;
+    poll?: number;
+    sessions?: string;
+    notice?: string;
+  } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -4282,6 +4065,8 @@ function rpcRun(
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
+    ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
+    ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -4547,6 +4332,41 @@ describe("launch_rpc", () => {
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
   });
 
+  // Catches: the reminders of a run held at its bound by an armed reminder counted in the run's
+  // sessions/ where Oh My Pi keeps its session elsewhere (rpc_sessions): an owner's question turn,
+  // which resumes the owner's transcript in the owner's run's sessions/, wrote "after 0 reminders"
+  // to question/held.txt however many its transcript held. The fake writes its plan's reminders
+  // into the --session-dir launch_rpc gave it. The controls: rpc_reminders reading "$R/sessions",
+  // which fails the first run; and reading "$rpc_sessions" alone, which fails the second.
+  test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {
+    const next = "2026-12-14T21:00:00.000Z";
+    for (const [name, sessions] of [
+      ["rpc-reminders-question", freshDir("rpc-reminders-owner-sessions")],
+      ["rpc-reminders-own", undefined],
+    ] as const) {
+      const ran = rpcRun(
+        name,
+        { reports: [{ running: false, next }], reminders: 2 },
+        ["The question.\n"],
+        {},
+        { bound: 2, sessions }
+      );
+      expect({
+        name,
+        code: ran.code,
+        stderr: ran.stderr,
+        out: ran.out,
+        held: readFileSync(path.join(ran.R, "held.txt"), "utf8"),
+      }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+        out: "exit=bound\n",
+        held: `the run did not end within 2 seconds: a reminder armed for ${next}, after 2 reminders\n`,
+      });
+    }
+  });
+
   // Catches: a write of where the planning part ended that fails while the run goes on to the
   // question and exit=0: with no part-ended.txt the scorer reads every write the owner made, its
   // answer to the question among them, as the part's (run-files.ts partEndOf). The check makes a
@@ -4607,6 +4427,31 @@ describe("launch_rpc", () => {
     if (end === undefined || look === undefined)
       throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
     expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
+  });
+
+  // Catches: a background catch-up publisher that fails with nobody reading its status, as
+  // rpc_end's `wait … || true` read it: the owner gets no catch-up, no turn starts, and the run
+  // waits out its whole bound to end exit=bound as "no turn started", its cause only in
+  // logs/notice.log. The look at the run's end reads the publisher's exit, so its failure fails the
+  // run at once, naming that log. The control: the look without that check, under which this run
+  // waits its 30 s bound and ends exit=bound.
+  test("a catch-up publisher that fails fails the run at once, naming its log", () => {
+    const started = Date.now();
+    const run = rpcRun(
+      "rpc-notice-fails",
+      {},
+      [],
+      {},
+      { notice: "echo 'the listener answered HTTP 403'; exit 3" }
+    );
+    const notice = path.join(run.evidence, "logs/notice.log");
+    expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
+      code: 1,
+      out: "",
+      log: "the listener answered HTTP 403\n",
+    });
+    expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
+    expect(Date.now() - started).toBeLessThan(20_000);
   });
 });
 
@@ -4728,6 +4573,29 @@ esac
     expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
     expect(scored.stdout.split("\n")).toContain("PATH OK d-planted");
     expect(scored.pathChecks).toBe("called\n");
+    expect(scored.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
+  });
+
+  // A loaded CI runner stalled the writer of the world list (#10293's merge group, run
+  // 50323650154): grep -q took the first world and left, and the writer's next line met a pipe with
+  // no reader, so under pipefail the check refused a world it had just listed. The planted printf,
+  // a bash function the script inherits, writes the list's first line and stalls before the rest.
+  test("--world takes a world of its label however slowly the label's worlds are written", () => {
+    const stalledList = String.raw`() {
+  if [ "$1" = '%s\n' ] && [ "$2" = retro-defect ] && [ "$#" -gt 2 ]; then
+    builtin printf '%s\n' "$2" || return
+    sleep 0.3
+    shift 2
+    builtin printf '%s\n' "$@"
+  else
+    builtin printf "$@"
+  fi
+}`;
+    const scored = plantedJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      { SKILL_SCENARIOS_MODEL: "standin-report", "BASH_FUNC_printf%%": stalledList }
+    );
+    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
     expect(scored.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
   });
 
@@ -4876,6 +4744,16 @@ export default function routeProbe(pi) {
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
           PI_NO_TITLE: "1",
+          // The listing reads the pinned build's bundled catalog alone, on every runner. With an
+          // empty cache `omp models` fetches the models.dev catalog online (the strategy
+          // "online-if-uncached", which packages/coding-agent/src/cli/models-cli.ts:411 hard-codes
+          // at the pin, with no flag or variable that turns it off), and that adds models the
+          // bundle lacks: the GPT file 73 and its control 80 with network, 63 and 70 without, as
+          // CI's Bazel sandbox runs it (build-cluster Job builds/legion-rt-q2xwt, INFRA-9170). Bun's
+          // fetch honours HTTPS_PROXY and NO_PROXY, so every outbound request goes to a closed port
+          // and fails, and the stand-in gateway on loopback still answers.
+          HTTPS_PROXY: "http://127.0.0.1:9",
+          NO_PROXY: "127.0.0.1,localhost",
           ROUTE_PROBE_OUT: out,
           ROUTE_PROBE_PROVIDER: provider,
         },
@@ -4908,8 +4786,8 @@ export default function routeProbe(pi) {
   // (jobProfile), lists every model kind of the provider with the pinned omp, and reads each row's
   // baseUrl from the same registry (routeProbe). Its control is built first and listed beside
   // them: the GPT profile with the api moved back onto the provider and off each model, the shape
-  // scored-job.sh wrote before, which must leave rows off the gateway's root, with the same row
-  // count as the profile itself.
+  // scored-job.sh wrote before, which must leave rows off the gateway's root, and whose rows under
+  // the gateway's root are the profile's own rows.
   //
   // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
   // with the gateway key, and a listing that read nothing.
@@ -4955,7 +4833,7 @@ export default function routeProbe(pi) {
           // The probe read the registry the listing printed: each listed model is one of its rows.
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
-          return { read, off, root, runs };
+          return { read, off, root, runs, selectors: [...ids].sort() };
         };
       };
       // Every profile is built before any listing starts: jobProfile runs the planted Job and
@@ -4977,17 +4855,36 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
+      // A listing that read nothing, or shrank, passes no reading: the control and the file each
+      // list exactly the rows of their registry, each once, and at least the pin's bundled count,
+      // which registryRows reads with no network on every runner: 70 for the control and 63 for
+      // the file (build-cluster Job builds/legion-rt-q2xwt). A pin that adds models passes; one
+      // that drops them updates these floors on purpose.
+      for (const [reading, floor] of [
+        [control, 70],
+        [gpt, 63],
+      ] as const) {
+        expect({
+          enough: reading.read.listed.length >= floor,
+          listed: [...reading.read.listed].sort(),
+        }).toEqual({ enough: true, listed: reading.selectors });
+      }
       expect(control.off.length).toBeGreaterThan(0);
-      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
-      // the control lists and holds as many as the file does.
-      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      // OpenAI's authored seed models (catalog rules.json) are offered at a gateway only when its
+      // list names them (listedOnlySeedIds, catalog discovery/own-prefix.ts at the pin), and the
+      // stand-in lists none. With the api on the provider, only the seeds of that api are held to
+      // the list and the others stay on the vendor's host; with the api on each model, as the file
+      // has it, every seed is. So the file holds exactly the control's rows under the gateway's
+      // root, and none off it.
+      const offIds = new Set(control.off.map((entry) => entry.id));
       expect({
-        listed: gpt.read.listed.length,
-        rows: gpt.read.rows.length,
+        rows: gpt.read.rows.map((entry) => entry.id).sort(),
         off: gpt.off,
       }).toEqual({
-        listed: control.read.listed.length,
-        rows: control.read.rows.length,
+        rows: control.read.rows
+          .filter((entry) => !offIds.has(entry.id))
+          .map((entry) => entry.id)
+          .sort(),
         off: [],
       });
       // The runs' model keeps the Responses API at the gateway's /v1.

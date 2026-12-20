@@ -727,7 +727,9 @@ func (s *server) resolveCommentDeliveries(
 	var lookups sync.WaitGroup
 	for index, target := range targets {
 		lookups.Go(func() {
-			resolved.mentions[index], resolved.takeovers[index] = s.resolveThroughTakeover(ctx, target, delivery, wait)
+			found, takeover := s.resolveThroughTakeover(ctx, target, delivery, wait)
+			found, _ = keptForIssueRole(found, owner.IssueKey)
+			resolved.mentions[index], resolved.takeovers[index] = found, takeover
 		})
 	}
 	if route.route != "" && mentioned < 0 {

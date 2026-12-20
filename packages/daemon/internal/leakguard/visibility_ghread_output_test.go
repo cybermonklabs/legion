@@ -24,6 +24,7 @@ import (
 // status, and the guard answers what it answers for the same gh with no Output and no such line:
 // public for an answer, and GitHub's 404 for a read GitHub answered so.
 func TestAGhReadsOutputTakesTheRESTReadsStandardErrorAndEndsOnceWithItsStatus(t *testing.T) {
+	t.Parallel()
 	const added = "* an invented line the answered environment asks for\n"
 	headers := []string{"Content-Type: application/json; charset=utf-8", "X-Ratelimit-Remaining: 4999"}
 	for _, tc := range []struct {

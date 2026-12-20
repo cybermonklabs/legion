@@ -161,11 +161,13 @@ async function expectOneHeaderLine(
   spot.ran("the header line's search box shows its whole placeholder");
 }
 
-/** The page's header line: its `h1`, the search box, and the link to the answers page. */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'link "Answered by you"'] as const;
+/** The page's header line: its `h1`, the search box, and the Done control, whose glyph is a part
+ *  of its words. */
+const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "☑Done"'] as const;
 
-/** The drawer's header line: its title, the search box, and its close button. */
-const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as const;
+/** The drawer's header line: its title, the search box, and the Done control and its close button
+ *  together in one part. */
+const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'span "☑DoneClose"'] as const;
 
 /**
  * A wide window can still contain a narrow drawer. Check the drawer and bar separately
@@ -331,10 +333,11 @@ async function expectSingleControlRow(
     ).toHaveCount(1);
     plain.ran("the header line holds a search box");
   }
-  const top = headed
-    ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
-    : await topOf(surface.head);
-  const strays = await straysBetween(surface.root, top, await topOf(surface.firstRow));
+  const [top, bottom] = await Promise.all([
+    headed ? line.evaluate((node) => node.getBoundingClientRect().bottom) : topOf(surface.head),
+    topOf(surface.firstRow),
+  ]);
+  const strays = await straysBetween(surface.root, top, bottom);
   expect(
     strays,
     `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`

@@ -38,8 +38,8 @@
 #                                    a loopback host (refused with exit 2 otherwise); this script
 #                                    starts none and prints none of it.
 #   LEGION_OMP_PATH                  required: the Oh My Pi every pane runs, an executable.
-#   LEGION_E2E_NATS_BIN              the nats-server to run; when unset, the run installs
-#                                    lib/live-daemon-proof.sh's pin with `go install`.
+#   LEGION_E2E_NATS_BIN              the nats-server to run; when unset, the run builds
+#                                    lib/live-daemon-proof.sh's pin.
 #   MESSAGE_REFUSED_RIG_EVIDENCE_DIR the evidence directory, kept and printed (default a fresh one
 #                                    under TMPDIR, or /tmp when it is unset); lib/live-rig.sh
 #                                    names its files, and the driver adds

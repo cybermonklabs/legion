@@ -1,3 +1,5 @@
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -39,4 +41,15 @@ filegroup(
         "//.github/actions/spec-check:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: the gofmt check of every Go file under .github/actions: gofmt -l over the
+# directory (.github/scripts/gofmt-check.sh), with the declared gofmt (the SDK's, which go.work
+# selects).
+tool_harness_test(
+    name = "gofmt",
+    src = "//.github/scripts:gofmt-check.sh",
+    args = [".github/actions"],
+    data = [":tree"],
+    tools = ["gofmt"],
 )

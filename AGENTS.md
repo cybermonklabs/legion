@@ -50,16 +50,16 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 ## Pull requests and merging
 
-- `CONTRIBUTING.md` holds the pull request process: the title, the `priority` label, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
+- `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no name of the private infrastructure it deploys into (a private internal host, an account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
+  Use placeholders (`<name>.internal.example`, `example/<service>/<name>`), and make a value a live script needs a required input.
 
 - A comment says why, and only where the code cannot show it:
   it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/`, `docs/superpowers/` and `.github/ci-notes/`, which hold history.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 

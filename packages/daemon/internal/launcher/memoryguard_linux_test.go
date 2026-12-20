@@ -447,10 +447,12 @@ const (
 // nor the guard's ended line holds any part of an argument. The line names the rule that chose the
 // process (INFRA-3531 R3 of spec version 31): each rise goes from far below the band to the mark
 // within one interval, so no reading of a stay comes before the kill, every process is new to it,
-// and the largest of the new ends, on the sizes of the reading the kill is sent at. On the guard's
-// injected clock the hour's line carries the hour's start and end, the reading's high and low and
-// the time of the high, the counter's high and low and the largest process, the agent; the next
-// hour's line carries that hour's readings alone.
+// and the largest of the new ends, on the sizes of the reading the kill is sent at, the one kill of
+// its decision, among processes of no warm-up set (warm_up=none first=yes), since the controller's
+// classifier marks none. On the guard's injected clock the hour's line carries the
+// hour's start and end, the reading's high and low and the time of the high, the counter's high
+// and low and the largest process, the agent; the next hour's line carries that hour's readings
+// alone.
 func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
@@ -569,8 +571,8 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 				c.what, frame, rig.id(), sequence, c.executable, c.held, atKill, counterHigh, limit)
 		}
 		ended := endedLine(g.stderr, frame.PID)
-		if !strings.Contains(ended, " role=controller ") || !strings.HasSuffix(ended, ` rule=new sizes=reading less_parent=0 new_read=- executable="`+c.executable+`"`) {
-			t.Errorf("the guard's ended line for %s (pid %d) is %q, want the controller's, chosen as the largest of the new by the reading's sizes, naming %q",
+		if !strings.Contains(ended, " role=controller ") || !strings.HasSuffix(ended, ` rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes executable="`+c.executable+`"`) {
+			t.Errorf("the guard's ended line for %s (pid %d) is %q, want the controller's, chosen as the largest of the new by the reading's sizes, the decision's first kill with no warm-up set, naming %q",
 				c.what, frame.PID, ended, c.executable)
 		}
 		encoded, err := json.Marshal(frame)

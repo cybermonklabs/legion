@@ -19,6 +19,7 @@ import (
 // Simulate the three steps of a relaunch under launchMu: forget the old pane, write the
 // new role's bundle, and track the new pane. The refresh must not write for the forgotten pane.
 func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"before the refresh snapshot", "during the refresh render"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -52,6 +53,7 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 
 // Once the refresh is writing a watched pane's bundle, a relaunch must wait for it and write last.
 func TestARelaunchAtTheMomentOfARefreshsWriteWaitsForItAndWritesLast(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r, old, next, repo := credentialRelaunchRig(t)
 	writing, held := make(chan struct{}), make(chan struct{})

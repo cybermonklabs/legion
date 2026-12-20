@@ -1,4 +1,5 @@
-"""Pinned Debian packages (the PostgreSQL clients, Ubuntu's tar and patch), unpacked without
+"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, tar and patch),
+unpacked without
 installation or maintainer scripts."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
@@ -16,7 +17,7 @@ exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
-    """The exact system-library closure of the declared programs, as a keyed file."""
+    """The exact system-library closure of the declared executables, as a keyed file."""
     libraries = {}
     root = str(rctx.path("root"))
     for program in rctx.attr.executables.values():
@@ -54,10 +55,10 @@ def _host_runtime(rctx, machine):
         rctx.watch(cache)
     paths = sorted(libraries.keys())
     if not paths:
-        fail("deb_package: %s's programs resolved no system runtime" % rctx.attr.package)
+        fail("deb_package: the executables of %s resolved no system runtime" % rctx.attr.package)
     result = rctx.execute(["sha256sum"] + paths)
     if result.return_code != 0:
-        fail("deb_package: cannot hash the resolved runtime: " + result.stderr)
+        fail("deb_package: cannot hash the resolved runtime of %s: %s" % (rctx.attr.package, result.stderr))
     hashes = {}
     for line in result.stdout.splitlines():
         digest, _, path = line.partition("  ")
@@ -97,5 +98,5 @@ deb_package = repository_rule(
         "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
         "package": attr.string(mandatory = True),
     },
-    doc = "Locked Debian packages and all their files as runfiles, each program a runner that loads the package's own libraries first.",
+    doc = "A locked package of packages.lock.json and all its files as runfiles, each executable behind a wrapper that loads the package's own libraries first.",
 )

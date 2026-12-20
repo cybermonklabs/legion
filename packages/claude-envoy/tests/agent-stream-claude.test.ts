@@ -2376,6 +2376,122 @@ test("a peer session's delivery keeps its words and has its own source", () => {
   ])
 })
 
+/** A task notification as Claude Code's builder writes one, with `inside` before its close tag
+ *  and `after` after it. */
+function notificationText(inside: string, after = ""): string {
+  return [
+    "<task-notification>",
+    "<task-id>sample-task</task-id>",
+    "<output-file>/private/task-output-path</output-file>",
+    "<status>completed</status>",
+    `${inside}</task-notification>${after}`,
+  ].join("\n")
+}
+
+/** A task notification Claude Code delivers mid-turn as a queued command, by the delivery door. */
+function queuedNotification(
+  text: string,
+  overrides: Partial<Extract<ModEvent, { kind: "append" }>> = {},
+) {
+  return appendRow("delivery", [{ text, type: "text" }], {
+    message: { content: [{ text, type: "text" }], name: "queued_command", type: "attachment" },
+    uuid: "row-queued",
+    ...overrides,
+  })
+}
+
+function shownParts(live: Harness): unknown[] {
+  return messages(live.replay()).map((message) => [message.id, message.role, ...message.parts])
+}
+
+test("a queued task notification shows its summary alone, under Claude Code's task notification", () => {
+  const live = harness()
+  live.feed(queuedNotification(notificationText("<summary>The job finished.</summary>\n")))
+  expect(shownParts(live)).toEqual([
+    [
+      "e:row-queued",
+      "user",
+      { text: "Claude Code task notification:", type: "text" },
+      { text: "The job finished.", type: "text" },
+    ],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain("task-output-path")
+})
+
+test("a task notification with no summary shows its source alone", () => {
+  const live = harness()
+  live.feed(queuedNotification(notificationText("")))
+  expect(shownParts(live)).toEqual([
+    ["e:row-queued", "user", { text: "Claude Code task notification:", type: "text" }],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain("task-output-path")
+})
+
+test("words after a task notification's close tag never become its summary", () => {
+  const live = harness()
+  live.feed(
+    queuedNotification(
+      notificationText("", "\nLast output:\n<summary>Words the shell printed.</summary>"),
+    ),
+  )
+  expect(shownParts(live)).toEqual([
+    ["e:row-queued", "user", { text: "Claude Code task notification:", type: "text" }],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain("Words the shell printed")
+})
+
+test("a named sender that quotes a whole task notification keeps its row and its words", () => {
+  const live = harness()
+  const text = `Here is what my shell said:\n${notificationText("<summary>Build passed.</summary>\n")}`
+  live.feed(queuedNotification(text, { origin: { kind: "peer" }, uuid: "row-peer-quote" }))
+  expect(shownParts(live)).toEqual([
+    [
+      "e:row-peer-quote",
+      "user",
+      { text: "Claude Code peer session:", type: "text" },
+      { text, type: "text" },
+    ],
+  ])
+})
+
+test("a person's delivery that quotes a task notification stays the person's row", () => {
+  const live = harness()
+  const text = notificationText("<summary>I pasted this.</summary>\n")
+  live.feed(queuedNotification(text, { origin: { kind: "composer" }, uuid: "row-person-quote" }))
+  expect(shownParts(live)).toEqual([["u:row-person-quote", "user", { text, type: "text" }]])
+})
+
+test("a delivery a Dispatch message names keeps its words, task notification or not", () => {
+  const live = harness({
+    tagFor: (row) => (row === "row-tagged" ? "dispatch-message-1" : undefined),
+  })
+  const text = notificationText("<summary>Sent through Dispatch.</summary>\n")
+  live.feed(queuedNotification(text, { uuid: "row-tagged" }))
+  const [shown] = messages(live.replay())
+  expect(shown === undefined ? "" : textOf(shown)).toContain("Sent through Dispatch.")
+  expect(shown === undefined ? "" : textOf(shown)).toContain("<task-notification>")
+})
+
+test("an engine attachment goes out with its sender and without the mod's words", () => {
+  const live = harness()
+  const words = "Raw attachment words the transcript keeps private."
+  live.feed(
+    appendRow("delivery", [{ text: words, type: "text" }], {
+      message: {
+        content: [{ text: words, type: "text" }],
+        name: "mcp_resource",
+        type: "attachment",
+      },
+      origin: { kind: "engine" },
+      uuid: "row-attachment",
+    }),
+  )
+  expect(shownParts(live)).toEqual([
+    ["e:row-attachment", "user", { text: "Claude Code:", type: "text" }],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain(words)
+})
+
 test("a row with nothing to show records nothing, and the rows around it still publish", () => {
   const live = harness()
   live.feed(
@@ -2421,7 +2537,7 @@ test("a row with nothing to show records nothing, and the rows around it still p
   ])
 })
 
-test("Claude tool messages and engine deliveries show their words and sources before the response", () => {
+test("Claude tool messages show their words, and an engine delivery its source alone, before the response", () => {
   const live = harness()
   const toolContext = [
     { text: "Sample tool context", type: "text" },
@@ -2453,10 +2569,7 @@ test("Claude tool messages and engine deliveries show their words and sources be
       { text: "Claude Code tool SampleTool:", type: "text" },
       { text: "Sample tool context\n[image]", type: "text" },
     ],
-    [
-      { text: "Claude Code:", type: "text" },
-      { text: "Sample runtime delivery", type: "text" },
-    ],
+    [{ text: "Claude Code:", type: "text" }],
     [{ text: "I saw the contexts.", type: "text" }],
   ])
   const wire = JSON.stringify(live.published)

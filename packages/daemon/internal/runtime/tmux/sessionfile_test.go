@@ -41,6 +41,7 @@ const podSession = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-wo
 // `<timestamp>_<session id>.jsonl`, by the session id under any timestamp. Of several, the one
 // written last; a directory of the right name is no session.
 func TestSessionFileOfFindsTheRecordedSessionWhereItWasCarried(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "sessions")
 	recorded := filepath.Join(sessions, "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	old := time.Now().Add(-time.Hour)
@@ -79,6 +80,7 @@ func TestSessionFileOfFindsTheRecordedSessionWhereItWasCarried(t *testing.T) {
 // sessions directory holds nothing, the pane's own sessions directory is searched, by the recorded
 // file name in the pod's folder or another, and by the session id under any timestamp.
 func TestSessionFileOfFindsAPodsSessionInThePanesSessionsDirectory(t *testing.T) {
+	t.Parallel()
 	for name, carried := range map[string]string{
 		"in the pod's folder, by its name":       filepath.Join("--legion-workspaces-acme-widgets-legion-43--", filepath.Base(podSession)),
 		"in the pane's folder, by its name":      filepath.Join("--state-workspaces-acme-widgets-legion-43--", filepath.Base(podSession)),
@@ -101,6 +103,7 @@ func TestSessionFileOfFindsAPodsSessionInThePanesSessionsDirectory(t *testing.T)
 // The recorded path's own sessions directory comes first: a copy there wins over a newer one in the
 // pane's sessions directory, and the pane's is searched only when the first holds none.
 func TestSessionFileOfSearchesTheRecordedSessionsDirectoryBeforeThePanes(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "sessions")
 	recorded := filepath.Join(sessions, "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	pane := filepath.Join(t.TempDir(), "pane-sessions")
@@ -115,6 +118,7 @@ func TestSessionFileOfSearchesTheRecordedSessionsDirectoryBeforeThePanes(t *test
 // A Claude Code session, `<session id>.jsonl`, holds no `_`: it is found by its name alone, in the
 // recorded projects directory or the pane's own.
 func TestSessionFileOfFindsAClaudeSessionByItsName(t *testing.T) {
+	t.Parallel()
 	projects := filepath.Join(t.TempDir(), "projects")
 	recorded := filepath.Join(projects, "-legion-workspace", "5f0c2a.jsonl")
 	carried := filepath.Join(projects, "-pod-work", "5f0c2a.jsonl")
@@ -133,6 +137,7 @@ func TestSessionFileOfFindsAClaudeSessionByItsName(t *testing.T) {
 // A session found nowhere is no file and no error, with every sessions directory searched, each
 // once; the pane's sessions directory here does not exist, and holds none.
 func TestSessionFileOfFindingNothingNamesEverySessionsDirectorySearched(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "sessions")
 	recorded := filepath.Join(sessions, "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	writeSession(t, filepath.Join(sessions, "--pod-work--", "2026-10-20T10-00-00-000Z_ses-xyz.jsonl"), time.Now())
@@ -154,6 +159,7 @@ func TestSessionFileOfFindingNothingNamesEverySessionsDirectorySearched(t *testi
 // match as a pattern is not searched, and a recorded name whose session id holds `*`, or a Claude
 // Code name `*.jsonl`, matches no other session's file.
 func TestSessionFileOfMatchesTheSessionsDirectoryAndTheNameAsWritten(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "sessions")
 	recorded := filepath.Join(sessions, "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	writeSession(t, filepath.Join(sessions, "--pod-work--", "2026-10-20T10-00-00-000Z_ses-xyz.jsonl"), time.Now())
@@ -186,6 +192,7 @@ func TestSessionFileOfMatchesTheSessionsDirectoryAndTheNameAsWritten(t *testing.
 // read it is a failure to look, an error and no file, never the session found nowhere, which the
 // claim's machine would answer by forgetting the session.
 func TestSessionFileOfThatCannotReadASessionsDirectoryIsAnError(t *testing.T) {
+	t.Parallel()
 	recorded := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	pane := filepath.Join(t.TempDir(), "pane-sessions")
 	writeSession(t, filepath.Join(pane, "--pane-work--", filepath.Base(recorded)), time.Now())
@@ -209,6 +216,7 @@ func TestSessionFileOfThatCannotReadASessionsDirectoryIsAnError(t *testing.T) {
 // read, so the list names none of them. The recorded path itself goes the same way where this
 // user may not even stat it: it is skipped, named in the list, and the search goes on.
 func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
+	t.Parallel()
 	recorded := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	for name, shut := range map[string]func(t *testing.T, folder string) (unread string){
 		"a folder it cannot read": func(t *testing.T, folder string) string {
@@ -365,6 +373,7 @@ func unreadable(t *testing.T, path string) {
 // names why and wraps no runtime.ErrSessionFileMissing, since what that directory holds is not
 // known, and no pane opens.
 func TestAResumeWhoseSessionsDirectoryCannotBeResolvedIsNoMissingSession(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	unresolved := func(o *Options) {
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}
@@ -427,6 +436,7 @@ func (unresolvedSessions) SessionsDir(runtime.SpawnSpec, Host, map[string]string
 // Claude Code claim, that claim's own Claude Code directory. A deployment that names no pane
 // user names none of them, and nothing is refused by where a file stands.
 func TestThePanesOwnDataDirectories(t *testing.T) {
+	t.Parallel()
 	const claude = runtime.Backend("claude")
 	implementer, tester := claim.Token("legion-legion-LEGION-209-implementer"), claim.Token("legion-legion-LEGION-209-tester")
 

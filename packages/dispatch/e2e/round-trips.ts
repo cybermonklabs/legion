@@ -35,7 +35,7 @@ const ROUND_TRIP_SOCKET = "/ws/round-trip";
  * that the work such a timer queued started while the read was out - has reached the row's own
  * `page.on("request")` watch. Whether that request has been answered is the watch's to say.
  */
-async function requestRoundTrip(page: Page): Promise<void> {
+export async function requestRoundTrip(page: Page): Promise<void> {
   await page.evaluate(async (path) => {
     // The whole answer is read, so the round trip's own request has ended for every watch that
     // counts requests still out.
