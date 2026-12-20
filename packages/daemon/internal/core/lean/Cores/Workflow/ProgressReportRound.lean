@@ -34,12 +34,17 @@ macro "fr_step" : tactic => `(tactic| first
   | with_reducible refine Fr.trans ?_ (fr_told _ _)
   | with_reducible refine Fr.trans ?_ (fr_evidence _ _))
 
-theorem fr_tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : Fr st (tellReviewerOnce st t row other kind words) := by
-  unfold tellReviewerOnce
+theorem fr_tellOnce (st : Stepping) (t : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
+    Fr st (tellOnce st t kind entry pull head claim role body) := by
+  unfold tellOnce
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals repeat' fr_step
+
+theorem fr_tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+    (words : String → String → String) : Fr st (tellReviewerOnce st t row other kind words) := by
+  unfold tellReviewerOnce
+  exact fr_tellOnce _ _ _ _ _ _ _ _ _
 
 theorem fr_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) :
     Fr st (tellRejection st t row other) := by

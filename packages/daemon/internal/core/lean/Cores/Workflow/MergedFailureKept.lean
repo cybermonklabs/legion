@@ -429,17 +429,24 @@ end Functions
 
 /-! ## The report's steppings keep rule 17's evidence -/
 
-theorem recordDefect_evidence (st : Stepping) (t : Task) (failed role head summary record key : String) (b : Bool) :
+theorem recordDefect_evidence (st : Stepping) (t failed : Task) (role head summary record key : String) (b : Bool) :
     (recordDefect st t failed role head summary record key b).s.evidence = st.s.evidence := by
   unfold recordDefect
   first | rfl | (split; rfl)
 
+theorem tellFailStands_evidence (x : Stepping) (T : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands x T role head claim failed).s.evidence = x.s.evidence := by
+  unfold Workflow.tellFailStands Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals rfl
+
 theorem recordMergedDefects_evidence (st : Stepping) (T : Task) (row : Row) (r : Report) :
     (recordMergedDefects st T row r).2.s.evidence = st.s.evidence := by
-  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool),
-      (ids.foldl (fun x id => recordDefect x T id r.role r.commit row.summary row.record k b) x).s.evidence =
-        x.s.evidence := by
-    intro ids
+  have hf : ∀ (tasks : List Task) (ids : List String) (x : Stepping) (k : String) (b : Bool),
+      (ids.foldl (fun x id => recordDefect x T (taskOf tasks id).1 r.role r.commit row.summary row.record k b)
+        x).s.evidence = x.s.evidence := by
+    intro tasks ids
     induction ids with
     | nil => intro x k b; rfl
     | cons id ids ih => intro x k b; exact (ih _ _ _).trans (recordDefect_evidence _ _ _ _ _ _ _ _ _)
@@ -447,10 +454,11 @@ theorem recordMergedDefects_evidence (st : Stepping) (T : Task) (row : Row) (r :
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s T row) = b
   generalize (namedFailed st.s T row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
-  have hx := hf ids st (if b = true then r.key else "") b
+  have hx := hf st.s.tasks ids st (if b = true then r.key else "") b
   cases b
   · first | exact hx | (split <;> exact hx)
-  · first | exact hx | (split <;> exact hx)
+  · rw [tellFailStands_evidence]
+    first | exact hx | (split <;> exact hx)
 
 theorem stepTaken_evidence (s : State) (t : Core.Time) (r : Report) :
     (stepTaken s t r).s.evidence = (takenSt s t r).s.evidence := by

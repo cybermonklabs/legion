@@ -169,7 +169,7 @@ theorem KeepsPast.emit {a x : Stepping} {f : Effect} (h : KeepsPast a x) : Keeps
   rw [emit_eq]; exact KeepsPast.mk h rfl rfl
 
 /-- The record of a defect of work on main (`recordDefect`): one emitted effect. -/
-theorem KeepsPast.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+theorem KeepsPast.recordDefect {a x : Stepping} {t failed : Task} {role head summary record key : String}
     {allOnMain : Bool} (h : KeepsPast a x) :
     KeepsPast a (recordDefect x t failed role head summary record key allOnMain) := by
   unfold Workflow.recordDefect
@@ -589,6 +589,17 @@ theorem KeepsPast.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
     KeepsPast a (tellStuckMergeState x t row r) := by
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kp_step
+
+theorem KeepsPast.tellOnce {a x : Stepping} {t : Task} {kind : String} {entry : Int64}
+    {pull head claim role body : String} (h : KeepsPast a x) :
+    KeepsPast a (tellOnce x t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' kp_step
+
+theorem KeepsPast.tellFailStands {a x : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : KeepsPast a x) : KeepsPast a (tellFailStands x t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact KeepsPast.tellOnce h
 
 theorem KeepsPast.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsPast a x) :
     KeepsPast a (openRound x ti w) := by

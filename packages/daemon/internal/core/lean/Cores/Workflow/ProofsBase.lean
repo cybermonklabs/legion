@@ -757,6 +757,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Reach s t r st → Reach s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Reach s t r st → Reach s t r { st with s.rows := rows }
+  | told {st : Stepping} (told : List Told) : Reach s t r st → Reach s t r { st with s.told := told }
   | moveOn {st : Stepping} (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Reach s t r st →
       Reach s t r (moveOn st ti c n w)
   | returnWork {st : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
@@ -828,34 +829,93 @@ theorem Reach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f
     (hq : Quiet f) : Reach s t r (emit st f).2 := Reach.plain f hq h
 
 theorem Reach.defect {s : State} {t : Core.Time} {r : Report} {st : Stepping}
-    (task : Task) (failed role head summary record key : String) (allOnMain : Bool) (h : Reach s t r st) :
+    (task failed : Task) (role head summary record key : String) (allOnMain : Bool) (h : Reach s t r st) :
     Reach s t r (recordDefect st task failed role head summary record key allOnMain) := by
   unfold recordDefect
   apply Reach.plain _ (by
     simp [Quiet, EffectRecordDefect, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
       EffectOweEntry, EffectAwaitAgent]) h
 
+/-- A tell once (`tellOnce`): its told record and, where it tells, a role message. -/
+theorem Reach.tellOnce {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (kind : String) (entry : Int64) (pull head claim role body : String) (h : Reach s t r st) :
+    Reach s t r (tellOnce st T kind entry pull head claim role body) := by
+  unfold Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · split
+    · exact Reach.plain _ (by
+        simp [Quiet, EffectRoleMessage, EffectOpen, EffectClose, EffectMoot, EffectOweTask,
+          EffectOweEntry, EffectAwaitAgent]) (Reach.told _ h)
+    · exact Reach.told _ h
+
+theorem Reach.tellFailStands {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (role head claim : String) (failed : List String) (h : Reach s t r st) :
+    Reach s t r (tellFailStands st T role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact Reach.tellOnce _ _ _ _ _ _ _ _ h
+
+theorem Reach.tellRequestOnMain {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (T : Task) (row : Row) (at' : Core.Time) (h : Reach s t r st) :
+    Reach s t r (tellRequestOnMain st T row at') := by
+  unfold Workflow.tellRequestOnMain Workflow.tellReviewerOnce
+  dsimp only
+  split
+  · exact Reach.tellOnce _ _ _ _ _ _ _ _ h
+  · exact h
+
+/-- A tell once (`tellOnce`) writes only the state's told records and its effect allocator. -/
+theorem tellOnce_state (st : Stepping) (T : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
+    ∃ told last, (tellOnce st T kind entry pull head claim role body).s = { st.s with told, lastEffect := last } ∧
+      (tellOnce st T kind entry pull head claim role body).«at» = st.«at» := by
+  unfold Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ⟨_, _, rfl, rfl⟩
+  · split
+    · exact ⟨_, _, rfl, rfl⟩
+    · exact ⟨_, _, rfl, rfl⟩
+
+theorem tellOnce_tasks (st : Stepping) (T : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
+    (tellOnce st T kind entry pull head claim role body).s.tasks = st.s.tasks := by
+  obtain ⟨_, _, h, -⟩ := tellOnce_state st T kind entry pull head claim role body
+  rw [h]
+
+theorem tellFailStands_tasks (st : Stepping) (T : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands st T role head claim failed).s.tasks = st.s.tasks := by
+  unfold Workflow.tellFailStands
+  exact tellOnce_tasks _ _ _ _ _ _ _ _ _
+
+theorem tellRequestOnMain_tasks (st : Stepping) (T : Task) (row : Row) (at' : Core.Time) :
+    (tellRequestOnMain st T row at').s.tasks = st.s.tasks := by
+  unfold Workflow.tellRequestOnMain Workflow.tellReviewerOnce
+  dsimp only
+  split
+  · exact tellOnce_tasks _ _ _ _ _ _ _ _ _
+  · rfl
+
 theorem Reach.mergedDefects {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (task : Task) (row : Row) (report : Report) (h : Reach s t r st) :
     Reach s t r (recordMergedDefects st task row report).2 := by
-  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Reach s t r x →
-      Reach s t r (ids.foldl (fun x id => recordDefect x task id report.role report.commit row.summary row.record k b)
-        x) := by
-    intro ids
+  have hf : ∀ (tasks : List Task) (ids : List String) (x : Stepping) (k : String) (b : Bool), Reach s t r x →
+      Reach s t r (ids.foldl (fun x id => recordDefect x task (taskOf tasks id).1 report.role report.commit
+        row.summary row.record k b) x) := by
+    intro tasks ids
     induction ids with
     | nil => intro x k b hx; exact hx
     | cons id ids ih =>
       intro x k b hx
       simp only [List.foldl_cons]
-      exact ih _ _ _ (Reach.defect task id report.role report.commit row.summary row.record k b hx)
+      exact ih _ _ _ (Reach.defect task _ report.role report.commit row.summary row.record k b hx)
   unfold recordMergedDefects
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s task row) = b
   generalize (namedFailed st.s task row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
-  have hx := hf ids st (if b = true then report.key else "") b h
+  have hx := hf st.s.tasks ids st (if b = true then report.key else "") b h
   cases b
   · exact hx
-  · exact Reach.rows _ hx
+  · exact Reach.tellFailStands _ _ _ _ _ (Reach.rows _ hx)
 
 theorem Reach.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (h : Reach s t r st) :
@@ -881,6 +941,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
+    | some ``Workflow.tellRequestOnMain => `(tactic| apply Reach.tellRequestOnMain)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
     | some ``Workflow.mergerCompleted => `(tactic| apply Reach.merger)
     | some ``ite => `(tactic| apply Reach.ite)

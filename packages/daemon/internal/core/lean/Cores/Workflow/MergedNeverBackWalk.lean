@@ -994,18 +994,45 @@ theorem KeepsMerged.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : 
   KeepsMerged.moveOn h hti hl hok hN
 
 /-- The record of a defect emits one effect. -/
-theorem KeepsMerged.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+theorem KeepsMerged.recordDefect {a x : Stepping} {t failed : Task} {role head summary record key : String}
     {b : Bool} (h : KeepsMerged a x) : KeepsMerged a (Workflow.recordDefect x t failed role head summary record key b) := by
   unfold Workflow.recordDefect
   exact KeepsMerged.emit h
 
-/-- The defects of a failure of work on main, and the mark of its row: effects and a row, no task. -/
+/-- A tell once (`tellOnce`): its told record and a role message, no task. -/
+theorem KeepsMerged.tellOnce {a x : Stepping} {t : Task} {kind : String} {entry : Int64}
+    {pull head claim role body : String} (h : KeepsMerged a x) :
+    KeepsMerged a (Workflow.tellOnce x t kind entry pull head claim role body) := by
+  unfold Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · split
+    · exact KeepsMerged.emit (KeepsMerged.mk h rfl)
+    · exact KeepsMerged.mk h rfl
+
+theorem KeepsMerged.tellFailStands {a x : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : KeepsMerged a x) : KeepsMerged a (Workflow.tellFailStands x t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact KeepsMerged.tellOnce h
+
+theorem KeepsMerged.tellRequestOnMain {a x : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : KeepsMerged a x) : KeepsMerged a (Workflow.tellRequestOnMain x t row at') := by
+  unfold Workflow.tellRequestOnMain Workflow.tellReviewerOnce
+  dsimp only
+  split
+  · exact KeepsMerged.tellOnce h
+  · exact h
+
+/-- The defects of a failure of work on main, the mark of its row and the tell of its agent: effects, a row and a told
+record, no task. -/
 theorem KeepsMerged.recordMergedDefects {a x : Stepping} {t : Task} {row : Row} {r : Report} (h : KeepsMerged a x) :
     KeepsMergedP a (Workflow.recordMergedDefects x t row r) := by
   show KeepsMerged a (Workflow.recordMergedDefects x t row r).2
-  have hf : ∀ (ids : List String) (y : Stepping) (k : String) (b : Bool), KeepsMerged a y →
-      KeepsMerged a (ids.foldl (fun y id => Workflow.recordDefect y t id r.role r.commit row.summary row.record k b) y) := by
-    intro ids
+  have hf : ∀ (tasks : List Task) (ids : List String) (y : Stepping) (k : String) (b : Bool), KeepsMerged a y →
+      KeepsMerged a (ids.foldl (fun y id => Workflow.recordDefect y t (taskOf tasks id).1 r.role r.commit row.summary
+        row.record k b) y) := by
+    intro tasks ids
     induction ids with
     | nil => intro y k b hy; exact hy
     | cons id ids ih => intro y k b hy; exact ih _ _ _ (KeepsMerged.recordDefect hy)
@@ -1013,10 +1040,10 @@ theorem KeepsMerged.recordMergedDefects {a x : Stepping} {t : Task} {row : Row} 
   dsimp only
   generalize onMainFailure x.s (namedFailed x.s t row) = b
   generalize (namedFailed x.s t row).filter (fun id => onMain (taskOf x.s.tasks id).1) = ids
-  have hx := hf ids x (if b = true then r.key else "") b h
+  have hx := hf x.s.tasks ids x (if b = true then r.key else "") b h
   cases b
   · exact hx
-  · exact KeepsMerged.mk hx rfl
+  · exact KeepsMerged.tellFailStands (KeepsMerged.mk hx rfl)
 
 /-- What a release reads of a task held for its children at a step of its line: it stands in the list, the reference
 does not hold it merged and passed, and running it keeps what `TaskOK` reads. -/
