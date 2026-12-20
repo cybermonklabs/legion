@@ -725,11 +725,11 @@ func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
 }
 
 var saMergedNeverBackStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBackStep",
-	"Workflow.step_merged_never_back", "Workflow.run_merged_never_back",
+	"Workflow.step_none_sent_back", "Workflow.run_merged_never_back",
 	"Workflow.step_flag_at_loaded_head", "Workflow.run_flag_at_loaded_head", "Workflow.run_merged_stays")
 
-func TestLean_step_merged_never_back(t *testing.T) {
-	saMergedNeverBackStep.Check(t, "Workflow.step_merged_never_back")
+func TestLean_step_none_sent_back(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.step_none_sent_back")
 }
 func TestLean_run_merged_never_back(t *testing.T) {
 	saMergedNeverBackStep.Check(t, "Workflow.run_merged_never_back")

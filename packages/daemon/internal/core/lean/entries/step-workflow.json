@@ -5963,6 +5963,106 @@
       "test": "TestLean_step_merged_never_back"
     },
     {
+      "name": "Workflow.MergedFailureStandsStep.step_merged_failure_stands",
+      "module": "Cores.Workflow.MergedFailureStandsStep",
+      "test": "TestLean_MergedFailureStandsStep_step_merged_failure_stands"
+    },
+    {
+      "name": "Workflow.MergedFailureKept.evidence_kept",
+      "module": "Cores.Workflow.MergedFailureKept",
+      "test": "TestLean_MergedFailureKept_evidence_kept"
+    },
+    {
+      "name": "Workflow.MergedFailureJoin.joinedCurrent_report",
+      "module": "Cores.Workflow.MergedFailureJoin",
+      "test": "TestLean_MergedFailureJoin_joinedCurrent_report"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.KindsKept.trans",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_KindsKept_trans"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.kindsKept_moveOn",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_kindsKept_moveOn"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.kindsKept_rateStep",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_kindsKept_rateStep"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.kindsKept_readStep",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_kindsKept_readStep"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.kindsKept_settleAttestations",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_kindsKept_settleAttestations"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.endSteps_moveOn",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_endSteps_moveOn"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.rowAt_moveOn",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_rowAt_moveOn"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.rowAt_settleAttestations",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_rowAt_settleAttestations"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.entryRun_moveOn",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_entryRun_moveOn"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.task_moveOn",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_task_moveOn"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.endSteps_settleAttestations",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_endSteps_settleAttestations"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.task_settleAttestations",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_task_settleAttestations"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.Counter.rowAt_moveOn_needs_distinctTasks",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_Counter_rowAt_moveOn_needs_distinctTasks"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.Counter.rowAt_moveOn_needs_place_above_min",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_Counter_rowAt_moveOn_needs_place_above_min"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.Counter.entryRun_moveOn_needs_distinctTasks",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_Counter_entryRun_moveOn_needs_distinctTasks"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.Counter.entryRun_moveOn_needs_place_above_min",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_Counter_entryRun_moveOn_needs_place_above_min"
+    },
+    {
+      "name": "Workflow.MergedFailureFrames.Counter.rowAt_settleAttestations_needs_distinctTasks",
+      "module": "Cores.Workflow.MergedFailureFrames",
+      "test": "TestLean_MergedFailureFrames_Counter_rowAt_settleAttestations_needs_distinctTasks"
+    },
+    {
       "name": "Workflow.run_merged_never_back",
       "module": "Cores.Workflow.MergedNeverBackStep",
       "test": "TestLean_run_merged_never_back"

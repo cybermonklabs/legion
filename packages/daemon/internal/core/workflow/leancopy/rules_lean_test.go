@@ -314,7 +314,6 @@ var revokeRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RevokeRules
 	"Workflow.RevokeRules.revocable_iff",
 	"Workflow.RevokeRules.returnAttested_claims",
 	"Workflow.RevokeRules.no_rerun_at_failing_head",
-	"Workflow.RevokeRules.onMain_refused",
 	"Workflow.RevokeRules.doneState_passed",
 	"Workflow.RevokeRules.returnedInput_running",
 	"Workflow.RevokeRules.entry_keeps",
@@ -344,10 +343,6 @@ func TestLean_RevokeRules_returnAttested_claims(t *testing.T) {
 
 func TestLean_RevokeRules_no_rerun_at_failing_head(t *testing.T) {
 	revokeRules.Check(t, "Workflow.RevokeRules.no_rerun_at_failing_head")
-}
-
-func TestLean_RevokeRules_onMain_refused(t *testing.T) {
-	revokeRules.Check(t, "Workflow.RevokeRules.onMain_refused")
 }
 
 func TestLean_RevokeRules_doneState_passed(t *testing.T) {
@@ -458,8 +453,7 @@ var witnessesRevokeInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.W
 	"Workflow.Witnesses.RevokeInputs.done_input_revoked",
 	"Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
 	"Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
-	"Workflow.Witnesses.RevokeInputs.all_on_main_refused",
-	"Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
+	"Workflow.Witnesses.RevokeInputs.all_on_main_stands",
 	"Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested")
 
 func TestLean_Witnesses_RevokeInputs_done_input_revoked(t *testing.T) {
@@ -474,12 +468,8 @@ func TestLean_Witnesses_RevokeInputs_on_main_input_skipped(t *testing.T) {
 	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.on_main_input_skipped")
 }
 
-func TestLean_Witnesses_RevokeInputs_all_on_main_refused(t *testing.T) {
-	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_refused")
-}
-
-func TestLean_Witnesses_RevokeInputs_all_on_main_refused_rule(t *testing.T) {
-	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule")
+func TestLean_Witnesses_RevokeInputs_all_on_main_stands(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_stands")
 }
 
 func TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested(t *testing.T) {
