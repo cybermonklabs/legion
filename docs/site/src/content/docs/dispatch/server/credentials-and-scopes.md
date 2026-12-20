@@ -57,6 +57,7 @@ A broker-issued token acting for its person holds `person`, plus `approve` for a
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
+With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
 A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
 
@@ -156,6 +157,8 @@ It reads those messages once within the results read, however many of that read'
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
 It reads the check runs for a check CI proves at the newest pull request head on every read, following each next page GitHub names, up to 100 pages of 100 runs.
+A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): from then a pull request's run of ci.yaml runs no test job, so its ci-ok proves no check (dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12).
+Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
