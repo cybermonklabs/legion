@@ -8473,6 +8473,16 @@ writes `analysis.json` and `analysis.md`:
     its length. One that ended `closed` or `transport_error` counts from its start to its backend's
     disconnection line, which PostgreSQL writes after the backend's locks are released. With no
     such line, or with no end record, or named open by a stop record, a span is unproven.
+  - The pessimistic bound. The run's server and PostgreSQL share a node, so a span's measured
+    bound leaves out production's round-trip time. Each window reports, for every span it judges
+    but the exempt ones, its measured bound, its end record's `round_trips` and their sum at 57 ms
+    a round trip (`PRODUCTION_ROUND_TRIP_MS`, production's p95 one-statement round trip, from
+    INFRA's read in dispatch://LINUX-2878/comment/e6277333-6426-49e1-a589-a33eca53de45), by path,
+    and lists each span whose sum passes 5 s (`round_trips` of each window in `length_by_timer`).
+    `analysis.md` gives that list and the count per window in its summary, and the paths in a
+    table. The bound is pessimistic and fails nothing. An end record with no `round_trips`, from a
+    server before the field, leaves the span's bound unknown. A transaction under the 1 s span
+    threshold writes no record, so only one of at least 71 round trips could pass 5 s unlisted.
   - Cuts. A 25P04 or 25P03 on a backend of the Dispatch role makes its window no evidence, and the
     run goes again, unless it is a site's own cut (`SITE_TIMERS`: the attach, the owner repair,
     task progress and the project-key fill). A site's own cut is a 25P04 after the site set its

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -166,6 +167,77 @@ func TestASpanPastTheThresholdThatRollsBackEndsRollback(t *testing.T) {
 	opened, ended := oneSpan(t, log.text)
 	for _, fault := range append(spanFaults(opened, spanThreshold, false), spanEndFaults(opened, ended, longtx.Rollback, hold)...) {
 		t.Error(fault)
+	}
+}
+
+// A span's end record counts the round trips its connection sent while the span was open, and
+// none outside it. On one connection, at a threshold of a nanosecond, which every span reaches, a
+// statement before a transaction and one after it each write round_trips=1, and the transaction
+// between them writes round_trips=8: its BEGIN, a query, an exec, a batch of two statements, which
+// is one round trip, a savepoint and its release, a copy, and its COMMIT.
+//
+// Controls: TraceBatchQuery counting each statement of a batch as a round trip, and begin adding
+// its round trip to the connection's count of its earlier spans rather than starting its own.
+func TestASpanEndRecordCountsTheRoundTripsOfItsTransactionAlone(t *testing.T) {
+	t.Parallel()
+	store, log := openWatched(t, watchedDatabase(t), false, WithTransactionSpansAfter(time.Nanosecond))
+	ctx := context.Background()
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("a statement before the transaction: %v", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `select n from generate_series(1, $1) n`, 3)
+	if err != nil {
+		t.Fatalf("a query: %v", err)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the query's rows: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into transaction_watch_copy (n) values ($1)`, 1); err != nil {
+		t.Fatalf("an exec: %v", err)
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(`select $1::int`, 1)
+	batch.Queue(`select $1::int + 1`, 1)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		t.Fatalf("a batch of two statements: %v", err)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("a savepoint: %v", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		t.Fatalf("release the savepoint: %v", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"transaction_watch_copy"}, []string{"n"}, pgx.CopyFromRows([][]any{{2}, {3}})); err != nil {
+		t.Fatalf("a copy: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("a statement after the transaction: %v", err)
+	}
+	pid := strconv.FormatUint(uint64(conn.Conn().PgConn().PID()), 10)
+	_, ended := spanRecords(t, log.text.String())
+	var trips []string
+	for _, entry := range ended {
+		if entry.Attributes[longtx.PIDKey] == pid && strings.HasPrefix(entry.Attributes[longtx.InitiatingPathKey], "dispatch/store."+t.Name()+" < ") {
+			trips = append(trips, entry.Attributes[longtx.RoundTripsKey])
+		}
+	}
+	if want := []string{"1", "8", "1"}; !slices.Equal(trips, want) {
+		t.Errorf("the spans of the statement before the transaction, the transaction and the statement after it wrote round_trips %q, want %q", trips, want)
 	}
 }
 

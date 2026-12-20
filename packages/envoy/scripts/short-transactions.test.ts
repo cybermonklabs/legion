@@ -209,6 +209,7 @@ import {
   PAGE_CACHE_MS_PER_BLOCK,
   type ParkedRead,
   PLANNING_CATALOGS,
+  PRODUCTION_ROUND_TRIP_MS,
   type PrewarmReading,
   PUBLISHER_HOLD_SHARE_STATEMENT,
   pageCacheArgv,
@@ -262,6 +263,7 @@ import {
   roleTimerStatements,
   rollbackLines,
   rollbackTable,
+  roundTripLines,
   rowHoldStatements,
   runSiteCleanups,
   SampleOutput,
@@ -294,6 +296,7 @@ import {
   siteCaller,
   siteEndpoint,
   sizeUtility,
+  spanRecords,
   spansBoots,
   stagedGraphSwap,
   stagedOwners,
@@ -23377,6 +23380,8 @@ function spanLines(span: {
   exempt?: boolean;
   /** The backend_start text; by default the backend of every pgLine, a minute before TT. */
   backendStart?: string;
+  /** The end record's round_trips text, none by default, as a server before the field writes it. */
+  roundTrips?: number | string;
 }): string[] {
   const common = `process=p1 exempt=${span.exempt ?? false} span=p1/${span.pid}/${span.seq ?? 1} pid=${span.pid} backend_start=${span.backendStart ?? rfcUs(TT - 60 * S)} application=dispatch span_start=${rfcUs(span.start)} threshold_ms=${SPANS_AFTER_MS} initiating_path=${JSON.stringify(span.path)}`;
   const open = `time=${rfcUs(span.start + S)} level=INFO msg="dispatch: transaction span open" ${common}`;
@@ -23384,7 +23389,7 @@ function spanLines(span: {
     ? [open]
     : [
         open,
-        `time=${rfcUs(span.end)} level=INFO msg="dispatch: transaction span ended" ${common} span_end=${rfcUs(span.end)} length_us=${span.end - span.start} end=${span.kind ?? "commit"}`,
+        `time=${rfcUs(span.end)} level=INFO msg="dispatch: transaction span ended" ${common} span_end=${rfcUs(span.end)} length_us=${span.end - span.start} end=${span.kind ?? "commit"}${span.roundTrips === undefined ? "" : ` round_trips=${span.roundTrips}`}`,
       ];
 }
 
@@ -24934,6 +24939,109 @@ test("Timer 12: a 25P04 cut while it waits for a row keeps the statement Postgre
   ).cuts;
   expect(cut.map((one) => [one.pid, one.code, one.statement])).toEqual([
     [701, "25P04", "update comment_deliveries set claimed_at = now() where comment_id = $1"],
+  ]);
+});
+
+test("Timer 13: a span's end record names its round trips; each window reports its spans' measured time, round trips and pessimistic bound at 57 ms a round trip by path, and lists each span whose bound passes 5 s, failing nothing; an end record with no round_trips leaves them unknown, and one naming no count is a problem", () => {
+  expect(PRODUCTION_ROUND_TRIP_MS).toBe(57);
+  // 1200 ms measured + 70 × 57 ms = 5190 ms: under 5 s as measured, past it as bounded.
+  const bounded = spanLines({
+    pid: 301,
+    start: TT + 10 * S,
+    end: TT + 11.2 * S,
+    path: PATH_OF.commit,
+    roundTrips: 70,
+  });
+  const unknown = spanLines({
+    pid: 302,
+    start: TT + 20 * S,
+    end: TT + 21.5 * S,
+    path: PATH_OF.keyword,
+  });
+  const parsed = spanRecords([
+    {
+      name: "logs/measured.log",
+      text: [
+        ...bounded,
+        ...unknown,
+        ...spanLines({
+          pid: 303,
+          start: TT + 30 * S,
+          end: TT + 31.5 * S,
+          path: PATH_OF.commit,
+          roundTrips: "x",
+        }),
+      ].join("\n"),
+    },
+  ]);
+  expect(parsed.spans.map((span) => span.span)).toEqual(["p1/301/1", "p1/302/1", "p1/303/1"]);
+  const trips = parsed.spans.map((span) => (span.end === null ? "no end" : span.end.round_trips));
+  expect(trips).toEqual([70, null, "no end"]);
+  expect(parsed.problems).toEqual([
+    "logs/measured.log: span p1/303/1's end record names round_trips x, no count",
+  ]);
+
+  const verdict = judgeTimer({
+    spans: [
+      ...bounded,
+      ...spanLines({
+        pid: 304,
+        start: TT + 40 * S,
+        end: TT + 42 * S,
+        path: PATH_OF.commit,
+        roundTrips: 10,
+      }),
+      ...unknown,
+      ...spanLines({
+        pid: 305,
+        start: TT + 50 * S,
+        end: TT + 52 * S,
+        path: PATH_OF.commit,
+        roundTrips: 200,
+        exempt: true,
+      }),
+    ],
+  });
+  const window = verdict.windows[0];
+  expect(verdict.problems).toEqual([]);
+  expect(window?.failures).toEqual([]);
+  expect(window?.round_trips.over_limit).toEqual([
+    {
+      span: "p1/301/1",
+      path: "embedding-commit",
+      measured_ms: 1200,
+      round_trips: 70,
+      pessimistic_bound_ms: 5190,
+    },
+  ]);
+  expect(window?.round_trips.paths).toEqual([
+    {
+      path: "embedding-commit",
+      spans: 2,
+      unknown: 0,
+      longest_measured_ms: 2000,
+      most_round_trips: 70,
+      largest_bound_ms: 5190,
+      largest_bound_span: "p1/301/1",
+    },
+    {
+      path: "keyword-search",
+      spans: 1,
+      unknown: 1,
+      longest_measured_ms: 1500,
+      most_round_trips: null,
+      largest_bound_ms: null,
+      largest_bound_span: null,
+    },
+  ]);
+  const lines = roundTripLines(verdict.windows);
+  expect(lines.summary).toEqual([
+    "- pessimistic bound in production, each span's measured time + its round trips × 57 ms (production's p95 round trip; reported, it fails nothing): measured: 1 of 3 spans past 5000 ms, 1 of unknown bound; a transaction under 1000 ms writes no span record, and would need at least 71 round trips to pass 5000 ms unlisted",
+    "  - p1/301/1 (embedding-commit, measured): 1200 ms measured + 70 round trips × 57 ms = 5190 ms",
+  ]);
+  expect(lines.table.slice(4)).toEqual([
+    "| measured | embedding-commit | 2 | 0 | 2000 | 70 | 5190 | p1/301/1 |",
+    "| measured | keyword-search | 1 | 1 | 1500 | - | - | - |",
   ]);
 });
 

@@ -39665,7 +39665,17 @@ export interface SpanRecord {
   application: string;
   start_us: number;
   initiating: string;
-  end: { at_us: number; length_us: number; kind: SpanEnd; error: string | null } | null;
+  /**
+   * round_trips is the round trips the span's connection sent while it was open, null where its end
+   * record names none, as a server from before the field writes it.
+   */
+  end: {
+    at_us: number;
+    length_us: number;
+    kind: SpanEnd;
+    error: string | null;
+    round_trips: number | null;
+  } | null;
 }
 
 /** A process's stop record: when, and the spans it names open. */
@@ -39678,7 +39688,8 @@ export interface SpanStop {
 
 /**
  * spanRecords reads every span record and stop record of the given server logs. A record that
- * lacks its span's identity, backend, start or (at its end) its length and kind is a problem.
+ * lacks its span's identity, backend, start or (at its end) its length and kind is a problem, and
+ * so is an end record whose round_trips is no count; one with no round_trips has them unknown.
  */
 export function spanRecords(logs: { name: string; text: string }[]): {
   spans: SpanRecord[];
@@ -39742,7 +39753,18 @@ export function spanRecords(logs: { name: string; text: string }[]): {
           problems.push(`${name}: span ${span}'s end record names no end, length or time`);
           continue;
         }
-        record.end = { at_us: at, length_us: length, kind, error: slogField(line, "error") };
+        const trips = slogField(line, "round_trips");
+        if (trips !== null && !/^\d+$/.test(trips)) {
+          problems.push(`${name}: span ${span}'s end record names round_trips ${trips}, no count`);
+          continue;
+        }
+        record.end = {
+          at_us: at,
+          length_us: length,
+          kind,
+          error: slogField(line, "error"),
+          round_trips: trips === null ? null : Number(trips),
+        };
       }
     }
   }
@@ -40106,6 +40128,127 @@ export interface TimerEntry {
 }
 
 /**
+ * Production's p95 time of one round trip from Dispatch's server to its database: the cheapest
+ * one-statement request through the database proxy, over an hour
+ * (dispatch://LINUX-2878/comment/e6277333-6426-49e1-a589-a33eca53de45). The recipe's server and
+ * PostgreSQL share a node, so a span it measures leaves that time out; the span's measured time
+ * plus its round trips at this time each is a pessimistic bound of its time in production.
+ */
+export const PRODUCTION_ROUND_TRIP_MS = 57;
+
+/** A span a window judges: its measured time, its round trips and their pessimistic bound. */
+export interface RoundTripEntry {
+  span: string;
+  path: string;
+  /** The window's bound of the span (TimerEntry.bound_ms), null where it is unproven. */
+  measured_ms: number | null;
+  /** Its end record's round_trips, null where the record names none. */
+  round_trips: number | null;
+  /** measured_ms + round_trips × PRODUCTION_ROUND_TRIP_MS, null where either is unknown. */
+  pessimistic_bound_ms: number | null;
+}
+
+/** One path's spans of a window by their pessimistic bound. */
+export interface RoundTripPath {
+  path: string;
+  spans: number;
+  /** How many of them have no pessimistic bound: their measured time or round trips is unknown. */
+  unknown: number;
+  longest_measured_ms: number | null;
+  most_round_trips: number | null;
+  largest_bound_ms: number | null;
+  largest_bound_span: string | null;
+}
+
+/**
+ * The pessimistic bound of a window's spans, exempt ones left out (roundTripReport): each span,
+ * each path's, and every span whose bound passes the window's limit. It fails nothing.
+ */
+export interface RoundTripReport {
+  round_trip_ms: number;
+  spans: RoundTripEntry[];
+  paths: RoundTripPath[];
+  over_limit: RoundTripEntry[];
+}
+
+/** roundTripReport is spans by path, and those whose pessimistic bound passes limitMs. */
+function roundTripReport(spans: RoundTripEntry[], limitMs: number): RoundTripReport {
+  const paths = new Map<string, RoundTripPath>();
+  for (const span of spans) {
+    const path = paths.get(span.path) ?? {
+      path: span.path,
+      spans: 0,
+      unknown: 0,
+      longest_measured_ms: null,
+      most_round_trips: null,
+      largest_bound_ms: null,
+      largest_bound_span: null,
+    };
+    path.spans++;
+    if (span.measured_ms !== null)
+      path.longest_measured_ms = Math.max(path.longest_measured_ms ?? 0, span.measured_ms);
+    if (span.round_trips !== null)
+      path.most_round_trips = Math.max(path.most_round_trips ?? 0, span.round_trips);
+    const bound = span.pessimistic_bound_ms;
+    if (bound === null) path.unknown++;
+    else if (path.largest_bound_ms === null || bound > path.largest_bound_ms) {
+      path.largest_bound_ms = bound;
+      path.largest_bound_span = span.span;
+    }
+    paths.set(span.path, path);
+  }
+  return {
+    round_trip_ms: PRODUCTION_ROUND_TRIP_MS,
+    spans,
+    paths: [...paths.values()].sort((a, b) => a.path.localeCompare(b.path)),
+    over_limit: spans.filter(
+      (span) => span.pessimistic_bound_ms !== null && span.pessimistic_bound_ms > limitMs
+    ),
+  };
+}
+
+/**
+ * roundTripLines is the analysis' account of each window's pessimistic bound: summary, its line
+ * among the run's figures with every span whose bound passes its window's limit under it, and
+ * table, each path's spans. A transaction shorter than SPANS_AFTER_MS writes no span record, so
+ * the line names how many round trips such a one would need to pass the limit unlisted.
+ */
+export function roundTripLines(windows: TimerWindowVerdict[]): {
+  summary: string[];
+  table: string[];
+} {
+  const counts = windows.map((window) => {
+    const report = window.round_trips;
+    const unknown = report.paths.reduce((sum, path) => sum + path.unknown, 0);
+    return `${window.window}: ${report.over_limit.length} of ${report.spans.length} spans past ${window.limit_ms} ms${unknown > 0 ? `, ${unknown} of unknown bound` : ""}`;
+  });
+  const limit = ROLE_TIMER.transaction_timeout_ms;
+  const unseen = Math.floor((limit - SPANS_AFTER_MS) / PRODUCTION_ROUND_TRIP_MS) + 1;
+  const summary = [
+    `- pessimistic bound in production, each span's measured time + its round trips × ${PRODUCTION_ROUND_TRIP_MS} ms (production's p95 round trip; reported, it fails nothing): ${counts.join("; ") || "no window"}; a transaction under ${SPANS_AFTER_MS} ms writes no span record, and would need at least ${unseen} round trips to pass ${limit} ms unlisted`,
+    ...windows.flatMap((window) =>
+      window.round_trips.over_limit.map(
+        (span) =>
+          `  - ${span.span} (${span.path}, ${window.window}): ${span.measured_ms} ms measured + ${span.round_trips} round trips × ${PRODUCTION_ROUND_TRIP_MS} ms = ${span.pessimistic_bound_ms} ms`
+      )
+    ),
+  ];
+  const table = [
+    `Pessimistic bound per path (measured time + round trips × ${PRODUCTION_ROUND_TRIP_MS} ms, production's p95 round trip; exempt spans left out; fails nothing):`,
+    "",
+    "| window | path | spans | bound unknown | longest measured (ms) | most round trips | largest pessimistic bound (ms) | its span |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...windows.flatMap((window) =>
+      window.round_trips.paths.map(
+        (path) =>
+          `| ${window.window} | ${path.path} | ${path.spans} | ${path.unknown} | ${path.longest_measured_ms ?? "-"} | ${path.most_round_trips ?? "-"} | ${path.largest_bound_ms ?? "-"} | ${path.largest_bound_span ?? "-"} |`
+      )
+    ),
+  ];
+  return { summary, table };
+}
+
+/**
  * The v30 tie of a cut to a site's own shorter timer: the site its span's path names, each
  * condition the tie lacks (reasons), the site's refusal line that names the cut's code, the
  * line of its later committed work, and the cut's whole-lifetime bound.
@@ -40158,6 +40301,8 @@ export interface TimerWindowVerdict {
    * logins inside it, against the making in force: how many, and how many logged in after it.
    */
   serving: { setting: string | null; backends: number; logged_in_after_setting: number };
+  /** Its spans' pessimistic bound in production (RoundTripReport), which fails nothing. */
+  round_trips: RoundTripReport;
 }
 
 export interface TimerInput {
@@ -40412,6 +40557,7 @@ function judgeTimerWindow(
   const stoppedOpen = new Set(stops.flatMap((stop) => stop.open));
   let counted = 0;
   let longest: TimerEntry | null = null;
+  const bounds: RoundTripEntry[] = [];
   for (const span of spans) {
     if (!inWindow(span.start_us, span.end?.at_us ?? null)) continue;
     counted++;
@@ -40448,6 +40594,17 @@ function judgeTimerWindow(
       apart.push({ ...entry, how: `exempt: ${how}` });
       continue;
     }
+    const trips = span.end?.round_trips ?? null;
+    bounds.push({
+      span: entry.key,
+      path: entry.path,
+      measured_ms: entry.bound_ms,
+      round_trips: trips,
+      pessimistic_bound_ms:
+        entry.bound_ms === null || trips === null
+          ? null
+          : entry.bound_ms + trips * PRODUCTION_ROUND_TRIP_MS,
+    });
     place(entry, inSet(path));
   }
 
@@ -40602,6 +40759,7 @@ function judgeTimerWindow(
       logged_in_after_setting:
         made === undefined ? 0 : serving.filter((at) => at > made.at_us).length,
     },
+    round_trips: roundTripReport(bounds, window.limit_ms),
   };
 }
 
@@ -44617,6 +44775,7 @@ function analysisMarkdown(
       open_at_least_ms: number;
       open_at_most_ms: number | null;
     }[];
+    length_by_timer: TimerJudgement;
   },
   pressureLines: string[],
   paths: PathReport[],
@@ -44626,6 +44785,7 @@ function analysisMarkdown(
   coldInventory: ColdEntry[]
 ): string {
   const roles: Record<Role, string> = { r1: "R1", "moved-wait": "moved wait", census: "census" };
+  const roundTrips = roundTripLines(analysis.length_by_timer.windows);
   const lines = [
     `# Transaction recipe analysis: ${analysis.verdict}`,
     "",
@@ -44636,6 +44796,7 @@ function analysisMarkdown(
     `- resources (the processors this machine reports, its cgroup's limits, the Job's Downward API limits, GOMAXPROCS, shared_buffers; null where unknown): ${JSON.stringify(analysis.resources)}`,
     `- phases: ${JSON.stringify(analysis.phases)}`,
     `- transactions: ${JSON.stringify(analysis.transactions)}`,
+    ...roundTrips.summary,
     `- the searches by meaning split by phase, beside all other server transactions, judged alike by c-cold-index (observed ages and conservative lifetime bounds remain distinct): ${JSON.stringify(analysis.meaning_search.phases)}`,
     `- write capture of the lock-wait phase (its triggers' cost per write statement, calibrated at its install): ${JSON.stringify(analysis.write_capture)}`,
     ...pressureLines,
@@ -44696,6 +44857,7 @@ function analysisMarkdown(
       } | ${entry.longest_r3_age_ms ?? "-"} |`
     );
   }
+  lines.push("", ...roundTrips.table);
   const concurrentIndexBuilds = analysis.concurrent_index_builds;
   if (concurrentIndexBuilds.length > 0) {
     lines.push(
