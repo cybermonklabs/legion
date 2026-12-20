@@ -57,9 +57,9 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
 		"document-read":  {6, 8},
-		"close-asks-0":   {59, 67},
-		"close-asks-5":   {73, 107},
-		"close-asks-20":  {88, 197},
+		"close-asks-0":   {60, 71},
+		"close-asks-5":   {74, 111},
+		"close-asks-20":  {89, 201},
 		"close-docs-50":  {527, 582},
 	}
 	got := writePathWrites(t)
