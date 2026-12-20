@@ -697,6 +697,43 @@ harness_test(
     ],
 )
 
+# The daemon intake's forced-order rows (durable_names_forced_order_test.go and
+# durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
+# run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
+# migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
+# forced-order.sh fails a package whose forced-order tests all skipped. Like every no-sandbox
+# target this one is external, so harness_test adds the job's service URLs to its env_inherit
+# (bazel/go/services.bzl#JOB_URLS): it reads the Postgres service of its test-x86_64 leg through
+# LEGION_TEST_PG_DSN, as intake_test does (job_services) and forced_order_linked_test's Legion rows
+# read theirs through DISPATCH_TEST_DATABASE_URL.
+# keep
+harness_test(
+    name = "forced_order_intake_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/daemon",
+        "./internal/intake/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_intake_go_srcs",
+        "//:go_work",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/testnatsinprocess:all_files",
+    ],
+    deadline = 900,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # keep
 harness_test(
     name = "forced_order_linked_test",
@@ -792,6 +829,14 @@ go_srcs(
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
+)
+
+# The intake run compiles the daemon intake's tests, with every package they import.
+# keep
+go_srcs(
+    name = "forced_order_intake_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local

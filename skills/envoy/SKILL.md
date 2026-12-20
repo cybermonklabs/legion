@@ -76,6 +76,7 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
 - A commit settles once it has had no check event for 5 seconds (`ENVOY_CI_DEBOUNCE`) and every check run and check suite it reported has finished.
   Envoy does not read GitHub's required checks, so a green settlement does not mean GitHub will merge.
 - A `pr.<n>` event with `closed` and `merged: true` is the merge; it carries `merge_commit_sha`.
+- A `merge_state` event says that the pull request's head conflicts with its base: Envoy sends one to each session subscribed to `pr.<n>.>` once for each conflicting head, on that session's own inbox.
 - Read `skill://envoy/references/check-settlement.md` before you write or review code that orders settlements of one commit.
 
 ## Roles and team topics
