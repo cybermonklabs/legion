@@ -119,6 +119,40 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	if got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]; got.Case != cichecks.CaseAbsent {
 		t.Errorf("a Legion verification success of App %d reads %+v; want absent, since Dispatch writes that run", legionApp, got)
 	}
+
+	// The plan's head (plan section 7, TestARunDispatchWritesIsNoCIEvidence): a passing unit-tests
+	// of App 15368, a failing merge-window run, a Legion merge order run, a legion-verdict run of
+	// the verdict App, a Legion verification run of the approval App and one of another App.
+	// SelectionInput keeps unit-tests and the other App's Legion verification alone, so unit-tests
+	// passes and merge-window, whose only run is the window's own failing one, reads absent, not
+	// failed. Mutants: the list not applied (merge-window reads its failure); Legion verification
+	// matched by name alone (the other App's run is left out).
+	failing := successRun(12, "merge-window", windowApp)
+	failing.Conclusion = cievidence.ConclusionFailure
+	planned := Head{Known: true, Runs: []cievidence.CheckRun{
+		successRun(11, "unit-tests", 15368), failing, successRun(13, "Legion merge order", windowApp),
+		successRun(14, "legion-verdict", verdictApp), successRun(15, "Legion verification", legionApp),
+		successRun(16, "Legion verification", 57789),
+	}}
+	plannedInput, plannedWritten := SelectionInput(planned, checks)
+	var plannedKept []int64
+	for _, r := range plannedInput.Runs {
+		plannedKept = append(plannedKept, r.ID)
+	}
+	if want := []int64{11, 16}; !reflect.DeepEqual(plannedKept, want) {
+		t.Errorf("SelectionInput of the plan's head keeps runs %v; want %v: unit-tests and the other App's Legion verification", plannedKept, want)
+	}
+	if want := []string{"Legion merge order", "legion-verdict", "merge-window"}; !reflect.DeepEqual(plannedWritten, want) {
+		t.Errorf("SelectionInput of the plan's head names %v written only; want %v", plannedWritten, want)
+	}
+	plannedInput.OpenCurrent, plannedInput.Repo, plannedInput.Place = false, "acme/widgets", "acme/widgets at the head"
+	answers := cichecks.Select(plannedInput, []string{"unit-tests", "merge-window"})
+	if got := answers["unit-tests"]; got.Conclusion != "success" {
+		t.Errorf("unit-tests at the plan's head reads %+v; want its pass", got)
+	}
+	if got := answers["merge-window"]; got.Case != cichecks.CaseAbsent {
+		t.Errorf("merge-window at the plan's head reads %+v; want absent: its only run is the window's own", got)
+	}
 }
 
 // successRun is run id, named name, of App app, a success in a suite of its own.
