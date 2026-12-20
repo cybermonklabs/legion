@@ -632,7 +632,7 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 	t.Parallel()
 	why := []string{
 		"runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity " +
-			"(the controller's pod alone under controller_only_exchange) with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
+			"with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
 			"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start",
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, " +
 			"or unset runtime.kubernetes.agent_secrets.exchange_audience — log tail: probe-image: OK",

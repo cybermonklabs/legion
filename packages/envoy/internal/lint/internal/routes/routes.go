@@ -119,6 +119,7 @@ var Unmodelled = map[string]map[string]string{
 		"LoneCRs":                 "the lone-CR refusal its keyed layer answers before the key is claimed, which neither keys the route nor changes the handler keyedwrite follows (keyedwrite's unreadFields)",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }
 

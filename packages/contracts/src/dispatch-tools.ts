@@ -816,12 +816,14 @@ const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs say
 
 /** The rules a check block naming the CI check run that proves it keeps, written once for the
  *  three tools that write a document. The server holds every document write to them
- *  (`docs.CICheckRuleIn`), for each check block the write adds or whose ci_check, run, when or
- *  negative_control it changes. */
+ *  (`docs.CICheckRuleIn` and `docs.refuseCICheckText`), for each check block the write adds or
+ *  whose ci_check, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
   "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
-  "negative_control, and holds no recorded result. A write that adds a " +
+  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
+  "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
   "check block, or changes a check's ci_check, run, when or negative_control, so that it breaks " +
   "one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the rule. " +
   "A check that already holds a result never becomes CI's: write a new check block under a new id.";
@@ -978,7 +980,9 @@ export const HANDOFF_PHASE_RULE_WORDS =
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-function isJsonObjectText(text: string): boolean {
+/** Whether `text` is one JSON object, the shape a handoff body is: Dispatch's handoff write and
+ *  the Legion daemon's completion `report` refuse any other text. */
+export function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
