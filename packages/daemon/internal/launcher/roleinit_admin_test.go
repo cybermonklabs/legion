@@ -87,19 +87,20 @@ func (s *microVMStage) admin() error {
 	}
 	defer stopRecord()
 	fmt.Printf("stage admin=%s\n", dialed(adminSocket))
-	previousAdminDir := vwsAdminDir
-	vwsAdminDir = admin
-	if err := verifyAdminSocketCover(); err == nil {
+	if err := verifyAdminSocketCover(admin); err == nil {
 		fmt.Println("stage unmasked=accepted")
 	} else {
 		fmt.Println("stage unmasked=refused")
 	}
-	vwsAdminDir = previousAdminDir
-	paths, err := json.Marshal(roleInitVirtualPaths{Root: workspaces, Admin: admin})
+	paths, err := json.Marshal(roleInitVirtualPaths{Root: workspaces})
 	if err != nil {
 		return err
 	}
 	start := func(role, workspace string, agent microVMAgentPlan, virtualPod bool, vpaths []byte) (*stagedGeneration, error) {
+		adminDir := ""
+		if virtualPod {
+			adminDir = admin
+		}
 		agent.Case, agent.Role, agent.Cover, agent.Run, agent.Deadline = "admin", role, s.cover, run, s.plan.Deadline
 		if agent.Label == "" {
 			agent.Label = "agent-" + role
@@ -109,7 +110,7 @@ func (s *microVMStage) admin() error {
 			return nil, err
 		}
 		process, err := s.startShimInPod(role, 1, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
-			[]string{microVMAgentEnv + "=" + string(body), "LEGION_WORKSPACE=" + workspace, roleInitVirtualEnv + "=" + string(vpaths)}, virtualPod)
+			[]string{microVMAgentEnv + "=" + string(body), "LEGION_WORKSPACE=" + workspace, roleInitVirtualEnv + "=" + string(vpaths)}, adminDir)
 		if err != nil {
 			return nil, err
 		}
@@ -163,7 +164,7 @@ func (s *microVMStage) admin() error {
 	// start: role-init verifies the mask before the role's shim, so a cover that never took effect
 	// fails the generation. The admin socket is still served here, so a role that wrongly started
 	// would reach it. The control runs for the issue workspace and a task on the issue disk.
-	unmasked, err := json.Marshal(roleInitVirtualPaths{Root: workspaces, Admin: admin, Unmasked: true})
+	unmasked, err := json.Marshal(roleInitVirtualPaths{Root: workspaces, Unmasked: true})
 	if err != nil {
 		return err
 	}

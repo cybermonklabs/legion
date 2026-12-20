@@ -409,12 +409,13 @@ func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testi
 
 // The command line the launcher runs a generation's role-init with (launcher.RoleInitArgv, which
 // answers what roleInitLaunch builds) is read by `legion launcher role-init` back to the very
-// configuration it was written from, in a microVM pod, with --microvm, as in a gVisor pod, without
-// it: the cover, the role, the generation, the status descriptor, the shim's argv after `--` and
-// the sandbox. A flag the writer drops or the command does not register would start every role of
-// the pod in the other sandbox's namespaces, or end it with role-init's usage. The command is the
-// one `legion launcher role-init` runs, handed a stand-in for launcher.RoleInit that records what
-// it is given and sets nothing up (newRoleInitCommandRunning).
+// configuration it was written from, in a microVM pod, with --microvm and a virtual-mode pod's
+// vwsd admin directory, as in a gVisor pod, without either: the cover, the role, the generation,
+// the status descriptor, the shim's argv after `--` and the sandbox. A flag the writer drops or the
+// command does not register would start every role of the pod in the other sandbox's namespaces,
+// or end it with role-init's usage. The command is the one `legion launcher role-init` runs,
+// handed a stand-in for launcher.RoleInit that records what it is given and sets nothing up
+// (newRoleInitCommandRunning).
 func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 	t.Parallel()
 	for _, microVM := range []bool{false, true} {
@@ -424,8 +425,11 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
 				},
-				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM, VirtualPod: microVM,
+				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
+			}
+			if microVM {
+				written.RoleCover.AdminDir = "/vws/run/admin"
 			}
 			argv, err := launcher.RoleInitArgv(written)
 			if err != nil {

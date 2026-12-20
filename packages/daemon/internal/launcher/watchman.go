@@ -272,7 +272,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 	// Read here, in the caller's own goroutine, and not in the loop's: a package variable a test
 	// replaces, which a goroutine still reading it after the test restored it would race.
 	delay, launch := watchmanRestartDelay, watchmanLaunch
-	run := WatchmanConfig{RoleCover: roleCoverFor(cfg.RolesDir), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
+	run := WatchmanConfig{RoleCover: cfg.cover(), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
 	go func() {
 		defer close(done)
 		wait := delay

@@ -8,14 +8,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// useVirtualPaths points the paths of a virtual-mode pod (virtualRoot, virtualStateDir) at a
-// test's own directories, since a machine running the tests has no /vws and no /legion and could
-// not create them, and puts them back when the test ends.
+// useVirtualPaths points the paths of a virtual-mode pod (virtualRoot, virtualStateDir, and
+// vwsAdminDir at run/admin beside root, as vwsd's is beside /vws/workspaces) at a test's own
+// directories, since a machine running the tests has no /vws and no /legion and could not create
+// them, makes the admin directory, which vwsd makes before any launcher starts, and puts them back
+// when the test ends.
 func useVirtualPaths(t *testing.T, root, stateDir string) {
 	t.Helper()
-	previousRoot, previousStateDir := virtualRoot, virtualStateDir
-	virtualRoot, virtualStateDir = root, stateDir
-	t.Cleanup(func() { virtualRoot, virtualStateDir = previousRoot, previousStateDir })
+	admin := filepath.Join(filepath.Dir(root), "run", "admin")
+	if err := os.MkdirAll(admin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previousRoot, previousStateDir, previousAdmin := virtualRoot, virtualStateDir, vwsAdminDir
+	virtualRoot, virtualStateDir, vwsAdminDir = root, stateDir, admin
+	t.Cleanup(func() { virtualRoot, virtualStateDir, vwsAdminDir = previousRoot, previousStateDir, previousAdmin })
 }
 
 // linkFallback makes the virtual workspace of checkout, the workspace provisioning laid out under

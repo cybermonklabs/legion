@@ -43,10 +43,9 @@ const (
 )
 
 // roleInitVirtualPaths is roleInitVirtualEnv's value: where the virtual-mode pod's workspaces are
-// mounted (virtualRoot) and where vwsd serves its admin socket (vwsAdminDir).
+// mounted (virtualRoot). vwsd's admin directory comes in the cover (RoleCover.AdminDir).
 type roleInitVirtualPaths struct {
-	Root  string `json:"root"`
-	Admin string `json:"admin"`
+	Root string `json:"root"`
 	// Unmasked leaves the admin directory reachable, so a case can prove role-init refuses to
 	// start the role when the mask is absent (TestRoleInitHelper, coverAdminDir).
 	Unmasked bool `json:"unmasked"`
@@ -233,9 +232,9 @@ func TestRoleInitHelper(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "role-init: the virtual pod's paths %q: %v\n", spelled, err)
 			os.Exit(2)
 		}
-		virtualRoot, vwsAdminDir = paths.Root, paths.Admin
+		virtualRoot = paths.Root
 		if paths.Unmasked {
-			coverAdminDir = func() error { return nil }
+			coverAdminDir = func(string) error { return nil }
 		}
 	}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

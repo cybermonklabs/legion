@@ -140,6 +140,7 @@ go_test(
         "watchman_env_test.go",
         "watchman_test.go",
         "workspace_all_heads_test.go",
+        "workspaceread_admin_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],

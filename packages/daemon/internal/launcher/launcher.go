@@ -120,6 +120,16 @@ type Config struct {
 	WatchmanDir string
 }
 
+// cover is the cover of this launcher's pod (roleCoverFor), which role-init, the trimmer's deleter
+// and each child that runs a tool over the issue's workspace or clone are all built from: a
+// launcher told a workspace under the virtual root (WorkspaceFlag, inVirtualRoot) is a
+// virtual-mode pod's, the one pod that names one there, as no state directory lays a workspace
+// out under it (config refuses one at /vws).
+func (c Config) cover() RoleCover {
+	_, virtual := inVirtualRoot(c.Workspace)
+	return roleCoverFor(c.RolesDir, virtual)
+}
+
 // reconnectDelay is the pause after the first failure since start or the last accepted connection;
 // the end of that connection counts as a failure. Each later failure doubles the pause up to
 // reconnectCap, bounding the wait between dials while the daemon is away. A lost connection never
@@ -348,7 +358,7 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), startRemover(guard, m.cfg.MicroVM))
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.cover(), startRemover(guard, m.cfg.MicroVM))
 	go func() {
 		defer close(done)
 		select {
@@ -1538,8 +1548,8 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			MicroVM: m.cfg.MicroVM, VirtualPod: m.cfg.Workspace != "",
+			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {
 			return nil, err
