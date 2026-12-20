@@ -1872,7 +1872,9 @@ func (l *Ledger) publish() {
 // fail fails the rooms a transaction wrote when its commit returned an error. The commit may
 // have gone through, so the rooms cannot tell whether they should hold the writes, or the room
 // updates the transaction flushed, whose versions their cursors already took in (takeRoomCursors);
-// failed, they reload the durable document, whichever way the commit went.
+// failed, they reload the durable document, whichever way the commit went. It then finishes each
+// live write of the transaction still open (finishLiveWrite), which releases its room's writer
+// slot.
 func (l *Ledger) fail(cause error) {
 	var seen map[string]struct{}
 	if len(l.flushes) > 1 {
