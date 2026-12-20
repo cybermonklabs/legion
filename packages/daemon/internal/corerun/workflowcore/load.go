@@ -41,19 +41,20 @@ import (
 // merges (record.SinksHold: other than one task that no task needs, and not one of them standing at
 // its merge with every other done) is held for it, at merging included, and its load is refused
 // with the hold's words (corerun.HeldSubject), so the core steps no event of it and starts no
-// merger: the loader gives the core a plan of other than one such task only of an issue whose one
-// such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), or of an issue in
-// verifying or at done (the copy's Progress.OneSink). The engine writes the hold, and the write
-// that begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report,
-// the one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and
-// the load of any other event logs nothing.
+// merger: for any event but the delivery of an owe, the loader gives the core a plan of other than
+// one such task only of an issue whose one such task at its merge takes the issue's merge
+// (record.StoredPlan.MergingTask), or of an issue in verifying or at done (the copy's
+// Progress.OneSink, which states that exception). The engine writes the hold, and the write that
+// begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
+// one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
+// load of any other event logs nothing.
 //
-// One event of a held issue loads: the delivered of an owe (workflow.EventDelivered), which closes
-// the owe its effect id names and steps no work of the issue (the core's step: closeOwed). The
-// outbox sends it where a start it owed reached its claim, and where a row it owed finished without
-// one (the outbox's owedRowDropped); a refusal there would leave the owe open with nothing to close
-// it, and the core would answer a later start of that task at that place, role and claim "already
-// owed" and lose it.
+// The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
+// and all, since it closes the owe its effect id names and steps no work of the issue (the core's
+// step: closeOwed). The outbox sends it where a start it owed reached its claim, and where a row it
+// owed finished without one (the outbox's owedRowDropped); a refusal there would leave the owe open
+// with nothing to close it, and the core would answer a later start of that task at that place,
+// role and claim "already owed" and lose it (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough).
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:

@@ -29,7 +29,8 @@ type line struct {
 // of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
 // of no place. The load refuses such a plan of an issue whose change has not merged
 // (record.SinksHold, record.ChangeMerged, Load), so such lines reach the core only of an issue in
-// verifying or at done.
+// verifying or at done, and of a held issue for the delivery of an owe (workflow.EventDelivered),
+// the one event Load lets through the hold, which closes that owe and steps no work.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}

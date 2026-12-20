@@ -1203,18 +1203,13 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 
 // sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan with no one
 // task that merges (record.MergingTaskOf: other than one task that no task needs, and not one of
-// several standing at its merge with every other done): never for a run with no plan rows, whose one
-// walk merges.
+// several standing at its merge with every other done): no walk merges, as walksOf marks the one
+// task that merges (Walk.Merges). Never for a run with no plan rows, whose one walk merges.
 func sinksHeld(tasks []Walk) bool {
 	if len(tasks) == 0 || !tasks[0].Stored {
 		return false
 	}
-	rows := make([]record.PlanTask, len(tasks))
-	for i, w := range tasks {
-		rows[i] = record.PlanTask{Task: w.Task, Needs: w.Needs, State: w.State, Place: w.Place}
-	}
-	_, merges := record.MergingTaskOf(rows)
-	return !merges
+	return !slices.ContainsFunc(tasks, func(w Walk) bool { return w.Merges })
 }
 
 // sinksHoldFrom is the phase the hold of a plan's tasks that no task needs is from, where issue's
