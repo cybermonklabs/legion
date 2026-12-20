@@ -33,36 +33,55 @@ const entryBound = 50_000
 // writes them. The sizes run from one word to twice entryBound: comments that fit beside each
 // other under the bound, two whose sum is the bound exactly, one at the bound, one just over it
 // and one far over it. Together they are about 2.3 MB of text, so a fill bounded by bytes alone
-// writes the first nine, about 212,000 entries, in one insert. The densest comment the create
-// route takes (densestBody) comes after them.
+// writes the first nine, about 212,000 entries, in one insert. The path-shaped comments
+// (pathBody) and then the densest comment the create route takes (densestBody) come after them.
 var documentWords = []int{
 	1, 300, entryBound / 4, entryBound / 2, entryBound/2 - 300, entryBound - 1, 1,
 	entryBound, entryBound + 1, 2*entryBound + 7, 300, entryBound / 4,
 }
 
-// TestEachKeywordInsertWritesAtMostTheEntryBoundOrOneRow writes the comments of documentWords and
-// then the densest comment the create route takes (densestBody), and runs the fill to the horizon
-// at the production bounds (FillToHorizonUnpaced). The insert writes each lexeme of each row as
-// one entry of the table's GIN index (search_text_versions_search), so a row's entries are its
-// vector's length: for documentWords' comments, one lexeme for each word; for the densest, the
-// lexemes of the vector its comment's own trigger made of the same body (search_vector, which past
-// Postgres's limit on one tsvector keeps the body's first half), more than entryBound. The fill
-// writes each batch's rows in one insert, in a transaction of its own, so the rows that share the
-// transaction that wrote them (xmin) are one insert's; a grouping coarser than the inserts could
-// only add up more entries than one wrote. Every insert of more than one row writes at most
-// entryBound entries. A comment whose own entries pass the bound is an insert alone, since the
-// bound cannot split one row's vector, and the largest such row is one the product accepts.
+// pathComments is how many path-shaped comments the test writes after documentWords' comments,
+// and pathGroups the groups of five paths each holds (pathBody): pathLexemes lexemes each, about
+// 190 KB. A count that took each group's five paths for the one word they share would count a
+// fifth of that, and put all three in one insert beside the last two comments of documentWords,
+// about 72,800 entries; counted at their lexemes, no two of them fit beside the 12,800 entries of
+// those two comments.
+const (
+	pathComments = 3
+	pathGroups   = 4000
+	pathLexemes  = 5 * pathGroups
+)
+
+// TestEachKeywordInsertWritesAtMostTheEntryBoundOrOneRow writes the comments of documentWords, the
+// path-shaped comments (pathBody) and then the densest comment the create route takes
+// (densestBody), and runs the fill to the horizon at the production bounds (FillToHorizonUnpaced).
+// The insert writes each lexeme of each row as one entry of the table's GIN index
+// (search_text_versions_search), so a row's entries are its vector's length: for documentWords'
+// comments, one lexeme for each word; for the path-shaped ones, one for each path; for the
+// densest, the lexemes of the vector its comment's own trigger made of the same body
+// (search_vector, which past Postgres's limit on one tsvector keeps the body's first half), more
+// than entryBound. The fill writes each batch's rows in one insert, in a transaction of its own,
+// so the rows that share the transaction that wrote them (xmin) are one insert's; a grouping
+// coarser than the inserts could only add up more entries than one wrote. Every insert of more
+// than one row writes at most entryBound entries. A comment whose own entries pass the bound is an
+// insert alone, since the bound cannot split one row's vector, and the largest such row is one the
+// product accepts.
 func TestEachKeywordInsertWritesAtMostTheEntryBoundOrOneRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	want := make([]textversionstest.Written, 0, len(documentWords)+1)
-	lexemes := make(map[int64]int64, len(documentWords)+1)
+	want := make([]textversionstest.Written, 0, len(documentWords)+pathComments+1)
+	lexemes := make(map[int64]int64, len(documentWords)+pathComments+1)
 	for index, n := range documentWords {
 		_, event := writeComment(t, database, broker, distinctWords(string(rune('a'+index)), n))
 		want = append(want, textversionstest.Written{ID: event, Versions: 1})
 		lexemes[event] = int64(n)
+	}
+	for index := range pathComments {
+		_, event := writeComment(t, database, broker, pathBody(string(rune('p'+index)), pathGroups))
+		want = append(want, textversionstest.Written{ID: event, Versions: 1})
+		lexemes[event] = pathLexemes
 	}
 	densest, event := writeDensestComment(t, database, broker)
 	want = append(want, textversionstest.Written{ID: event, Versions: 1})
@@ -78,7 +97,7 @@ func TestEachKeywordInsertWritesAtMostTheEntryBoundOrOneRow(t *testing.T) {
 	for _, insert := range inserts {
 		for _, event := range insert.events {
 			if got := insert.lexemes[event]; got != lexemes[event] {
-				t.Fatalf("the row of event %d holds %d lexemes, want %d, the lexemes of its comment's words or of its comment's own vector", event, got, lexemes[event])
+				t.Fatalf("the row of event %d holds %d lexemes, want %d, the lexemes of its comment's words or paths or of its comment's own vector", event, got, lexemes[event])
 			}
 		}
 		if len(insert.events) < 2 {
@@ -247,6 +266,27 @@ func distinctWords(prefix string, n int) string {
 			b.WriteByte(' ')
 		}
 		fmt.Fprintf(&b, "%s%d", prefix, index)
+	}
+	return b.String()
+}
+
+// pathBody is groups groups of five paths, a space between two: /x, /./x, /../x, /_/x and /~/x for
+// a word x no two groups share, prefix, a number and a z. Postgres reads each path as one lexeme
+// (file), its leading characters and all, so the body's vector holds five lexemes for each group.
+// A blank line follows each 500 groups, so each paragraph, about 25 KB, is a block under
+// contracts.DispatchBlockUnits, as the create route requires of a comment.
+func pathBody(prefix string, groups int) string {
+	var b strings.Builder
+	for index := range groups {
+		switch {
+		case index == 0:
+		case index%500 == 0:
+			b.WriteString("\n\n")
+		default:
+			b.WriteByte(' ')
+		}
+		word := fmt.Sprintf("%s%dz", prefix, index)
+		fmt.Fprintf(&b, "/%s /./%s /../%s /_/%s /~/%s", word, word, word, word, word)
 	}
 	return b.String()
 }

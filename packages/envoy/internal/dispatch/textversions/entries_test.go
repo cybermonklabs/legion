@@ -43,6 +43,18 @@ func TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape(t *testing.T) {
 		}
 		randomWords.WriteByte(' ')
 	}
+	var signedPoints, urlPaths, rereads strings.Builder
+	for a := 1; a <= 4; a++ {
+		for b := 1; b <= 4; b++ {
+			fmt.Fprintf(&signedPoints, "-%d.%d %d.%d ", a, b, a, b)
+		}
+	}
+	for _, order := range [][3]string{{"a1", "b2", "c3"}, {"a1", "c3", "b2"}, {"b2", "a1", "c3"}, {"b2", "c3", "a1"}, {"c3", "a1", "b2"}, {"c3", "b2", "a1"}} {
+		fmt.Fprintf(&urlPaths, "x.com/%s,%s,%s x.com/%s;%s;%s ", order[0], order[1], order[2], order[0], order[1], order[2])
+	}
+	for n := range 300 {
+		fmt.Fprintf(&rereads, "w%d-%d-", n, n)
+	}
 	for _, row := range []struct{ shape, text string }{
 		{"words", "The signing keys rotate on Monday, and the audit confirms each rotation before the keys move."},
 		{"words in every case", "Rotate ROTATE rotate RoTaTe rotation Rotations rotated; The THE the And AND"},
@@ -68,6 +80,33 @@ func TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape(t *testing.T) {
 		{"runes above ASCII", "café naïve Straße what… I… x—y “quoted” quoted → 😀 a😀b the→end über-cool"},
 		{"runs of underscores", "a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_b_b_b x_1_y_2_z_3_w_4_v_5_u_6_t_7_s_8_r_9"},
 		{"random words", randomWords.String()},
+		{"a word behind a slash and alone", "usr /usr bin /bin //bin ///usr /-/bin /%/usr"},
+		{"stop words behind a slash", "see /the and /a or /of /and"},
+		{"a word behind a slash, a point and a slash", "/./wx1 /wx1 wx1"},
+		{"a word behind a slash, two points and a slash", "/../wx1 /wx1 wx1"},
+		{"a word behind a slash, an underscore and a slash", "/_/wx1 /wx1 wx1"},
+		{"a word behind a slash, a tilde and a slash", "/~/wx1 /wx1 wx1"},
+		{"a word behind a tilde and a slash", "~/wx1 /wx1 wx1"},
+		{"a word behind a tilde", "~wx1 wx1"},
+		{"a word behind a point and a slash", "./wx1 /wx1 wx1"},
+		{"a word behind two points and a slash", "../wx1 /wx1 wx1"},
+		{"paths with no space between them", "/the,/a,/of"},
+		{"paths of points alone", ".. /.. /../.. /../../.. ../.. x/.. x/../.. x"},
+		{"paths that end in joiners", "/wx1 /wx1- /wx1_ /wx1-- /wx1-_ /wx1_-"},
+		{"paths joined by characters no path holds", "/./a:/../a:/_/a:/~/a /./b@/../b@/_/b%/~/b+/./c?/../c=/_/c&/~/c#/./c"},
+		{"paths cut where no path goes on", "/./a//../a//_/a /./b/-/../b-/_/b"},
+		{"paths that hold letters above ASCII", "/wxé /wxè /wxë"},
+		{"numbers with a sign and an exponent", "-1e5 1e5 -2e5 2e5 -3e5 3e5"},
+		{"numbers with a sign and a point", signedPoints.String()},
+		{"URL paths that hold characters only a URL holds", urlPaths.String()},
+		{"paths right after a tag", "<!---->./a <!---->./b <!---->~/c /a /b /c"},
+		{"a run the parser reads again from each place", rereads.String()},
+		// Go's tables know this letter, of Unicode 17, and the test server's glibc does not, so the
+		// server reads it as a break between two words.
+		{"letters newer than the server's tables", "x\u088fy x\u088fz"},
+		// A key a writer can compute lets the writer pick two words of one key, which count once:
+		// these two words, of letters, have one 64-bit FNV-1a hash of their runes.
+		{"two words of one 64-bit FNV-1a hash", "众墻怀 伔啃𨓗"},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
 			t.Parallel()
@@ -131,6 +170,129 @@ func TestTheEntryCountIsAtLeastTheLexemesOfLettersAboveASCIIInEitherLocale(t *te
 	}
 	if counted < lexemes {
 		t.Errorf("keywordEntries counts %d entries in %q, below the %d lexemes of its vector in a database whose LC_CTYPE is C", counted, text, lexemes)
+	}
+}
+
+// TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts holds keywordEntries to the lexemes Postgres
+// gives each of generatedTextCount texts made from a fixed seed (generatedText), through the
+// function the fill's insert makes a post's vector with: each count is at least its vector's
+// length. The texts join the pieces the token-shape rows are made of at random, most with nothing
+// between them, so they reach joins of shapes that no row names.
+func TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	random := rand.New(rand.NewPCG(8087, 11111))
+	texts := make([]string, generatedTextCount)
+	for index := range texts {
+		texts[index] = generatedText(random)
+	}
+	var lexemes []int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array_agg(length(search_vector('', search_text(text))) order by place)
+		  from unnest($1::text[]) with ordinality as texts (text, place)`, texts).Scan(&lexemes); err != nil {
+		t.Fatalf("read Postgres's lexemes of the generated texts: %v", err)
+	}
+	seen := map[uint64]struct{}{}
+	below := 0
+	for index, text := range texts {
+		if counted := keywordEntries(seen, text); counted < lexemes[index] {
+			if below++; below <= 20 {
+				t.Errorf("keywordEntries counts %d entries in text %d, below the %d lexemes of its vector: %q", counted, index, lexemes[index], text)
+			}
+		}
+	}
+	if below > 0 {
+		t.Errorf("%d of the %d generated texts count below the lexemes of their vectors", below, len(texts))
+	}
+}
+
+// generatedTextCount is how many texts TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts makes.
+const generatedTextCount = 20_000
+
+// generatedText is a text of one to 24 pieces, each drawn from a kind of generatedPieces drawn at
+// random, and now and then a run of underscore-joined segments long enough that search_text breaks
+// it (0056).
+func generatedText(random *rand.Rand) string {
+	var b strings.Builder
+	for range 1 + random.IntN(24) {
+		kind := generatedPieces[random.IntN(len(generatedPieces))]
+		b.WriteString(kind[random.IntN(len(kind))])
+	}
+	if random.IntN(40) == 0 {
+		b.WriteString(strings.Repeat("a_", 15+random.IntN(4)))
+	}
+	return b.String()
+}
+
+// generatedPieces is the kinds of pieces generatedText joins, a kind listed twice drawn twice as
+// often: words and numbers; the characters that join words into hosts, paths and URLs, alone and
+// in the runs that lead a path; hosts and URLs' heads; runes above ASCII, of Latin with its
+// precomposed and combining marks, of CJK, of emoji with their joiners, selectors and skin tones,
+// of other scripts and their marks, and of other classes, and the spaces Unicode adds; words,
+// hosts, paths, URLs and e-mail addresses that mix those runes with ASCII; and the characters no
+// token holds, a tag among them. A text's database reads a rune above ASCII by its own locale and
+// glibc, so the test holds the count to the server and the locale it runs against.
+var generatedPieces = func() [][]string {
+	words := []string{"wx1", "usr", "bin", "the", "a", "of", "x", "Com", "b2", "q0z", "1e5", "2E7", "12", "3", "0", "e", "abc",
+		"s", "0x1f", "well", "known", "1.5", "1.2.3", "-5", "+5", "-1.1", "1e+5", "3e4x"}
+	joiners := []string{"/", ".", "-", "_", "~", ":", "@", "%", "+", "?", "=", "&", "#", ",", ";", "(", ")", "!", "*", "'", "[", "]", "$"}
+	leads := []string{"//", "..", "...", "/./", "/../", "/_/", "/~/", "~/", "./", "../", "://", "/-/", "-/", "/-", "&amp;", "&#38;"}
+	hosts := []string{"x.com", "example.org", "a.b.co", "localhost:8080", "x.com:80", "a-b.io", "1.example.com", "mail.x.co",
+		"https://", "http://", "x://", "mailto:"}
+	latin := []string{"é", "É", "ß", "ü", "ñ", "Å", "ø", "ç", "ğ", "ő", "e\u0301", "n\u0303", "A\u030a", "\u0301", "\u0327"}
+	cjk := []string{"日本", "語", "東京", "한국어", "ひらがな", "カタカナ", "𠀋", "々", "。"}
+	emoji := []string{"😀", "👍🏽", "\u2764\ufe0f", "👨\u200d👩\u200d👧", "\U0001f3f3\ufe0f\u200d\U0001f308", "🇯🇵", "1\ufe0f\u20e3",
+		"\U0001fae0", "\u200d", "\ufe0f", "\U0001f3fd"}
+	scripts := []string{"λόγος", "Ω", "привет", "Ж", "مرحبا", "שלום", "नमस्ते", "स्", "สวัสดี", "\u0e31"}
+	otherRunes := []string{"—", "’", "…", "ⓐ", "²", "½", "™", "→", "\u00ad", "\u0300"}
+	spaces := []string{"\u00a0", "\u2003", "\u3000", "\u202f", "\u2007", "\u2009", "\u200b", "\u2028", "\u1680"}
+	mixed := []string{"wxé", "café.com", "例え.jp", "x.рф", "/путь/к", "~/日本", "λ@x.com", "x@例.jp", "ü-ber", "naïve_x",
+		"https://例.com/ü", "x.com/日本?q=ü", "a1é2", "Straße-1", "日本-x", "1é5", "é.é", "/wxé"}
+	breaks := []string{" ", "\n", "\t", "\"", "<", ">", "|", "`", "{", "}", "\\", "^", "<b>"}
+	return [][]string{words, words, words, joiners, joiners, joiners, leads, leads, hosts, latin, cjk, emoji, scripts,
+		otherRunes, spaces, mixed, breaks, breaks}
+}()
+
+// BenchmarkKeywordEntries counts the entries of a mebibyte of the densest text a comment holds,
+// made as insertentries' densest comment is (densestText).
+func BenchmarkKeywordEntries(b *testing.B) {
+	text := densestText(1 << 20)
+	seen := map[uint64]struct{}{}
+	b.SetBytes(int64(len(text)))
+	b.ReportAllocs()
+	for b.Loop() {
+		keywordEntries(seen, text)
+	}
+}
+
+// densestText is size bytes, or a word fewer, of every word of digits and lowercase letters with
+// a digit in it, shortest first, a space between two, but those that open with a number in
+// exponent form, which Postgres reads as two lexemes: the words of insertentries' densestBody.
+func densestText(size int) string {
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	var b strings.Builder
+	for length, words := 1, len(alphabet); ; length, words = length+1, words*len(alphabet) {
+		word := make([]byte, length)
+		for n := range words {
+			for i, rest := length-1, n; i >= 0; i, rest = i-1, rest/len(alphabet) {
+				word[i] = alphabet[rest%len(alphabet)]
+			}
+			digits := 0
+			for digits < length && '0' <= word[digits] && word[digits] <= '9' {
+				digits++
+			}
+			switch {
+			case digits == 0 && !strings.ContainsAny(string(word), "0123456789"):
+				continue
+			case digits > 0 && digits+1 < length && word[digits] == 'e' && '0' <= word[digits+1] && word[digits+1] <= '9':
+				continue
+			case b.Len()+1+length > size:
+				return b.String()
+			case b.Len() > 0:
+				b.WriteByte(' ')
+			}
+			b.Write(word)
+		}
 	}
 }
 
