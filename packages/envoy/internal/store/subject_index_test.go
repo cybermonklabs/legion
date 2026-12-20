@@ -1,8 +1,10 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +261,44 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 	for _, id := range wantPR {
 		if !slices.Contains(live, id) {
 			t.Errorf("Match of %s = %v, which leaves out %s: a wildcard of the lane still follows its other subjects", pr, live, id)
+		}
+	}
+}
+
+// ciFollowFixture is packages/contracts/fixtures/github-ci-follow.json, which the client's follow
+// filter runs too (@legion/contracts subject.test.ts): one table, so the listener never hands a
+// session a frame the client then drops, or drops one the client would take.
+type ciFollowFixture struct {
+	Cases []struct {
+		Topic   string `json:"topic"`
+		Subject string `json:"subject"`
+		Follows bool   `json:"follows"`
+	} `json:"cases"`
+}
+
+// Each row of the shared CI follow table: a live row and a stopped row of its topic are matched
+// by its subject exactly when the row says the topic follows it.
+func TestTheIndexFollowsTheSharedCIFollowTable(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../contracts/fixtures/github-ci-follow.json")
+	if err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	var fixture ciFollowFixture
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the shared cases: %v", err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("the shared CI follow table holds no case, so this proves nothing")
+	}
+	for _, row := range fixture.Cases {
+		r := holding(t, map[string]Interest{
+			"live":    {SessionID: "live", MachineID: "m1", Topics: []string{row.Topic}},
+			"stopped": {SessionID: "stopped", Stopped: true, Topics: []string{row.Topic}},
+		})
+		live, stopped := len(r.Match("m1", row.Subject)) == 1, len(r.MatchStopped(row.Subject)) == 1
+		if live != row.Follows || stopped != row.Follows {
+			t.Errorf("%s on %s: live row matched %t, stopped row matched %t, want %t", row.Topic, row.Subject, live, stopped, row.Follows)
 		}
 	}
 }

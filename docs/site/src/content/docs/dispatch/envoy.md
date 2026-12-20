@@ -68,7 +68,7 @@ With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery w
 subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
 (its state in place of the action), and a pull request's `enqueued` and `dequeued`. Its payload is
 GitHub's body byte for byte; a body past the bus's maximum payload is a marker naming the delivery
-and its object instead. A `status` is published only when the listener's own App delivered it
+and its object instead. A `status` is published only when the merge window's App delivered it
 (`ENVOY_MERGE_WINDOW_APP_ID`). Dispatch's delivery intake and the Legion daemon do not read these
 copies. A session following `notifications.github.<owner>.<repo>.>` does not receive them: name
 `notifications.github.<owner>.<repo>.ci.>` to follow them.

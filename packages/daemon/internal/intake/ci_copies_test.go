@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -81,22 +80,4 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)
 	}
-}
-
-// filtersTake reports whether one of filters takes subject as NATS matches a filter subject: a `*`
-// token takes any one token, and a `>` that ends the filter takes one or more.
-func filtersTake(filters []string, subject string) bool {
-	tokens := strings.Split(subject, ".")
-	return slices.ContainsFunc(filters, func(filter string) bool {
-		parts := strings.Split(filter, ".")
-		for i, part := range parts {
-			if part == ">" {
-				return i == len(parts)-1 && len(tokens) > i
-			}
-			if i >= len(tokens) || part != "*" && part != tokens[i] {
-				return false
-			}
-		}
-		return len(parts) == len(tokens)
-	})
 }

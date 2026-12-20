@@ -183,11 +183,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// key, and whether the stream stored it or already held that key, read from the stream's
 		// acknowledgement with whether it answers a resend, so the copies two Apps deliver of one
 		// event can be told apart and counted. A topic published before a later one failed is
-		// logged too.
-		publishedLine := func(key, group string) func(topic string, duplicate, resent bool) {
+		// logged too. fields is appended after resent: a merge group's head and base
+		// (mergeGroupFields), or a copy's object_id and change_key.
+		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
 			return func(topic string, duplicate, resent bool) {
 				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
-					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, group)
+					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, fields)
 			}
 		}
 		// The delivery's copy (githubOptions.publishCICopy), whose github published line names the
@@ -270,11 +271,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			group := ""
+			fields := ""
 			if event == "merge_group" {
-				group = mergeGroupFields(item.Payload)
+				fields = mergeGroupFields(item.Payload)
 			}
-			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, group)); err != nil {
+			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
 				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
@@ -292,11 +293,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
 			return
 		}
-		// A stored copy makes the outcome published only for workflow_job and workflow_run, where
-		// it takes the CI lane's place; for every other CI kind the outcome is what it is without
-		// the copy, whose own github published line still logs it.
+		// A stored copy makes the outcome published only where the copy is the delivery's publish
+		// (copyIsThePublish); for every other CI kind the outcome is what it is without the copy,
+		// whose own github published line still logs it.
 		effect := "ignored"
-		if len(items) > 0 || laneStored || (copied && contracts.IsCILaneEvent(event)) {
+		if len(items) > 0 || laneStored || (copied && copyIsThePublish(event)) {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)

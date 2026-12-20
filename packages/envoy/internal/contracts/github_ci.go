@@ -7,11 +7,12 @@ import (
 	"strings"
 )
 
-// GithubCIKind is the kind token, after a repository, of the copy GitHub's lane carries of a CI
-// delivery whole (GithubCICopy): notifications.github.<owner>.<repo>.ci.<event>.<token>. check_run
-// and check_suite are named by it in githubEventKinds too, and the listener publishes no other
-// envelope of either: a pull request's CI folds into the CI store, and a finished Actions job is
-// also published as job.<run_id>.completed.
+// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
+// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
+// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
+// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
+// is also published as job.<run_id>.completed.
 const GithubCIKind = "ci"
 
 // GithubWorkflowJob and GithubWorkflowRun are the GitHub events of an Actions job and of a run.
@@ -41,17 +42,17 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-// IsGithubCICopySubject reports whether subject is under the CI kind on GitHub's lane,
-// notifications.github.<owner>.<repo>.ci.>. The subject index asks it of every subject it
-// matches, so it allocates nothing.
-func IsGithubCICopySubject(subject string) bool {
+// IsGithubCIKindSubject reports whether subject is under the CI kind on GitHub's lane,
+// notifications.github.<owner>.<repo>.ci.>, a copy or any other CI subject. The subject index asks
+// it of every subject it matches, so it allocates nothing.
+func IsGithubCIKindSubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
 	return ok && more && kind == GithubCIKind
 }
 
-// NamesGithubCI reports whether topic, a session's topic, names the CI copies' kind literally:
+// NamesGithubCI reports whether topic, a session's topic, names the CI kind literally:
 // notifications.github.<owner>.<repo>.ci, with any tokens after it. A topic that reaches the
-// copies only through a wildcard at or before the kind token does not (GithubTopicWithoutCI).
+// kind only through a wildcard at or before the kind token does not (GithubTopicWithoutCI).
 func NamesGithubCI(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
 	return ok && kind == GithubCIKind
@@ -74,14 +75,14 @@ func githubKindToken(subject string) (kind string, more, ok bool) {
 	return kind, more, true
 }
 
-// GithubTopicWithoutCI is topic, a session's topic, as the filters that follow it but the copies
-// of CI deliveries: a topic of GitHub's lane whose kind token, the fifth, is `*` becomes one topic
+// GithubTopicWithoutCI is topic, a session's topic, as the filters that follow it but the CI kind
+// (GithubCIKind): a topic of GitHub's lane whose kind token, the fifth, is `*` becomes one topic
 // for each kind of GithubTopicKinds but GithubCIKind, the kind in that token's place, and one whose
 // kind token is covered by a `>` at or before it becomes, for each such kind, the kind and the kind
 // followed by `.>` (GithubFiltersWithoutCI), so every token after the kind is followed. A `>`
 // before the kind leaves `*` for each token up to it, since every GitHub subject names an owner and
 // a repository. Every other topic, one that names a kind, ci among them, and one outside GitHub's
-// lane, is itself. A session follows the copies only by naming the kind.
+// lane, is itself. A session follows the CI kind, its copies among it, only by naming the kind.
 func GithubTopicWithoutCI(topic string) []string {
 	if !strings.HasPrefix(topic, GithubTopicPrefix) {
 		return []string{topic}
@@ -153,14 +154,12 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	return item, true
 }
 
-// GithubCICopyMarker is the copy that stands for a delivery whose copy (GithubCICopy) the hub
-// cannot take whole: on the same subject and key, its payload a GithubCIMarker naming the delivery
-// without its body. Its caller has the delivery's copy, so the delivery has a token.
-func GithubCICopyMarker(input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
-	owner, repo := githubRepo(input.Body)
-	token := githubCICopyToken(input.Event, input.Body)
-	item := githubCIMarkerEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), token, bodyBytes, reason)
-	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
+// GithubCICopyMarker is the copy that stands for copied, a delivery's copy (GithubCICopy) the hub
+// cannot take whole: on copied's subject and key, its payload a GithubCIMarker naming the delivery
+// without its body.
+func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
+	item := githubCIMarkerEnvelope(input, copied.Topic, githubCICopyToken(input.Event, input.Body), bodyBytes, reason)
+	item.DedupeKey = copied.DedupeKey
 	return item
 }
 

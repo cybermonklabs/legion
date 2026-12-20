@@ -19,7 +19,7 @@ func WithCICopies(on bool) GitHubOption {
 }
 
 // WithStatusApp names appID the App whose webhook alone may deliver a `status` the route publishes
-// a copy of (githubAppWebhook): the listener's own App, ENVOY_MERGE_WINDOW_APP_ID
+// a copy of (githubAppWebhook): the merge window's App, ENVOY_MERGE_WINDOW_APP_ID
 // (GitHubWebhook.MergeWindowAppID). A route without the option, or with an empty appID, publishes
 // no status's copy. The copy carries GitHub's body and not the hook target headers, so no reader of
 // it can tell afterwards which webhook delivered it.
@@ -40,6 +40,13 @@ func githubAppWebhook(targetType, targetID, appID string) bool {
 // CI kind's, but a status's only from the App the route names (WithStatusApp).
 func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {
 	return o.ciCopies && (event != "status" || githubAppWebhook(targetType, targetID, o.statusApp))
+}
+
+// copyIsThePublish reports whether a stored copy of a delivery of event is the delivery's publish,
+// which makes its github delivery outcome published: a workflow_job's or a workflow_run's, whose
+// copy takes the CI lane's place. Every other CI kind's outcome is what it is without the copy.
+func copyIsThePublish(event string) bool {
+	return event == contracts.GithubWorkflowJob || event == contracts.GithubWorkflowRun
 }
 
 // publishCICopy publishes, through publisher within ctx, the copy GitHub's lane carries of the
@@ -67,7 +74,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	}
 	err := publisher.PublishEachWithin(ctx, item, published(item.DedupeKey))
 	if errors.Is(err, bus.ErrTooLarge) {
-		marker := contracts.GithubCICopyMarker(input, len(raw), err.Error())
+		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
 		err = publisher.PublishEachWithin(ctx, marker, published(marker.DedupeKey))
 	}
 	if err != nil {

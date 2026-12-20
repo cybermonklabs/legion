@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { decode } from "@toon-format/toon";
+import ciFollow from "../../../contracts/fixtures/github-ci-follow.json";
 import {
   type ConsumerDeliveryOptions,
   type ConsumerDeliverySnapshot,
@@ -1482,6 +1483,15 @@ describe("follow filter", () => {
     );
     expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
     expect(seqs(handed)).toEqual([2]);
+  });
+  // The shared CI follow table, which the listener's subject index runs too
+  // (packages/envoy/internal/store/subject_index_test.go): a frame is handed exactly when the
+  // listener's index would hand it, so none is dropped in silence after the listener delivered it.
+  test.each(ciFollow.cases)("the shared CI follow table: $topic on $subject follows: $follows", (row) => {
+    const { delivery, handed } = setup();
+    delivery.setFollowed([row.topic]);
+    delivery.receive(relay({ seq: 1, subject: row.subject, reply: "_INBOX.row" }));
+    expect(seqs(handed)).toEqual(row.follows ? [1] : []);
   });
   test("a frame on a subject the session does not follow is answered done and dropped", () => {
     const { delivery, handed, replies } = setup();

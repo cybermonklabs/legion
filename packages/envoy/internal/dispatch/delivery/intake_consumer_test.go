@@ -891,8 +891,7 @@ type consumerGenerationRow struct {
 // has shipped. A row is never edited once a build carries it: a build that changes a durable's
 // config ships a new generation (consumerConfigGeneration) and a new row, so a running older
 // build, whose take-over keeps a durable of a higher generation as it is deployed, never reverts
-// the change. Generation 1's ack waits and max ack pendings are the ones the build before
-// generations compares and updates in place, so they stay until no process of that build runs.
+// the change.
 var consumerGenerations = map[int]map[string]consumerGenerationRow{
 	1: {
 		bus.DispatchDeliveryDurable: {

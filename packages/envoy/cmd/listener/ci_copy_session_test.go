@@ -123,14 +123,14 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		t.Fatalf("normalized delivery has %d envelopes, want one", len(normal))
 	}
 	input.EventID = "ci-event"
-	copy, ok := contracts.GithubCICopy(input, raw)
+	ciCopy, ok := contracts.GithubCICopy(input, raw)
 	if !ok {
 		t.Fatal("the delivery has no CI copy")
 	}
-	if normal[0].DedupeKey != "github.delivery-1" || copy.DedupeKey != "github-ci.delivery-1" {
-		t.Fatalf("normalized and CI keys are %q and %q; want distinct keys for the same delivery", normal[0].DedupeKey, copy.DedupeKey)
+	if normal[0].DedupeKey != "github.delivery-1" || ciCopy.DedupeKey != "github-ci.delivery-1" {
+		t.Fatalf("normalized and CI keys are %q and %q; want distinct keys for the same delivery", normal[0].DedupeKey, ciCopy.DedupeKey)
 	}
-	for _, item := range []contracts.Envelope{normal[0], copy} {
+	for _, item := range []contracts.Envelope{normal[0], ciCopy} {
 		if err := rig.harness.client.PublishEachWithin(testwait.Context(t), item, nil); err != nil {
 			t.Fatalf("publish %s: %v", item.Topic, err)
 		}
@@ -141,7 +141,7 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pull.Stop()
-	for _, want := range []contracts.Envelope{normal[0], copy} {
+	for _, want := range []contracts.Envelope{normal[0], ciCopy} {
 		msg, err := pull.Next(ctx)
 		if err != nil {
 			t.Fatalf("pull %s: %v", want.Topic, err)

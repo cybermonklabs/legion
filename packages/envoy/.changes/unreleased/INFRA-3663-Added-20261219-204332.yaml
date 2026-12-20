@@ -4,7 +4,7 @@ body: |-
   GitHub's lane, with GitHub's body byte for byte as its payload: `workflow_job`, `workflow_run`, `check_run`, `check_suite`,
   `merge_group`, `status` and a pull request's `enqueued` and `dequeued`, on
   `notifications.github.<owner>.<repo>.ci.<event>.<action>` (a status's state in place of the
-  action). A status's copy is published only when the listener's App (`ENVOY_MERGE_WINDOW_APP_ID`)
+  action). A status's copy is published only when the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`)
   delivered it through its webhook. A body past the hub's maximum payload is published as a marker
   that names the delivery, its object and, for a status, its context. A check run or check suite is
   recorded in the CI record first, and the delivery is answered 503 when its copy is not stored.

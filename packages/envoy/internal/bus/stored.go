@@ -921,25 +921,25 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
-// ciCopyTokens cover every subject under the CI kind on GitHub's lane.
-var ciCopyTokens = []string{"notifications", "github", "*", "*", contracts.GithubCIKind, ">"}
+// ciKindTokens cover every subject under the CI kind on GitHub's lane.
+var ciKindTokens = strings.Split(contracts.GithubTopicPrefix+"*.*."+contracts.GithubCIKind+".>", ".")
 
 // mergeTokens is what a and b, two filters that overlap with neither containing the other, merge
 // into: their longest common prefix followed by `>`, one filter. Two filters that both name the
-// copies' kind (contracts.NamesGithubCI) merge into their generalization (generalTokens), which
-// keeps the kind and the tokens after it they share. Where the common prefix would take a CI
-// delivery's copy (ciCopyTokens), neither a nor b takes one, and their generalization is a filter
-// of GitHub's lane, it is that generalization's filters of every kind of the lane but the copies'
-// (contracts.GithubTopicWithoutCI): a session that names the copies' kind nowhere gets none from a
-// merge, as it gets none from a topic of its own (cmd/listener sessionFilter). A pair whose
-// generalization is no filter of GitHub's lane, such as one with a wildcard where the lane's name
-// goes, merges into the common prefix and `>`.
+// CI kind (contracts.NamesGithubCI) merge into their generalization (generalTokens), which keeps
+// the kind and the tokens after it they share. Where the common prefix would take a subject under
+// the CI kind (ciKindTokens), neither a nor b takes one, and their generalization is a filter of
+// GitHub's lane, it is that generalization's filters of every kind of the lane but ci
+// (contracts.GithubTopicWithoutCI): a session that names the CI kind nowhere gets none of its
+// subjects from a merge, as it gets none from a topic of its own (cmd/listener sessionFilter). A
+// pair whose generalization is no filter of GitHub's lane, such as one with a wildcard where the
+// lane's name goes, merges into the common prefix and `>`.
 func mergeTokens(a, b filterSubject) [][]string {
 	if contracts.NamesGithubCI(a.subject) && contracts.NamesGithubCI(b.subject) {
 		return [][]string{generalTokens(a.tokens, b.tokens)}
 	}
 	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")
-	if !tokensOverlap(merged, ciCopyTokens) || tokensOverlap(a.tokens, ciCopyTokens) || tokensOverlap(b.tokens, ciCopyTokens) {
+	if !tokensOverlap(merged, ciKindTokens) || tokensOverlap(a.tokens, ciKindTokens) || tokensOverlap(b.tokens, ciKindTokens) {
 		return [][]string{merged}
 	}
 	general := strings.Join(generalTokens(a.tokens, b.tokens), ".")
@@ -950,7 +950,7 @@ func mergeTokens(a, b filterSubject) [][]string {
 	split := make([][]string, 0, len(parts))
 	for _, part := range parts {
 		tokens := strings.Split(part, ".")
-		if tokensOverlap(tokens, ciCopyTokens) {
+		if tokensOverlap(tokens, ciKindTokens) {
 			return [][]string{merged}
 		}
 		split = append(split, tokens)

@@ -1,5 +1,6 @@
 // Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
-// NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
+// NATS (every kind of GitHub's lane but ci, githubIntakeSubjects), for live updates between the
+// five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
 // that fails here is logged and the message is still acked, because the reconcile that runs every
@@ -572,9 +573,7 @@ const intakeAckLanding = time.Minute
 // event Envoy relays, none of which it ever processed. Its consumer generation is the job durable's
 // too (jobConsumerConfig).
 //
-// AckWait and MaxAckPending keep the values of the build before generations, whose processes
-// update a durable whose values differ from theirs in place on every settings poll. A change to
-// this config takes a new consumerConfigGeneration and a new row in
+// A change to this config takes a new consumerConfigGeneration and a new row in
 // TestTheConsumerConfigEqualsItsGenerationsPinnedRow. Its AckWait and MaxAckPending are tuning's,
 // production's values outside tests.
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {

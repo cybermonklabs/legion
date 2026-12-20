@@ -162,7 +162,7 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 	for _, row := range ciCopyDeliveries(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCILaneRig(t, smallStream)
+			rig := newCILaneRig(t, smallStream, WithCICopies(true))
 			delivery := uuid.NewString()
 			for attempt := range 2 {
 				if rec := rig.postFrom(t, row.event, delivery, row.body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
@@ -224,8 +224,8 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 	}
 }
 
-// With the copies off (ENVOY_GITHUB_CI_COPIES unset, WithCICopies(false)), each CI delivery, a
-// status from the listener's App's webhook among them, stores on the notification stream the
+// With the copies off (ENVOY_GITHUB_CI_COPIES unset, the rig's default), each CI delivery, a
+// status from the merge window's App's webhook among them, stores on the notification stream the
 // envelopes contracts.GithubEnvelopes gives it, each once, and no copy: what the route published
 // before the copies.
 func TestACIDeliveryWithTheCopiesOffPublishesWhatItDidBefore(t *testing.T) {
@@ -233,7 +233,7 @@ func TestACIDeliveryWithTheCopiesOffPublishesWhatItDidBefore(t *testing.T) {
 	for _, row := range ciCopyDeliveries(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCILaneRig(t, smallStream, WithCICopies(false))
+			rig := newCILaneRig(t, smallStream)
 			delivery := uuid.NewString()
 			if rec := rig.postFrom(t, row.event, delivery, row.body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
@@ -268,7 +268,7 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCILaneRig(t, smallStream)
+			rig := newCILaneRig(t, smallStream, WithCICopies(true))
 			if rec := rig.postFrom(t, "status", uuid.NewString(), body, row.targetType, row.targetID); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 			}
@@ -281,14 +281,14 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 }
 
 // copyFailingPublisher publishes every envelope through mockPublisher, and fails each publish of a
-// CI copy (contracts.GithubCIKind after the repository) with err.
+// CI copy (contracts.IsGithubCIKindSubject) with err.
 type copyFailingPublisher struct {
 	mockPublisher
 	copyErr error
 }
 
 func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	if tokens := strings.Split(item.Topic, "."); len(tokens) > 4 && tokens[4] == contracts.GithubCIKind {
+	if contracts.IsGithubCIKindSubject(item.Topic) {
 		return p.copyErr
 	}
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
@@ -338,7 +338,7 @@ func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testi
 // covering consumer, the same signed delivery's copy is not retained.
 func TestCICopyOnInterestRetentionWaitsForBothReaders(t *testing.T) {
 	t.Parallel()
-	rig := newCILaneRig(t, smallStream)
+	rig := newCILaneRig(t, smallStream, WithCICopies(true))
 	info, err := rig.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -423,7 +423,7 @@ func TestCICopyOnInterestRetentionWaitsForBothReaders(t *testing.T) {
 // job apart on the copy path too.
 func TestACICopyLineNamesItsAppAndItsJob(t *testing.T) {
 	logged := captureLog(t)
-	rig := newCILaneRig(t, smallStream)
+	rig := newCILaneRig(t, smallStream, WithCICopies(true))
 	delivery := uuid.NewString()
 	if rec := rig.postFrom(t, contracts.GithubWorkflowJob, delivery, recordedJob(t, "completed"), "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
@@ -451,7 +451,7 @@ func TestACICopyLineNamesItsAppAndItsJob(t *testing.T) {
 // ignored with its copy on as off, and the copy's own github published line logs the copy.
 func TestACopiedCheckRunThatRecordsNothingIsIgnored(t *testing.T) {
 	logged := captureLog(t)
-	rig := newCILaneRig(t, smallStream)
+	rig := newCILaneRig(t, smallStream, WithCICopies(true))
 	delivery := uuid.NewString()
 	body := []byte(`{"action":"completed","check_run":{"id":600,"name":"build","status":"completed","conclusion":"success",` +
 		`"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[],"app":{"id":1}},` +
@@ -480,7 +480,7 @@ func TestACopiedCheckRunThatRecordsNothingIsIgnored(t *testing.T) {
 // change_key on its identity line and on its copy's github published line.
 func TestAWorkflowJobCopyIsItsPublishWithTheCILaneOff(t *testing.T) {
 	logged := captureLog(t)
-	rig := newCILaneRig(t, nil, WithCILane(nil, nil))
+	rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil))
 	delivery := uuid.NewString()
 	body := bodyVariant(t, recordedJob(t, "completed"), func(b map[string]any) {
 		b["deployment"] = map[string]any{"updated_at": "2026-12-20T09:00:00Z"}

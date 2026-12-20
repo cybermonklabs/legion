@@ -51,14 +51,14 @@ type GitHubWebhook struct {
 	// start that sets neither.
 	VerdictAppID string
 	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
-	// App that posts the `merge-window` check run, Dispatch's own App. Such a run of that App, when
-	// the listener writes it first, is marked the merge window's own in the CI record
-	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
-	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
-	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
+	// App that posts the `merge-window` check run. Such a run of that App, when the listener writes
+	// it first, is marked the merge window's own in the CI record (cistore.WithMergeWindowApp), and
+	// while a head's settlement waits on its verify answer it takes no claim away. Empty where the
+	// variable is unset or blank, where the listener marks no run. Only the listener may first
+	// mark a run; every writer preserves the stored mark for the
 	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
-	// It is also the one App whose webhook may deliver a `status` the listener publishes on
-	// GitHub's lane (WithStatusApp); empty, it publishes no status.
+	// The merge window's App is also the one App whose webhook may deliver a `status` the listener
+	// publishes a copy of on GitHub's lane (WithStatusApp); empty, it publishes no status's copy.
 	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
 	// MergeBotAppID is the merge bot's App id, trimmed, from ENVOY_MERGE_BOT_APP_ID: the App that

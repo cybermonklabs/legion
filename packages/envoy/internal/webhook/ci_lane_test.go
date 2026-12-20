@@ -35,9 +35,10 @@ type ciLaneRig struct {
 }
 
 // newCILaneRig starts a rig on the package's shared server whose CI events stream is the declared
-// row changed by change, or none when change is nil. Its route has the CI lane and the copies of CI
-// deliveries on (WithCICopies), takes a status's copy from ciCopyStatusApp's webhook, and then takes
-// extra, which can turn either off.
+// row changed by change, or none when change is nil. Its route has the CI lane on and the copies of
+// CI deliveries off, as production's default is (ENVOY_GITHUB_CI_COPIES unset), takes a status's
+// copy from ciCopyStatusApp's webhook once a test turns the copies on, and then takes extra, which
+// can turn the copies on (WithCICopies) or the CI lane off.
 func newCILaneRig(t *testing.T, change func(*nats.StreamConfig), extra ...GitHubOption) *ciLaneRig {
 	t.Helper()
 	return newCILaneRigOn(t, testnats.URL(t), change, extra...)
@@ -59,7 +60,7 @@ func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig), e
 		}
 	}
 	registry := metrics.New()
-	options := append([]GitHubOption{WithCILane(client, registry.NewCounter(ciLaneCounter, "test")), WithCICopies(true), WithStatusApp(ciCopyStatusApp)}, extra...)
+	options := append([]GitHubOption{WithCILane(client, registry.NewCounter(ciLaneCounter, "test")), WithStatusApp(ciCopyStatusApp)}, extra...)
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), options...)
 	return &ciLaneRig{client: client, js: js, handler: handler, registry: registry}
 }
@@ -166,25 +167,19 @@ func ciResultsRun(t *testing.T) []byte {
 	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) { run["path"] = contracts.CIResultsPath })
 }
 
-// githubLaneTopics are the topics GitHub's lane publishes a workflow_run body on, in order: those
-// contracts.GithubEnvelopes gives, then the run's copy's (contracts.GithubCICopy), which every run
-// has.
+// githubLaneTopics are the topics GitHub's lane publishes a workflow_run body on with the copies
+// off, as contracts.GithubEnvelopes gives them.
 func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 	t.Helper()
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatal(err)
 	}
-	input := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}
 	var topics []string
-	for _, item := range contracts.GithubEnvelopes(input, "@legion") {
+	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}, "@legion") {
 		topics = append(topics, item.Topic)
 	}
-	copied, ok := contracts.GithubCICopy(input, body)
-	if !ok {
-		t.Fatal("contracts.GithubCICopy gives the run no copy")
-	}
-	return append(topics, copied.Topic)
+	return topics
 }
 
 // notificationSubjects are the subjects of the messages the notification stream holds, oldest
@@ -486,7 +481,7 @@ func TestEveryWorkflowRunActionIsStoredOnceUnderItsDeliveryGUID(t *testing.T) {
 // Every run is stored on the CI lane, whether it names a pull request or not: the documented
 // completed run, a merge queue's run, a pull request's run and a CI-results run of a pull request
 // each leave one message there. The GitHub lane publishes each as it did without the CI lane: the
-// envelopes contracts.GithubEnvelopes gives, so none for a pull request's run, then the run's copy.
+// envelopes contracts.GithubEnvelopes gives, so none for a pull request's run.
 func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -504,8 +499,8 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 			rig := newCILaneRig(t, smallStream)
 			delivery := uuid.NewString()
 			want := githubLaneTopics(t, delivery, run.body)
-			if (len(want) > 1) != run.githubLane {
-				t.Fatalf("GitHub's lane takes %q for the body, want envelopes beside the copy: %t", want, run.githubLane)
+			if (len(want) > 0) != run.githubLane {
+				t.Fatalf("contracts.GithubEnvelopes gives %q for the body, want GitHub-lane envelopes: %t", want, run.githubLane)
 			}
 			if rec := rig.post(t, contracts.GithubWorkflowRun, delivery, run.body); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
@@ -530,8 +525,8 @@ func TestAWorkflowRunTheLaneCannotStoreIsAnswered5xxAfterItsGitHubLaneEnvelopes(
 	rig := newCILaneRig(t, nil)
 	body, delivery := recordedRun(t, "completed"), uuid.NewString()
 	want := githubLaneTopics(t, delivery, body)
-	if len(want) < 2 {
-		t.Fatal("contracts.GithubEnvelopes gives the documented completed run no envelope beside its copy; the test needs one")
+	if len(want) == 0 {
+		t.Fatal("contracts.GithubEnvelopes gives the documented completed run no envelope; the test needs one")
 	}
 	if rec := rig.post(t, contracts.GithubWorkflowRun, delivery, body); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("with no %s: status = %d %q, want 503", topology.CIEventsStream, rec.Code, rec.Body.String())

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -40,6 +41,12 @@ import (
 )
 
 type handlerFunc func(context.Context, pgx.Tx, Fact) (Result, error)
+
+// filtersTake reports whether one of filters takes subject, as the NATS server matches a
+// consumer's filter subject (server.SubjectMatchesFilter).
+func filtersTake(filters []string, subject string) bool {
+	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
+}
 
 func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	return f(ctx, tx, fact)

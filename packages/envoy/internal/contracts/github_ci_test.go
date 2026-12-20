@@ -83,7 +83,7 @@ func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 			if !strings.HasPrefix(item.PayloadSummary, row.event+" ") {
 				t.Errorf("summary = %q, want it to begin with the event", item.PayloadSummary)
 			}
-			marker := GithubCICopyMarker(GithubEnvelopeInput{Event: row.event, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, len(raw), "too large")
+			marker := GithubCICopyMarker(item, GithubEnvelopeInput{Event: row.event, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, len(raw), "too large")
 			var named GithubCIMarker
 			if err := json.Unmarshal([]byte(marker.Payload), &named); err != nil || marker.Topic != item.Topic || marker.DedupeKey != item.DedupeKey ||
 				named.Delivery != ciTestDelivery || named.Event != row.event || named.BodyBytes != len(raw) || named.BodyOmitted != "too large" {
@@ -91,6 +91,16 @@ func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 			}
 		})
 	}
+}
+
+// copyMarkerOf is the marker that stands for the copy of input's delivery (GithubCICopyMarker).
+func copyMarkerOf(t *testing.T, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
+	t.Helper()
+	copied, ok := GithubCICopy(input, nil)
+	if !ok {
+		t.Fatalf("the %s delivery has no copy to stand for", input.Event)
+	}
+	return GithubCICopyMarker(copied, input, bodyBytes, reason)
 }
 
 // A marker names what a reader needs to read the object of its delivery once: a status's id, its
@@ -109,7 +119,7 @@ func TestACICopyMarkerNamesItsDeliverysObject(t *testing.T) {
 		{"check_suite", "recorded/check_suite-completed.json", "1000001", "", "ec26c3e57ca3a959ca5aad62de7213c562f8c821", "check_suite completed scrubbed-login-2/Hello-World: "},
 	} {
 		_, body := githubFixtureBody(t, row.fixture)
-		item := GithubCICopyMarker(GithubEnvelopeInput{Event: row.event, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, 1, "r")
+		item := copyMarkerOf(t, GithubEnvelopeInput{Event: row.event, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, 1, "r")
 		var marker GithubCIMarker
 		if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil {
 			t.Fatal(err)
@@ -129,7 +139,7 @@ func TestACICopyMarkerNamesItsDeliverysObject(t *testing.T) {
 func TestCheckRunMarkerKeepsTheFieldsNeededToPlaceIt(t *testing.T) {
 	t.Parallel()
 	_, body := githubFixtureBody(t, "recorded/check_run-created.json")
-	item := GithubCICopyMarker(GithubEnvelopeInput{Event: "check_run", Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, 1, "too large")
+	item := copyMarkerOf(t, GithubEnvelopeInput{Event: "check_run", Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, 1, "too large")
 	var marker map[string]any
 	if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil {
 		t.Fatal(err)
@@ -201,7 +211,7 @@ func TestASessionsGitHubWildcardFollowsEveryKindButTheCICopies(t *testing.T) {
 			t.Errorf("%s expands to %q, want itself", topic, got)
 		}
 	}
-	if !NamesGithubCI("notifications.github.acme.widgets.ci.>") || !IsGithubCICopySubject(copied) || IsGithubCICopySubject(pr) {
+	if !NamesGithubCI("notifications.github.acme.widgets.ci.>") || !IsGithubCIKindSubject(copied) || IsGithubCIKindSubject(pr) {
 		t.Error("the CI kind is not read where it is named")
 	}
 }
@@ -213,7 +223,7 @@ func TestGitHubCIKindCoversEverySubjectUnderTheKind(t *testing.T) {
 		"notifications.github.acme.widgets.ci.hook_deliveries",
 		"notifications.github.acme.widgets.ci.hook_deliveries.page.1",
 	} {
-		if !IsGithubCICopySubject(subject) {
+		if !IsGithubCIKindSubject(subject) {
 			t.Errorf("%s is under the CI kind, but was not recognized", subject)
 		}
 	}
@@ -222,7 +232,7 @@ func TestGitHubCIKindCoversEverySubjectUnderTheKind(t *testing.T) {
 		"notifications.github.acme.widgets.pr.7",
 		"notifications.dispatch.acme.widgets.ci.hook_deliveries",
 	} {
-		if IsGithubCICopySubject(subject) {
+		if IsGithubCIKindSubject(subject) {
 			t.Errorf("%s is not under the CI kind, but was recognized", subject)
 		}
 	}
