@@ -338,7 +338,8 @@ func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp)}, options...)
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp),
+		cistore.WithVerdictApp(h.verdict)}, options...)
 	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
 	// The bucket the listener has just made, which the test's own reads and writes go through (ci).
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)

@@ -3,7 +3,6 @@ package cistore
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,17 +19,18 @@ import (
 // record's bounds the note gives way as a commit status does (atBounds): the record stays as it
 // was, a WARN line names the note, and the note answers no error.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) error {
-	if job.JobID <= 0 || job.Attempt <= 0 {
+	if job.JobID == 0 || job.Attempt <= 0 {
 		return nil
 	}
-	return s.noteHeld(ctx, job.Owner, job.Repo, job.SHA, fmt.Sprintf("job %d in attempt %d", job.JobID, job.Attempt), func(st *State) bool {
-		if st.JobAttempts[job.JobID] == job.Attempt {
+	id := checkRunID(job.JobID)
+	return s.noteHeld(ctx, job.Owner, job.Repo, job.SHA, fmt.Sprintf("job %d in attempt %d", id, job.Attempt), func(st *State) bool {
+		if st.JobAttempts[id] == job.Attempt {
 			return false
 		}
 		if st.JobAttempts == nil {
-			st.JobAttempts = map[int64]int{}
+			st.JobAttempts = map[checkRunID]int{}
 		}
-		st.JobAttempts[job.JobID] = job.Attempt
+		st.JobAttempts[id] = job.Attempt
 		return true
 	})
 }
@@ -44,11 +44,10 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 // that names no suite is no write, nor is one of an App whose suite cannot hold a head
 // (contracts.GithubSuiteCanHold), which no suite the rule counts can hold.
 func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObservation) error {
-	if observation.SuiteID == "" || observation.CheckRunID == 0 || observation.CheckRunID > math.MaxInt64 ||
-		!contracts.GithubSuiteCanHold(observation.AppID) {
+	if observation.SuiteID == "" || observation.CheckRunID == 0 || !contracts.GithubSuiteCanHold(observation.AppID) {
 		return nil
 	}
-	id := int64(observation.CheckRunID)
+	id := checkRunID(observation.CheckRunID)
 	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
 	mutate := func(st *State) bool {
 		ids := st.DroppedRuns[observation.SuiteID]
@@ -57,7 +56,7 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 			return false
 		}
 		if st.DroppedRuns == nil {
-			st.DroppedRuns = map[string][]int64{}
+			st.DroppedRuns = map[string][]checkRunID{}
 		}
 		st.DroppedRuns[observation.SuiteID] = slices.Insert(slices.Clip(ids), i, id)
 		return true

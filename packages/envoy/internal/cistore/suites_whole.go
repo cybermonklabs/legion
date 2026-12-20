@@ -9,32 +9,36 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The reasons a suite that can hold its head (contracts.GithubSuiteCanHold) keeps the head from
-// settling though each of its check runs finished (suiteGaps), as the held line names them
-// (logHeld).
+// heldReason is why a suite that can hold its head (contracts.GithubSuiteCanHold) keeps the head
+// from settling though each of its check runs finished (suiteGaps), as the held line names it
+// (logHeld): one of heldSuiteMissing, heldSuiteShort and heldSuiteRunning.
+type heldReason string
+
 const (
 	// heldSuiteMissing: a run the record holds names the suite, and the record holds no copy of
 	// it. GitHub sends a GitHub Actions suite's completed delivery to every App, and its requested
 	// one to Actions alone, so the record holds such a suite only once it completed.
-	heldSuiteMissing = "run's suite missing"
+	heldSuiteMissing heldReason = "run's suite missing"
 	// heldSuiteShort: the suite completed, and the record holds fewer check runs of its newest
 	// attempt than GitHub counted in it (Suite.LatestRuns): a run's delivery was lost.
-	heldSuiteShort = "suite short of its runs"
+	heldSuiteShort heldReason = "suite short of its runs"
 	// heldSuiteRunning: the suite's completion is of an attempt older than its newest one, so the
 	// newest attempt still runs, as far as the record knows (completionCurrent).
-	heldSuiteRunning = "suite's newest attempt running"
+	heldSuiteRunning heldReason = "suite's newest attempt running"
 )
 
-// suiteGap is one suite of a head that is not whole, and why (heldSuiteMissing, heldSuiteShort,
-// heldSuiteRunning).
+// suiteGap is one suite of a head that is not whole, and why.
 type suiteGap struct {
-	suite, reason string
+	suite  string
+	reason heldReason
 }
 
 // suitesWhole reports whether every suite of st that can hold its head is whole: suiteGaps finds
-// none. SettlementReady settles no head that fails it.
-func suitesWhole(st State) bool {
-	return len(suiteGaps(st)) == 0
+// none. verdictApp is the configured verdict App (WithVerdictApp), whose runs need no suite: the
+// webhook route records none of its suites (contracts.VerdictAppsOwnSuite). settlementReady
+// settles no head that fails it.
+func suitesWhole(st State, verdictApp string) bool {
+	return len(suiteGaps(st, verdictApp)) == 0
 }
 
 // suiteGaps names, sorted by suite id, each suite of st that can hold its head and is not whole:
@@ -45,10 +49,10 @@ func suitesWhole(st State) bool {
 //   - it completed, and the record holds fewer check runs of its newest attempt than
 //     Suite.LatestRuns (heldSuiteShort, heldInAttempt).
 //
-// Runs of other Apps, and runs that name no suite or have no id, count for none. A suite whose
-// observation gave no count is short of nothing.
-func suiteGaps(st State) []suiteGap {
-	runs := suiteRuns(st)
+// Runs of other Apps, runs of verdictApp (suitesWhole), and runs that name no suite or have no id,
+// count for none. A suite whose observation gave no count is short of nothing.
+func suiteGaps(st State, verdictApp string) []suiteGap {
+	runs := suiteRuns(st, verdictApp)
 	var gaps []suiteGap
 	for id := range runs {
 		if _, held := st.Suites[id]; !held {
@@ -67,20 +71,19 @@ func suiteGaps(st State) []suiteGap {
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort})
 		}
 	}
-	slices.SortFunc(gaps, func(a, b suiteGap) int {
-		return cmp.Or(strings.Compare(a.suite, b.suite), strings.Compare(a.reason, b.reason))
-	})
+	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
 }
 
 // suiteRuns is every run st holds of a suite that can hold its head, in Checks or in Runs, under its
-// suite's id, each run id once. A run that names no suite, has no id, or is another App's is left
-// out.
-func suiteRuns(st State) map[string][]Check {
+// suite's id, each run id once. A run that names no suite, has no id, or is another App's or
+// verdictApp's is left out.
+func suiteRuns(st State, verdictApp string) map[string][]Check {
 	runs := map[string][]Check{}
 	seen := map[checkRunID]bool{}
 	for run := range st.eachRun() {
-		if run.SuiteID == "" || run.CheckRunID == 0 || !contracts.GithubSuiteCanHold(run.AppID) || seen[run.CheckRunID] {
+		if run.SuiteID == "" || run.CheckRunID == 0 || !contracts.GithubSuiteCanHold(run.AppID) ||
+			(verdictApp != "" && run.AppID == verdictApp) || seen[run.CheckRunID] {
 			continue
 		}
 		seen[run.CheckRunID] = true
@@ -93,7 +96,7 @@ func suiteRuns(st State) map[string][]Check {
 // answer placed it in (Check.RunAttempt), else the one a workflow_job delivery of its job gave
 // (State.JobAttempts), and 0 where neither did.
 func placedAttempt(st State, run Check) int {
-	return cmp.Or(run.RunAttempt, st.JobAttempts[int64(run.CheckRunID)])
+	return cmp.Or(run.RunAttempt, st.JobAttempts[run.CheckRunID])
 }
 
 // newestAttempt is the newest attempt the record knows of the suite suiteID (newestAttemptOf): the
@@ -130,10 +133,10 @@ func newestAttemptOf(st State, suiteID string, runs []Check) int {
 // for attempt 1, and from attempt 2 on only those placed in n (placedAttempt). Names count for
 // nothing: one name can have runs in two attempts, and an attempt can hold a name twice.
 func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
-	counted := map[int64]bool{}
+	counted := map[checkRunID]bool{}
 	for _, run := range runs {
 		if n == 1 || placedAttempt(st, run) == n {
-			counted[int64(run.CheckRunID)] = true
+			counted[run.CheckRunID] = true
 		}
 	}
 	for _, id := range st.DroppedRuns[suiteID] {

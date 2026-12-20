@@ -36,7 +36,7 @@ type cachedRecord struct {
 	VerifyHeldRev    uint64
 	VerifyHeldStream int64
 	VerifyHeldAt     int64
-	// ready is SettlementReady of the record.
+	// ready is settlementReady of the record, with the store's verdict App.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
 	// that has not finished or a suite that holds it, the holds a lost end webhook leaves and a
@@ -51,8 +51,9 @@ type cachedRecord struct {
 	snapshot [sha256.Size]byte
 }
 
-// cachedOf is the row of st, the record at revision.
-func cachedOf(st State, revision uint64) cachedRecord {
+// cachedOf is the row of st, the record at revision, its readiness read with verdictApp, the
+// store's verdict App (WithVerdictApp, settlementReady).
+func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	snapshot := st.snapshot()
 	return cachedRecord{
 		CIHead:           st.head(),
@@ -68,7 +69,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            SettlementReady(st),
+		ready:            settlementReady(st, verdictApp),
 		waiting:          waitsOnAnEnd(st) && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		snapshot:         snapshot,
@@ -81,14 +82,15 @@ func (r cachedRecord) Hash() string {
 }
 
 // decodeRecord is the row a put record of the bucket leaves in the copy: the row of the state
-// DecodeState keeps, and nothing for a record DecodeState keeps nothing of. The decoded state is
-// garbage once its row is made, so the copy holds no record's runs, suites or statuses.
-func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+// DecodeState keeps, read with the store's verdict App (cachedOf), and nothing for a record
+// DecodeState keeps nothing of. The decoded state is garbage once its row is made, so the copy
+// holds no record's runs, suites or statuses.
+func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
 	st, keep, err := DecodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision)
+	row := cachedOf(st, entry.Revision, verdictApp)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}

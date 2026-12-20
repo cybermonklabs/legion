@@ -241,27 +241,23 @@ func (b *batch) hasHeldOnlyMutation() bool {
 }
 
 // statuses returns the contexts of the commit statuses that changed the record at the batch's
-// last apply, in arrival order.
+// last apply, and notes the names of the notes that did, each in arrival order.
 func (b *batch) statuses() []string {
-	var contexts []string
-	for i, pending := range b.pending {
-		if pending.status != "" && b.changed[i] {
-			contexts = append(contexts, pending.status)
-		}
-	}
-	return contexts
+	return b.changedNames(func(p *pendingMutation) string { return p.status })
 }
 
-// notes returns the names of the notes that changed the record at the batch's last apply, in
-// arrival order.
 func (b *batch) notes() []string {
-	var notes []string
+	return b.changedNames(func(p *pendingMutation) string { return p.note })
+}
+
+func (b *batch) changedNames(name func(*pendingMutation) string) []string {
+	var names []string
 	for i, pending := range b.pending {
-		if pending.note != "" && b.changed[i] {
-			notes = append(notes, pending.note)
+		if n := name(pending); n != "" && b.changed[i] {
+			names = append(names, n)
 		}
 	}
-	return notes
+	return names
 }
 
 // answer is caller i's outcome of a write that answered err: whether its own mutation changed the

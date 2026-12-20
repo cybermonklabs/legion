@@ -475,43 +475,29 @@ func (h *heads) vary(d delivery) (delivery, error) {
 	head := n / h.every
 	sha := headSHA(head)
 	suiteID := json.Number(strconv.FormatInt(80_000_000_000+head, 10))
-	dec := json.NewDecoder(bytes.NewReader(d.Body))
-	dec.UseNumber()
-	var body map[string]any
-	if err := dec.Decode(&body); err != nil {
-		return d, fmt.Errorf("vary a %s body: %w", d.Event, err)
-	}
-	object, ok := body[d.Event].(map[string]any)
-	if !ok {
-		return d, fmt.Errorf("vary a %s body: it holds no %s object", d.Event, d.Event)
-	}
-	object["head_sha"] = sha
-	if d.Event == "check_run" {
-		object["id"] = json.Number(strconv.FormatInt(90_000_000_000+n/2, 10))
-		if suite, ok := object["check_suite"].(map[string]any); ok {
-			suite["head_sha"] = sha
-			suite["id"] = suiteID
-		}
-	} else {
-		object["id"] = suiteID
-	}
-	if pulls, ok := object["pull_requests"].([]any); ok {
-		for _, pull := range pulls {
-			fields, ok := pull.(map[string]any)
-			if !ok {
-				continue
+	return rewriteObject(d, func(_, object map[string]any) {
+		object["head_sha"] = sha
+		if d.Event == "check_run" {
+			object["id"] = json.Number(strconv.FormatInt(90_000_000_000+n/2, 10))
+			if suite, ok := object["check_suite"].(map[string]any); ok {
+				suite["head_sha"] = sha
+				suite["id"] = suiteID
 			}
-			if pullHead, ok := fields["head"].(map[string]any); ok {
-				pullHead["sha"] = sha
+		} else {
+			object["id"] = suiteID
+		}
+		if pulls, ok := object["pull_requests"].([]any); ok {
+			for _, pull := range pulls {
+				fields, ok := pull.(map[string]any)
+				if !ok {
+					continue
+				}
+				if pullHead, ok := fields["head"].(map[string]any); ok {
+					pullHead["sha"] = sha
+				}
 			}
 		}
-	}
-	varied, err := json.Marshal(body)
-	if err != nil {
-		return d, fmt.Errorf("vary a %s body: %w", d.Event, err)
-	}
-	d.Body = varied
-	return d, nil
+	})
 }
 
 // headSHA is the head commit of the head-th group of check runs (vary).
@@ -523,25 +509,33 @@ func headSHA(head int64) string {
 // varyJob gives a workflow_job body the head of the check runs sent so far and the id of its job
 // (vary).
 func (h *heads) varyJob(d delivery) (delivery, error) {
+	return rewriteObject(d, func(body, object map[string]any) {
+		job := h.completedJobs.Load()
+		if body["action"] == "completed" {
+			job = h.completedJobs.Add(1) - 1
+		}
+		object["head_sha"] = headSHA(h.checkRuns.Load() / h.every)
+		object["id"] = json.Number(strconv.FormatInt(95_000_000_000+job, 10))
+	})
+}
+
+// rewriteObject decodes d's body, hands edit the body and the object under d.Event (check_run,
+// check_suite, workflow_job), and encodes the body back into d. Numbers stay as GitHub wrote them.
+func rewriteObject(d delivery, edit func(body, object map[string]any)) (delivery, error) {
 	dec := json.NewDecoder(bytes.NewReader(d.Body))
 	dec.UseNumber()
 	var body map[string]any
 	if err := dec.Decode(&body); err != nil {
-		return d, fmt.Errorf("vary a workflow_job body: %w", err)
+		return d, fmt.Errorf("vary a %s body: %w", d.Event, err)
 	}
-	object, ok := body["workflow_job"].(map[string]any)
+	object, ok := body[d.Event].(map[string]any)
 	if !ok {
-		return d, fmt.Errorf("vary a workflow_job body: it holds no workflow_job object")
+		return d, fmt.Errorf("vary a %s body: it holds no %s object", d.Event, d.Event)
 	}
-	job := h.completedJobs.Load()
-	if body["action"] == "completed" {
-		job = h.completedJobs.Add(1) - 1
-	}
-	object["head_sha"] = headSHA(h.checkRuns.Load() / h.every)
-	object["id"] = json.Number(strconv.FormatInt(95_000_000_000+job, 10))
+	edit(body, object)
 	varied, err := json.Marshal(body)
 	if err != nil {
-		return d, fmt.Errorf("vary a workflow_job body: %w", err)
+		return d, fmt.Errorf("vary a %s body: %w", d.Event, err)
 	}
 	d.Body = varied
 	return d, nil

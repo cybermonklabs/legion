@@ -358,15 +358,16 @@ type State struct {
 	// suite id (SuiteFacts). It moves no quiet period, and an earlier release drops it at its next
 	// write. The attempts it holds decide whether a re-run suite is whole (suitesWhole).
 	SuiteFacts map[string]SuiteFacts `json:"suite_facts,omitempty"`
-	// JobAttempts holds, under each workflow job's id, which is its check run's id, the attempt of
-	// its suite's workflow run the job ran in, from every workflow_job delivery the listener took
-	// while it held this record (Store.NoteJobAttempt). DroppedRuns holds, under each suite's
-	// decimal id, the sorted ids of the suite's check runs the webhook route did not record by the
-	// verdict rule (Store.NoteDroppedRun). Both decide only whether a suite is whole (suitesWhole):
-	// they move neither the snapshot (Hash) nor the quiet period, and an earlier release drops them
-	// at its next write, which holds such a suite back until a repair answer places its runs.
-	JobAttempts map[int64]int      `json:"job_attempts,omitempty"`
-	DroppedRuns map[string][]int64 `json:"dropped_runs,omitempty"`
+	// JobAttempts holds, under each workflow job's id, which is its check run's id and so a
+	// checkRunID, the attempt of its suite's workflow run the job ran in, from every workflow_job
+	// delivery the listener took while it held this record (Store.NoteJobAttempt). DroppedRuns
+	// holds, under each suite's decimal id, the sorted ids of the suite's check runs the webhook
+	// route did not record by the verdict rule (Store.NoteDroppedRun). Both decide only whether a
+	// suite is whole (suitesWhole): they move neither the snapshot (Hash) nor the quiet period, and
+	// an earlier release drops them at its next write, which holds such a suite back until a repair
+	// answer places its runs.
+	JobAttempts map[checkRunID]int      `json:"job_attempts,omitempty"`
+	DroppedRuns map[string][]checkRunID `json:"dropped_runs,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -742,6 +743,9 @@ type Store struct {
 	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in every Writer and in a
 	// listener configured to mark no run.
 	mergeBotApp string
+	// verdictApp is the configured verdict App, whose runs need no suite (WithVerdictApp,
+	// suitesWhole). It is empty in every Writer and in a listener configured with none.
+	verdictApp string
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
 	// ttl is the expiry the store opened the bucket with (WithTTL): a verify wait whose head's last
@@ -777,6 +781,7 @@ type openOpts struct {
 	summaryObserver SummaryObserver
 	mergeWindowApp  string
 	mergeBotApp     string
+	verdictApp      string
 }
 
 // Option configures Open.
@@ -841,6 +846,14 @@ func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
 }
 
+// WithVerdictApp names the configured verdict App (ENVOY_REVIEWER_APP_ID), whose completed suites
+// the webhook route and Dispatch's read never record (contracts.VerdictAppsOwnSuite): the
+// whole-suite rule skips its runs, so where that App is GitHub Actions a head whose Actions run
+// names a suite the record lacks still settles (settlementReady). Empty, the default, skips none.
+func WithVerdictApp(id string) Option {
+	return func(o *openOpts) { o.verdictApp = id }
+}
+
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
@@ -882,6 +895,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
+		verdictApp:      o.verdictApp,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -1528,7 +1542,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 // loop hears of each once, and the commit index drops the key with it. Every row it stores comes
 // through Stored, which indexes the key under its commit.
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -2656,13 +2670,13 @@ func MergeStates(states ...State) State {
 		}
 		for job, attempt := range st.JobAttempts {
 			if merged.JobAttempts == nil {
-				merged.JobAttempts = map[int64]int{}
+				merged.JobAttempts = map[checkRunID]int{}
 			}
 			merged.JobAttempts[job] = max(merged.JobAttempts[job], attempt)
 		}
 		for suite, ids := range st.DroppedRuns {
 			if merged.DroppedRuns == nil {
-				merged.DroppedRuns = map[string][]int64{}
+				merged.DroppedRuns = map[string][]checkRunID{}
 			}
 			all := append(slices.Clone(merged.DroppedRuns[suite]), ids...)
 			slices.Sort(all)
@@ -2953,7 +2967,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 	if err != nil || !ok {
 		return state, ok, err
 	}
-	written := cachedOf(state, revision)
+	written := cachedOf(state, revision, s.verdictApp)
 	// Stored a moment ago: the update returns no time, so this clock's stands in for it.
 	written.stored = time.Now().UnixMilli()
 	s.mu.Lock()
@@ -3052,7 +3066,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := cachedOf(*state, 0, s.verdictApp)
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -3149,7 +3163,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 		state.Generation == generation &&
 		state.Claim.sameHolder(claimID, generation, claimedAt) &&
 		state.Claim.Hash == hash &&
-		SettlementReady(state) &&
+		settlementReady(state, s.verdictApp) &&
 		state.Hash() == hash
 	if requested == 0 || !held {
 		return state, held, nil
@@ -3189,7 +3203,7 @@ func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleB
 			state.Generation != generation || claim.ClaimedAt >= staleBefore {
 			return false, nil
 		}
-		current := cachedOf(*state, 0)
+		current := cachedOf(*state, 0, s.verdictApp)
 		if current.Hash() != hash || !due(current, now, debounce) {
 			return false, nil
 		}
@@ -3346,8 +3360,16 @@ func reportedStatus(s Suite) string {
 // a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
 // and the record holds every check of its commit, which an overflowed one does not. It is exported
 // for a reader of the bucket in another package, which tells a record the listener will settle
-// from one it will not by the listener's own rule.
+// from one it will not by the listener's own rule, read with no verdict App: where the listener's
+// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
+// listener settles.
 func SettlementReady(st State) bool {
+	return settlementReady(st, "")
+}
+
+// settlementReady is SettlementReady with the runs of verdictApp needing no suite (suitesWhole):
+// the store's own reading, with its WithVerdictApp.
+func settlementReady(st State, verdictApp string) bool {
 	if st.Overflowed || !terminal(st) {
 		return false
 	}
@@ -3359,7 +3381,7 @@ func SettlementReady(st State) bool {
 			return false
 		}
 	}
-	return suitesWhole(st)
+	return suitesWhole(st, verdictApp)
 }
 
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.

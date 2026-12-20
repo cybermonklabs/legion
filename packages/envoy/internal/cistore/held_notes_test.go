@@ -15,7 +15,7 @@ import (
 // and the note answers no error. Each kind of note is written onto a record its job attempts fill
 // to the bound.
 func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
-	const bigID = int64(1) << 40
+	const bigID = 1 << 40
 	for _, tc := range []struct {
 		name  string
 		note  func(*Store, head) error
@@ -44,9 +44,9 @@ func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
 			}
 			fill := func(n int) func(*State) {
 				return func(st *State) {
-					st.JobAttempts = make(map[int64]int, n)
+					st.JobAttempts = make(map[checkRunID]int, n)
 					for i := 1; i <= n; i++ {
-						st.JobAttempts[int64(i)] = 1
+						st.JobAttempts[checkRunID(i)] = 1
 					}
 				}
 			}
@@ -79,7 +79,7 @@ func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
 }
 
 // droppedRun is a GitHub Actions run of suite 9000 at h, numbered number ("" for none), with id.
-func droppedRun(h head, number string, id int64) contracts.CIObservation {
+func droppedRun(h head, number string, id uint64) contracts.CIObservation {
 	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, AppID: contracts.GithubActionsAppID,
-		CheckName: "tester", CheckRunID: uint64(id), SuiteID: "9000", Status: "completed", Conclusion: "success"}
+		CheckName: "tester", CheckRunID: id, SuiteID: "9000", Status: "completed", Conclusion: "success"}
 }

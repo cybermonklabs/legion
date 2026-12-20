@@ -3,12 +3,12 @@ package contracts
 import "math"
 
 // JobAttempt is what a workflow_job delivery says of its job's place in its check suite: the job's
-// id, which is its check run's id, and the attempt of its workflow run it ran in (run_attempt), at
-// the commit SHA of the repository Owner/Repo. The CI store counts a suite's re-run by it
-// (cistore.Store.NoteJobAttempt).
+// id, which is its check run's id and so typed as CIObservation.CheckRunID is, and the attempt of
+// its workflow run it ran in (run_attempt), at the commit SHA of the repository Owner/Repo. The CI
+// store counts a suite's re-run by it (cistore.Store.NoteJobAttempt).
 type JobAttempt struct {
 	Owner, Repo, SHA string
-	JobID            int64
+	JobID            uint64
 	Attempt          int
 }
 
@@ -23,9 +23,9 @@ func GithubJobAttempt(event string, body map[string]any) (JobAttempt, bool) {
 	id := githubPositiveUint64(job["id"])
 	attempt := githubPositiveUint64(job["run_attempt"])
 	sha := stringValue(job["head_sha"])
-	if id == 0 || id > math.MaxInt64 || attempt == 0 || attempt > math.MaxInt32 || sha == "" {
+	if id == 0 || attempt == 0 || attempt > math.MaxInt32 || sha == "" {
 		return JobAttempt{}, false
 	}
 	owner, repo := githubRepo(body)
-	return JobAttempt{Owner: owner, Repo: repo, SHA: sha, JobID: int64(id), Attempt: int(attempt)}, true
+	return JobAttempt{Owner: owner, Repo: repo, SHA: sha, JobID: id, Attempt: int(attempt)}, true
 }

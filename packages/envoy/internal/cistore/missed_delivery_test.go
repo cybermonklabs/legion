@@ -64,7 +64,7 @@ func (r *missedRig) attempt(h head, suite string, n int, started string) {
 }
 
 // job notes what a workflow_job delivery of job id says at h: it ran in attempt n of its suite.
-func (r *missedRig) job(h head, id int64, n int) {
+func (r *missedRig) job(h head, id uint64, n int) {
 	r.t.Helper()
 	if err := r.store.NoteJobAttempt(r.t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: n}); err != nil {
 		r.t.Fatalf("note job %d in attempt %d: %v", id, n, err)
@@ -107,7 +107,7 @@ func (r *missedRig) settle(h head) int {
 
 // wantHeld runs the pass heldBound after h's last event and fails unless its held line names reason
 // among what holds h.
-func (r *missedRig) wantHeld(h head, reason string) {
+func (r *missedRig) wantHeld(h head, reason heldReason) {
 	r.t.Helper()
 	r.fake.Advance(heldBound)
 	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
@@ -117,7 +117,7 @@ func (r *missedRig) wantHeld(h head, reason string) {
 		}
 		held, _ := line["held"].([]any)
 		for _, entry := range held {
-			if text, _ := entry.(string); strings.Contains(text, reason) {
+			if text, _ := entry.(string); strings.Contains(text, string(reason)) {
 				return
 			}
 		}
@@ -284,7 +284,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.attempt(h, suite, 2, "2026-11-19T16:00:00Z")
 		for i := range 9 {
 			r.record(actionsRun(h, fmt.Sprintf("job-%d", i), uint64(2000+i), suite, "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
-			r.job(h, int64(2000+i), 2)
+			r.job(h, uint64(2000+i), 2)
 		}
 		r.record(completedSuite(h, suite, 9, "2026-11-19T16:06:00Z"))
 		if got := r.settle(h); got != 1 {
@@ -317,7 +317,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.attempt(h, suite, 2, "2026-11-19T16:00:00Z")
 		for i := range 45 {
 			r.record(actionsRun(h, fmt.Sprintf("leg-%d", i), uint64(2000+i), suite, "2026-11-19T16:01:00Z", "2026-11-19T16:10:00Z"))
-			r.job(h, int64(2000+i), 2)
+			r.job(h, uint64(2000+i), 2)
 		}
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("attempt 1's completion while attempt 2 runs: %d settlements, want none", got)
@@ -479,5 +479,37 @@ func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) 
 	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
 	if got := r.pub.count(); got != 0 || len(r.heldLines()) != lines {
 		t.Fatalf("after the record expired the pass published %d settlements and wrote %d held lines more, want none of either", got, len(r.heldLines())-lines)
+	}
+}
+
+// When the verdict App is GitHub Actions (WithVerdictApp), the webhook route records none of its
+// suites (contracts.VerdictAppsOwnSuite), so the whole-suite rule skips its runs: a head whose
+// Actions run names a suite the record lacks settles. With Legion's own verdict App, the same head
+// is held as "run's suite missing", as without the option.
+func TestTheVerdictAppsRunsNeedNoSuite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict string
+		settles bool
+		seed    int
+	}{
+		{"GitHub Actions as the verdict App", contracts.GithubActionsAppID, true, 40},
+		{"Legion's own verdict App", "77", false, 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
+			r := &missedRig{heldRig: newHeldRig(t, WithClock(fake), WithVerify(false), WithVerdictApp(tc.verdict)), fake: fake}
+			h := missedHead(tc.seed)
+			r.record(actionsRun(h, "ci-ok", uint64(4000+tc.seed), "40001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"))
+			got := r.settle(h)
+			switch {
+			case tc.settles && got != 1:
+				t.Fatalf("an Actions run of the verdict App with no suite: %d settlements, want 1", got)
+			case !tc.settles && got != 0:
+				t.Fatalf("an Actions run whose suite the record lacks, verdict App 77: %d settlements, want none", got)
+			case !tc.settles:
+				r.wantHeld(h, heldSuiteMissing)
+			}
+		})
 	}
 }

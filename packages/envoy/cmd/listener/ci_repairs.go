@@ -259,13 +259,14 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
 		// A dropped run is kept by id, and placed in the attempt a listing answer names as a
 		// workflow_job delivery places its job, so a re-run suite still counts it in that attempt.
-		if err := r.store.NoteDroppedRun(ctx, observation); err != nil || answer.Attempt <= 0 {
-			return r.written(answer, 0, err)
+		err := r.store.NoteDroppedRun(ctx, observation)
+		if err == nil && answer.Attempt > 0 {
+			err = r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
+				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
+				JobID: observation.CheckRunID, Attempt: answer.Attempt,
+			})
 		}
-		return r.written(answer, 0, r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
-			Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
-			JobID: int64(observation.CheckRunID), Attempt: answer.Attempt,
-		}))
+		return r.written(answer, 0, err)
 	}
 	observation.RunAttempt = answer.Attempt
 	heads, err := r.store.RecordHeld(ctx, observation)

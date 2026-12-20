@@ -166,7 +166,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	if _, recorded := st.Checks["lint"]; recorded {
 		t.Errorf("the replay wrote run 12 onto the record: %+v", st.Checks)
 	}
-	if _, recorded := st.Checks["tester"]; recorded || !slices.Equal(st.DroppedRuns["900"], []int64{14}) || st.JobAttempts[14] != 2 {
+	if _, recorded := st.Checks["tester"]; recorded || len(st.DroppedRuns["900"]) != 1 || st.DroppedRuns["900"][0] != 14 || st.JobAttempts[14] != 2 {
 		t.Errorf("the tester run of another App: checks %+v, dropped runs %v, job attempts %v; want it unrecorded, dropped on suite 900 and placed in attempt 2",
 			st.Checks, st.DroppedRuns, st.JobAttempts)
 	}

@@ -316,11 +316,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		heldRecords := 0
 		// A run the verdict rule leaves out is recorded on no record, and its id is kept on its
 		// suite's, so the suite still counts it (cistore.Store.NoteDroppedRun).
-		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && o.CheckName != "" && !githubVerdictKept(o, verdictAppID) {
+		o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID)
+		switch {
+		case !ok:
+		case o.CheckName != "" && !githubVerdictKept(o, verdictAppID):
 			if heldFailed(githubDroppedRunAction, ci.NoteDroppedRun(answer, o)) {
 				return
 			}
-		} else if ok {
+		default:
 			heads, err := ci.RecordHeld(answer, o)
 			for _, head := range heads {
 				recorded := o

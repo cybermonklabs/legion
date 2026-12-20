@@ -27,9 +27,10 @@ The listener must hold two changes:
 - P3, branch `INFRA-3663/ci-on-github-lane`: the raw copy on
   `notifications.github.<owner>.<repo>.ci.<event>.<token>`, with `source_event_id` the delivery
   GUID and dedupe key `github-ci.<GUID>`.
-- The interest-retention keeper, branch `INFRA-3663/notifications-interest`: the listener
-  switches the stream to interest retention once its keeper consumer (`keep-to-max-age-g<N>` or
-  `keep-to-max-age`) exists.
+- The interest-retention keeper, branch `INFRA-3663/notifications-interest`: the listener, which
+  the script starts with `ENVOY_NOTIFICATIONS_RETENTION=interest`, switches the stream to interest
+  retention once its keeper consumer (`keep-to-max-age-g<N>` or `keep-to-max-age`) exists. A build
+  that switches without that setting switches here too.
 
 Give it in one of two ways:
 
