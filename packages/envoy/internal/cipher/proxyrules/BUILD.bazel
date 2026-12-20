@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
 
 go_library(
     name = "proxyrules",
@@ -93,12 +94,14 @@ step_test(
 # --depth ci --enforce-limit` with the settings `models select` gives, from the root: the Lean
 # build, the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go
 # comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
-# copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
-# comparison rows, the fuzz and the model's build, this package's tree (the Lean project and the
-# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
+# copies of the tree. It needs elan on PATH (.github/actions/install-elan); where no lake is on
+# PATH, the models command installs elan with that action's install.sh, which reads
+# .github/ci-tools.yaml through .github/scripts/ci-tools.sh with the declared PyYAML. Its data are
+# the comparison rows, the fuzz and the model's build, this package's tree (the Lean project and
+# the mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
 # deadline.
 # keep
-step_test(
+tool_step_test(
     name = "formal_model_airlock",
     command = [
         "bash",
@@ -112,7 +115,10 @@ step_test(
         ":proxyrules_airlock_test",
         ":proxyrules_fuzz_test",
         ":tree",
+        "//.github/actions/install-elan:all_files",
         "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//:.github/ci-tools.yaml",
         "//:go_work",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:matrix-leg.sh",
@@ -125,6 +131,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["pyyaml"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
