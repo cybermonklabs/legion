@@ -178,9 +178,9 @@ func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing
 // retires: the agent's copy is that of the last phase task whose prompt it took
 // (ClaimView.AgentCopy), which the retirement keeps. So the implementer's job, reported running
 // after task a's turn ended and its task retired, holds the tester's phase task of the issue's own
-// copy until the session reports that nothing runs, and holds no phase task of task b's copy. A
-// claim whose copy its machine does not know, as one that has taken no phase task, holds every
-// copy.
+// copy until the session reports that nothing runs, and holds no phase task of task b's copy. An
+// agent of a process this daemon launched that has taken no phase task is in the issue's own copy,
+// where the process started (ClaimView.Fresh): its job holds that copy and not task b's.
 func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -193,7 +193,8 @@ func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testi
 		{name: "task a's copy, under a job of task a's", took: true, held: true, agentIn: issueCopy},
 		{name: "the issue's copy, beside a retired task b's job", took: true, agentIn: taskBCopy},
 		{name: "task b's copy, under a retired task b's job", branch: taskBCopy, took: true, held: true, agentIn: taskBCopy},
-		{name: "task b's copy, beside a job of an agent in no copy its machine knows", branch: taskBCopy, held: true},
+		{name: "the issue's copy, beside a job of an agent that has taken no phase task", held: true},
+		{name: "task b's copy, beside a job of an agent that has taken no phase task", branch: taskBCopy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCopyRig(t)

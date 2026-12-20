@@ -433,10 +433,13 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		// process memory no longer holds has ended (letGo).
 		m.workedCopies = nil
 	}
-	fresh := m.fresh && same
+	fresh, freshTakenBy := m.fresh && same, ""
+	if same {
+		freshTakenBy = m.freshTakenBy
+	}
 	prompt, written, acked := m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked
 	m.buildOver(row, doubtEventRefusedWrite)
-	m.fresh = fresh
+	m.fresh, m.freshTakenBy = fresh, freshTakenBy
 	if same && m.leasePrompt == "" && prompt != "" {
 		m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked = prompt, written, acked
 	}

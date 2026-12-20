@@ -68,9 +68,9 @@ func (l CopyLease) clone() CopyLease {
 // the copy of the last phase task whose prompt it took (agentCopy). Where its machine knows that
 // copy no more — a send to another copy, a busy answer or a take-back forgot it — the agent is in
 // one of the copies whose phase task it took in the process it runs (workedCopies), or, for a
-// process this daemon launched, in its issue's own copy, where that process started (fresh). A
-// process a daemon start found running, whose row holds no read mark of its own, has no known
-// placement. The caller holds mu.
+// process this daemon launched whose agent has taken no phase prompt, in its issue's own copy,
+// where that process started (fresh). A process a daemon start found running, whose row holds no
+// read mark of its own, has no known placement. The caller holds mu.
 func (m *Machine) placement() (copies []string, unplaced bool) {
 	own := claim.IssueBranch(m.claim.Issue)
 	switch {

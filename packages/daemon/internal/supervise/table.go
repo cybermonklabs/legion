@@ -2232,6 +2232,11 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		}
 	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
+		// The agent of a process this daemon launched leaves the issue's own copy for the task's
+		// (fresh); a take-back of this prompt puts it back (clearReadMark).
+		if m.fresh {
+			m.fresh, m.freshTakenBy = false, p.ID
+		}
 		m.workIn(at)
 	}
 	return p

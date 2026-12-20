@@ -3671,6 +3671,9 @@ func (m *Machine) clearReadMark(p *Delivery) {
 	if m.leasePrompt == p.ID {
 		m.leasePromptWritten, m.leasePromptAcked = false, false
 	}
+	if m.freshTakenBy == p.ID {
+		m.fresh, m.freshTakenBy = true, ""
+	}
 	m.copyTurnNews(p)
 	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
 		m.agentCopy = ""

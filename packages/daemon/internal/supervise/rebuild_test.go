@@ -386,6 +386,7 @@ var rebuildFields = map[string]string{
 	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"workedCopies":           "kept: where the row records the process memory holds, whose jobs go on in each copy its agent took a phase task in; otherwise begun again as a daemon start begins it (rebuild)",
 	"fresh":                  "kept: where the row records the process memory holds, which this daemon launched (rebuild)",
+	"freshTakenBy":           "kept: with fresh",
 	"leasePrompt":            "kept: where the row records the process memory holds and its read mark names none: a prompt of the lease whose turn may still start (rebuild)",
 	"leasePromptWritten":     "kept: with leasePrompt",
 	"leasePromptAcked":       "kept: with leasePrompt",

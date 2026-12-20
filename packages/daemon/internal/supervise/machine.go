@@ -1360,9 +1360,9 @@ type ClaimView struct {
 	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
 	// the machine, which never writes to a slice it has published.
 	WorkedCopies []string
-	// Fresh is whether the claim's process is one this machine's launch started (Machine.fresh):
-	// its agent started in its issue's own copy, so that copy is among those its jobs may run in
-	// (JobsIn). It is memory only.
+	// Fresh is whether the claim's process is one this machine's launch started whose agent has
+	// taken no phase prompt (Machine.fresh): it is in its issue's own copy, so that copy is among
+	// those its jobs may run in (JobsIn). It is memory only.
 	Fresh bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
@@ -2899,13 +2899,16 @@ type Machine struct {
 	// there. Each addition makes a new slice, so a published view never sees one change. It is
 	// memory only.
 	workedCopies []string
-	// fresh is whether the claim's process is one this machine's launch started: its agent started
-	// in its issue's own copy, where every role's process starts (the shim's adoptionDir), so that
-	// copy is among the places it may be wherever its machine knows no copy it works in (placement).
-	// A launch that starts a process sets it, and the let-go of that process clears it (letGo). A
-	// daemon start's machine begins with it false, and a rebuild keeps it where the row records the
-	// process memory holds (rebuild). Memory only.
-	fresh bool
+	// fresh is whether the claim's process is one this machine's launch started whose agent has
+	// taken no phase prompt: it is in its issue's own copy, where every role's process starts (the
+	// shim's adoptionDir), so that copy is among the places it may be (placement) and where its jobs
+	// may run (ClaimView.JobsIn). A launch that starts a process sets it; the acknowledgement of a
+	// phase prompt clears it, naming that prompt in freshTakenBy, and the take-back of that prompt
+	// sets it again (clearReadMark); the let-go of the process clears both (letGo). A daemon start's
+	// machine begins with it false, and a rebuild keeps both where the row records the process
+	// memory holds (rebuild). Memory only.
+	fresh        bool
+	freshTakenBy string
 	// leasePrompt is the prompt of a send under the claim's lease (CopyLease), by its delivery id,
 	// whose turn may still start; leasePromptWritten is whether its frame may have reached the
 	// agent, and leasePromptAcked whether the agent acknowledged it. The send's start names it
@@ -3210,7 +3213,7 @@ func (m *Machine) buildOver(c Claim, event string) {
 	// (Delivery.Prompted) and whose answer the row does not hold. The sweep then asks the agent of
 	// the second kind, and the runtime of a lease over a process the row no longer records
 	// (askLeaseOver).
-	m.agentCopy, m.fresh = "", false
+	m.agentCopy, m.fresh, m.freshTakenBy = "", false, ""
 	m.promptSettled()
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
 		bound := p.MarkedIn != "" && c.Locator != nil && p.MarkedIn == c.Locator.Incarnation
@@ -5537,7 +5540,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				// the runtime is asked of it (probeLeaseProcess).
 				m.probeLeaseProcess(starting)
 			}
-			m.previous, m.fresh = nil, true
+			m.previous, m.fresh, m.freshTakenBy = nil, true, ""
 			// The process this launch let go is the one the start was handed and waits out
 			// (start, Resume), so a stop an earlier try of this same launch could not make is no
 			// longer what anyone must be told of.
@@ -7515,7 +7518,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	// The lease stays: the process let go may still run until its stop is confirmed, and only that
 	// stop ends it (leaseProcessStopped). What placed the agent goes with the process.
-	m.agentCopy, m.workedCopies, m.fresh = "", nil, false
+	m.agentCopy, m.workedCopies, m.fresh, m.freshTakenBy = "", nil, false, ""
 	m.promptSettled()
 	// The record of the process's end goes with the process it is of (Claim.ProcessEnded); the
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
