@@ -36,13 +36,13 @@ The three share one module, which pins their dependency versions, and one image;
   An API write's publish waits for a room still loading, then catches the room up to the version before the write behind any catch-up still sending, all within one bound; no catch-up sends a row stored after the write until the write is sent.
   Two gaps remain: an update made from the room's own state (a browser's keystroke, a block-ID backfill, a mark's removal) can reach the browsers before a batch the room has applied and not yet sent, and ygo sends two writers' updates in the order they reach each browser's queue, not always the order the room committed them.
 
+- A document room heads each answer to a page's SyncStep1 with one Hocuspocus Stateless message carrying `contracts.DocumentAnswerStartMessage`, in the same write as the answer's Updates and SyncStep2 (ygo's `Server.StateAnswerStateless`, set in `internal/dispatch/docs/service.go`), so a page reads its answer from that message to the SyncStep2 and takes no frame queued for it before the answer as part of it.
+  This release's room sends that payload only there and relays no page's message carrying it, which a process of the release before does relay (`packages/proof-editor/ARCHITECTURE.md`); the refusal message (`contracts.DocumentUpdateRefusedMessagePrefix`) is the other Stateless message it sends.
+  Every reader of a room's frames (the editor's transport, docspeer and the tests' and the browser suite's peers) ignores a Stateless payload it does not know, and one that counts Stateless messages counts them by payload.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
-
-- A document room heads each answer to a page's SyncStep1 with one Hocuspocus Stateless message carrying `contracts.DocumentAnswerStartMessage`, in the same write as the answer's Updates and SyncStep2 (ygo's `Server.StateAnswerStateless`, set in `internal/dispatch/docs/service.go`), so a page reads its answer from that message to the SyncStep2 and takes no frame queued for it before the answer as part of it.
-  The room sends that payload only there and relays no page's message carrying it; the refusal message (`contracts.DocumentUpdateRefusedMessagePrefix`) is the other Stateless message it sends.
-  Every reader of a room's frames (the editor's transport, docspeer and the tests' and the browser suite's peers) ignores a Stateless payload it does not know, and one that counts Stateless messages counts them by payload.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
