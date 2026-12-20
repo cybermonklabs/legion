@@ -138,13 +138,13 @@ const (
 )
 
 // landed is whether unit already merged, as the bot's own merge: each layer merged at its tested
-// head, in stack order, each squash commit on the one before it and the first on the commit the
-// bot read before its post (MergeAction.Main), or on mainAt where it posted none. It answers the
-// top layer's commit, from which the landing goes on: the next read of main must be that commit
-// (mergeUnit, finish). A merge whose answer the bot lost is such a merge, and so is one GitHub's
-// auto-merge made on the bot's post. The journal confirms the unit's row with each layer's commit.
-// A unit whose layers did not merge that way ends the landing (unitStopped): another merge reached
-// main.
+// head, in stack order, each squash commit on the one before it and the first on mergeParent: the
+// commit the bot read before its post (MergeAction.Main), or mainAt where no row journals the unit.
+// It answers the top layer's commit, from which the landing goes on: the next read of main must be
+// that commit (mergeUnit, finish). A merge whose answer the bot lost is such a merge, and so is one
+// GitHub's auto-merge made on the bot's post. The journal confirms the unit's row, on that same
+// first parent, with each layer's commit. A unit whose layers did not merge that way ends the
+// landing (unitStopped): another merge reached main.
 func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Member, mainAt string) (unitState, string, error) {
 	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.ConfirmedAt.IsZero() }); i >= 0 {
 		return unitLanded, merges[i].top().Commit, nil
