@@ -12,12 +12,14 @@ import {
   createNamedVersion,
   createPriority,
   createProject,
+  createProjectDocument,
   getArtifact,
   getArtifactText,
   getArtifactVersionBlocks,
   getIssue,
   getIssueCoverage,
   getIssueResults,
+  getReferencesFrom,
   getReferencesTo,
   getSpecForm,
   listPriorities,
@@ -136,6 +138,19 @@ function typedBlock(scope: Locator, block: CorpusBlock): Locator {
   return scope.locator(`[data-proof-block-type="${block.type}"][data-block-id="${block.id}"]`);
 }
 
+/** Puts the four types' list-bearing shape back to never created, as the store ships it, and
+ *  waits until the server serves it so. The row has the store create the shape while it seeds
+ *  (`makeContentCapabilityCreatable`), and the reset keeps the schema's own nodes (e2e/reset.ts),
+ *  so every row does this before and after as well: a row that failed before its end must not
+ *  leave the next one on a store that creates the shape. */
+async function shipContentCapability(): Promise<void> {
+  await restoreContentCapability();
+  await expect.poll(() => servedContentCapability()).toBeNull();
+}
+
+test.beforeEach(shipContentCapability);
+test.afterEach(shipContentCapability);
+
 // SLOW(>=2s): one process and a seeded schema change, then every route and page that reads it
 test("every reader keeps a list-bearing requirement, check, plan task and reading", async ({
   page,
@@ -162,26 +177,18 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
 
   await createProject({ key: "READ", name: "Readers of typed block lists" });
   await makeContentCapabilityCreatable();
-  const seeded = await (async () => {
-    try {
-      await expect.poll(() => servedContentCapability()).toBe(builtSchemaVersion);
-      const unread = withoutAskReadings(spec);
-      const issue = await createIssue({
-        project: "READ",
-        spec: unread.markdown,
-        title: "Readers of lists",
-      });
-      await answerAndAddReadings(issue.key, issue.primary_artifact_id, unread.readings);
-      await createIssueArtifact(issue.key, { content: plan, name: "plan.md" });
-      await createIssueArtifact(issue.key, { content: verification, name: "verification.md" });
-      const priority = await createPriority({ description, owner: "alice", title: "A held list" });
-      return { issue, priority };
-    } finally {
-      await restoreContentCapability();
-    }
-  })();
-  await expect.poll(() => servedContentCapability()).toBeNull();
-  const { issue, priority } = seeded;
+  await expect.poll(() => servedContentCapability()).toBe(builtSchemaVersion);
+  const unread = withoutAskReadings(spec);
+  const issue = await createIssue({
+    project: "READ",
+    spec: unread.markdown,
+    title: "Readers of lists",
+  });
+  await answerAndAddReadings(issue.key, issue.primary_artifact_id, unread.readings);
+  await createIssueArtifact(issue.key, { content: plan, name: "plan.md" });
+  await createIssueArtifact(issue.key, { content: verification, name: "verification.md" });
+  const priority = await createPriority({ description, owner: "alice", title: "A held list" });
+  await shipContentCapability();
   const specId = issue.primary_artifact_id;
   const specText = (await getArtifactText(specId)).markdown;
 
@@ -215,21 +222,43 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
       tasks,
       "the plan's version blocks"
     );
-    const read = await getReferencesTo(`dispatch://${issue.key}/spec#b-${widened.id}`);
-    const strings = stringsOf(read);
+    const address = `dispatch://${issue.key}/spec#b-${widened.id}`;
     expect(
-      strings.some((text) => missingInOrder(text, widened.lines) === undefined),
+      stringsOf(await getReferencesTo(address)).some(
+        (text) => missingInOrder(text, widened.lines) === undefined
+      ),
       "the references block read holds the block's whole text"
     ).toBe(true);
-    const opening = widened.lines[0] ?? "";
-    for (const text of strings.filter(
-      (text) => text.includes(opening.slice(0, 40)) && !text.includes(widened.late[0] ?? "")
-    )) {
-      expect(
-        [...text].length,
-        "an excerpt of the block that stops before its late word keeps the 480-rune bound"
-      ).toBeLessThanOrEqual(EXCERPT_RUNES);
-    }
+    const citing = await createProjectDocument("READ", {
+      content: `The list stands in ${address} and nowhere else.\n`,
+      name: "Citing",
+    });
+    let excerpt: string | undefined;
+    await expect
+      .poll(
+        async () => {
+          const { edges } = await getReferencesFrom(
+            `dispatch://READ/artifact/${citing.artifact.slug}`
+          );
+          excerpt = (edges ?? []).find(
+            (edge) => edge.kind === "mentions" && edge.node.block_id === widened.id
+          )?.excerpt?.text;
+          return excerpt;
+        },
+        { message: "the citing document's mention of the block carries the block's excerpt" }
+      )
+      .toBeDefined();
+    const cut = excerpt ?? "";
+    expect(
+      missingInOrder(cut, widened.lines.slice(0, 2)),
+      "the excerpt reads from the block's opening line into its list"
+    ).toBeUndefined();
+    expect(cut, "the excerpt stops before the block's late word").not.toContain(
+      widened.late[0] ?? ""
+    );
+    expect([...cut].length, "the excerpt keeps the 480-rune bound").toBeLessThanOrEqual(
+      EXCERPT_RUNES
+    );
   });
 
   // The stack runs no embedder, so the meaning hit that names the block is the api row's
@@ -288,15 +317,22 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
     await expectDrawn(typedBlock(pane, askReading), askReading, "the Inbox pane");
   });
 
-  await test.step("the issue page's row and its editor", async () => {
+  await test.step("the issue page's rows and the row editor", async () => {
     const { slug } = await getArtifact(specId);
     await withIssuePage(page.context(), "alice");
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
     await expectOpeningLanded(page);
+    // A focused row draws its block's words whole, from the server's reading of the block
+    // (`NodeRow.tsx`'s `RowText`): each paragraph, item and nested item on a line of its own.
+    for (const block of requirements) {
+      const words = rowWords(await focusRow(page, blockNode(slug, block.id)));
+      await expect
+        .poll(async () => missingInOrder(await words.innerText(), block.lines), {
+          message: `the issue page's focused row of ${block.id} draws every line in order, to its late word ${block.late.at(-1)}`,
+        })
+        .toBeUndefined();
+    }
     const row = await focusRow(page, blockNode(slug, widened.id));
-    await expect(rowWords(row), "the row's words open with the block's first line").toContainText(
-      (widened.lines[0] ?? "").slice(0, 60)
-    );
     await page.keyboard.press("Enter");
     const editor = row.getByRole("textbox", { name: "Document editor" });
     await expect(editor).toBeFocused();

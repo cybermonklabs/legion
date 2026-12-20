@@ -60,29 +60,6 @@ test("the notice is one status element, mounted and empty while nothing is decli
   expect(element.textContent).toBe(declinedEditWords(DELETION));
 });
 
-for (const [event, edit] of [
-  ["a whole-block deletion is declined at the view's dispatch", DELETION],
-  ["a whole-block cut is declined by the cut guard", DELETION],
-  ["an outline move is refused by its probe", MOVE],
-] as const) {
-  test(`with no notice shown, ${event}: the notice says its reason`, () => {
-    render(<DeclinedEditNotice />);
-    view().onEditDeclined(edit);
-    expect(notice().textContent).toBe(declinedEditWords(edit));
-  });
-}
-
-for (const event of [
-  "a structural edit inside the block is declined",
-  "a trial apply that nobody dispatches is declined",
-]) {
-  test(`with no notice shown, ${event}: no notice, since the editor reports nothing`, () => {
-    render(<DeclinedEditNotice />);
-    view();
-    expect(notice().textContent).toBe("");
-  });
-}
-
 test("a reason shown goes at the next local edit of its view", () => {
   render(<DeclinedEditNotice />);
   const document = view();
@@ -100,20 +77,6 @@ test("a second declined deletion or move shows that edit's reason, once", () => 
   document.onEditDeclined(MOVE);
   expect(notice().textContent).toBe(declinedEditWords(MOVE));
 });
-
-for (const event of [
-  "a remote update applies",
-  "an undo of another edit applies",
-  "the caret moves",
-  "the editor loses focus",
-  "another reader's cursor moves",
-]) {
-  test(`a reason shown stays when ${event}, since the editor reports no local edit for it`, () => {
-    render(<DeclinedEditNotice />);
-    view().onEditDeclined(DELETION);
-    expect(notice().textContent).toBe(declinedEditWords(DELETION));
-  });
-}
 
 test("a reason shown goes when the editor whose decline it shows is destroyed", () => {
   render(<DeclinedEditNotice />);

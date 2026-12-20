@@ -218,6 +218,19 @@ async function servedOnBoth(creatableSince: number | null): Promise<void> {
     .toEqual([creatableSince, creatableSince]);
 }
 
+/** Puts the four types' list-bearing shape back to never created, as the store ships it, and
+ *  waits until both processes serve it so. The second row has the store create the shape while it
+ *  seeds (`makeContentCapabilityCreatable`), and the reset keeps the schema's own nodes
+ *  (e2e/reset.ts), so every row does this before and after as well: a row that failed before its
+ *  end must not leave the next one on a store that creates the shape. */
+async function shipContentCapability(): Promise<void> {
+  await restoreContentCapability();
+  await servedOnBoth(null);
+}
+
+test.beforeEach(shipContentCapability);
+test.afterEach(shipContentCapability);
+
 // SLOW(>=2s): two processes and a seeded schema change
 test("a reader page adds no list through either build", async ({ browser }, testInfo) => {
   test.skip(
@@ -381,19 +394,13 @@ test("a seeded widened block survives the reader editor", async ({ browser }) =>
   const requirement = corpusMarkdown("requirement", "paragraph-then-list");
   await createProject({ key: PROJECT, name: "Typed block lists" });
   await makeContentCapabilityCreatable();
-  const issue = await (async () => {
-    try {
-      await servedOnBoth(builtSchemaVersion);
-      return await createIssue({
-        project: PROJECT,
-        spec: widenedSeed(requirement),
-        title: "A seeded widened block",
-      });
-    } finally {
-      await restoreContentCapability();
-    }
-  })();
-  await servedOnBoth(null);
+  await servedOnBoth(builtSchemaVersion);
+  const issue = await createIssue({
+    project: PROJECT,
+    spec: widenedSeed(requirement),
+    title: "A seeded widened block",
+  });
+  await shipContentCapability();
   const id = issue.primary_artifact_id;
 
   const blockBefore = async (target: DispatchProcess) => {

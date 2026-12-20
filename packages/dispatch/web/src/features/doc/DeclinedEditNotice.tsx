@@ -8,17 +8,9 @@ import {
 import { useDeclinedEdit } from "./declined-edit";
 import type { EditDeclined } from "./editor";
 
-/** The name a sentence gives a typed block, by its node type. */
-const BLOCK_WORDS: Record<string, string> = {
-  check: "check",
-  plan_task: "plan task",
-  reading: "reading",
-  requirement: "requirement",
-};
-
 /** Why the editor declined `edit`, naming the block's type. */
 export function declinedEditWords({ kind, node }: EditDeclined): string {
-  const block = BLOCK_WORDS[node] ?? node.replaceAll("_", " ");
+  const block = node.replaceAll("_", " ");
   return kind === "deletion"
     ? `This ${block} has a list or other content that this version of Dispatch can show but not create. A deletion here could not be undone. To delete it, use the API or replace the document's Markdown.`
     : `This section holds a ${block} with a list or other content that this version of Dispatch can show but not create, so this version cannot move the section. To move it, use the API or replace the document's Markdown.`;
