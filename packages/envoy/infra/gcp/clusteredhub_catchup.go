@@ -411,7 +411,7 @@ func clusteredHubCatchupPod(s clusteredHubSettings) corev1.PodSpecArgs {
 		SecurityContext:               security,
 		TopologySpreadConstraints:     corev1.TopologySpreadConstraintArray{zone, spread("kubernetes.io/hostname")},
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("catchup"), Image: pulumi.String(c.image),
+			Name: pulumi.String("catchup"), Image: pulumi.String("example/envoy:latest"),
 			Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-catchup")},
 			Env:     envVars(c.env),
 			Ports: corev1.ContainerPortArray{corev1.ContainerPortArgs{
