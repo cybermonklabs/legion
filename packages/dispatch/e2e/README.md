@@ -1856,6 +1856,29 @@ that an epic group's Merge hands the focus to the Epic actions of the heading li
 their place, whose heading line the merge takes away with the focused Epic actions, and
 `inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
 in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+`inbox-reply-focus`'s first two rows, whose Send the column's switch takes away, read the same fixup when another tab dismisses the comment thread of the reader's own Inbox Reply.
+In the first the Reply's POST commits and its response is held: the live removal of the row leaves the held Send focused in the retained column, and once the response lands, the Inbox reads back and selects the next thread, the focus is on the body and no offset has moved.
+The second lets the Reply land and read back first, with its row kept, its Send focused and the reply stored, and only then dismisses the thread, with the same reading of focus and offsets.
+Run them with `bun run e2e -- e2e/inbox-reply-focus.e2e.ts --project=chromium --project=webkit --workers=1 --retries=0`.
+`inbox-reply-focus`'s three other rows read the same focus and offsets where the Reply waits at another step.
+In the first, the draft names an agent session the page has not read, so Send first reads that session's state (`GET /api/v1/agents/states`), and the row holds that read.
+Another tab dismisses the thread while no POST has gone out, and the column shows the next thread with the focus on the body and no offset moved.
+Once the row releases the read, the Reply goes out and lands, and the focus and offsets are still the same.
+The second holds the POST's response of a Reply on the Inbox's only thread, so once it lands the list is empty, and the focus stays on the body rather than on the list's own stop.
+The third holds that response for the same only thread open in the reading view at 1024 px, which gives way to the empty list once the Reply lands, with the same reading of focus and offsets.
+Its sixth row holds the first row's response after the reader stepped with `j` or `k` to the next thread and picked the thread again with the pointer.
+The read that hands the selection on to the next thread matches that earlier step, which the pick ended, so the focus stays on the body and no offset moves.
+Its seventh and eighth rows hold the POST's response of a Reply under an ask's record, in the reading column at 1440 px and in the reading view at 1024 px.
+The ask waits on bob, its issue's assignee, and a close withdrew it, so its thread is one of the reader's Reply rows and its record takes a Reply.
+Another session then reopens the issue, which brings the ask back open, and an open ask takes no reply, so the Reply's form goes with its focused button.
+The thread stays listed, since an open ask leaves only the Reply rows of the person it waits on.
+A Reply keeps its thread, so its form's going while the Reply is out is no act of the reader's, and the focus stays on the body and no offset moves.
+The command above runs all eight.
+`inbox-phone`'s row of a marked question another session withdraws while the reader's Reply is held reads the same fixup at a phone's whole screen, in `iphone` and in `webkit`.
+The reader marks the question, opens a comment thread, sends a Reply whose POST commits and whose response is held, and moves the focus by Shift+Tab onto More in the selection bar over the thread.
+The withdrawal empties the selection, and the bar goes with the focused More while the Reply's press is still live.
+No change of the marks of the reader's made the bar go (`barByReader` in `useInboxSelection.ts`), so the focus stays on the body and no offset moves.
+Run it with `bun run e2e -- e2e/inbox-phone.e2e.ts --project=iphone --project=webkit --workers=1 --retries=0 -g "Reply on the opened thread is held"`.
 A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
 Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
 the body once the reader left the form and came back, and the row that hands it to `main` as
@@ -1890,6 +1913,10 @@ module doc of `web/src/components/focus-place.ts`.
 It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
 The empty composer must keep its height.
 See the module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s wrapping-draft row reads the same passive removal with a fresh pair of sessions and an explicitly empty right transcript.
+Its fixed left draft must wrap in the split and fit on one line after the pane widens.
+It checks unchanged draft text, body focus, and the window and retained scroll boxes, excluding the removed right pane's detached elements.
+Typing afterward must still shrink the composer, grow it for multiple lines, and shrink it when cleared.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
