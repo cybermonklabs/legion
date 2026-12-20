@@ -302,9 +302,14 @@ It compares the generated tree with the head, excluding the map's own registry d
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
-On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
+On a merge group and on the merge bot's staging push of a group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
 The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
 It does not include unrelated edits from another pull request in the move's comparison.
+A merge that integrates several pull requests at once (`jj new main A B C`) is checked one pull request at a time.
+Each parent beside the first that the base's history does not hold is merged onto the merge's first parent, as the pull request's own run merges it onto its base, and that merge is checked against the first parent.
+For a pull request stacked on another parent of the same merge, that parent is merged onto the first parent first.
+A pull request that adds a map and merges onto the first parent with conflicts is refused.
+A merge whose other parents are all in the base's history, a merge of `main`, is checked against its first parent.
 A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.

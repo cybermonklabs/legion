@@ -21,11 +21,12 @@ const main = "origin/main"
 // TestRegistryMoves holds the head to its moves. A run CI names gives its mode and its range:
 // REGISTRY_MODE head checks each registry directory REGISTRY_HEAD_SHA adds over its merge base
 // with REGISTRY_BASE_SHA, which must be its map applied to that merge base, and that the head edits
-// no map the base has merged; merged-range (a merge group, a manual main run) checks each
-// registry-changing commit on the head's first-parent line after the base against its own first
-// parent. A local run, which names no mode, checks the checked-out head against origin/main as
-// head does. Either mode fails where it cannot read its history; it never passes having checked
-// nothing.
+// no map the base has merged; merged-range (a merge group, the merge bot's staging push, a manual
+// main run) checks each registry-changing commit on the head's first-parent line after the base
+// against its own first parent, and a merge there that integrates several pull requests at once
+// one pull request at a time. A local run, which names no mode, checks the checked-out head
+// against origin/main as head does. Either mode fails where it cannot read its history; it never
+// passes having checked nothing.
 //
 // With the no-base fact CI_COMPARISON_KIND=none there is no base to hold a map
 // to: the test skips, naming the missing base, whatever range the environment names. The other
