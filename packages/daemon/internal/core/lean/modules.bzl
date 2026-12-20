@@ -521,6 +521,7 @@ MODULES = {
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateCloseCleared",
         "Cores.Workflow.Faults.LateMergeCleared",
+        "Cores.Workflow.Faults.LateOwnMergeDropped",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
@@ -881,6 +882,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateMergeCleared": [
         "Cores.Workflow.Faults.LateCloseCleared",
+    ],
+    "Cores.Workflow.Faults.LateOwnMergeDropped": [
+        "Cores.Workflow.OwnPullChange",
     ],
     "Cores.Workflow.Faults.LateReportTaken": [
         "Cores.Workflow.AttestRules",

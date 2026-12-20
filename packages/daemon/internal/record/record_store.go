@@ -431,8 +431,6 @@ type Store interface {
 	// record holds open merged or closed before the issue's run began, which is no part of that run
 	// (dispatch://INFRA-5910 D6), linked or not: the read of its link (the workflow's
 	// pullRequestLinkRead) and its merge or close event (merged, closed, through earlierRunChange).
-	// Neither caller passes the own pull request of a task standing at its merge, whose merge or
-	// close is that task's whatever its date (LEGION's rule of 2026-12-19, INFRA-6532).
 	// The row is open, so no merge of it is saved as the issue's snapshot. It names issue among the
 	// writes of ctx (fact_writes.go) where it deleted a row; a pull request the record holds no row
 	// of for issue deletes nothing and keeps no mark.

@@ -8031,6 +8031,16 @@
       "test": "TestLean_OwnPullChange_take_names"
     },
     {
+      "name": "Workflow.OwnPullChange.own_merge_counted",
+      "module": "Cores.Workflow.OwnPullChange",
+      "test": "TestLean_OwnPullChange_own_merge_counted"
+    },
+    {
+      "name": "Workflow.OwnPullChange.late_own_merge_opens_each_check",
+      "module": "Cores.Workflow.OwnPullChange",
+      "test": "TestLean_OwnPullChange_late_own_merge_opens_each_check"
+    },
+    {
       "name": "Workflow.Faults.LateCloseCleared.case_holds",
       "module": "Cores.Workflow.Faults.LateCloseCleared",
       "test": "TestLean_Faults_LateCloseCleared_case_holds"
@@ -8089,6 +8099,26 @@
       "name": "Workflow.Faults.LateMergeCleared.control_timely",
       "module": "Cores.Workflow.Faults.LateMergeCleared",
       "test": "TestLean_Faults_LateMergeCleared_control_timely"
+    },
+    {
+      "name": "Workflow.Faults.LateOwnMergeDropped.old_drops_own",
+      "module": "Cores.Workflow.Faults.LateOwnMergeDropped",
+      "test": "TestLean_Faults_LateOwnMergeDropped_old_drops_own"
+    },
+    {
+      "name": "Workflow.Faults.LateOwnMergeDropped.fix_opens_both",
+      "module": "Cores.Workflow.Faults.LateOwnMergeDropped",
+      "test": "TestLean_Faults_LateOwnMergeDropped_fix_opens_both"
+    },
+    {
+      "name": "Workflow.Faults.LateOwnMergeDropped.control_own_in_run",
+      "module": "Cores.Workflow.Faults.LateOwnMergeDropped",
+      "test": "TestLean_Faults_LateOwnMergeDropped_control_own_in_run"
+    },
+    {
+      "name": "Workflow.Faults.LateOwnMergeDropped.refutes",
+      "module": "Cores.Workflow.Faults.LateOwnMergeDropped",
+      "test": "TestLean_Faults_LateOwnMergeDropped_refutes"
     }
   ],
   "faults": [
@@ -10350,6 +10380,16 @@
       "test": "TestLean_Faults_LateMergeCleared_refutes_kept",
       "valid": "Workflow.Faults.LateMergeCleared.control_not_own",
       "valid_test": "TestLean_Faults_LateMergeCleared_control_not_own"
+    },
+    {
+      "id": "late-own-merge-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateOwnMergeDropped",
+      "refutes": "Workflow.OwnPullChange.own_merge_counted",
+      "witness": "Workflow.Faults.LateOwnMergeDropped.refutes",
+      "test": "TestLean_Faults_LateOwnMergeDropped_refutes",
+      "valid": "Workflow.Faults.LateOwnMergeDropped.control_own_in_run",
+      "valid_test": "TestLean_Faults_LateOwnMergeDropped_control_own_in_run"
     }
   ]
 }

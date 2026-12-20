@@ -1777,8 +1777,8 @@ func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.I
 // not hold, are the handler's as before.
 //
 // It never clears the own pull request of a task standing at its merge (ownOfRow's atMerge: the own
-// of the task that merges, which awaits its merge, held from merging included; LEGION's rule of
-// 2026-12-19, INFRA-6532): such a row is the one merge that task waits for, and with it gone nothing
+// of the task that merges, which awaits its merge, held from merging included): such a row is the
+// one merge that task waits for, and with it gone nothing
 // moves the task again, no merger is owed a turn and nobody is told. Its merge or close is the task's
 // whatever its date, and its handler takes it as it takes a change of the run: a close keeps the row
 // closed and tells the architect (`pr-closed-others-open`, or `pr-closed-unmerged` at the end of the

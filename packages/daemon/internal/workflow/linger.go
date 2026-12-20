@@ -589,8 +589,12 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
+// (madeInRun); the issue's own row counts also where it merged as its task's own
+// (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
+// of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
+// merged own row the clear leaves is this generation's. A merge of another pull request of the set
+// counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
+// and is no other task's. Where none counts,
 // the merge the snapshot names, while the record holds its row merged, is the run's one merge
 // (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
 // production check of its own (the leave, openChecksInVerifying), and the newest of them is the
@@ -610,7 +614,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
+	if own != nil && own.State == record.PullRequestMerged && (madeInRun(own, true, issue, run) || own.MergedAsOwn) {
 		merges = append(merges, own)
 	}
 	for at := range set {

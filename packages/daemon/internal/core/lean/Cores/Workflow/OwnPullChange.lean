@@ -3,20 +3,18 @@ import Cores.Workflow.Step
 /-!
 # OwnPullChange: a close or a merge of a task's own pull request at its merge is the task's, whatever its date
 
-LEGION's ruling of 2026-12-19 05:29:34Z (INFRA-6532, SHARED; the after-cutover line, as its own pull request from
-main): (1) a close of a task's own pull request while the task stands at its merge is always handled as a close,
+LEGION's ruling of 2026-12-19 05:29:34Z (INFRA-6532): (1) a close of a task's own pull request while the task stands at
+its merge is always handled as a close,
 whatever its date: the earlier-run clear never deletes the own pull request's row of a task standing in merging, so a
 late close tells the architect exactly as a timely close does; (2) no new merger turn; (3) the progress guarantee
-counts "the architect told of its task's closed own pull request at the merge" as that task's next move. Main extended
-(1) the same day, as LEGION words it on the row: neither a late close nor a late merge deletes that row, and a late
+counts "the architect told of its task's closed own pull request at the merge" as that task's next move. (1) was
+extended the same day, as the rule applies to the row: neither a late close nor a late merge deletes that row, and a late
 merge is taken exactly as the merged event at its time takes it.
 
 ## The stall
 
-ProgressProof's `fact_mergeAtClosedPull` (its write-up `scratch/FactNext/MergeAtClosedPull.md` on
-infra-6532/progress-b); ClassifyB's `TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove`
-(origin/infra-6532/classify-merge-at-closed-pull c05e6cc7), red on #10082 0d2156a2 and on main a2f6d822. A person
-closes a task's own pull request at `T1` and the daemon misses the event (`record/store_generation.go:261-264`); a new
+A person closes a task's own pull request at `T1` and the daemon misses the event
+(`record/store_generation.go:261-264`); a new
 generation's clear keeps the open row (`:273-276`) and the run starts at `T2 > T1`; the task reaches its merge and the
 merger's `handoff_complete` completes its row, which moves no task (`workflow/effects.go:18-32`); the late close, made
 at `T1 < T2`, is taken as a change of an earlier run and deletes the row (`earlierRunChange`, the clear
@@ -29,15 +27,14 @@ The close and the merge of a pull request reach the engine, not the core: `Engin
 (`workflow/pullrequest.go`; every `file:line` here is this change's Go under `packages/daemon/internal/`, main e3ffe20c
 with the rule's Go). The core's step does not change: its pull request event at a merge (rule 2,
 `atMergePull`) does nothing for a closed pull request, so the close owes no merger turn (LEGION's (2)). This module is
-the engine's act as a write the runner applies, as ProgressProof's `EngineWrite` writes GitHub's state (`Fact.lean` on
-infra-6532/progress-b), with the engine's tells as effects with no id (`engineTell` of `ReviewHandler.lean`,
-origin/infra-6532/review-handler 7cdf8a76):
+the engine's act as a write the runner applies, as `Fact.lean`'s `EngineWrite` writes GitHub's state, with the engine's
+tells as effects with no id:
 
 - `handle` is the two handlers on the pull request the copy's state holds (`State.pullRequest`: the loader gives the
   row the latest run of the event task's place names, else that task's own, `corerun/workflowcore/load.go:664-680`).
   It follows the handlers' order: no row (`readUnrecordedLink`, not modelled); a merged row changes nothing; the closed
   handler's late clock changes nothing; then `earlierRunChange` (`pullrequest.go:1786-1821`), whose clear is `cleared`
-  (`record/pull_request_links.go:147`; the loader then gives the zero pull request, ProgressProof's `pullCleared`);
+  (`record/pull_request_links.go:147`; the loader then gives the zero pull request, `pullCleared`);
   else the change of the run (`closeTimely`, `mergeTimely`).
 - `earlierRun` is `earlierRunChange`'s answer with LEGION's guard: it never clears the own pull request of a task
   standing at its merge (`ownAtMerge`; `ownOfRow`, `links.go:553-560`, returns that as `atMerge`). Its fences and
@@ -53,10 +50,11 @@ origin/infra-6532/review-handler 7cdf8a76):
   own pull request of a task standing at its merge, merged into the issue's base, its merge is taken (`closeMerged` →
   `takeMerge`, `:1137-1140`, `:1510-1626`, the engine's own move, `EffectEngineTakeMerge`).
 
-What the copy's state cannot hold is carried by the change (`Change`), each field the engine's own reading. Not
-modelled, and the same for a late and a timely change of the rule's row: the merge's tells to other issues
-(`tellBaseMerged`), its closes of other tasks' pull requests (`closeOtherTaskPullRequests`), its snapshot and its checks,
-the notices of a merge that is not the take of a task at its merge (`pr-merged`, the base-merged notice), the judge
+What the copy's state cannot hold is carried by the change (`Change`), each field the engine's own reading. The own
+merge's production check is modelled below (`runMerges`): a late own merge opens its own check, as a timely one does.
+Not modelled, and the same for a late and a timely change of the rule's row: the merge's tells to other issues
+(`tellBaseMerged`), its closes of other tasks' pull requests (`closeOtherTaskPullRequests`), its snapshot write, the
+notices of a merge that is not the take of a task at its merge (`pr-merged`, the base-merged notice), the judge
 after another task's close (`closedAfterMerge`), the close of a task's own pull request while it stands in implementing,
 which reaches the core as its pull request event (`ownPullRequestReady`, `:1692-1700`), and, in an earlier run's clear
 of a linked row, the link's mark and the judge it runs, which finds no merge in hand once the row is gone.
@@ -78,10 +76,14 @@ of a linked row, the link's mark and the judge it runs, which finds no merge in 
   read is owed and its end tells (`ToldClosed`, the next move LEGION's (3) counts).
 - `merge_rule` (`MergeRule handle`): a merge of that row into the issue's base: the whole answer is the row merged and
   the task's merge taken, at its place.
+- `own_merge_counted` (`OwnMergeCounted runMerges`): the issue's own merged row opens its production check whenever it
+  merged as its task's own, whatever its date (`mergesOfRun`'s `MergedAsOwn`); `late_own_merge_opens_each_check` shows a
+  late own merge and a linked merge in the run each open a check.
 
-`Faults/LateCloseCleared.lean` and `Faults/LateMergeCleared.lean` plant today's `earlierRunChange` and refute it on
-ProgressProof's state, with controls. LEGION's (3) is the progress guarantee's, on ProgressProof's line: `ToldClosed`
-names the next move it counts.
+`Faults/LateCloseCleared.lean` and `Faults/LateMergeCleared.lean` plant the earlier-run clear without the guard and
+refute it on a state at its merge, with controls. `Faults/LateOwnMergeDropped.lean` plants the run's merges counting the
+own row by date alone and refutes `own_merge_counted`, with a control. The progress guarantee counts `ToldClosed` as a
+next move.
 -/
 
 namespace Workflow.OwnPullChange
@@ -298,7 +300,7 @@ def CloseRule (h : State → Change → State × List Effect) : Prop :=
     c.late = false → c.repeated = false → c.judged = false →
     h s c = (closedState s c, closeTells (closedState s c) c)
 
-/-- Main's extension over a handler `h`: a merge into the issue's base of the own pull request of a task standing at its
+/-- The extension to the merge over a handler `h`: a merge into the issue's base of the own pull request of a task standing at its
 merge, a row the record holds and not merged, is a merge whatever its date: its whole answer is the row merged and the
 task's merge taken. -/
 def MergeRule (h : State → Change → State × List Effect) : Prop :=
@@ -467,6 +469,46 @@ theorem take_names {s : State} {c : Change} :
   · show ({ repo := (mergedState s c).pullRequest.repo, number := (mergedState s c).pullRequest.number } : PullRequestKey) = _
     rw [h1, h2]
 
+/-! ## The run's merges: the own merge opens its check whatever its date -/
+
+/-- A merged row as the run's merges read it (`mergesOfRun`, `linger.go:598-631`): its repository and number, whether it
+merged as its task's own (`record.PullRequest.MergedAsOwn`) and whether GitHub made its merge in the run (`madeInRun`). -/
+structure MergeRow where
+  repo : String
+  number : Int64
+  mergedAsOwn : Bool
+  inRun : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The merges of the run (`mergesOfRun`, `linger.go:612-623`): the issue's own row where it merged in the run or as its
+task's own (`MergedAsOwn`), whatever its date, then each other row of the set that merged in the run. Each opens a
+production check of its own (`openChecksInVerifying`). -/
+def runMerges (own : MergeRow) (set : List MergeRow) : List MergeRow :=
+  (if own.inRun || own.mergedAsOwn then [own] else []) ++ set.filter (·.inRun)
+
+/-- The count before the fix: the own row only where GitHub made its merge in the run. -/
+def runMergesOld (own : MergeRow) (set : List MergeRow) : List MergeRow :=
+  (if own.inRun then [own] else []) ++ set.filter (·.inRun)
+
+/-- The run's merges count the issue's own merged row (open its production check) whenever it merged as its task's own,
+whatever its date. -/
+def OwnMergeCounted (runFn : MergeRow → List MergeRow → List MergeRow) : Prop :=
+  ∀ (own : MergeRow) (set : List MergeRow), own.mergedAsOwn = true → own ∈ runFn own set
+
+/-- **The own merge opens its check** (`OwnMergeCounted runMerges`): a merged own row counts as a merge of the run
+whenever it merged as its task's own, whatever its date. -/
+theorem own_merge_counted : OwnMergeCounted runMerges := by
+  intro own set h
+  have hc : (own.inRun || own.mergedAsOwn) = true := by simp [h]
+  simp [runMerges, hc]
+
+/-- **A late own merge and a linked merge in the run each open a check**: both are merges of the run, as a timely own
+merge's are. -/
+theorem late_own_merge_opens_each_check (own linked : MergeRow) (ho : own.mergedAsOwn = true) (hl : linked.inRun = true) :
+    own ∈ runMerges own [linked] ∧ linked ∈ runMerges own [linked] := by
+  have hc : (own.inRun || own.mergedAsOwn) = true := by simp [ho]
+  simp [runMerges, hc, hl]
+
 /-- info: 'Workflow.OwnPullChange.earlier_never_own_at_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms earlier_never_own_at_merge
 /-- info: 'Workflow.OwnPullChange.handle_whatever_its_date' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -483,5 +525,9 @@ theorem take_names {s : State} {c : Change} :
 #guard_msgs in #print axioms merge_rule
 /-- info: 'Workflow.OwnPullChange.take_names' depends on axioms: [propext] -/
 #guard_msgs in #print axioms take_names
+/-- info: 'Workflow.OwnPullChange.own_merge_counted' depends on axioms: [propext] -/
+#guard_msgs in #print axioms own_merge_counted
+/-- info: 'Workflow.OwnPullChange.late_own_merge_opens_each_check' depends on axioms: [propext] -/
+#guard_msgs in #print axioms late_own_merge_opens_each_check
 
 end Workflow.OwnPullChange

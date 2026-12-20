@@ -27,8 +27,7 @@ const (
 	tcHead    = "head-42"
 )
 
-// ProgressProof's kernel probe treeClear_reaches (infra-6532-progress-c, scratch/CloseG2/Probe1.lean)
-// as an engine test, through admission's real re-admission. A member stands at its merge: its merger
+// Through admission's real re-admission. A member stands at its merge: its merger
 // called handoff_complete at the head of its own pull request #42, as its role does before it merges
 // (prompts/roles/merger.md, step 2), so its merger's row is completed. Then GitHub's close of #42
 // arrives in the run. It is the last open pull request of the member's set, so the daemon reads the
@@ -138,10 +137,10 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 				t.Fatalf("%s stands at its merge with #%d gone, its merger's row completed %t and nothing owed: no merger start, no notice, no members' return",
 					tcMember, tcPull, completed)
 			}
-			// LEGION's ruling of 2026-12-19 09:35:20Z. (A): the clear keeps the closed #42 of the member
-			// standing at its merge. (2'): it empties the completion of each phases row with its
-			// handoff, as workflow's clearHandoff does at a step's next start, so the merger's row reads
-			// the zero completion and no decision of a row so cleared, compared with one written that way.
+			// The clear keeps the closed #42 of the member standing at its merge. It empties the
+			// completion of each phases row with its handoff, as workflow's clearHandoff does at a
+			// step's next start, so the merger's row reads the zero completion and no decision of a row
+			// so cleared, compared with one written that way.
 			mergerAt, mergerNoDecision := treeClearRowState(t, pool, claim.RoleMerger)
 			clearedAt, clearedNoDecision := treeClearHandoffClearedState(t, pool)
 			t.Logf("after the reset: #%d %s held %t; merger row completed_at %v, decision null %t; a row with its handoff cleared: completed_at %v, decision null %t",
@@ -382,9 +381,9 @@ func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, si
 	if outcome == "merged" && member.Phase == phase.Merging {
 		t.Fatalf("after the merge of #%d %s still stands in merging, want it moved on by the merge", tcPull, tcMember)
 	}
-	// LEGION's ruling of 2026-12-19 09:35:20Z: #42 kept closed (A). Silent: the clear emptied the
-	// completion (2'), so the restarted merger is owed its turn. Closed: the architect holds the
-	// close's pr-closed-unmerged and no merger turn starts after the merger's report.
+	// #42 kept closed. Silent: the clear emptied the completion, so the restarted merger is owed its
+	// turn. Closed: the architect holds the close's pr-closed-unmerged and no merger turn starts after
+	// the merger's report.
 	switch outcome {
 	case "silent":
 		if !held || state != string(record.PullRequestClosed) || !owed {

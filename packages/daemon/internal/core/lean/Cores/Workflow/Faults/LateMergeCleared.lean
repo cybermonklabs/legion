@@ -1,9 +1,9 @@
 import Cores.Workflow.Faults.LateCloseCleared
 
 /-!
-# LateMergeCleared: today a late merge of a task's own pull request at its merge deletes the row and takes no merge
+# LateMergeCleared: without the guard, a late merge of a task's own pull request at its merge deletes the row and takes no merge
 
-Main's extension of LEGION's ruling of 2026-12-19 05:29:34Z (INFRA-6532, `OwnPullChange`): the guard is on the row, so
+The extension to the merge of LEGION's ruling of 2026-12-19 05:29:34Z (INFRA-6532, `OwnPullChange`): the guard is on the row, so
 neither a late close nor a late merge deletes the own pull request's row of a task standing at its merge. Before it,
 the merged handler asked `earlierRunChange` (`workflow/pullrequest.go:997` on main e3ffe20c) and cleared any row it held
 open or closed whose merge GitHub made before the run began, so a task whose own pull request merged before the run, its

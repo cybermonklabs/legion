@@ -2,15 +2,13 @@ import Cores.Workflow.OwnPullChange
 import Cores.Workflow.Progress
 
 /-!
-# LateCloseCleared: today a late close of a task's own pull request at its merge deletes the row and tells nobody
+# LateCloseCleared: without the guard, a late close of a task's own pull request at its merge deletes the row and tells nobody
 
 Before LEGION's ruling of 2026-12-19 05:29:34Z (INFRA-6532, `OwnPullChange`), `earlierRunChange` cleared any open row
 whose close GitHub made before the run began (`workflow/pullrequest.go:1774-1809` on main e3ffe20c, the clear at
-`:1790`), the own pull request of a task standing at its merge included. ProgressProof's `fact_mergeAtClosedPull`;
-ClassifyB's `TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove` (origin/infra-6532/classify-merge-at-closed-pull
-c05e6cc7): its late subtest is red on #10082 0d2156a2 and main a2f6d822, M running at its merge, wait "", its merger's
-row completed, #45 gone, nothing queued. The states here are that test's, by its names (LEGION-208, sjawhar/legion#45
-of `m`, #44 of `x`).
+`:1790`), the own pull request of a task standing at its merge included. Without the guard the late close leaves `m`
+running at its merge, wait "", its merger's row completed, #45 gone, nothing queued. The states here use the names
+LEGION-208, sjawhar/legion#45 of `m`, #44 of `x`.
 
 - `earlierRunToday`, `handleToday`: the plant, today's `earlierRunChange` (no guard on the own row at its merge), in
   the same handlers (`OwnPullChange.handleWith`).
@@ -21,7 +19,7 @@ of `m`, #44 of `x`).
   `Settle`, `AgentAvailable`, no engine act) then changes nothing and no report is owed (M3's `Progress.ReportOwed`):
   the stall.
 - `route`: the copy keeps #45 closed and tells the architect `pr-closed-others-open`, in Go's words, as the engine's
-  timely close told ClassifyB's test; no task, row, run, open run or owed task changes, so no merger turn.
+  timely close does; no task, row, run, open run or owed task changes, so no merger turn.
 - `route_unmerged`, `route_read`: with no other open pull request, `pr-closed-unmerged` at once where no branch is to be
   read, else the branch read owed, whose end tells `pr-closed-unmerged`.
 - `control_not_own`: a late close of `x`'s #44, which is not the own pull request of the task that merges, clears as
@@ -46,7 +44,7 @@ def earlierRunToday (s : State) (c : Change) : Bool :=
 /-- Today's handlers. -/
 def handleToday : State → Change → State × List Effect := handleWith earlierRunToday
 
-/-! ## ClassifyB's state -/
+/-! ## The state -/
 
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 

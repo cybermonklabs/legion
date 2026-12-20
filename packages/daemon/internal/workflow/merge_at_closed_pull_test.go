@@ -21,14 +21,12 @@ import (
 // as its role does before it merges (prompts/roles/merger.md, step 2): M stands at its merge, its
 // merger's row completed, its run open. Then GitHub's close of #45 arrives.
 //
-//   - A close made before the run began (ProgressProof's fact_mergeAtClosedPull,
-//     infra-6532/progress-b's scratch/FactNext/MergeAtClosedPull.md): a person closed #45 on GitHub
+//   - A close made before the run began: a person closed #45 on GitHub
 //     before this run started, the daemon missed that event, and a new generation's clear kept the
 //     row, which is open (record.Postgres.clearGeneration deletes only the rows that are not open).
 //     The run starting after the close is seeded: the issue's run starts at stepClock and the close
-//     is dated an hour before. Before LEGION's rule of 2026-12-19 05:29:34Z (INFRA-6532) the late
-//     close cleared the row as a change of an earlier run (earlierRunChange,
-//     record.Store.ClearEarlierRunPullRequest) and told nobody.
+//     is dated an hour before. The guard on the own pull request of a task at its merge
+//     (earlierRunChange) keeps the row and handles the close as a close.
 //   - A timely close: the close is dated after the run's start, and the daemon sees it then.
 //
 // Either way the close is a close: the record keeps #45, closed, and the architect is told
@@ -86,12 +84,11 @@ func TestAMergeTaskWhoseOwnPullRequestClosesHasANextMove(t *testing.T) {
 }
 
 // The same M at its merge, its merger's row completed, and then GitHub's merge of #45 into the
-// issue's base arrives (Main's extension of LEGION's rule of 2026-12-19 05:29:34Z to the merge,
-// INFRA-6532):
+// issue's base arrives:
 //
 //   - A merge made before the run began, seen late: GitHub merged #45 an hour before the run's start
-//     and the daemon missed that event, so the row stayed open. Before the rule earlierRunChange
-//     cleared the row as a change of an earlier run and took no merge: M stood at its merge for ever.
+//     and the daemon missed that event, so the row stayed open. The guard on the own pull request of
+//     a task at its merge (earlierRunChange) keeps the row and takes the merge.
 //   - A timely merge, dated after the run's start.
 //
 // Either way the merge is a merge: the record holds #45 merged and M's merge is taken, so M no
@@ -161,6 +158,83 @@ func TestALinkReadOfACloseBeforeTheRunAtTheMergeIsTheTasksClose(t *testing.T) {
 		t.Fatalf("the branch read's end told pr-closed-unmerged %+v, want one that names sjawhar/legion#43", told)
 	}
 	stillOpen(t, r.pool, child, phase.Merging, "the branch read's end")
+}
+
+// A late merge of the own pull request of a task at its merge is taken, and it opens its own
+// production check alongside the check of a linked pull request that merged in the run: the merges
+// of the run count the own row where it merged as its task's own (mergesOfRun's MergedAsOwn),
+// whatever its date. Control: the same own merge made in the run opens both checks too.
+func TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck(t *testing.T) {
+	t.Parallel()
+	const child, root = "LEGION-209", "LEGION-208"
+	own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
+	holder := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
+	for _, tc := range []struct {
+		name  string
+		ownAt time.Duration
+	}{
+		{"the own merge made in the run (control)", 20 * time.Minute},
+		{"the own merge made an hour before the run began, seen late", -time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.root(t, phase.Implementing)
+			r.member(t, child, root, phase.Admitted, own.Number)
+			r.runTo(t, child, phase.Merging)
+			generation := issueRecord(t, r.pool, child).Generation
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				return record.NewStore().MarkRunStarted(t.Context(), tx, child, generation, root, retroOpened, false)
+			})
+			r.at(10 * time.Minute)
+			r.seq++
+			mustSpend(t, "the link of #7000", r.apply("links-209", linkEvent(t, r.pool, child, root, r.seq, holder)))
+			mustSpend(t, "the read of #7000", r.apply("read-7000", linkRead(child, holder.Repo, holder.Number, record.PullRequestOpen, "fix/7000")))
+			mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
+				MergeSHA: "merge-43", HeadSHA: retroHead(own.Number), MergedAt: retroOpened.Add(tc.ownAt)}))
+			if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedAsOwn {
+				t.Fatalf("premise: after the merge of #43 the record holds %+v, want it merged as the task's own", pr)
+			}
+			stillOpen(t, r.pool, child, phase.Merging, "the merge of #43 while #7000 holds the close")
+			r.at(30 * time.Minute)
+			mustSpend(t, "the merge of #7000", r.apply("merged-7000", intake.PullRequestMerged{Repo: holder.Repo, Number: holder.Number,
+				MergeSHA: "merge-7000", HeadSHA: "head-7000", MergedAt: retroOpened.Add(30 * time.Minute)}))
+			if got := issueAt(t, r.pool, child); got != phase.Verifying {
+				t.Fatalf("after both merges %s stands in %s, want verifying", child, got)
+			}
+			readTheChecks(t, r.pool, r.apply, child)
+			checkOfEachMerge(t, r.pool, child, "the read of the checks after both merges",
+				record.Merge{Repo: own.Repo, Number: own.Number, SHA: "merge-43"},
+				record.Merge{Repo: holder.Repo, Number: holder.Number, SHA: "merge-7000"})
+		})
+	}
+}
+
+// A late merge of the own pull request of a task at its merge, with no other merge of the set,
+// moves the member to verifying and opens exactly one check, of the own merge: a merged own row
+// whose merged_at is before the run's start is the run's one merge, as the snapshot's merge is on
+// main (heldSnapshotMerge, D10). This is the shape of a merged_as_own row a release before wrote.
+func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
+	t.Parallel()
+	const child, root = "LEGION-209", "LEGION-208"
+	own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, child, root, phase.Admitted, own.Number)
+	r.runTo(t, child, phase.Merging)
+	generation := issueRecord(t, r.pool, child).Generation
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, child, generation, root, retroOpened, false)
+	})
+	r.at(10 * time.Minute)
+	mustSpend(t, "the merge of #43 an hour before the run", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
+		MergeSHA: "merge-43", HeadSHA: retroHead(own.Number), MergedAt: retroOpened.Add(-time.Hour)}))
+	if got := issueAt(t, r.pool, child); got != phase.Verifying {
+		t.Fatalf("after the own merge %s stands in %s, want verifying", child, got)
+	}
+	readTheChecks(t, r.pool, r.apply, child)
+	checkOfEachMerge(t, r.pool, child, "the read of the checks after the own merge",
+		record.Merge{Repo: own.Repo, Number: own.Number, SHA: "merge-43"})
 }
 
 // closedPullMergerReported is closedPullMergeTask with the merger's start delivered and its

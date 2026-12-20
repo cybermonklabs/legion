@@ -1808,11 +1808,15 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // touches, and its own work has not merged. The current generation's work merged where the issue
 // waits in verifying, where a next change of it runs (record.OnNextChange), or where its own pull
 // request row merged in its run: each clear of a generation deletes every row that is not open
-// (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
+// (clearPullRequests), save the own pull request of a member standing at its merge, which a tree's
+// clear keeps (record.Postgres.keptAtMerge) while that member keeps its generation, so a merged row
+// is this generation's, as it is for an issue whose pull
 // request merged before it reached merging. No fact records a merge that GitHub's own time places
 // before the run, neither the read of a link (earlierRunCause,
 // dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
-// delivers late (earlierRunChange), and a change of no known time counts in the run; the issue's
+// delivers late (earlierRunChange), save the merge of the own pull request of a task standing at
+// its merge, which is that task's whatever its date, and a change of no known time counts in the
+// run; the issue's
 // own merge that GitHub made while its run had no start is recorded, and the start its first phase,
 // or its retro step where the record holds no row of the run, writes is one at which that merge
 // counts (runStart). The row's merge counts by the rule of the issue's own merge at a leave

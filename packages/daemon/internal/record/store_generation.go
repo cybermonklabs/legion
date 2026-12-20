@@ -56,9 +56,9 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 // calls this (ClearChangeGeneration).
 //
 // The members keep their generation and stand where they stood, so the clear keeps the own pull
-// request of each member standing at its merge, whatever its state (keptAtMerge; LEGION's ruling of
-// 2026-12-19 09:35:20Z, INFRA-6532): that row is the one merge the member waits for, and with it
-// gone its restarted merger finds nothing to merge and nobody is told. A clear of one issue
+// request of each member standing at its merge, whatever its state (keptAtMerge): that row is the
+// one merge the member waits for, and with it gone its restarted merger finds nothing to merge and
+// nobody is told. A clear of one issue
 // (ClearGeneration) starts that issue's own next generation, whose tasks no longer stand at the old
 // run's merge, and keeps no such row.
 func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {

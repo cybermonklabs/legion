@@ -480,8 +480,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 // fact brought since), records nothing where GitHub made the merge or the close before the run
 // began, by the rule by which a leave counts a merge (changedInRun), at the time GitHub made it
 // (linkReadChangedAt) and with the own the leave passes (ownOfLinkRead), unless the row is the own
-// pull request of a task standing at its merge (ownOfLinkRead's atMerge; LEGION's rule of
-// 2026-12-19, INFRA-6532), which no read clears.
+// pull request of a task standing at its merge (ownOfLinkRead's atMerge), which no read clears.
 func (e *Engine) earlierRunCause(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink,
 	fact intake.PullRequestLinkReadDone, recorded *record.PullRequest) (string, error) {
 	switch {
@@ -548,8 +547,7 @@ func (e *Engine) ownOfLinkRead(ctx context.Context, tx pgx.Tx, issue record.Issu
 // handler does (merged): the own pull request of the task that merges, linked or not (ownOfTask, on
 // the scope of its branch, pullRequestScope). atMerge says whether that task also stands at its
 // merge (TaskScope.awaitsMerge, held from merging included): the row is the one merge the task
-// waits for, which no earlier run's clear takes (earlierRunChange, earlierRunCause; LEGION's rule of
-// 2026-12-19, INFRA-6532).
+// waits for, which no earlier run's clear takes (earlierRunChange, earlierRunCause).
 func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (own, atMerge bool, err error) {
 	s, err := pullRequestScope(ctx, e.store, tx, issue, pr)
 	if err != nil || !s.walk.Merges {

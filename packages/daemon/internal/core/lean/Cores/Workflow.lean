@@ -185,6 +185,7 @@ import Cores.Workflow.Faults.OnMainWaitingPasses
 import Cores.Workflow.OwnPullChange
 import Cores.Workflow.Faults.LateCloseCleared
 import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
