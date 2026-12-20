@@ -131,6 +131,7 @@ func TestEntriesAreComparedOnlyWhereBothAreAboveZero(t *testing.T) {
 		stale bool
 	}{
 		{name: "a claim that serves no entry", runs: other(2), run: run(2), r: serving(0)},
+		{name: "a claim that serves no entry, beside another task's run of entry 0", runs: other(0), run: run(2), r: serving(0)},
 		{name: "a run whose start raised no entry", runs: other(1), run: run(0), r: serving(1)},
 		{name: "both of them", runs: other(0), run: run(0), r: serving(0)},
 		{name: "the control: the entry of the claim's run of another task", runs: other(1), run: run(2), r: serving(1), stale: true},
