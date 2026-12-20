@@ -238,13 +238,14 @@ func wfAgentWaitSubject(issue string, w workflow.AgentWaiter) string {
 }
 
 // wfStartable is the step t's start would make, where the engine may find its agent busy: a running
-// task of the plan, its step waiting for nothing, at a step place neither the owner's nor the merge.
+// task of the plan, its step waiting for nothing, at a place neither the owner's nor an acceptance;
+// a merge's merger is an agent as any other (LEGION's rule of 2026-12-18 03:02Z).
 func wfStartable(is workflow.State, t workflow.Task) (workflow.LineStep, string, bool) {
 	if t.ID == "" || t.State != workflow.TaskRunning || t.Wait != "" || t.At < 1 || t.At > int64(len(t.Line)) {
 		return workflow.LineStep{}, "", false
 	}
 	step := t.Line[t.At-1]
-	if step.Owner || step.Phase == workflow.Accepting || step.Phase == workflow.Merging {
+	if step.Owner || step.Phase == workflow.Accepting {
 		return workflow.LineStep{}, "", false
 	}
 	claim := step.Claim

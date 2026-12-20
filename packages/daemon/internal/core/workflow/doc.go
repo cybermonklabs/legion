@@ -667,10 +667,11 @@
 // row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
 // place a return goes to (0 for a return of the inputs), and Commit row's
 // Commit, or the Head of row's review Decision where T left reviewing on a decision.
-// A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
-// agent instead of being entered where another task runs under either the same logical agent or the
-// same claim agent, or already waits for one; it never waits for another agent of the issue, and a
-// retro's agent is the implementer, who does one step at a time.
+// A step, retro or merge place, not the owner's, of a task of a plan waits for its own agent
+// instead of being entered where another task runs under either the same logical agent or the
+// same claim agent, or already waits for one; it never waits for another agent of the issue. A
+// retro's agent is the implementer, who does one step at a time, and a merge's is its merger, who
+// runs one merge at a time (LEGION's rule of 2026-12-18 03:02Z).
 // Its old completion is cleared, T's Wait becomes "agent",
 // await_agent keeps the start and opens its bounded start obligation, and the move's phase-finished
 // notice follows; no entry rises and no task is owed until the agent is free.
