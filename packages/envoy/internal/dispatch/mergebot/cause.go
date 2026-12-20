@@ -72,6 +72,11 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     --config=ci's --keep_going a failed build stops no target it does not reach.
 //     A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
+//   - infrastructure: why the leg's failure may be infrastructure's, in words for a person, empty
+//     where it is not: Bazel exited with none of 0, 1 and 3, so not every target ran to a result,
+//     or a target it holds failed to build for a cause of infrastructure. The writer sets it before
+//     it cuts the file to the reader's limit, so a cut that drops that target keeps it. The reader
+//     names no member from a file that has it: the cause is unknown.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
@@ -106,6 +111,7 @@ type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
 	Reason         string         `json:"reason,omitempty"`
+	Infrastructure string         `json:"infrastructure,omitempty"`
 	GlobalNames    []string       `json:"global_names"`
 	GlobalSuffixes []string       `json:"global_suffixes"`
 	GlobalDirs     []string       `json:"global_dirs"`
@@ -160,12 +166,15 @@ const (
 
 // CauseTarget is one failed target of a run and the numbers of the group's members whose change
 // reaches it, ascending: none, one or several. Log is its failed build's log line, empty for none.
+// Unknown is why its failed build names no member (FailedTarget.UnknownBuildFailure), empty where
+// it does: its reach was not read, and Members is empty.
 type CauseTarget struct {
 	Label   string
 	Status  string
 	Members []int
 	Keys    []string
 	Log     string
+	Unknown string
 }
 
 // Cause is what the failed-target files of one failed run say of a group. Unknown says why they
@@ -232,6 +241,11 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion)
 			continue
 		}
+		if f.Infrastructure != "" {
+			// The leg may have failed for a cause no member's change made. Its targets are still
+			// read, for the run's record, but name no member.
+			c.Unknown = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure)
+		}
 		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
 			c.Unknown = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1)
 			continue
@@ -254,9 +268,9 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 				// inputs the writer could not read: it cannot show that no member reaches it.
 				c.Complete = false
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log}
-			if why := unknownBuildFailure(t); why != "" {
-				c.Unknown = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, why)
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
+			if ct.Unknown != "" {
+				c.Unknown = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown)
 				c.Targets = append(c.Targets, ct)
 				continue
 			}
@@ -280,11 +294,11 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 	return c
 }
 
-// unknownBuildFailure says why a target that failed to build shows no failure a member's change
-// made, empty where it shows one or did not fail to build: its class is one the writer lists as
+// UnknownBuildFailure says why a target that failed to build shows no failure a member's change
+// made, empty where it shows one or did not fail to build: its class is one the writer reads as
 // infrastructure, or it has no class or no log line to show that its own action exited with an
-// error.
-func unknownBuildFailure(t FailedTarget) string {
+// error. FindCause names no member from such a target, and merge-bot-check goal reads it as unread.
+func (t FailedTarget) UnknownBuildFailure() string {
 	switch {
 	case t.Status != "FAILED_TO_BUILD":
 		return ""

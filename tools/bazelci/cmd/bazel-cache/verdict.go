@@ -73,6 +73,10 @@ type nativeReport struct {
 	TestWork testWorkReport        `json:"test_work"`
 	// DeletedPackages is null where the BEP holds no canonical command line.
 	DeletedPackages []string `json:"deleted_packages"`
+	// InfrastructureExit is BuildFinished's exit where it is none of 0, 1 and 3: Bazel did not run
+	// every target it asked for to a result, so merge-bot-check failed-targets marks the leg's
+	// file infrastructure and the merge bot names no member from it. Zero for any other run.
+	InfrastructureExit int32 `json:"infrastructure_exit,omitempty"`
 }
 
 func newNativeJudgment() nativeJudgment {
@@ -340,6 +344,7 @@ func nativeVerdictsLogged(s *bep.Stream, readErr error, requested []string, comm
 			// environment), 37 (internal), 39 (remote cache eviction) or 8 (interrupted), says
 			// the run did not, so a target that failed beside it may not show its own result.
 			r.incomplete(fmt.Sprintf("BuildFinished exit %d (%s) is none of 0, 1 and 3, so not every target ran to a result", f.ExitCode, f.ExitName))
+			r.InfrastructureExit = f.ExitCode
 		case r.Outcome != nativeFail:
 			// An unsuccessful invocation with no confirmed check failure can be a
 			// preparation/selection failure. Its exit alone establishes no check verdict.

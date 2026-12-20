@@ -73,6 +73,8 @@ type legVerdict struct {
 	} `json:"targets"`
 	// DeletedPackages is null where the build events held no canonical command line.
 	DeletedPackages *[]string `json:"deleted_packages"`
+	// InfrastructureExit is Bazel's exit where it is none of 0, 1 and 3, else 0.
+	InfrastructureExit int32 `json:"infrastructure_exit"`
 }
 
 // ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
@@ -244,7 +246,23 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	file.GlobalNames = slices.Compact(file.GlobalNames)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
+	file.Infrastructure = legInfrastructure(verdict)
 	return file
+}
+
+// legInfrastructure is why the leg's failure may be infrastructure's (FailedTargetsFile's
+// infrastructure), empty where it is not: Bazel's exit was none of 0, 1 and 3, or a target failed to
+// build for a cause of infrastructure, kept in the file or not. limited keeps it on a file it cuts.
+func legInfrastructure(verdict legVerdict) string {
+	if verdict.InfrastructureExit != 0 {
+		return fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", verdict.InfrastructureExit)
+	}
+	for _, t := range verdict.Targets {
+		if t.Failure != nil && infrastructureClass(t.Failure.Class) {
+			return fmt.Sprintf("%s failed to build for a cause of infrastructure (%s)", t.Label, t.Failure.Class)
+		}
+	}
+	return ""
 }
 
 type failedRule struct {
