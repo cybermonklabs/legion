@@ -304,9 +304,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
 			}
 			var answer struct {
-				Advice *struct {
-					Count *int `json:"session_writes_since_human"`
-				} `json:"advice"`
+				Advice map[string]json.RawMessage `json:"advice"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 				t.Fatal(err)
@@ -314,7 +312,18 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 			if answer.Advice == nil {
 				t.Fatal("response omitted all advice")
 			}
-			return answer.Advice.Count
+			raw, found := answer.Advice["session_writes_since_human"]
+			if !found {
+				return nil
+			}
+			if string(raw) == "null" {
+				t.Fatal("cadence count is null, want an integer or an absent field")
+			}
+			var count int
+			if err := json.Unmarshal(raw, &count); err != nil {
+				t.Fatalf("decode cadence count: %v", err)
+			}
+			return &count
 		}
 	}
 
@@ -351,6 +360,12 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 			t.Fatal("record mentioned on a later line: count absent, want 13")
 		} else if *got != 13 {
 			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
+		}
+		shortRecord := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567"
+		if got := post(shortRecord); got == nil {
+			t.Fatal("incomplete record: count absent, want 14")
+		} else if *got != 14 {
+			t.Fatalf("incomplete record: count = %d, want 14", *got)
 		}
 	})
 }
