@@ -559,13 +559,18 @@ func unavailableConn(t testing.TB) *natsgo.Conn {
 	return conn
 }
 
-// newRegistryListener is the /v1 mux over registry alone, with no NATS connection and no store
-// behind it, for a registry a test runs in a bubble.
-func newRegistryListener(registry *legionAgentRegistry) *legionListener {
-	deps := &listenerDeps{legionAgents: registry}
-	mux := http.NewServeMux()
-	registerV1Routes(mux, deps, "test-machine", logging.New("test"))
-	return &legionListener{deps: deps, mux: mux}
+// wantUnavailable asserts that registry answers 503, the answer each /v1/legion/agents route gives
+// first (serving), and returns its body. A test in a bubble asks the registry rather than a route:
+// roles-v-architecture reads the routes' handlers, and every callback they hand shared helpers
+// such as bus.Bounded, as reaching that bubble. The routes' own 503 is
+// TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503's.
+func wantUnavailable(t testing.TB, registry *legionAgentRegistry) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	if _, ok := registry.serving(recorder); ok || recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the registry answered %d %s, want it to answer 503", recorder.Code, recorder.Body.String())
+	}
+	return recorder.Body.String()
 }
 
 // wantServing asserts that registry serves want, the store its last successful open returned,
@@ -608,12 +613,11 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 				return nil, errors.New("nats: timeout")
 			}
 			return opened, nil
-		}, 10*time.Millisecond, 40*time.Millisecond)
+		}, unwantedMove(t), 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.close(context.Background())
-		l := newRegistryListener(registry)
 
 		testwait.Receive(t, "the registry to reach its fourth open without a reconnect", fourthOpen)
-		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+		body := wantUnavailable(t, registry)
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: could not open the legion_agents bucket (a missing grant is the usual cause): nats: timeout") {
 			t.Fatalf("the 503 = %s, want it to name the failed open", body)
 		}
@@ -646,22 +650,27 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 // connection itself. When that move fails, the registry does not keep the store on the replaced
 // connection: it answers 503 naming the move, opens the bucket again on the latest connection with
 // no further event owed, and then serves exactly the store that open returned, writing no 503. Its
-// connections never connect and its stores are only the stub's tokens, so no NATS runs in the
-// bubble.
+// connections never connect, its stores are only the stub's tokens and its move is a stub that
+// fails on the replaced connection, so no NATS runs in the bubble.
 func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest(t *testing.T) {
 	t.Parallel()
 	latestStore := new(legionagents.Store)
 	var registry *legionAgentRegistry
 	testwait.Bubble(t, func(t testing.TB) {
 		first, closed, latest := unavailableConn(t), unavailableConn(t), unavailableConn(t)
-		closed.Close()
 		firstStore := new(legionagents.Store)
 		started := make(chan struct{})
 		var opens atomic.Int32
 		var openedOn atomic.Pointer[natsgo.Conn]
 		logs := &lockedBuffer{}
-		// The retry's one move is firstStore's onto closed, whose request fails on the closed
-		// connection before the move reads the store.
+		var moves atomic.Int32
+		move := func(store *legionagents.Store, _ context.Context, conn *natsgo.Conn) error {
+			moves.Add(1)
+			if store != firstStore || conn != closed {
+				t.Errorf("the registry moved a store to a connection the test did not replace it with")
+			}
+			return natsgo.ErrConnectionClosed
+		}
 		registry = startLegionAgentRegistry(first, logging.NewWithWriter("test", logs), func(_ context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
 			switch opens.Add(1) {
 			case 1:
@@ -683,10 +692,9 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			default:
 				return nil, natsgo.ErrConnectionClosed
 			}
-		}, 10*time.Millisecond, 40*time.Millisecond)
+		}, move, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
-		l := newRegistryListener(registry)
 
 		testwait.Until(t, "the registry to report the failed move", func() (string, bool) {
 			output := logs.String()
@@ -694,7 +702,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		})
 		// Not the store on the replaced connection: opens on the closed connection fail,
 		// so the routes answer 503 until a healthy connection comes.
-		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+		body := wantUnavailable(t, registry)
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: ") {
 			t.Fatalf("the 503 = %s, want it to say the registry is unavailable", body)
 		}
@@ -705,6 +713,9 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		testwait.Receive(t, "the registry to finish opening on the latest connection", registry.retried)
 		if openedOn.Load() != latest {
 			t.Fatalf("the registry serves a store opened on another connection, want the latest")
+		}
+		if n := moves.Load(); n != 1 {
+			t.Fatalf("the registry moved a store %d times, want the one move onto the replaced connection", n)
 		}
 	})
 	wantServing(t, registry, latestStore)
@@ -725,7 +736,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 				<-release
 			}
 			return nil, errors.New("nats: timeout")
-		}, 10*time.Millisecond, 40*time.Millisecond)
+		}, unwantedMove(t), 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.stop()
 		defer unblock()
 		testwait.Receive(t, "the retry to start its second open", inOpen)
@@ -739,4 +750,13 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 			t.Fatalf("the registry opened %d times, want no open after close", n)
 		}
 	})
+}
+
+// unwantedMove is the store move of a registry whose connection no event replaces: it fails the
+// test if the registry calls it.
+func unwantedMove(t testing.TB) func(*legionagents.Store, context.Context, *natsgo.Conn) error {
+	return func(*legionagents.Store, context.Context, *natsgo.Conn) error {
+		t.Errorf("the registry moved its store with no connection event")
+		return nil
+	}
 }
