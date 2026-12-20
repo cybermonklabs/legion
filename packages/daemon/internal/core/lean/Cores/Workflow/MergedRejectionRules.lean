@@ -42,23 +42,6 @@ theorem headD_mem_of_length {l : List String} (h : l.length = 1) : l.headD "" �
   match l, h with
   | [_], _ => simp
 
-/-- A task `taskOf` returns that stands on main by its own pull request is the task asked for: the default task it
-returns otherwise has no pull request. -/
-theorem taskOf_id_of_onMain {l : List Task} {a : String} (h : onMain (taskOf l a).1 = true) :
-    (taskOf l a).1.id = a := by
-  unfold taskOf at h ⊢
-  rcases hti : taskIndex l a with ⟨i, ok⟩
-  rw [hti] at h
-  cases ok
-  · dsimp only at h
-    simp only [Bool.false_eq_true, ↓reduceIte] at h
-    exact absurd h (by decide)
-  · have := (taskIndex_found_proof (l := l) (id := a) (by rw [hti])).2
-    rw [hti] at this
-    dsimp only
-    simp only [↓reduceIte]
-    exact this
-
 theorem rejectedAttestation_rule : RejectionRule rejectedAttestation := by
   intro st t row
   unfold rejectedAttestation

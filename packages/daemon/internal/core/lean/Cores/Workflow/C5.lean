@@ -2731,7 +2731,7 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       | (unfold MovesOn
          intro hd
          obtain ⟨_, hti, _, hmv⟩ := hrt hd
-         simpa [Workflow.recordDefect, emit] using And.intro hti hmv)
+         simpa [Workflow.recordDefect, emit, tellFailStands_tasks] using And.intro hti hmv)
       | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
       | (unfold MergeEntered
          intro hd
@@ -2984,6 +2984,7 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
   | merger _ _ ih => exact Ok.mergerCompleted (ok_update ih ih.lines)
   | plain f hq _ ih => exact ok_emit ih hq
   | rows _ _ ih => exact ok_update ih ih.lines
+  | told _ _ ih => exact ok_update ih ih.lines
   | lateReview _ _ _ _ _ ih => exact Ok.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Ok.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ok_ite iha ihb
