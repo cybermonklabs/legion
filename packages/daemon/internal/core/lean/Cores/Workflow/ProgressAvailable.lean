@@ -57,7 +57,7 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
   have hsub : ∀ w ∈ (removeAgentWait st i).s.agentWaiters, w ∈ st.s.agentWaiters := fun w hw =>
     mem_of_drop_one (l := st.s.agentWaiters) hw
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := hN
-  refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9,
+  refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 hc.runs,
     ⟨n1, n2, n3, n4, n5, fun w hw => n6 w (hsub w hw)⟩, fun t ht => ⟨(hL t ht).1, fun hq => ?_⟩, hO⟩
   refine carried_of ((hL t ht).2 hq) (fun hh => ?_) rfl rfl rfl rfl fun _ hic => hic
   obtain ⟨w, hw, hW⟩ := heldStart_iff.mp hh

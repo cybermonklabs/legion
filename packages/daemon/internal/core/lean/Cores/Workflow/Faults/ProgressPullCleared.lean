@@ -22,9 +22,10 @@ the registered guarantee with one fact from a state that keeps the invariant and
   completion, after the merger's report was taken while the pull request was open (ProgressProof's `treeClear_reaches`).
   Control: `clear_control`, the engine's clear keeps the own pull request of a task standing at its merge
   (`ClearedPulls`) and resets the rows' completion (`ClearedRows`), so it refuses this write.
-- `restart_refutes`: the same clear, then the merger's start the promotion queues (`EngineWrite.startRun`, which writes
-  no first row where a row of its key stands, ProgressProof's Probe2): the task is again idle at its merge with its
-  report taken and no pull request. Control: `clear_control`.
+- `restart_refutes`: the same clear, then the merger's start the promotion queues: its `SettleStart`, which ends the
+  place's open run (`runOver`'s restart, `Step.lean:947`), and the start (`EngineWrite.startRun`, which writes no first
+  row where a row of its key stands, ProgressProof's Probe2): the task is again idle at its merge with its report taken
+  and no pull request. Control: `clear_control`.
 
 In each the result holds the two configurations the guarantee still states (`stated_excluded`) and `m` has no next
 move: idle at its merge, its report taken, its pull request neither open, nor merged, nor closed.
@@ -253,20 +254,26 @@ def newOpen : OpenRun := { mergerOpenRun with entry := 2 }
 
 def newRun : Run := { mergerRun with entry := 2, given := true }
 
+/-- The promotion's `SettleStart` at `m`'s merge, which ends the merger's open run of entry 1 there before the start
+(`StartRunApart`: one open run of a place). -/
+def settleAt : Event := NewSettleStart 300 "m" 2
+
+def settled : State := (step treeCleared settleAt).1
+
 /-- The merger's start after the old clear: the copy's start writes no first row where a row of its key stands. -/
-def restarted : State := startWrite treeCleared newOpen newRun (withoutSignOffAt treeCleared "m" 2)
+def restarted : State := startWrite settled newOpen newRun (withoutSignOffAt settled "m" 2)
 
-theorem restart_write : EngineWrite treeCleared restarted [] [("m", 2)] :=
-  EngineWrite.startRun treeCleared newOpen newRun _ (by decide +kernel) (by decide +kernel) (by decide +kernel)
+theorem restart_write : EngineWrite settled restarted [] [("m", 2)] :=
+  EngineWrite.startRun settled newOpen newRun _ (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
-    (by unfold StartsStep; decide +kernel) (by decide +kernel)
+    (by unfold StartsStep; decide +kernel) (by decide +kernel) (by decide +kernel)
 
-def restartActs : List Act := [.write treeCleared, .write restarted]
+def restartActs : List Act := [.write treeCleared, .event settleAt, .write restarted]
 
 def restartPlanted : State := factOf step takenClosed restartActs 300 [] []
 
 theorem restart_acts_ok (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (hW : W takenClosed treeCleared [] []) (hS : W treeCleared restarted [] [("m", 2)]) :
+    (hW : W takenClosed treeCleared [] []) (hS : W settled restarted [] [("m", 2)]) :
     FactActsWith W Contract step 300 [] [] takenClosed [] restartActs := by
   simp only [restartActs, FactActsWith, ActsOKWith, Progress.CloseOK, ActsOK, true_and]
   refine ⟨[], [], hW, ?_⟩

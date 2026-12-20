@@ -178,14 +178,14 @@ def mTask : Task :=
 def mRun : Run :=
   { (default : Run) with task := "m", place := 1, role := Implementer, claim := "impl-m", entry := 1, given := true }
 
-/-- Before the fact: `m` at the gate, its implementer's row completed, its run standing in generation 0. -/
+/-- Before the fact: `m` at the gate, its implementer's row completed, its run standing in generation 1. -/
 def before : State :=
   { (default : State) with
-    attests := true, runningAgentsKnown := true, tasks := [aTask, mTask],
+    generation := 1, attests := true, runningAgentsKnown := true, tasks := [aTask, mTask],
     rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }], runs := [mRun] }
 
-/-- The re-admission into generation 1: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `gateNoRun`). -/
-def readmitted : State := { before with generation := 1, runs := [] }
+/-- The re-admission into generation 2: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `gateNoRun`). -/
+def readmitted : State := { before with generation := 2, runs := [] }
 
 /-- The re-admission is the engine's carried re-admission of an orphan (`EngineWrite.readmitCarried`): nothing lingers,
 the generation is new, each task stands as it stood, the rows are carried, the old generation has no open run or owe

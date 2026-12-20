@@ -355,7 +355,8 @@ def implRun : Run :=
                          phase := Implementing }
 
 def pullMoved : State :=
-  { (default : State) with attests := true, tasks := [movedTask], runs := [implRun], runningAgentsKnown := true }
+  { (default : State) with
+    generation := 1, attests := true, tasks := [movedTask], runs := [implRun], runningAgentsKnown := true }
 
 /-- Before the read of `a`'s head is answered: `a`'s read is due (M4), the settle asked it (`finishPass`). -/
 def pullMovedUnread : State := { pullMoved with tasks := [{ movedTask with joinedInputs := [] }] }
@@ -399,7 +400,7 @@ def mainTester : Task :=
 /-- `b`'s evidence attests `a` at `h0`. -/
 def testerOnMain : State :=
   { (default : State) with
-    attests := true, tasks := [inputAgain, mainTester], runningAgentsKnown := true,
+    generation := 1, attests := true, tasks := [inputAgain, mainTester], runningAgentsKnown := true,
     evidence := [{ (default : Attestation) with
       task := "a", attester := "b", position := 1, sourceHead := "h0", readHead := "r0", verdict := VerdictPass }] }
 
@@ -488,7 +489,7 @@ def staleSelf : Task :=
 
 def selfStale : State :=
   { (default : State) with
-    attests := true, tasks := [staleSelf], runningAgentsKnown := true,
+    generation := 1, attests := true, tasks := [staleSelf], runningAgentsKnown := true,
     evidence := [{ (default : Attestation) with
       task := "a", attester := "a", position := 2, sourceHead := "h0", readHead := "r0", verdict := VerdictPass }] }
 
@@ -532,7 +533,8 @@ def gateMerge (joined : String) : Task :=
 /-- `m`'s review completed and approved at its pull request's head `hm`, and attested `t` at `h0`. -/
 def gateState (joined : String) : State :=
   { (default : State) with
-    attests := true, owner := "L-1/architect", tasks := [gateInput, gateMerge joined], runningAgentsKnown := true,
+    generation := 1, attests := true, owner := "L-1/architect", tasks := [gateInput, gateMerge joined],
+    runningAgentsKnown := true,
     rows := [{ (default : Row) with
       task := "m", place := 1, role := Reviewer, completed := 5, commit := "hm",
       decision := { (default : ReviewDecision) with state := DecisionApproved, head := "hm" } }],
@@ -667,7 +669,7 @@ def reviewRun : Run :=
 /-- `m`'s review row is completed and approved at `h1`. -/
 def approvalBehind : State :=
   { (default : State) with
-    attests := true, tasks := [doneInput, approvedMerge], runs := [reviewRun], runningAgentsKnown := true,
+    generation := 1, attests := true, tasks := [doneInput, approvedMerge], runs := [reviewRun], runningAgentsKnown := true,
     rows := [{ (default : Row) with
       task := "m", place := 1, role := Reviewer, completed := 5, commit := "h1",
       decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }] }
@@ -725,7 +727,8 @@ def unstoodWait : Task :=
   { (default : Task) with
     id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"] }
 
-def workUnstood : State := { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
+def workUnstood : State :=
+  { (default : State) with generation := 1, attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
 
 /-- `w` needs `a`. -/
 def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
@@ -752,7 +755,8 @@ def implWaits : Task :=
     joinedHead := "ha", joinedInputs := [{ key := "head:a", head := "ha" }], readComparedKnown := true }
 
 def implUnstood : State :=
-  { (default : State) with attests := true, owner := "L-1/architect", tasks := [implWaits], runningAgentsKnown := true }
+  { (default : State) with
+    generation := 1, attests := true, owner := "L-1/architect", tasks := [implWaits], runningAgentsKnown := true }
 
 /-- The close leaves `implUnstood` as it is. -/
 theorem implUnstood_close : closeFact step implUnstood 300 [] [] = implUnstood := by decide +kernel
@@ -783,7 +787,8 @@ def mainWaits : Task :=
     pullState := PullRequestMerged, pullHead := "hm" }
 
 def mainUnstood : State :=
-  { (default : State) with attests := true, owner := "L-1/architect", tasks := [mainWaits], runningAgentsKnown := true }
+  { (default : State) with
+    generation := 1, attests := true, owner := "L-1/architect", tasks := [mainWaits], runningAgentsKnown := true }
 
 /-- **The state `cx_workNotStandingMain` named now moves** (LEGION 2026-12-19 02:28:59Z: the settle's rejoin of a wait
 whose work does not stand takes an attester that implements nothing, on main or not). The merge task `m` implements

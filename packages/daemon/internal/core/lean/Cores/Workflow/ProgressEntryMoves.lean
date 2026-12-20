@@ -124,6 +124,7 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     have hR := putRun_keeps h { (default : Run) with
         task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role, claim := claimOf st.s t t.«at» }
       (fun r _ _ _ he hp => by rw [he] at hp; exact absurd hp (by dsimp only; decide))
+      (fun _ _ _ _ hp => absurd hp (by dsimp only; decide)) rfl
     have hacc : phaseAt t = Accepting := beq_iff_eq.mp ha
     refine hR.discharge htm (fun _ => carried_idle hrun hw hstep (fun hm => ?_) (Or.inr (Or.inr (Or.inl hacc)))) hPQ
     exact absurd (hacc.symm.trans hm) (by decide)

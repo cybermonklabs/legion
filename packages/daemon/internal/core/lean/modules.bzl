@@ -1382,8 +1382,8 @@ MODULES = {
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Progress": [
-        "Cores.Workflow.Fact",
         "Cores.Workflow.Rows.Inputs",
+        "Cores.Workflow.RunsCurrent",
     ],
     "Cores.Workflow.ProgressAttestPass": [
         "Cores.Workflow.ProgressEntryAttest",
@@ -1808,6 +1808,12 @@ MODULES = {
     ],
     "Cores.Workflow.Rows.StartsExact": [
         "Cores.Workflow.Rows.Effects",
+    ],
+    "Cores.Workflow.RunsCurrent": [
+        "Cores.Workflow.Fact",
+    ],
+    "Cores.Workflow.RunsCurrentFindings": [
+        "Cores.Workflow.Progress",
     ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.CoverSpec",
