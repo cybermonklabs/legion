@@ -1,7 +1,10 @@
 package workflowcore_test
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -17,6 +20,12 @@ func convertRig(t *testing.T, pr record.PullRequest) (*rig, int64) {
 	t.Helper()
 	r := newRig(t, phase.Merging, nil)
 	r.seedPullRequest(pr)
+	// The seed at merging opens the merger's run of no entry, as a merge under way has; a task held
+	// for its children at its merge was held before its merger started, so no run of it is open.
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update step_starts set run = 'ended' where issue = $1 and role = 'merger' and run = 'open'`, issueKey)
+		return err
+	})
 	s := r.load(workflow.Event{})
 	task := s.Tasks[0]
 	merge := task.At
