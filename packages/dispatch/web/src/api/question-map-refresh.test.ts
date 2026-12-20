@@ -12,9 +12,9 @@ import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
  * which the page draws every `#id` bound to that document from. Each event type has one rule
  * (`QUESTION_MAP_RULES`), and `questionMapTargets` applies it: a version reads its document's
  * map, an ask event the map of its document and of each document that holds the ask, a change
- * of project access every question-map read, a document's delete and its restore the maps of that
- * document and of its texts (held by `artifact-way-back-refresh.test.ts`), and any other event
- * none.
+ * of project access or of a group every question-map read, a document's delete and its restore
+ * the maps of that document and of its texts (held by `artifact-way-back-refresh.test.ts`), and
+ * any other event none.
  */
 
 /** An event of `type`, with the payload its rule reads; the feed's union is wider than this test
@@ -197,6 +197,20 @@ test("a change of project access reads every question-map read again, each sourc
   expect(targets.map(shapeOf)).toEqual([
     { exact: false, queryKey: ["references", "questions"], tested: false },
   ]);
+});
+
+// A group's write changes who may see each project whose access list names the group, so it reads
+// every question-map read again, as a change of a project's own access does, and no other read.
+test("a group's write reads every question-map read again, and no other read", () => {
+  expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
+  const written = eventOf(
+    "access_group.changed",
+    { change: "updated", name: "crew" },
+    { issue: null }
+  );
+  const everyMap = [{ exact: false, queryKey: ["references", "questions"], tested: false }];
+  expect(questionMapTargets(written).map(shapeOf)).toEqual(everyMap);
+  expect(eventRefreshTargets(written, "alice").map(shapeOf)).toEqual(everyMap);
 });
 
 test("an event that can move no question block reads no question map", () => {
