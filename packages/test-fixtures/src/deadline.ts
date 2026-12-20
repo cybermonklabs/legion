@@ -16,6 +16,9 @@ export interface Runner {
 export interface Deadline {
   /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0`. */
   readonly at: number;
+  /** The milliseconds from the wait's start to `at`: with no mark, exactly the guard less the
+   *  margin, since the wait's own start is then the mark. */
+  readonly left: number;
   readonly source: string;
 }
 
@@ -254,15 +257,23 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (runner.inBunTest) {
     const guard = rowGuardMs ?? runner.guardMs;
     if (guard === 0) {
-      return { at: Number.POSITIVE_INFINITY, source: "with no deadline (bun test --timeout 0)" };
+      return {
+        at: Number.POSITIVE_INFINITY,
+        left: Number.POSITIVE_INFINITY,
+        source: "with no deadline (bun test --timeout 0)",
+      };
     }
     const margin = Math.max(1_000, guard / 20);
     const counted =
       newestMark === undefined
         ? ", counted from the wait's own start because no row-deadline preload took a mark"
         : "";
+    const at = (newestMark ?? start) + guard - margin;
     return {
-      at: (newestMark ?? start) + guard - margin,
+      at,
+      // With no mark the wait counts from its own start, so its time left is exactly the guard
+      // less the margin: `at - start` would land a rounding step either side of it.
+      left: newestMark === undefined ? guard - margin : at - start,
       source:
         `${margin} ms before the row's guard of ${guard} ms ` +
         `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
@@ -280,8 +291,10 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (Number.isNaN(deadline.getTime())) {
     throw new Error(`LEGION_PROOF_DEADLINE_MS is ${JSON.stringify(proof)}, not epoch milliseconds`);
   }
+  const at = deadline.getTime() - performance.timeOrigin;
   return {
-    at: deadline.getTime() - performance.timeOrigin,
+    at,
+    left: at - start,
     source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
   };
 }

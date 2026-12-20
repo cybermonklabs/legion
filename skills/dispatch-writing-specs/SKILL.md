@@ -64,7 +64,9 @@ For the spec:
   With no link, state the design.
 
 - Treat a stated preference as evidence of taste.
-  Follow a recorded decision while its underlying facts remain unchanged.
+  Follow a person's answer, on the question it answered and no other, while its underlying facts and factors remain unchanged.
+  Cite the person's own words for what they say, never a spec's or a proxy's restatement of them.
+  Never call their words a rule unless they did.
 
 - In a spec, cite code by file and symbol, never a line number.
 
@@ -91,6 +93,7 @@ A choice earns an entry in the spec's `## Decisions` part only if a disagreeing 
 Write it in the spec, never in a separate document:
 the choice first, then the reason and the options weighed, as a `:::decision` block once the server's block types include `decision`.
 A person's answered ask is their decision: it stays in the spec where it was asked.
+An answer the person's proxy gives on an ask settles that ask's question and no other.
 
 ## Old specs
 

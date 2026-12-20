@@ -3,8 +3,9 @@
 // without deleting data or lowering limits; Check compares every key of each store's and
 // consumer's configuration with the declaration and changes nothing. Both send the JetStream API's
 // requests themselves (Requester) and read the raw configuration nats-server returns. Both take
-// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer, and
-// Check reports a missing consumer as owed to its creator.
+// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer that
+// its creator names afresh (topology.Consumer.FreshlyNamed), and Check reports such a consumer the
+// hub lacks as owed to its creator.
 package topology
 
 import (
@@ -201,9 +202,10 @@ const (
 	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
 	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
 	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
-	// makes no declared consumer. It only updates an existing one in place, never recreating one
-	// that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than
-	// counting it a difference.
+	// makes no declared consumer the table marks topology.Consumer.FreshlyNamed. It only updates an
+	// existing one in place, never recreating one that vanishes. Check owes such a consumer the hub
+	// lacks to Dispatch (Owed) rather than counting it a difference. A declared consumer not so
+	// marked keeps its declared name, and Apply and Check take it as in FixedNames.
 	FreshNames ConsumerNames = true
 )
 

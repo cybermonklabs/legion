@@ -11,11 +11,12 @@ package appauth
 // one entry per installation of the App the release covers. The command's environment names what
 // the daemon wants: TokenCommandOwner, the account whose installation token it needs ("" for every
 // installation the command may release), TokenCommandReadOnly, "1" for a read-only token
-// (ReadToken) and "" otherwise, and TokenCommandRepository, the repositories of that account the
-// token is to reach; no other variable of their namespace reaches the command, whatever the daemon
-// inherited (tokenCommandNamespace). An operator's command maps each repository onto a --target
-// that narrows the profile to it, the owner onto the one --target of the account where the request
-// names no repository, and the read-only flag onto the read profile (docs/deployment.md):
+// (ReadToken) and "" otherwise, TokenCommandRepository, the repositories of that account the token
+// is to reach, and TokenCommandRole, the role whose lease it is ("" for a call that is no role's);
+// no other variable of their namespace reaches the command, whatever the daemon inherited
+// (tokenCommandNamespace). An operator's command maps each repository onto a --target that narrows
+// the profile to it, the owner onto the one --target of the account where the request names no
+// repository, and the read-only flag onto the read profile (docs/deployment.md):
 //
 //	P=<PROFILE>; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=<READ PROFILE>; set --; for r in $LEGION_GITHUB_REPOSITORY; do set -- "$@" --target "$r"; done; [ $# -gt 0 ] || [ -z "$LEGION_GITHUB_OWNER" ] || set -- --target "$LEGION_GITHUB_OWNER"; agent-secrets "$P" "$@" -- printenv "$P"
 //
@@ -68,14 +69,65 @@ const (
 	// token is to reach, each as owner/name of the account TokenCommandOwner names, sorted, each
 	// once and separated by single spaces; empty for a run that names no owner.
 	TokenCommandRepository = "LEGION_GITHUB_REPOSITORY"
+	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
+	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
+	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
+	TokenCommandRole = "LEGION_GITHUB_ROLE"
 )
 
 // tokenCommandNamespace is the namespace of the variables the daemon sets in a token_command's
-// environment, TokenCommandOwner, TokenCommandReadOnly and TokenCommandRepository. A variable of
-// it the daemon inherited never reaches the command: execTokenCommand drops every one before it
-// sets its own, so the command reads no value the daemon did not mean, nor any name of it the
-// daemon does not set.
+// environment, TokenCommandOwner, TokenCommandReadOnly, TokenCommandRepository and
+// TokenCommandRole. A variable of it the daemon inherited never reaches the command:
+// execTokenCommand drops every one before it sets its own, so the command reads no value the
+// daemon did not mean, nor any name of it the daemon does not set.
 const tokenCommandNamespace = "LEGION_GITHUB_"
+
+// leaseRoleKey is the context key of the role whose lease a Token call is for (withLeaseRole).
+type leaseRoleKey struct{}
+
+// withLeaseRole is ctx carrying role, the role a role's bundle mints its leases for
+// (LeaseRoleFor), which Token tells a token_command (TokenCommandRole). It travels in the context
+// rather than through Tokens, since a role's bundle is the one caller that names a role, and every
+// other caller and every token source but the Manager has nothing to do with it.
+func withLeaseRole(ctx context.Context, role string) context.Context {
+	if role == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, leaseRoleKey{}, role)
+}
+
+// leaseRoleOf is the role ctx carries (withLeaseRole), "" for a call that is no role's.
+func leaseRoleOf(ctx context.Context) string {
+	role, _ := ctx.Value(leaseRoleKey{}).(string)
+	return role
+}
+
+// leaseRoleNamer is a token source whose leases of an App differ by the role they are for: the
+// Manager, for an App in token mode (namesRole). A role's bundle asks it whether to choose the
+// role a lease tells (RoleApps.lease) and keys a walk's memo by that role too (Bundles), so no two
+// roles share a bundle there. A source that is not one, a test's fake among them, mints the same
+// lease for every role of an App.
+type leaseRoleNamer interface {
+	namesRole(app AppRole) bool
+}
+
+// namesRole reports whether app's leases tell their role: an App on token_command, whose command
+// chooses what a role's release holds. An App the Manager holds a key for mints a role's lease
+// from the App role's permissions alone (writePermissions).
+func (m *Manager) namesRole(app AppRole) bool {
+	configured, err := m.app(app)
+	return err == nil && configured.TokenCommand != ""
+}
+
+// leaseRoleNames is source's namesRole, or nil for a source whose leases name no role.
+func leaseRoleNames(source Tokens) func(AppRole) bool {
+	if namer, ok := source.(leaseRoleNamer); ok {
+		return namer.namesRole
+	}
+	return nil
+}
 
 // releaseLimit bounds what a token_command may print: a release of a few installations is a few
 // kilobytes.
@@ -144,7 +196,7 @@ type releasedInstallation struct {
 }
 
 // commandRun is one run of a token_command, which every caller asking for the same owner,
-// repositories and read-only flag while it runs shares.
+// repositories, read-only flag and role while it runs shares.
 type commandRun struct {
 	done          chan struct{}
 	installations map[string]releasedInstallation
@@ -280,12 +332,12 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		repositories = append(repositories, request.owner+"/"+name)
 	}
 	// Every variable of the daemon's namespace it inherited is dropped (tokenCommandNamespace),
-	// and its own three are set, empty where the daemon asks nothing by them, so a value the
+	// and its own four are set, empty where the daemon asks nothing by them, so a value the
 	// daemon inherited never reads as one it meant.
 	command.Env = append(slices.DeleteFunc(runtime.WithoutNATSSeeds(os.Environ()), func(entry string) bool {
 		return strings.HasPrefix(entry, tokenCommandNamespace)
 	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue,
-		TokenCommandRepository+"="+strings.Join(repositories, " "))
+		TokenCommandRepository+"="+strings.Join(repositories, " "), TokenCommandRole+"="+request.leaseRole)
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
 	relay := &redactingLines{out: m.stderr, keep: &stderr, limit: releaseLimit, overflow: cancel}
