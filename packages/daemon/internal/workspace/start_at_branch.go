@@ -38,10 +38,10 @@ const refusedCommitsShown = 3
 //     a squash merge's head, a commit the branch no longer reaches and no bookmark holds once a
 //     fetch has moved the branch off it — is not named as work left behind whatever a fetch did to
 //     the branch before this read. These reads see jj's recorded state alone, and so give up what a
-//     snapshotting command does before it reads: the workspace is colocated (a git worktree), so
-//     such a command takes in an edit no jj command has snapshotted yet, takes in a HEAD a git
-//     command moved since jj's last command (a new working copy on that commit), and refuses a
-//     working copy gone stale. None of the three is in these reads. A move still meets each before
+//     snapshotting command does before it reads: it takes in an edit no jj command has snapshotted
+//     yet, refuses a working copy gone stale, and, since the workspace is colocated (a git
+//     worktree), takes in a HEAD a git command moved since jj's last command (a new working copy on
+//     that commit). None of the three is in these reads. A move still meets each before
 //     it runs: step 6's read snapshots, so it names an edit or a commit git made, both outside the
 //     ancestry of the parents read here, and fails on a stale working copy.
 //  2. It fetches bookmark and base from origin, with the environment jj runs in, which is the role's
