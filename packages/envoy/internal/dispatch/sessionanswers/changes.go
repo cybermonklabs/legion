@@ -177,7 +177,7 @@ const cursorCheckQuery = `
 // (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // and a session's reply to a mention brings the mentioned comment into its list (the reply route
 // pins the mention's attempt to the session and marks it sent), which its comment.answered names
-// only as answers.
+// only as answers. These arms read own, the walked events whose actor is the session.
 //
 // The destination arm's events at or below the cursor's event whose publication was not settled
 // at the cursor's read, from their created_at $3 (Position.Unsettled; null reads none), whose
@@ -188,6 +188,10 @@ const cursorCheckQuery = `
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
+	), own as (
+		select type, payload from logged
+		where actor->>'kind' = 'session' and actor->>'id' = $5
+		  and type in ('message.created', 'message.answered', 'comment.created', 'comment.answered')
 	), named as (
 		select 'ask' as kind, payload->>'id' as id from logged
 		where type like 'ask.%' and type not in ('ask.follower_added', 'ask.follower_removed')
@@ -212,18 +216,14 @@ var touchedQuery = `
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
 		union all
 		select 'message', p.in_reply_to::text
-		from logged l join messages p on p.id::text = l.payload->>'in_reply_to'
-		where l.type in ('message.created', 'message.answered')
-		  and l.actor->>'kind' = 'session' and l.actor->>'id' = $5 and p.in_reply_to is not null
+		from own o join messages p on p.id::text = o.payload->>'in_reply_to'
+		where o.type in ('message.created', 'message.answered') and p.in_reply_to is not null
 		union all
-		select 'ask', payload->>'ask_id' from logged
-		where type in ('comment.created', 'comment.answered') and actor->>'kind' = 'session' and actor->>'id' = $5
+		select k.kind, o.payload->>'ask_id'
+		from own o cross join (values ('ask'), ('thread')) k(kind)
+		where o.type in ('comment.created', 'comment.answered')
 		union all
-		select 'thread', payload->>'ask_id' from logged
-		where type in ('comment.created', 'comment.answered') and actor->>'kind' = 'session' and actor->>'id' = $5
-		union all
-		select 'comment', payload->>'answers' from logged
-		where type = 'comment.answered' and actor->>'kind' = 'session' and actor->>'id' = $5
+		select 'comment', payload->>'answers' from own where type = 'comment.answered'
 		union all
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
@@ -330,9 +330,9 @@ var (
 //
 // It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
 // another created_at, one whose log after it reaches back before since, which is no window the
-// read renders, and one more than maxAfterEvents ids behind upTo. It reads in one repeatable-read
-// snapshot, which every event at or below upTo is in, so the next position's Unsettled names each
-// publication this read did not see settled.
+// read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
+// reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
+// position's Unsettled names each publication this read did not see settled.
 func Changes(ctx context.Context, pool *store.Pool, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
@@ -369,13 +369,11 @@ func Changes(ctx context.Context, pool *store.Pool, session string, after Positi
 // maxAfterEvents is the most events an after read walks past its cursor; a cursor further behind
 // the horizon is refused as stale, and the caller reads the whole list. The read's cost follows
 // the events it walks (touchedQuery reads each, of any type) and the items they name (the render
-// reads each), not the ids they span: production's event ids are sparse, about a hundred to an
-// event, but come in dense bursts. Replayed in the answers e2e from production's event log, an
-// after read walking 250 events cost at most 2 ms of database time (the least of three reads),
-// 500 events 4 ms and 1,000 events 6 ms, beside a full read of 401 items that cost 4 to 12 ms,
-// and the 30,000 ids of a burst (23,574 events) cost 141 to 143 ms. 250 is the most it measured
-// clearly under a full read, half of its cheapest, whether one event in three named an item, as
-// in a burst of comments, or almost none.
+// reads each), not the ids they span, so a bound in ids would not bound it: production's event
+// ids are sparse, about a hundred to an event, but come in dense bursts. Measured on production's
+// event mix, a walk of 250 events cost at most half the cheapest full read of a session's list,
+// whether one event in three named an item, as in a burst of comments, or almost none; 500 events
+// cost about as much as that full read.
 const maxAfterEvents = 250
 
 // checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
