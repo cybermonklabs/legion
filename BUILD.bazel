@@ -1351,6 +1351,7 @@ filegroup(
         "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/repositoryinputs:all_files",
+        "//tools/bazelci/results:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
