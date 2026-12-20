@@ -10,8 +10,9 @@ def plant : State → Event → State × List Effect := stepToday { openChildren
 def t0 : Task :=
   { (default : Task) with id := "t", line := [implStep, testStep], «at» := 1, state := TaskRunning }
 def s0 : State :=
-  { (default : State) with issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect",
-    pullRequest := openPull, tasks := [t0], runs := [implRun "t"], rows := [implRow "t"] }
+  { (default : State) with
+    issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect", pullRequest := openPull,
+    tasks := [t0], runs := [implRun "t"], rows := [implRow "t"] }
 
 theorem s0_contract : HoldContract s0 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel

@@ -547,6 +547,15 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
+/-- The boot's conversion of a task held for its children at its merge changes nothing, or is the live entry of that
+task (`enter`). -/
+theorem mainOut_convertLegacyMerge (s : State) (t : Core.Time) (p : StartPlace) (hc : Rows.Contract s)
+    (hm : MergeContract s) : MainOut s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · exact mainOut_of (KeepsMain.enter (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm))
+  · exact mainOut_same hc hm []
+
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
 theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeContract s) :
@@ -581,8 +590,11 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_same hc hm []
+  · by_cases h10 : (e.kind == EventConvertLegacyMerge) = true
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact mainOut_convertLegacyMerge _ _ _ hc hm
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact mainOut_same hc hm []
 
 /-- A step keeps the loader's contract on tasks that merge. -/
 theorem step_keeps_mergeContract {s : State} {e : Event} (hc : Rows.Contract s) (hm : MergeContract s) :
