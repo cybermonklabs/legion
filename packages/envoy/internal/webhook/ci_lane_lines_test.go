@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -94,7 +95,7 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 			t.Run(event+"/"+row.name, func(t *testing.T) {
 				logged.Reset()
 				registry := metrics.New()
-				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 					WithCILane(answeringLane{err: row.err}, registry.NewCounter(ciLaneCounter, "test")))
 				delivery := uuid.NewString()
 				for attempt := range 2 {
@@ -133,7 +134,7 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 // webhook-refused alarm counts, `github publish refused: …`, and is answered 422.
 func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testing.T) {
 	logged := captureDatedLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		WithCILane(answeringLane{}, metrics.New().NewCounter(ciLaneCounter, "test")))
 	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("answered %d %q, want 422", rec.Code, rec.Body.String())
@@ -153,7 +154,7 @@ func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testin
 // `published`, not `ignored`.
 func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 	logged := captureDatedLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		WithCILane(answeringLane{ack: bus.StoredAck{Sequence: 1}}, metrics.New().NewCounter(ciLaneCounter, "test")))
 	delivery := uuid.NewString()
 	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, delivery, recordedJob(t, "completed")); rec.Code != http.StatusOK {
