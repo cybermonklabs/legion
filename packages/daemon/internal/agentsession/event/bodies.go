@@ -67,6 +67,7 @@ type Fault struct {
 // ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
 // runs.
 type ToolPlanned struct {
+	Turn       int             `json:"turn"`
 	CallID     string          `json:"call_id"`
 	Name       string          `json:"name"`
 	Args       json.RawMessage `json:"args"`
@@ -129,6 +130,13 @@ type OutputChunk struct {
 // CancelRequested is the body of KindCancelRequested. It names no turn: the driver applies it to
 // the turn running when it reads it.
 type CancelRequested struct{}
+
+// CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
+// empty for the agent definition's order. Like an input, it is kept once per delivery id.
+type CompactRequested struct {
+	DeliveryID string `json:"delivery_id"`
+	Method     Method `json:"method"`
+}
 
 // CancelApplied is the body of KindCancelApplied.
 type CancelApplied struct {
