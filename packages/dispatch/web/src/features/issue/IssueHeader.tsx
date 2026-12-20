@@ -710,7 +710,7 @@ export function IssueHeader({
               21.2 rule 7, and 22.4 row 9). What waits on the reader is a link to the Dashboard,
               which opens with its list of what waits in view, and N is that list's count
               (`useWaitingItems`; plan PR 5 row 12, the design's Part 2, 11.1 row 6). */}
-          {whoseTurn === null ? null : waitingOnYou > 0 ? (
+          {whoseTurn === null ? null : false ? (
             <Link
               className={`ds-control inline-flex ${dsHeight} shrink-0 items-center gap-2 rounded-md text-xs font-semibold outline-none hover:underline focus-visible:ring-2 ${dsOrangeText} ${focusVisibleRing}`}
               data-testid="issue-whose-turn"
