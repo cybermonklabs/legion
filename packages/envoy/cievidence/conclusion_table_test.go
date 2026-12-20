@@ -74,7 +74,7 @@ var classUsers = []string{
 	"internal/dispatch/delivery/measures/pipeline.go OutcomeOf",
 	"internal/dispatch/mergewindow/ready.go checkApproval",
 	"internal/dispatch/delivery/model.go passed",
-	"internal/dispatch/delivery/window_checks.go windowCheckResults",
+	"internal/dispatch/cievents/window.go WindowView",
 	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
 }
 
