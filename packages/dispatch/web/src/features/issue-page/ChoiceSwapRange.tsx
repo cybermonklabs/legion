@@ -1,7 +1,6 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
 import { HeldFloor } from "../../hooks/held-floor";
-import { AnchoringHold } from "../shell/native-anchoring";
 
 interface ChoiceSwapRangeProps {
   readonly entry: string;
@@ -55,8 +54,6 @@ function standsInRange(box: HTMLElement): boolean {
  * the floor goes once the reader's place no longer needs it, and a navigation releases it too.
  */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
-  private readonly anchoring = new AnchoringHold();
-
   private readonly floor = new HeldFloor({
     watchedElements: (box) => {
       const next = new Set<Element>();
@@ -76,16 +73,12 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
 
   getSnapshotBeforeUpdate(previous: Readonly<ChoiceSwapRangeProps>): null {
     if (previous.entry !== this.props.entry) {
-      this.anchoring.release();
       this.floor.release();
     } else if (previous.frame !== this.props.frame) {
       const box = this.props.main.current;
       const scroll = document.documentElement;
       if (box !== null && scroll.scrollTop > 0) {
         const height = scroll.scrollHeight;
-        // The closed reference foot can draw before the Spec during the swap. Native anchoring
-        // can then move the window to the replacement layout rather than keep the reader's place.
-        this.anchoring.hold(scroll);
         // A second swap measures while the first floor still stands. There is no layout read
         // between releasing it and writing the next, so no intermediate short page is laid out.
         this.floor.release();
@@ -97,11 +90,9 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
 
   componentDidUpdate(): void {
     this.floor.watch();
-    this.anchoring.releaseAfterRendering();
   }
 
   componentWillUnmount(): void {
-    this.anchoring.release();
     this.floor.release();
   }
 

@@ -380,7 +380,7 @@ for (const from of ["outline", "tabs"] as const) {
   });
 }
 
-test("a second swap and navigation restore the root's native anchoring", async () => {
+test("another swap and navigation release only their own native anchoring hold", async () => {
   const root = document.documentElement;
   const prior = root.style.getPropertyValue("overflow-anchor");
   const priority = root.style.getPropertyPriority("overflow-anchor");
