@@ -79,7 +79,7 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit=%d, want 0: %s", code, text)
 			}
-			for _, want := range []string{"usage:", "staging", "required-set", "writer", "goal"} {
+			for _, want := range []string{"usage:", "staging", "github-stack", "required-set", "writer", "goal"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("help omits %q: %s", want, text)
 				}
