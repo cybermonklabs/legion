@@ -184,6 +184,8 @@
         "scripts/role-takeover/codex-probe.ts",
         // scripts/smoke-registration-stall.sh.
         "scripts/stall-fixture.ts",
+        // README.md ("Published package") gives its command.
+        "scripts/host-exports-probe.ts",
         // Run as processes by extensions/envoy-relay-socket.test.ts, extensions/envoy.test.ts and
         // extensions/stopping-session.test.ts.
         "test/relay-session-process.ts",
