@@ -222,7 +222,16 @@ type Delivery struct {
 	// the machine took last (Machine.prompts), so a refused claim write that builds the machine again
 	// forgets nothing of it. Only markRead and clearReadMark write it, each together with
 	// DeliveredAt.
-	MarkedBy    string
+	MarkedBy string
+	// MarkedIn is the incarnation of the process whose agent's acknowledgement set DeliveredAt, the
+	// read mark (runtime.Locator.Incarnation): "" where no mark stands, and where a release older
+	// than the store's column set it. The mark outlives that process, since its agent may have read
+	// the task (Claim.ServingRun), but the working copy a taken prompt holds goes with the process
+	// that took it: a machine built from the store holds the task's copy for the mark only where the
+	// row records the process that set it (Machine.taken, ClaimView.TakenCopy), and a replacement
+	// holds the copy from its own acknowledgement on. Only markRead and clearReadMark write it, each
+	// together with DeliveredAt.
+	MarkedIn    string
 	ConfirmedAt time.Time
 	// Interrupted says a turn of the task was running when the process the claim recorded was let
 	// go (interrupted) — a death, a displacement, a repoint, a stall, a stale plugin, a held
@@ -3572,29 +3581,35 @@ const ordinaryEnd = false
 
 // markRead and clearReadMark are the only writers of the pending task's read mark: its
 // acknowledgement time (DeliveredAt), the request the acknowledged send went out under (MarkedBy,
-// Machine.prompts) and the connection that acknowledgement came on (Machine.markedThrough, the
-// connection the send went through) are set together and cleared together, so the send a late
-// refusal is judged against is always the one whose acknowledgement set the mark standing now. Each
-// also records that a prompt of this task went out (Delivery.Prompted), as the send itself does: an
-// outcome of either kind is proof that the agent was put to it.
+// Machine.prompts), the process whose agent acknowledged it (MarkedIn) and the connection that
+// acknowledgement came on (Machine.markedThrough, the connection the send went through) are set
+// together and cleared together, so the send a late refusal is judged against is always the one
+// whose acknowledgement set the mark standing now. Each also records that a prompt of this task
+// went out (Delivery.Prompted), as the send itself does: an outcome of either kind is proof that
+// the agent was put to it.
 //
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
 // (copyTurnNews): the prompt that set it starts no turn. A confirmed task keeps the copy its
 // confirmation credited, which only that confirmation's own take-back moves. The working copy
 // the prompt's acknowledgement put the agent in goes too (agentCopy, takeAck): the agent never
-// took the prompt, so it may still work in the copy it worked in before.
+// took the prompt, so it may still work in the copy it worked in before. So does the prompt taken
+// (Machine.taken), whose turn will not start, and with it the copy that prompt held (TakenCopy).
 func (m *Machine) markRead(p *Delivery) {
-	p.DeliveredAt, p.MarkedBy, p.Prompted = m.deps.Clock.Now(), p.ID, true
+	p.DeliveredAt, p.MarkedBy, p.MarkedIn, p.Prompted = m.deps.Clock.Now(), p.ID, "", true
 	if m.prompts.delivery == p.ID && m.prompts.acked != "" {
 		p.MarkedBy = m.prompts.acked
+	}
+	if loc := m.claim.Locator; loc != nil {
+		p.MarkedIn = loc.Incarnation
 	}
 	m.markedThrough = m.sentThrough
 }
 
 func (m *Machine) clearReadMark(p *Delivery) {
-	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
+	p.DeliveredAt, p.MarkedBy, p.MarkedIn, p.Prompted = time.Time{}, "", "", true
 	m.markedThrough = 0
+	m.taken = TakenPrompt{}
 	m.copyTurnNews(p)
 	if at, phase := p.phaseCopy(m.claim.Issue); phase && at == m.agentCopy {
 		m.agentCopy = ""
@@ -3775,10 +3790,19 @@ func restoredShimCopy(c Claim) shimCopy {
 // reported gone (Machine.processGone, watchAgain): that report dropped the compaction with the
 // process (compactionLostProcess), so the send's wait can run out after it, and a gone process
 // starts no turn.
+//
+// The prompt holds its task's working copy as one the agent acknowledged does (tookPrompt,
+// TakenCopy): the compaction's end gives the claim back ready, and the parked prompt can start its
+// turn in that copy at any moment after. Its turn's start hands the copy to the turn, and what ends
+// an acknowledged prompt's hold ends this one's: a take-back of the task unread, the process's end,
+// a let-go.
 func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
 		m.outstanding = &awaitedPrompt{id: p.ID, held: true}
+	}
+	if m.taken.Delivery != p.ID {
+		m.tookPrompt(p.ID)
 	}
 	m.log.Info("supervise: the prompt's send ran out while the handoff held it; its turn is still the task's",
 		"delivery", p.ID, "error", r.Err)

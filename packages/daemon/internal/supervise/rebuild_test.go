@@ -385,6 +385,8 @@ var rebuildFields = map[string]string{
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"workedCopies":           "kept: where the row records the process memory holds, whose jobs go on in each copy its agent took a phase task in; otherwise begun again as a daemon start begins it (rebuild)",
+	"taken":                  "kept: where the row holds the same task over the process memory knows took a prompt of it, and no read mark of that process's own: the acknowledgement whose write the store refused, or a prompt a compaction held (rebuild)",
+	"replacing":              "kept: true only inside the launch decision that has not yet stopped the running process it replaces",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",

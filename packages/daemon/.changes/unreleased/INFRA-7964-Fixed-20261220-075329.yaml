@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+    Two roles of one issue no longer work in one working copy at once. A prompt an agent took now
+    holds its task's working copy until that prompt's turn starts, and the hold ends only when
+    something recorded ends it: the turn's start, the agent's refusal, the task's end, or the end of
+    the process that took the prompt. A replacement process holds nothing for a prompt the process
+    before it took, a refused write of the acknowledgement keeps the hold, a prompt that reached the
+    agent during a compaction holds the copy, and a process a relaunch replaces holds every copy until
+    it is stopped. Each release of a copy wakes the issue's other roles at once, and a role whose own
+    send just failed is left to the sweep, so two roles that share an outage do not resend to each
+    other without a pause. The store records which process set a task's read mark
+    (pending_task_deliveries.marked_in).
+time: 2026-12-20T07:53:29Z
+custom:
+    Issue: INFRA-7964

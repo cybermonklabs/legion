@@ -114,7 +114,13 @@ func (v ClaimView) TurnIn(branch string) bool {
 //     still in flight may be that task's or one of the agent's own, so it is taken as in either.
 //     An architect's live turn holds no adoption: it can supervise the phase while its worker
 //     runs. Its send in flight and its taken prompt still hold one, as every role's do.
+//   - A process a launch let go and has not yet stopped (Replacing) can still start a turn, or the
+//     turn of the prompt it took, wherever it worked, so the claim holds every copy until that
+//     stop returns.
 func (v ClaimView) heldCopies() (all bool, copies []string) {
+	if v.Replacing {
+		return true, nil
+	}
 	if at := v.TakenCopy(); at != "" {
 		copies = append(copies, at)
 	}
@@ -133,21 +139,36 @@ func (v ClaimView) heldCopies() (all bool, copies []string) {
 	return false, append(copies, v.AgentCopy)
 }
 
-// TakenCopy is the working copy a prompt the claim's agent took holds until that prompt's turn
-// starts, by its branch, and "" for none. The claim's row alone says so, so a rebuild after a
-// refused claim write and a daemon start read the hold the decision that wrote it published: the
-// pending phase task carries the read mark the agent's acknowledgement writes (Delivery.DeliveredAt)
-// and no confirmation of its turn (ConfirmedAt), and the claim runs a live agent that can start
-// that turn — ready, idle or working, over a process no end of which is recorded (ProcessGone,
-// ProcessEndedAt). Only a write of the row lets it go: the confirmation, which hands the copy to
-// the turn it confirms (StateWorking); the mark cleared, by a refusal or a take-back of the task
-// unread; the task retired or replaced; the process recorded gone or ended, or a launch of another.
-// A prompt no acknowledgement marked, as one a compaction held, holds nothing once its send is
-// over: no record says the agent took it.
+// TakenPrompt is a prompt of a claim's pending task that reached the agent of one of the claim's
+// processes, whose turn that agent may start next (Machine.taken, ClaimView.Taken): the delivery id
+// the prompt carries and the incarnation of the process it went to (runtime.Locator.Incarnation).
+// The zero value names none.
+type TakenPrompt struct {
+	Delivery    string
+	Incarnation string
+}
+
+// TakenCopy is the working copy a prompt the claim's agent may start the turn of holds until that
+// turn starts, by its branch, and "" for none. That is a prompt of the pending phase task that this
+// daemon saw reach the agent of the process the claim records (Taken): one the agent acknowledged,
+// which writes the task's read mark with that process's incarnation (Delivery.DeliveredAt,
+// MarkedIn), or the frame of a send a compaction held, which Oh My Pi may have parked to start once
+// the handoff ends (keepHeldPrompt). The task has no confirmation of its turn (ConfirmedAt), and the
+// claim runs a live agent that can start that turn: ready, idle or working, over a process no end
+// of which is recorded (ProcessGone, ProcessEndedAt). A daemon start reads it off the row's read
+// mark where the row records the process that set the mark, and a rebuild after a refused claim
+// write keeps memory's, which may know of an acknowledgement the store refused to record
+// (Machine.taken).
+//
+// Only a fact lets it go: the confirmation, which hands the copy to the turn it confirms
+// (StateWorking); the agent's refusal of the prompt, or a take-back of the task unread; the task
+// retired or replaced; the process recorded gone or ended, or let go for another. A process a
+// launch starts holds nothing for a prompt the process before it took, though the task keeps its
+// read mark (Claim.ServingRun): it holds the copy from its own acknowledgement on.
 func (v ClaimView) TakenCopy() string {
-	p := v.Pending
-	if p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || v.Locator == nil || v.ProcessGone ||
-		!v.ProcessEndedAt().IsZero() {
+	p, taken := v.Pending, v.Taken
+	if p == nil || taken.Delivery != p.ID || !p.ConfirmedAt.IsZero() || v.Locator == nil ||
+		taken.Incarnation != v.Locator.Incarnation || v.ProcessGone || !v.ProcessEndedAt().IsZero() {
 		return ""
 	}
 	switch v.State {

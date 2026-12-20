@@ -51,7 +51,8 @@ type StreamTurnEnd struct{ Claim claim.Token }
 // roles of an issue work one jj workspace, so a phase task this claim is holding rather than adopt
 // that working copy under another claim's hold (sendPending) may go now. It carries no fact of its
 // own — the send asks again which claims hold the copy — so one posted while another claim holds it
-// simply holds again.
+// simply holds again. A task whose own last send failed within a probe interval waits for no hold
+// but for its own retry, which the sweep makes (issueTurnEnded).
 type IssueTurnEnded struct{ Claim claim.Token }
 
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
@@ -2207,10 +2208,11 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
-// (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (workIn), since the agent took the prompt that puts it there. It records no news: what a turn of
-// the task is credited with is the one rule's (creditNews), read when the turn is credited. It
-// answers the pending delivery.
+// (Machine.prompts), records the prompt taken by the agent of the claim's process, whose turn that
+// agent may start next (tookPrompt), and, for a phase task, records the agent working in that
+// task's working copy (workIn), since the agent took the prompt that puts it there. It records no
+// news: what a turn of the task is credited with is the one rule's (creditNews), read when the turn
+// is credited. It answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
@@ -2218,10 +2220,23 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 	if a, ok := ev.(PromptAcked); ok {
 		m.notePrompt(p.ID, a.Request, true)
 	}
+	m.tookPrompt(p.ID)
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
 		m.workIn(at)
 	}
 	return p
+}
+
+// tookPrompt records the prompt of the pending task whose delivery id is id as one that reached the
+// agent of the process the claim records, whose turn that agent may start next (Machine.taken): an
+// acknowledgement of it (takeAck), or the frame of a send a compaction held (keepHeldPrompt). Its
+// task's working copy is held from here until that turn starts or a fact ends the hold
+// (ClaimView.TakenCopy). A claim that records no process records none.
+func (m *Machine) tookPrompt(id string) {
+	m.taken = TakenPrompt{}
+	if loc := m.claim.Locator; loc != nil {
+		m.taken = TakenPrompt{Delivery: id, Incarnation: loc.Incarnation}
+	}
 }
 
 // workIn records the claim's agent working in the copy whose branch is at, as the acknowledgement
@@ -3238,12 +3253,28 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	return m.sendPending(ctx)
 }
 
-// issueTurnEnded is a turn ending on another claim of this claim's issue. It carries nothing the
-// claim records: the send it may unblock asks for itself which claims of the issue are in a turn
-// (sendPending), so a wake that arrives while another role has started one holds the task again,
-// and a wake that never arrives — a turn whose process died instead of ending it — costs nothing,
-// because the sweep's next observation asks the same question.
-func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
+// issueTurnEnded is another claim of this claim's issue letting go of a copy it held, or ending a
+// turn. It carries nothing the claim records: the send it may unblock asks for itself which claims
+// of the issue hold the copy (sendPending), so a wake that arrives while another role has started a
+// turn there holds the task again, and a wake that never arrives — a turn whose process died
+// instead of ending it — costs nothing, because the sweep's next observation asks the same
+// question.
+//
+// It wakes a task held for another claim's hold, and a task whose own last send failed within a
+// probe interval is held for no hold: it waits for its own retry, at the sweep, a hello or a ready,
+// as a failed send always has (refused). So the wake sends it nothing. Otherwise a failure two
+// claims share — an identity outage, a lost transport — would have each claim's failed send, whose
+// end releases the copy and wakes the other (Deps.HoldReleased), start the other's next send at
+// once, the two claims sending each other's tasks with no pause and no end.
+func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+	if p := m.claim.Pending; p != nil && !p.LastSendFailureAt.IsZero() &&
+		m.deps.Clock.Now().Sub(p.LastSendFailureAt) < m.deps.Timeouts.Probe {
+		m.log.Info("supervise: another claim of the issue let go of a copy; this claim's last send of its task failed within a probe interval, so the sweep sends it again",
+			"delivery", p.ID, "failedAt", p.LastSendFailureAt)
+		return nil
+	}
+	return m.sendPending(ctx)
+}
 
 // promptResulted is Oh My Pi's answer to the one question the turn frames cannot settle: which
 // turn was this prompt's. The prompt's work is over, so the delivery's life is over with it —

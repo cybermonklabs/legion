@@ -569,6 +569,35 @@ func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
 	}
 }
 
+// A delivery's row keeps the process whose agent set its read mark (supervise.Delivery.MarkedIn)
+// beside the mark, and a cleared mark clears it: a daemon built from the row holds the task's
+// working copy for the mark only where the row records that process (supervise.ClaimView.TakenCopy).
+func TestADeliveryKeepsTheProcessThatSetItsReadMark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-214-implementer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	d := supervise.Delivery{ID: "outbox:45", Task: "Implement it.", Phase: phase.Implementing, QueuedAt: at(1), Prompted: true,
+		DeliveredAt: at(2), MarkedBy: "request-1", MarkedIn: c.Locator.Incarnation}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the marked delivery: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || read.MarkedIn != c.Locator.Incarnation || read.DeliveredAt.IsZero() {
+		t.Fatalf("delivery read back = %+v, want %s marked by the process %s", read, d.ID, c.Locator.Incarnation)
+	}
+
+	d.DeliveredAt, d.MarkedBy, d.MarkedIn = time.Time{}, "", ""
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery with its mark cleared: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.MarkedIn != "" || !read.DeliveredAt.IsZero() {
+		t.Fatalf("delivery read back = %+v, want its mark and the process that set it cleared", read)
+	}
+}
+
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is

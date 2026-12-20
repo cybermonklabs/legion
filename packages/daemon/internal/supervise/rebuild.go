@@ -323,6 +323,8 @@ func (m *Machine) giveBackHeld() {
 //     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
+//   - replacing: true only inside the launch decision that has not yet stopped the running process
+//     it replaces (endReplacing).
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - releasedHold: a release a publish of the refused decision found, which that decision's unlock
 //     tells the daemon (Deps.HoldReleased); the rebuild's own publish can add to it.
@@ -389,6 +391,11 @@ func (m *Machine) giveBackHeld() {
 //   - workedCopies: kept where the row records the process memory holds, since that process's
 //     jobs go on in each copy its agent took a phase task in, and the build adds the copy of the
 //     acknowledged task the row holds; otherwise begun again, as a daemon start begins it.
+//   - taken: kept where the row holds the same task over the process memory knows took a prompt of
+//     it, and holds no read mark of that process's own: memory knows of an acknowledgement whose
+//     write the store refused, or of a prompt a compaction held, and that process can still start
+//     the prompt's turn, which only a fact lets go of (ClaimView.TakenCopy). The rebuild publishes
+//     the claim once with it, so no reader sees the copy free between the build and the keep.
 //
 // The claim's enrollment is the row's: one memory holds and the row does not is revoked at the
 // broker, as the boot revokes one its repair detaches (internal/daemon's supervisor.restore). What
@@ -421,7 +428,13 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		// process memory no longer holds has ended (letGo).
 		m.workedCopies = nil
 	}
-	m.build(row, doubtEventRefusedWrite)
+	taken := m.taken
+	m.buildOver(row, doubtEventRefusedWrite)
+	if p := row.Pending; m.taken == (TakenPrompt{}) && taken.Delivery != "" && p != nil && p.ID == taken.Delivery &&
+		row.Locator != nil && row.Locator.Incarnation == taken.Incarnation {
+		m.taken = taken
+	}
+	m.publish()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {
