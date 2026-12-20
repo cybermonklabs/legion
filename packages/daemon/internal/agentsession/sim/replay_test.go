@@ -252,8 +252,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		return nil
 	case "pause", "expireOrphan":
-		r.db.expire(r.t, r.sid, prev.LeaseEpoch)
-		return nil
+		return r.db.expire(r.ctx, r.sid, prev.LeaseEpoch)
 	case "driverFenced":
 		_, dr := driver()
 		if err := r.db.log.Renew(r.ctx, r.sid, dr.Epoch); !errors.Is(err, sessionlog.ErrFenced) {
@@ -274,7 +273,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}()
 		var runErr error
 		ended := false
-		testwait.Eventually(r.t, "the executor's Run of "+cmd.Call+" commits its tool_started or ends", func() bool {
+		if err := within("the executor's Run of "+cmd.Call+" commits its tool_started or ends", func() bool {
 			if r.exg.count("started/"+cmd.Call) > 0 {
 				return true
 			}
@@ -285,7 +284,9 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			default:
 				return false
 			}
-		})
+		}); err != nil {
+			return err
+		}
 		if !ended {
 			r.run = &heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done}
 			r.newest = max(r.newest, cmd.Epoch)
@@ -310,11 +311,10 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		r.starts = append(r.starts, start{Call: run.call, Epoch: run.epoch})
 		want := len(r.starts)
-		testwait.Eventually(r.t, "the tool of "+run.call+" writes its journal line", func() bool {
+		return within("the tool of "+run.call+" writes its journal line", func() bool {
 			got, err := r.tools.starts()
 			return err == nil && len(got) >= want
 		})
-		return nil
 	case "exReconcile":
 		cmd := readCommand(mustPick(st, "cmd"))
 		r.take(cmd)
@@ -360,11 +360,10 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err := r.tools.finish(c); err != nil {
 			return err
 		}
-		testwait.Eventually(r.t, "the record of "+c+" says its tool exited", func() bool {
+		return within("the record of "+c+" says its tool exited", func() bool {
 			rec := r.m.record(r.sid, c)
 			return rec != nil && rec.State == executor.StateExited
 		})
-		return nil
 	case "exCollect":
 		c := str(mustPick(st, "c"))
 		if err := r.waitHeld(r.exg, "result/"+c, 1); err != nil {
@@ -423,22 +422,35 @@ func (r *replayRun) answeredEarly() (string, bool) {
 	return "", false
 }
 
-func (r *replayRun) waitHeld(g *gate, key string, n int) error {
-	testwait.Eventually(r.t, fmt.Sprintf("%d calls wait under %s", n, key), func() bool { return g.count(key) >= n })
+// stepBound bounds each wait of a step for a part of the harness to act; a part that has not acted
+// by then disagrees with the model.
+const stepBound = 20 * time.Second
+
+// within waits up to stepBound until cond holds, and answers an error naming what it waited for.
+func within(what string, cond func() bool) error {
+	deadline := time.Now().Add(stepBound)
+	for !cond() {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("waited %s for %s", stepBound, what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	return nil
+}
+
+func (r *replayRun) waitHeld(g *gate, key string, n int) error {
+	return within(fmt.Sprintf("%d calls to wait under %s", n, key), func() bool { return g.count(key) >= n })
 }
 
 func (r *replayRun) waitReached(g *gate, key string, n int) error {
-	testwait.Eventually(r.t, fmt.Sprintf("%d calls reached %s", n, key), func() bool { return g.reached(key) >= n })
-	return nil
+	return within(fmt.Sprintf("%d calls to reach %s", n, key), func() bool { return g.reached(key) >= n })
 }
 
 func (r *replayRun) waitLog(n int) error {
-	testwait.Eventually(r.t, fmt.Sprintf("the log holds %d events", n), func() bool {
+	return within(fmt.Sprintf("the log to hold %d events", n), func() bool {
 		evs, err := r.db.events(r.ctx, r.sid)
 		return err == nil && len(evs) >= n
 	})
-	return nil
 }
 
 func toolArgsJSON(token string) json.RawMessage {
