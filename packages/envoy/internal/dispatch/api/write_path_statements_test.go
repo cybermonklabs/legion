@@ -41,26 +41,34 @@ type writePathCount struct {
 // rows' first counts come from did (dispatch://INFRA-6722/artifact/write-path-research-md, its
 // sections 1 and 3). Each task of the write path that changes a write lowers its row here in its
 // own pull request, which states the counts before and after.
+//
+// A write that waits for a lock another process can hold waits before its transaction begins
+// (store.Pool.BeginHolding), so its row counts what that wait sends: the reads on the pool that name
+// the keys it holds, and the database's time where its read mark is the time before the wait; each
+// try of a key under its lock bound (store.SessionLockTry); the reads that check what the hold was
+// built from once it holds; and the transaction's first round trip, which takes each key again at
+// transaction level and gives the session's hold back. A close also counts the reads of its
+// documents that it prepares before its transaction (docs.Preparation).
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {45, 68},
-		"create-spec":    {49, 84},
-		"comment":        {11, 37},
-		"ask-reply":      {11, 36},
-		"answer":         {11, 35},
-		"decline":        {12, 30},
-		"patch-priority": {20, 23},
-		"patch-status":   {17, 20},
-		"status-change":  {31, 34},
-		"dismiss":        {15, 17},
-		"thread-read":    {8, 11},
-		"issue-state":    {7, 10},
+		"create-title":   {47, 72},
+		"create-spec":    {51, 88},
+		"comment":        {13, 41},
+		"ask-reply":      {13, 40},
+		"answer":         {15, 41},
+		"decline":        {16, 36},
+		"patch-priority": {28, 39},
+		"patch-status":   {22, 27},
+		"status-change":  {40, 49},
+		"dismiss":        {17, 21},
+		"thread-read":    {11, 16},
+		"issue-state":    {10, 15},
 		"document-read":  {6, 8},
-		"close-asks-0":   {59, 67},
-		"close-asks-5":   {73, 107},
-		"close-asks-20":  {88, 197},
-		"close-docs-50":  {527, 582},
+		"close-asks-0":   {84, 107},
+		"close-asks-5":   {96, 145},
+		"close-asks-20":  {111, 235},
+		"close-docs-50":  {893, 1252},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))
