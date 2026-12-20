@@ -16,11 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// INFRA-6532. This file is the same on cybermonklabs/legion#10082 (0d2156a2) and on main
-// (6ad3bb3e). Its one helper that differs, heldReleaseDuePoints, lives in
-// held_release_points_test.go: on #10082 it runs each workflow core point of the issue that is due,
-// as the outbox's core-point lane does; main has no workflow core and no points, so there it runs
-// nothing.
+// INFRA-6532. This file is main's (#10082) but for task s, below. Its one helper that differs,
+// heldReleaseDuePoints, lives in held_release_points_test.go: it runs each workflow core point of
+// the issue that is due, as the outbox's core-point lane does.
 //
 // The case (INFRA-6532's held-release trace): on an attesting plan, task a, `implementer:x`, waits
 // for agent x on a held start, opened while h's step held x. h's step then leaves x with no fact of
@@ -29,8 +27,8 @@ import (
 // pass written on its row (seeded too: no fact the test drives puts it there). The next settle
 // passes n (#10082: the core settle's settleAttestations, moveOn; main: the engine's
 // settleAttestations, transition), and that pass starts each ready task (#10082: runReady,
-// StartReady, inside the core settle's apply; main: startReady). One fact of the
-// issue that writes its record and nothing else (DeleteHandover) runs that settle. Then the test
+// StartReady, inside the core settle's apply; main: startReady). One fact of the issue that notes
+// its write and changes nothing (ClearStackedCheckWaits) runs that settle. Then the test
 // runs every core point due within 4000 s after the fact (over the work, controller and outage
 // points of each obligation open then), and nothing else.
 //
@@ -43,6 +41,11 @@ import (
 //   - Needing n, its first step waits for the join of its needs (joinsNeeds), so u holds no agent
 //     while the settle hands on x. After the settle the join's end, which the outbox's task_branch
 //     row brings, starts u.
+//
+// Task s, which needs n, keeps n from merging by itself: each task no task needs merges by itself
+// (record.StoredPlan.Merging), and a task that merges moves past its last step only once every
+// other task is done (the core's mergeAttested), which a, h and u are not, so the settle would
+// pass no n. s starts on n's pass and waits for its join, on an agent of its own.
 //
 // In each, a must have started by the end: its step waits for nothing and a start of it is queued.
 func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testing.T) {
@@ -67,7 +70,8 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				planTask{id: "u", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, needs: tc.uNeeds, state: record.TaskWaiting},
 				planTask{id: "a", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, state: record.TaskWaiting},
 				planTask{id: "h", steps: []string{"implementer:x"}, agents: []claim.Agent{"x"}, state: record.TaskWaiting},
-				planTask{id: "n", steps: []string{"tester"}, agents: []claim.Agent{"test-n"}, state: record.TaskWaiting})
+				planTask{id: "n", steps: []string{"tester"}, agents: []claim.Agent{"test-n"}, state: record.TaskWaiting},
+				planTask{id: "s", steps: []string{"implementer:y"}, agents: []claim.Agent{"y"}, needs: []string{"n"}, state: record.TaskWaiting})
 			key := f.issue.Key
 			logged := &bytes.Buffer{}
 			f.engine.log = slog.New(slog.NewTextHandler(logged, nil))
