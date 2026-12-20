@@ -67,15 +67,24 @@ type ciRepositoryResult struct {
 // ciRepositoryRig is a Dispatch whose issue lives in acme/widgets and links pull requests of
 // acme/infra, whose Verification document is ciEachHeadVerification (c1, ci_check go-checks) or
 // c1 naming a repository in ci_repo (ciRepoVerification), and whose GitHub lists check runs by
-// repository and commit (ciEachHeadGitHub). write stores an open pull request of the issue, and
-// database is the rig's store, for the tests that store merged ones (writeHead,
-// writeKnownMergeOnBase).
+// repository and commit (ciEachHeadGitHub). write stores an open pull request of the issue, whose
+// record each read first writes from the runs GitHub lists at its head (ciEachHeadGitHub.deliver),
+// as the listener writes it from GitHub's webhooks, and database is the rig's store, for the tests
+// that store merged ones (writeHead, writeKnownMergeOnBase).
 type ciRepositoryRig struct {
 	handler  http.Handler
 	github   *ciEachHeadGitHub
 	database *store.Store
 	issue    string
 	write    func(repo string, number int, sha string)
+	opened   *[]ciRepositoryHead
+}
+
+// ciRepositoryHead is an open pull request the rig wrote: its repository, number and head.
+type ciRepositoryHead struct {
+	repo   string
+	number int
+	sha    string
 }
 
 func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
@@ -92,8 +101,7 @@ func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
 func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true, "acme/infra": true}, github)
 	issue := issueInRepository(t, handler, "RESRP", "acme/widgets", "A check CI proves in two repositories")
 	if ciRepo == "" {
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
@@ -102,9 +110,12 @@ func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciRepoVerification(ciRepo))
 		restore()
 	}
-	return ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key, write: func(repo string, number int, sha string) {
-		writeHead(t, database, repo, number, sha, "open", issue.Key)
-	}}
+	opened := &[]ciRepositoryHead{}
+	return ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key, opened: opened,
+		write: func(repo string, number int, sha string) {
+			writeHead(t, database, repo, number, sha, "open", issue.Key)
+			*opened = append(*opened, ciRepositoryHead{repo: repo, number: number, sha: sha})
+		}}
 }
 
 // ciRepoVerification is c1 of ciEachHeadVerification naming repo in ci_repo: the repository whose
@@ -123,6 +134,9 @@ func (r ciRepositoryRig) read(t *testing.T) ciRepositoryRead {
 // where at is "".
 func (r ciRepositoryRig) readAt(t *testing.T, at string) ciRepositoryRead {
 	t.Helper()
+	for _, head := range *r.opened {
+		r.github.deliver(t, head.repo, head.number, head.sha)
+	}
 	path := "/api/v1/issues/" + r.issue + "/results"
 	if at != "" {
 		path += "?at=" + at
@@ -282,7 +296,7 @@ func TestTheCIReadNamesItsHeadAndTheResultItDerived(t *testing.T) {
 	rig.write("acme/widgets", 71, ciEachHeadH2)
 	rig.write("acme/infra", 9, ciEachHeadH3)
 	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(63, "go-checks", "success"))
-	rig.github.set("acme/widgets", ciEachHeadH2, map[string]any{"id": 64, "name": "go-checks", "status": "in_progress", "conclusion": nil})
+	rig.github.set("acme/widgets", ciEachHeadH2, pendingRun(64, "go-checks", "in_progress"))
 	read := rig.read(t)
 
 	if !slices.ContainsFunc(read.Results, func(result ciRepositoryResult) bool {

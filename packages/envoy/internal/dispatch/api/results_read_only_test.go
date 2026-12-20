@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -941,6 +942,7 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 	pair.record(t, issue, "k1", headCommit)
 	pair.github.answersPulls(func(string) string { return parityOpenPull(5, headCommit, issue) })
 	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.github.delivers(5, headCommit)
 	return pair, issue, fmt.Sprintf("pull request 5 at %.7s", headCommit)
 }
 
@@ -1217,6 +1219,10 @@ func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
 	s.pair.each(func(stack *parityStack) { stack.github.listsRuns(sha, runs...) })
 }
 
+func (s parityScript) delivers(number int, sha string) {
+	s.pair.each(func(stack *parityStack) { stack.deliver(number, sha) })
+}
+
 func (s parityScript) loseRepository() {
 	s.pair.each(func(stack *parityStack) { stack.github.loseRepository() })
 }
@@ -1478,18 +1484,56 @@ func parityLinkedPull(number int, head, base, mergeCommit string) string {
 		number, parityLinkedRepo, number, state, head, parityLinkedRepo, base)
 }
 
-// parityStack is one stack a row runs: its server, its stand-in's script and calls, the token its
-// own reads present, and the id of each result recorded on it, in the order recorded.
+// parityStack is one stack a row runs: its server, its stand-in's script and calls, the listener's
+// CI record its server reads, the token its own reads present, and the id of each result recorded
+// on it, in the order recorded. t is the test that built it, which its deliveries fail.
 type parityStack struct {
-	who    string
-	rig    *brokerTokenRig
-	github *parityGitHub
-	calls  *parityCalls
-	token  string
-	ids    []string
+	t       *testing.T
+	who     string
+	rig     *brokerTokenRig
+	github  *parityGitHub
+	calls   *parityCalls
+	records *parityRecords
+	token   string
+	ids     []string
 	// documentClock is the fake clock rig's document service runs on, which settleAndQuiesce
 	// moves to each settlement it armed.
 	documentClock *clocktest.Fake
+}
+
+// parityRecords is a stack's listener CI record, which its server reads (Deps.CIRecords): it holds
+// no record until the row first delivers runs to it (parityStack.deliver), which opens the
+// listener's bucket, so a row whose checks CI proves none starts no NATS server.
+type parityRecords struct {
+	mu  sync.Mutex
+	rig *ciRecordRig
+}
+
+func (r *parityRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	r.mu.Lock()
+	rig := r.rig
+	r.mu.Unlock()
+	if rig == nil {
+		return cistore.State{}, false, nil
+	}
+	return rig.reader.Head(ctx, owner, repo, number, sha)
+}
+
+// deliver writes the runs this stack's GitHub lists at sha into the listener's record of
+// parityRepo's pull request number at sha, as GitHub's webhooks do (deliverCIRuns), opening the
+// record at the stack's first delivery.
+func (s *parityStack) deliver(number int, sha string) {
+	s.t.Helper()
+	s.records.mu.Lock()
+	if s.records.rig == nil {
+		s.records.rig = newCIRecordRig(s.t)
+	}
+	rig := s.records.rig
+	s.records.mu.Unlock()
+	s.github.mu.Lock()
+	runs := s.github.runs[sha]
+	s.github.mu.Unlock()
+	deliverCIRuns(s.t, rig, parityRepo, number, sha, runs)
 }
 
 // parityPair is one row's stacks, on one clock and one GitHub script: the read-only stack, which
@@ -1554,7 +1598,8 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 // document service on a fake clock of its own. Its own reads present token.
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
-	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}, documentClock: clocktest.New(time.Now())}
+	stack := &parityStack{t: t, who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}},
+		records: &parityRecords{}, documentClock: clocktest.New(time.Now())}
 	// A row's GitHub answers a page 502 or 500 on purpose: the read's waits between its tries run on
 	// a fake of their own that moves to each wait as the read arms it (clocktest.Fake.MoveAtEachArm),
 	// so the read asks again at once rather than after githubPageBackoff's seconds, whose spans
@@ -1566,6 +1611,7 @@ func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
 		documentClock: stack.documentClock,
 		pageWaits:     pageWaits,
+		ciRecords:     stack.records,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)

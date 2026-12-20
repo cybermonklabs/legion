@@ -874,6 +874,10 @@ func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObser
 	return r.Record(ctx, o)
 }
 
+func (r *failNthCIRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return nil
+}
+
 func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string

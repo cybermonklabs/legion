@@ -1204,6 +1204,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				head := fmt.Sprintf("pull request 41 at %.7s", headCommit)
 				rig.stack.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"), completedRun(12, "go-vet", "success"))
+				rig.stack.deliver(41, headCommit)
 				rig.linksTools(t)
 				rig.recordLinked(t)
 				rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryServerError)

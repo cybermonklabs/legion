@@ -1,46 +1,134 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runtimeResultsVerification is ACME-1's Verification document in TestMergeBotResultsReadsRuntime:
-// two checks CI proves, c1 of the run lint and c2 of the run go-checks, in the spelling Dispatch
-// stores, which the CLI refuses any other text for. Neither names ci-ok, whose runs prove no check
-// from contracts.CIOKEvidenceEnd on and which a write may not name.
-const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose lint fails.\" ci_check=\"lint\"}\n" +
-	"The lint passes at the head.\n:::\n\n" +
-	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\"}\n" +
-	"The Go checks pass at the head.\n:::\n"
+// The issues of TestMergeBotResultsReadsRuntime, by number, ranked in that order.
+const (
+	// gateIssue is ACME-1, whose one check CI proves, c1 of the run go-checks, names no branch.
+	gateIssue = 1
+	// gateBranchIssue is ACME-2, whose checks b5 and b6 of the run go-checks each name the branch
+	// of one of its two pull requests, feature-5 and feature-6.
+	gateBranchIssue = 2
+	// gateLowerIssue is ACME-3, below both, with no Verification document.
+	gateLowerIssue = 3
+	// gateOldNameIssue is ACME-4, whose check o1 names gateOldJob.
+	gateOldNameIssue = 4
+)
 
-// runtimeResultsLine is the line the merge bot writes for each step that read issues' results,
-// and runtimeResultsHeads its count of the heads those reads selected for checks CI proves.
-const runtimeResultsLine = "dispatch: merge bot: read the issues' results"
+// The pull requests of TestMergeBotResultsReadsRuntime whose rows read a check CI proves, each of
+// whose records holds one go-checks run that passed, unless it says otherwise.
+const (
+	// gateOtherApp is ACME-1's, whose run is runtimeOtherApp's alone.
+	gateOtherApp = 1
+	// gateCIApp is ACME-1's, whose run is the CI App's.
+	gateCIApp = 2
+	// gateGap is ACME-1's, whose run is the CI App's, in a suite whose workflow_run never reached
+	// the record.
+	gateGap = 3
+	// gateOverflow is ACME-1's, whose run is the CI App's, and whose head the listener also keyed
+	// in a record that overflowed.
+	gateOverflow = 4
+	// gateBranchGap is ACME-2's, b5's subject, as gateGap.
+	gateBranchGap = 5
+	// gateBranchOverflow is ACME-2's, b6's subject, as gateOverflow.
+	gateBranchOverflow = 6
+	// gateOldName is ACME-4's, whose one run is gateNewJob's, by the CI App.
+	gateOldName = 11
+	// gateLaterAttempt is ACME-1's, whose record holds two go-checks runs of the CI App in one
+	// suite, a failure before the suite's attempt 2 started and a success after, and that
+	// attempt's workflow_run alone: an earlier attempt would decide which run stands.
+	gateLaterAttempt = 12
+)
 
-var runtimeResultsHeads = regexp.MustCompile(`ci_heads"?[:=]"?(\d+)`)
+// gateLowerOf is ACME-3's pull request that edits the file of each pull request whose record
+// cannot decide its check, by that pull request: the two conflict, and ACME-3 ranks lower.
+var gateLowerOf = map[int]int{gateGap: 7, gateOverflow: 8, gateBranchGap: 9, gateBranchOverflow: 10}
 
-// TestMergeBotResultsReadsRuntime is the whole process's proof that the merge bot answers its
-// issue's checks CI proves from the window's snapshot: a real envoy-dispatch in print mode, with
-// real NATS, the real conflict worker and the real CLI, judges twelve open pull requests of
-// ACME-1, whose Verification document holds c1 (lint) and c2 (go-checks). Every pull request's
-// lint run passed, and every go-checks run passed but #2's, which failed; neither is a required
-// check, so the window and
-// Ready take #2 as they take the others. From the first pull request published until a minute
-// after the first group the bot records, the GitHub stand-in lists no commit's check runs, a group
-// leaves #2 out for its issue's results and none leaves out another pull request for them, and the
-// bot's log reads a step whose reads selected the twelve heads a listing would have listed.
+// runtimeOtherApp is a GitHub App that is not the one the CI checks map gives go-checks, GitHub
+// Actions.
+const runtimeOtherApp = 57789
+
+// gateOldJob is a job CI renamed, and gateNewJob the job the repository's CI checks map gives it in
+// its place.
+const (
+	gateOldJob = "test / test"
+	gateNewJob = "go / unit"
+)
+
+// The Verification documents of TestMergeBotResultsReadsRuntime's issues, in the spelling Dispatch
+// stores, which the CLI refuses any other text for.
+const (
+	gateVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose Go checks fail.\" ci_check=\"go-checks\"}\n" +
+		"The Go checks pass at the head.\n:::\n"
+	gateOldNameVerification = ":::check{#o1 when=\"before_merge\" negative_control=\"A head whose unit tests fail.\" ci_check=\"" + gateOldJob + "\"}\n" +
+		"The unit tests pass at the head.\n:::\n"
+)
+
+// gateBranchVerification is ACME-2's: b5 and b6, each proved by go-checks at the head of the
+// branch it names.
+var gateBranchVerification = gateBranchCheck(gateBranchGap) + "\n" + gateBranchCheck(gateBranchOverflow)
+
+func gateBranchCheck(number int) string {
+	return fmt.Sprintf(":::check{#b%d when=\"before_merge\" negative_control=\"A head of feature-%d whose Go checks fail.\" ci_check=\"go-checks\" branches=\"feature-%d\"}\n"+
+		"The Go checks pass at the head of feature-%d.\n:::\n", number, number, number, number)
+}
+
+// The lines the server writes: one for each step that read issues' results, with the heads those
+// reads selected for checks CI proves; one for each gate read at a head that selected heads, with
+// the reads of the listener's CI record it made; and one for each check run a gate read could not
+// decide from the record, with the fact the record lacks.
+const (
+	runtimeResultsLine   = "dispatch: merge bot: read the issues' results"
+	runtimeGateCountLine = "dispatch: merge gate: read the listener's CI record at a head"
+	runtimeUndecidedLine = "dispatch: merge gate: the listener's CI record cannot decide a check"
+)
+
+// TestMergeBotResultsReadsRuntime is the whole process's proof of c-gate-surface: the merge bot's
+// gate reads each check CI proves at a head from the listener's CI record there by the one
+// selection, and lists no check run. A real envoy-dispatch in print mode, with real NATS, the real
+// conflict worker and the real CLI, judges twelve open pull requests; the test writes their
+// records through the listener's store and runs no listener, and GitHub's stand-in lists the same
+// runs.
+//
+// At #1, whose record holds a passing go-checks run of another App alone, the window lists go-checks
+// passed and the gate reads c1 not passing, while #2, whose passing run is the CI App's, passes it.
+// #11 passes o1, which names a job CI renamed, through the CI checks map's entry for it. #3's record
+// lacks its run's suite's facts and #4's head is also held in an overflowed record; on ACME-2, whose
+// checks name branches, #5 and #6 are the same. Each reads its check not passing with the gate's
+// read still read, so the lower pull request that conflicts with it (#7 to #10) is free, and the
+// server logs each such answer with the head and the fact missing ("suite facts missing", "record
+// overflowed"). #12's record holds attempt 2 of a suite and not attempt 1, which would decide
+// between its two runs, so the gate reads c1 ambiguous there, not passing, and the server logs the
+// head with the fact "earlier attempts not recorded". Every gate line of ACME-1 names the five
+// heads its read selected, one watch of the keys of the one pull request at its head and one get
+// of each key there; with the two other loops that read a head's record so held off by their
+// leases, the consumers the bucket's stream is asked for at each of those heads, which the test
+// counts on its own NATS connection, are one for each gate read there and as many as the lines
+// name; and the GitHub stand-in lists no check run of ACME-1's heads, nor of ACME-2's, which the
+// gate reads by its ordinary read. The bot's step line counts the heads a listing would have
+// listed. All of it is read a minute after the first group the bot records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
@@ -55,17 +143,37 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
 	}
-	const pulls = 12
-	extra := map[int]map[string]string{}
-	for number := 1; number <= pulls; number++ {
-		conclusion := "success"
-		if number == 2 {
-			conclusion = "failure"
-		}
-		extra[number] = map[string]string{"go-checks": conclusion, "lint": "success"}
+	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
+	unfolded := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", Unfolded: true}}
+	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true,
+		Issues: map[int]int{gateOtherApp: gateIssue, gateCIApp: gateIssue, gateGap: gateIssue, gateOverflow: gateIssue, gateLaterAttempt: gateIssue,
+			gateBranchGap: gateBranchIssue, gateBranchOverflow: gateBranchIssue, gateOldName: gateOldNameIssue},
+		Verifications: map[int]string{gateIssue: gateVerification, gateBranchIssue: gateBranchVerification, gateOldNameIssue: gateOldNameVerification},
+		CIRuns: map[int][]runtimeCIRun{
+			gateOtherApp: {{Name: "go-checks", Conclusion: "success", App: runtimeOtherApp}},
+			gateCIApp:    passed("go-checks"), gateGap: unfolded, gateOverflow: passed("go-checks"),
+			gateBranchGap: unfolded, gateBranchOverflow: passed("go-checks"), gateOldName: passed(gateNewJob),
+			gateLaterAttempt: {{Name: "go-checks", Conclusion: "failure", Unfolded: true}, {Name: "go-checks", Conclusion: "success", Rerun: true}},
+		},
+		Overflowed: []int{gateOverflow, gateBranchOverflow},
+		SameFile:   map[int]int{},
 	}
-	h := startMergeBotRuntime(t, "print", runtimeScenario{Name: "results-snapshot", Pulls: pulls, OneIssue: true,
-		Verification: runtimeResultsVerification, ExtraChecks: extra}, true)
+	for higher, lower := range gateLowerOf {
+		scenario.Issues[lower], scenario.SameFile[lower] = gateLowerIssue, higher
+	}
+	// Before any pull request is published, so before any read of a head: the map in force, the
+	// leases of the two loops that read a head's record as the gate does, through the settler's
+	// reader, at ACME-1's heads (the check-state settler's of ACME-1 and the CI reconcile's), so
+	// each consumer of a head's keys on the bucket is a gate read's, and the test's own count of
+	// those consumers.
+	var creates *runtimeConsumerCreates
+	scenario.BeforePublish = func(h *mergeBotRuntime) {
+		storeRuntimeCIChecksMap(h)
+		holdRuntimeLease(h, fmt.Sprintf("check-states:ACME-%d", gateIssue))
+		holdRuntimeLease(h, cireconcile.Lease)
+		creates = watchRuntimeConsumerCreates(h)
+	}
+	h := startMergeBotRuntime(t, "print", scenario, true)
 	records := mergebotstore.New(h.database.Pool)
 	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
@@ -84,50 +192,284 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		t.Fatal("the test ended within a minute of the first group")
 	}
 
-	listed := h.listings()
-	var groups []mergebot.Group
-	for _, day := range slices.Compact([]time.Time{h.day, time.Now().UTC().Truncate(24 * time.Hour)}) {
-		recorded, err := records.DayGroups(t.Context(), runtimeRepo, day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		groups = append(groups, recorded...)
-	}
-	forResults := func(left mergebot.LeftOut) bool {
-		return left.Reason == mergebot.LeftOutIssueResultsNotPassed ||
-			(left.Reason == mergebot.LeftOutFactNotRead && left.Fact == mergebot.LeftOutFactIssueResults)
-	}
-	leftOutTwo := slices.ContainsFunc(groups, func(g mergebot.Group) bool {
-		return slices.ContainsFunc(g.LeftOut, func(left mergebot.LeftOut) bool {
-			return left.Number == 2 && left.Reason == mergebot.LeftOutIssueResultsNotPassed
-		})
+	head := func(number int) string { return h.pulls[number-1].Head }
+	issueHeads := []string{head(gateOtherApp), head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
+	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt([]string{head(gateBranchGap), head(gateBranchOverflow)})
+	// A gate read creates its consumer before it writes its line, so the consumers counted between
+	// two reads of the log are at least those of the lines of the first and at most those of the
+	// lines of the second, which comes after a later step of the bot has ended every read it made.
+	before := h.process.Output.String()
+	created := creates.read(t)
+	stepsBefore := len(groupCancelLines(before, runtimeResultsLine))
+	testwait.Until(t, "a step of the bot after the count of the bucket's consumers", func() (withOutput[int], bool) {
+		steps := len(groupCancelLines(h.process.Output.String(), runtimeResultsLine))
+		return readWith(steps, h.process.Output), steps > stepsBefore
 	})
-	var others []mergebot.LeftOut
-	for _, g := range groups {
-		for _, left := range g.LeftOut {
-			if left.Number != 2 && forResults(left) {
-				others = append(others, left)
+	output := h.process.Output.String()
+	last, found, err := records.LastGroup(t.Context(), runtimeRepo)
+	if err != nil || !found {
+		t.Fatalf("the bot's last group: %t %v", found, err)
+	}
+	// judged is how the last group holds pull request number: a member, or the reason it leaves it
+	// out, with the fact not read or the check not passed where the reason names one.
+	judged := func(number int) string {
+		if slices.ContainsFunc(last.Members, func(m mergebot.Member) bool { return m.Number == number }) {
+			return "member"
+		}
+		for _, left := range last.LeftOut {
+			if left.Number == number {
+				return strings.Join(strings.Fields(fmt.Sprintf("%s %s %s", left.Reason, left.Fact, left.Check)), " ")
+			}
+		}
+		return "not in the window's admission list"
+	}
+	free := func(number int) bool {
+		return judged(number) == "member" || judged(number) == string(mergebot.LeftOutBeyondSize)
+	}
+	notPassing := func(number int) bool { return judged(number) == string(mergebot.LeftOutIssueResultsNotPassed) }
+	judgedOf := func(numbers ...int) map[int]string {
+		states := map[int]string{}
+		for _, number := range numbers {
+			states[number] = judged(number)
+		}
+		return states
+	}
+
+	var window cistore.Summary
+	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+		runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&window)
+	windowPassed := windowErr == nil && !slices.Contains(window.Failed.Checks, "go-checks") && !slices.Contains(window.Cancelled.Checks, "go-checks") &&
+		slices.ContainsFunc(window.CheckRuns, func(run cistore.CheckRunRef) bool {
+			return run.Name == "go-checks" && run.Conclusion == "success" && run.AppID == runtimeOtherApp
+		})
+
+	suiteOf := func(number int) int64 {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, check := range h.checks {
+			if check.Head == head(number) && check.Name == "go-checks" && check.Suite != nil {
+				return check.Suite.ID
+			}
+		}
+		return 0
+	}
+	undecided := groupCancelLines(output, runtimeUndecidedLine)
+	unlogged := map[int]string{}
+	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
+		fact, missing := "suite facts missing", fmt.Sprintf("[%d]", suiteOf(number))
+		if number == gateOverflow || number == gateBranchOverflow {
+			fact, missing = "record overflowed", "[]"
+		}
+		if !slices.ContainsFunc(undecided, func(line map[string]string) bool {
+			return line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && line["missing_suites"] == missing
+		}) {
+			unlogged[number] = fmt.Sprintf("no line at %s with fact %q and missing_suites %s", head(number), fact, missing)
+		}
+	}
+	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
+		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
+	})
+
+	// gateLines is ACME-1's gate count lines of log, each with the watches it names.
+	gateLines := func(log string) []map[string]string {
+		var lines []map[string]string
+		for _, line := range groupCancelLines(log, runtimeGateCountLine) {
+			if line["issue"] == fmt.Sprintf("ACME-%d", gateIssue) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	counts := gateLines(output)
+	var miscounted []map[string]string
+	for _, line := range counts {
+		keys := "1"
+		if line["head"] == head(gateOverflow) {
+			keys = "2"
+		}
+		if !slices.Contains(issueHeads, line["head"]) || line["ci_heads"] != strconv.Itoa(len(issueHeads)) || line["watches"] != "1" || line["gets"] != keys {
+			miscounted = append(miscounted, line)
+		}
+	}
+	var uncounted []string
+	for _, issueHead := range issueHeads {
+		if !slices.ContainsFunc(counts, func(line map[string]string) bool { return line["head"] == issueHead }) {
+			uncounted = append(uncounted, issueHead)
+		}
+	}
+	// The consumers of each of ACME-1's heads on the bucket, against the reads at it and the watches
+	// those reads' lines name, in the log before the count and in the log after.
+	type headWatches struct{ Consumers, ReadsBefore, ReadsAfter, WatchesBefore, WatchesAfter int }
+	watches := map[string]headWatches{}
+	for _, issueHead := range issueHeads {
+		number := slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead }) + 1
+		at := headWatches{Consumers: created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, issueHead)]}
+		for _, line := range gateLines(before) {
+			if line["head"] == issueHead {
+				named, _ := strconv.Atoi(line["watches"])
+				at.ReadsBefore, at.WatchesBefore = at.ReadsBefore+1, at.WatchesBefore+named
+			}
+		}
+		for _, line := range counts {
+			if line["head"] == issueHead {
+				named, _ := strconv.Atoi(line["watches"])
+				at.ReadsAfter, at.WatchesAfter = at.ReadsAfter+1, at.WatchesAfter+named
+			}
+		}
+		watches[issueHead] = at
+	}
+	watchesHeld := len(watches) == len(issueHeads)
+	for _, at := range watches {
+		watchesHeld = watchesHeld && at.Consumers > 0 && at.WatchesBefore <= at.Consumers && at.Consumers <= at.WatchesAfter &&
+			at.ReadsBefore <= at.Consumers && at.Consumers <= at.ReadsAfter
+	}
+
+	most, steps := 0, groupCancelLines(output, runtimeResultsLine)
+	for _, line := range steps {
+		if heads, err := strconv.Atoi(line["ci_heads"]); err == nil {
+			most = max(most, heads)
+		}
+	}
+
+	t.Logf("a minute after the first group, the last group %+v", judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
+		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v; "+
+		"listings of ACME-1's heads %d, of ACME-2's %d; %d lines of the bot's reads, the most heads one step's reads selected %d",
+		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged,
+		len(counts), miscounted, uncounted, watches, listed, branchListed, len(steps), most)
+
+	const check = "c-gate-surface"
+	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
+	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's heads", listed))
+	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
+		fmt.Sprintf("%d listings of ACME-2's heads, which the gate reads by its ordinary read", branchListed))
+	h.assert("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
+	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
+	h.assert("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
+	h.assert("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateOverflow]),
+		judgedOf(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
+	h.assert("gap-and-overflow-not-passing-read", check, nil, notPassing(gateGap) && notPassing(gateOverflow), judgedOf(gateGap, gateOverflow))
+	h.assert("branch-lower-conflicting-free", check, []string{"results-gap-read-failed"},
+		free(gateLowerOf[gateBranchGap]) && free(gateLowerOf[gateBranchOverflow]), judgedOf(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
+	h.assert("branch-gap-and-overflow-not-passing-read", check, nil, notPassing(gateBranchGap) && notPassing(gateBranchOverflow),
+		judgedOf(gateBranchGap, gateBranchOverflow))
+	h.assert("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
+	h.assert("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
+	h.assert("earlier-attempts-logged", check, []string{"results-no-attempts-line"}, attemptsLogged,
+		fmt.Sprintf("no line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
+	h.assert("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
+		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
+	h.assert("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watches)
+	h.assert("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one step's reads selected: %d", most))
+}
+
+// storeRuntimeCIChecksMap stores the version of the repository's .dispatch/ci-checks.yaml that gives
+// gateOldJob gateNewJob in its place, as the architecture importer writes a version and its head
+// row, so that version is the one in force.
+func storeRuntimeCIChecksMap(h *mergeBotRuntime) {
+	t := h.t
+	if _, err := h.database.Pool.Exec(t.Context(), `
+		insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
+		values ($1, $2, 'runtime-ci-checks', null, '{}', jsonb_build_object($3::text, jsonb_build_array($4::text)), '{}')`,
+		runtimeRepo, h.base, gateOldJob, gateNewJob); err != nil {
+		t.Fatalf("store the CI checks map of %s: %v", runtimeRepo, err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+		select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where repo = $1`, runtimeRepo); err != nil {
+		t.Fatalf("point the CI checks map head of %s at its version: %v", runtimeRepo, err)
+	}
+}
+
+// holdRuntimeLease takes the loop lease name (duty.Exclusive) on a connection of the test's own
+// pool and holds it until the test ends, so the loop that takes it skips each pass meanwhile. A
+// pass that holds it now is waited out: pg_try_advisory_lock answers false rather than queueing.
+func holdRuntimeLease(h *mergeBotRuntime, name string) {
+	t := h.t
+	conn, err := h.database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("take a connection for the %s lease: %v", name, err)
+	}
+	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
+		var held bool
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, name).Scan(&held); err != nil {
+			t.Fatalf("take the %s lease: %v", name, err)
+		}
+		return readWith(held, h.process.Output), held
+	})
+	t.Cleanup(func() {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, name); err != nil {
+			t.Errorf("give the %s lease back: %v", name, err)
+		}
+	})
+}
+
+// runtimeConsumerCreates is the test's own count of the consumers the CI bucket's stream is asked
+// to create, read on a NATS connection of its own from the requests themselves: each create of a
+// consumer is one request to $JS.API.CONSUMER.CREATE.<stream>, with the consumer's name and its one
+// filter subject after it where the client names them, and the request carries the filter. A
+// consumer-created advisory names no filter, so it cannot say whose head a consumer watches.
+type runtimeConsumerCreates struct {
+	conn     *natsgo.Conn
+	subs     []*natsgo.Subscription
+	byFilter map[string]int
+}
+
+// watchRuntimeConsumerCreates subscribes to every subject a create of a consumer of the CI bucket's
+// stream is asked on, and holds the subscriptions until the test ends.
+func watchRuntimeConsumerCreates(h *mergeBotRuntime) *runtimeConsumerCreates {
+	t := h.t
+	c := &runtimeConsumerCreates{conn: testnats.Connect(t, h.nats), byFilter: map[string]int{}}
+	create := "$JS.API.CONSUMER.CREATE.KV_" + bus.CIStateBucket
+	for _, subject := range []string{create, create + ".>"} {
+		sub, err := c.conn.SubscribeSync(subject)
+		if err != nil {
+			t.Fatalf("subscribe to %s: %v", subject, err)
+		}
+		c.subs = append(c.subs, sub)
+	}
+	if err := c.conn.Flush(); err != nil {
+		t.Fatalf("hold the subscriptions to the bucket's consumer creates: %v", err)
+	}
+	return c
+}
+
+// read answers how many consumers were asked with each filter subject, of every request the
+// server routed before a round trip read makes now: the server sends each such request before the
+// round trip's answer, so each is queued on its subscription once the answer is in.
+func (c *runtimeConsumerCreates) read(t *testing.T) map[string]int {
+	t.Helper()
+	if err := c.conn.Flush(); err != nil {
+		t.Fatalf("a round trip on the connection that counts the bucket's consumers: %v", err)
+	}
+	for _, sub := range c.subs {
+		for {
+			queued, _, err := sub.Pending()
+			if err != nil {
+				t.Fatalf("the consumer creates queued on %s: %v", sub.Subject, err)
+			}
+			if queued == 0 {
+				break
+			}
+			msg, err := sub.NextMsg(time.Second)
+			if err != nil {
+				t.Fatalf("a queued consumer create on %s: %v", sub.Subject, err)
+			}
+			var request struct {
+				Config struct {
+					FilterSubject  string   `json:"filter_subject"`
+					FilterSubjects []string `json:"filter_subjects"`
+				} `json:"config"`
+			}
+			if err := json.Unmarshal(msg.Data, &request); err != nil {
+				t.Fatalf("decode the consumer create %s on %s: %v", msg.Data, msg.Subject, err)
+			}
+			for _, filter := range append(request.Config.FilterSubjects, request.Config.FilterSubject) {
+				if filter != "" {
+					c.byFilter[filter]++
+				}
 			}
 		}
 	}
-	most, lines := 0, 0
-	for line := range strings.Lines(h.process.Output.String()) {
-		if !strings.Contains(line, runtimeResultsLine) {
-			continue
-		}
-		lines++
-		if match := runtimeResultsHeads.FindStringSubmatch(line); match != nil {
-			if heads, err := strconv.Atoi(match[1]); err == nil {
-				most = max(most, heads)
-			}
-		}
-	}
-	t.Logf("a minute after the first group: %d listings of a commit's check runs; %d groups, #2 left out for its issue's results in one: %t; "+
-		"other pull requests left out for theirs: %v; %d lines of the bot's reads, the most heads one step's reads selected: %d",
-		listed, len(groups), leftOutTwo, others, lines, most)
-	h.assert("no-check-run-listing", "c-results-snapshot", []string{"results-lists-github"}, listed == 0,
-		fmt.Sprintf("%d listings of a commit's check runs", listed))
-	h.assert("failed-ci-left-out", "c-results-snapshot", []string{"snapshot-failed-is-pass"}, leftOutTwo, groups)
-	h.assert("no-other-left-out-for-results", "c-results-snapshot", nil, len(others) == 0, others)
-	h.assert("heads-not-listed-logged", "c-results-snapshot", nil, most >= pulls, fmt.Sprintf("the most heads one step's reads selected: %d", most))
+	return maps.Clone(c.byFilter)
 }

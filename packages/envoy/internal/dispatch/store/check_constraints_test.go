@@ -230,6 +230,8 @@ var checkKinds = map[string]checkClass{
 	"check_states.check_states_check_block_id_check":                                  canonicalText,
 	"check_states.check_states_head_sha_check":                                        onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckState); no Go predicate checks the stored commit"),
 	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
+	"ci_check_map_heads.ci_check_map_heads_retired_together":                          rowInvariant,
+	"ci_check_maps.ci_check_maps_status_creator_together":                             rowInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,

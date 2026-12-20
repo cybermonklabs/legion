@@ -308,9 +308,9 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
 //
 // The record's dry run: it takes the record's body, makes every refusal the record makes before
-// it opens its transaction (readResultRequest) and refuses a pass of a before_merge check whose
-// negative_control is empty or whitespace (refuseMissingNegativeControl, which the record judges
-// again under its locks after the closed-issue refusal), and answers the pull-request body line
+// it opens its transaction (readResultRequest) and refuses a pass whose negative_control is empty
+// or whitespace (refuseMissingNegativeControl, which the record judges again under its locks after
+// the closed-issue refusal), and answers the pull-request body line
 // the record would answer, writing nothing. The refusals the record makes under its locks alone -
 // a closed issue, a screenshot of another issue, a check a document version rewords at every
 // attempt - stay the record's. It is a path of its own, not a flag on the record's, because a
@@ -332,7 +332,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
+	if err := refuseMissingNegativeControl(request.check.BlockID, request.input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -354,14 +354,13 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}, request.words)})
 }
 
-// refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
-// absent, empty or whitespace alone. The dry run asks it of the resolved check, and the record
-// asks it again under its locks, after the closed-issue refusal, against the check version those
-// locks confirm.
-func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
-	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+// refuseMissingNegativeControl refuses a pass whose negative_control is absent, empty or
+// whitespace alone, whatever its check's when. The dry run asks it once the check resolves, and
+// the record asks it again under its locks, after the closed-issue refusal.
+func refuseMissingNegativeControl(blockID string, input checkResultInput) error {
+	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
@@ -658,11 +657,11 @@ func (s *server) recordResultUnderOwnerLocks(
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
 	// A control must break the behaviour proved, not merely fail on unrelated invalid input.
-	// A pass states the removed rule or property, or an input that rule must refuse. An after_merge or
-	// default_branch check and any fail may leave it empty, and a row stored with an empty one
-	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
-	// so a closed issue answers ISSUE_CLOSED whatever the result states.
-	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
+	// A pass of a check of any when states the removed rule or property, or an input that rule must
+	// refuse. A fail may leave it empty, and a row stored with an empty one before this rule reads
+	// back as it was stored. It is judged after the closed-issue refusal, so a closed issue answers
+	// ISSUE_CLOSED for a check that runs before the merge whatever the result states.
+	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
@@ -793,15 +792,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. snapshot is the merge
-// bot gate's evidence of the pull request at at, from which the read answers each check CI proves
-// and lists no check run (deriveCIResults); nil for every other read, which lists them. The count
-// it answers is the number of heads the read selected for its checks CI proves, 0 where it has
-// none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
-// none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
-// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
-// compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+// An issue with no Verification document answers no check and a nil reader. gate is the merge bot
+// gate's read: each check CI proves is then answered from the listener's record with no check run
+// listed, the ordinary read's at the head of the pull request the gate judges alone, and a check
+// the record cannot decide reads record_undecided (deriveCIResults); every other read lists the
+// runs. The count it answers is the number of heads the read selected for its checks CI proves, 0
+// where it has none. trees is the request's own reader of the checks' trees, nil for a caller that
+// asked for none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the
+// Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives
+// nothing and compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -854,7 +854,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
-		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return issueCheckResults{}, nil, 0, err
 		}

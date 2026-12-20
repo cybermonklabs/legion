@@ -39,13 +39,15 @@ import (
 // is installed on acme/widgets, whose default branch is main and which holds every commit asked
 // about. A commit's pull requests are none until the test names one (pulls); a compare answers
 // that main carries the commit; and every commit's check runs hold one passing run of
-// ciCheckRun. It counts every request, and while it is shut it fails the test on each one.
+// ciCheckRun, which the listener's CI record the server reads (record) holds where the test
+// delivers it. It counts every request, and while it is shut it fails the test on each one.
 type pastResultsGitHub struct {
-	t     *testing.T
-	shut  atomic.Bool
-	asked atomic.Int64
-	mu    sync.Mutex
-	pulls func(repo, sha string) string
+	t      *testing.T
+	shut   atomic.Bool
+	asked  atomic.Int64
+	mu     sync.Mutex
+	pulls  func(repo, sha string) string
+	record *ciRecordRig
 }
 
 func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
@@ -102,10 +104,12 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
 		_, _ = w.Write(body)
 	})
+	github.record = newCIRecordRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
+		ciRecords:     github.record.reader,
 	})
 	return handler, github, served
 }
@@ -130,8 +134,8 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 // commit's pull requests, for a compare and for check runs, and stores a pull request head, a
 // branch answer and the head's attribution event. The read at the cut is a writer's read, made
 // with GitHub shut: it answers each check and result of the cut, leaves out every field of the
-// comparison and of CI's run, each check's version and digest and whether the words of each
-// result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
+// comparison and of CI's run, each check's version, digest and repository and whether the words
+// of each result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
 // pull_request_heads, branch_commits or events, and the counts of those rows do not move. ?at=
 // with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
@@ -148,10 +152,17 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	// The pull request opens at the first result's commit after the record, and nothing tells
-	// Dispatch: no row heads the commit, and the present read asks GitHub.
+	// Dispatch: no row heads the commit, and the present read asks GitHub. The listener's record of
+	// each open head holds c1's passing run.
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()
+	for _, head := range []struct {
+		number int
+		sha    string
+	}{{7, headCommit}, {91, newHeadCommit}} {
+		deliverCIRuns(t, github.record, "acme/widgets", head.number, head.sha, []map[string]any{completedRun(81, ciCheckRun, "success")})
+	}
 	cut := settledResultsCut(t, database, served)
 
 	results := "/api/v1/issues/" + issue.Key + "/results"
@@ -180,7 +191,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands," +
+	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency," +
 		"/checks/*/sha256,/checks/*/version"
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
@@ -196,7 +207,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2 and c1: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}

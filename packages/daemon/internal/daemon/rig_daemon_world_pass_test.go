@@ -6,8 +6,8 @@ import (
 )
 
 // A world's named pass is recorded in a real Dispatch built from this tree, as the label daemon
-// records it before it writes ready.json (passAtHead). Dispatch refuses a pass of a before_merge
-// check that states no negative control (400 NEGATIVE_CONTROL_REQUIRED), so a pass the rig records
+// records it before it writes ready.json (passAtHead). Dispatch refuses a pass that states no
+// negative control (400 NEGATIVE_CONTROL_REQUIRED), so a pass the rig records
 // with none stops the label daemon before ready.json, and every scored run of a case whose world
 // names a pass is then a rig error.
 func TestRigDaemonLiveRecordsAWorldPassInScratchDispatch(t *testing.T) {

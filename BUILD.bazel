@@ -562,6 +562,14 @@ filegroup(
     ],
 )
 
+# This repository's CI checks map, which the test of internal/dispatch/cichecks parses with the
+# rules Dispatch's architecture importer reads it by.
+# keep
+exports_files(
+    [".dispatch/ci-checks.yaml"],
+    visibility = ["//packages/envoy/internal/dispatch/cichecks:__pkg__"],
+)
+
 # Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
 # (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep

@@ -46,7 +46,8 @@ func (g *routeGitHub) set(repo, sha string, runs ...map[string]any) {
 }
 
 // newRouteServer is a server of the results route on the rig's database, whose GitHub is a
-// routeGitHub.
+// routeGitHub, and which reads the facts of each GitHub Actions suite from the rig's CI record, as
+// the settler does.
 func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitHub) {
 	t.Helper()
 	github := &routeGitHub{runs: map[string][]map[string]any{}, database: rig.database}
@@ -104,6 +105,7 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitH
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: rig.database,
 		app:   &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
+		ciRecords: rig.ci.reader,
 	})
 	return handler, github
 }

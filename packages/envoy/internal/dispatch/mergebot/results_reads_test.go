@@ -31,7 +31,7 @@ func TestTheBotWritesOneLineOfTheIssuesResultsEachStepRead(t *testing.T) {
 		var records logtest.Recorder
 		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: &modeStepStore{},
 			GitHub: newFakeReads(t), Now: func() time.Time { return botPassAt }, Log: slog.New(&records),
-			Results: func(_ context.Context, issue, _, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+			Results: func(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 				if issue == "ACME-1" {
 					return mergebot.IssueResults{Read: true, CIHeads: 12}, nil
 				}

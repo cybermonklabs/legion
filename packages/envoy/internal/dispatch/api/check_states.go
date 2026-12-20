@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -69,18 +70,15 @@ import (
 // check CI proves from GitHub (readCIRuns), where a settle reads the listener's record: so where
 // GitHub and the record differ at a head, `dispatch results` and the stored state can name two
 // states of one check there, and the stored state follows the record.
-// Both read a run of ci-ok's (ci-ok, or ci-ok (<why>)) that started at or after
-// contracts.CIOKEvidenceEnd as no run, the case absent, since from then a pull request's run of
-// ci.yaml runs no test job; of a head's runs of ci-ok's, the newest that started before then
-// decides, whatever later run of the name the head holds. The route compares GitHub's started_at,
-// and a settle the run's start as the listener's record holds it (cistore.Check.StartedAt, from
-// the webhook's and the CI reconcile's started_at); a record a listener or Dispatch of an earlier
-// release wrote holds none, and a settle then compares the time the record last observed the run,
-// its completion for a completed run, which is never before its start. The record keeps the
-// newest completed run of ci-ok's that began before the instant beside a later run of the name
-// (cistore.Check.BeforeCIOKEnd); taking it re-arms the record, and a listener or Dispatch of an
-// earlier release drops it at its next write, after which a settle reads the check as having no
-// run (checkStatesCIAt).
+// Both decide by the one selection (cichecks.Select), which reads a run of ci-ok's (ci-ok, or
+// ci-ok (<why>)) that started at or after contracts.CIOKEvidenceEnd as no run, the case absent,
+// since from then a pull request's run of ci.yaml runs no test job, and decides among the runs of
+// ci-ok's that started before then, whatever later run of the name the head holds. The route
+// compares GitHub's started_at, and a settle the run's start as the listener's record holds it
+// (cistore.Check.StartedAt, from the webhook's and the CI reconcile's started_at), or where the
+// record holds none, the time it last observed the run, its completion for a completed run, which
+// is never before its start (recordedStart). The record keeps every run of the name
+// (cistore.State.Runs), so a later run does not hide the one from before the instant.
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
@@ -515,6 +513,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
+		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+			return false, err
+		}
 		if published, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
 			return false, err
 		}
@@ -586,15 +587,24 @@ type checkStateAt struct {
 
 // checkStatesComputed is one compute of an issue: the Verification document's id (nil where the
 // issue has none), the states at each head, whether a read of the CI record failed in a way a
-// later read may mend (ciReadSettles), and the expiry of every record a read of it found
-// (subjects). expiresAt is the earliest expiry after which a settle must read a record again with
-// no write to mark it (recordCIExpiry), zero for none.
+// later read may mend (ciReadSettles), the expiry of every record a read of it found (subjects),
+// and what each read asks of the CI reconcile (wholeReads). expiresAt is the earliest expiry after
+// which a settle must read a record again with no write to mark it (recordCIExpiry), zero for
+// none.
 type checkStatesComputed struct {
-	artifact  *string
-	heads     []headStates
-	retry     bool
-	expiries  []checkStateExpiry
-	expiresAt time.Time
+	artifact   *string
+	heads      []headStates
+	retry      bool
+	expiries   []checkStateExpiry
+	wholeReads []checkStateWholeReads
+	expiresAt  time.Time
+}
+
+// checkStateWholeReads is what one read of a subject asks of the CI reconcile: the subject's
+// repository and commit, and each pull request's (ciWholeReads).
+type checkStateWholeReads struct {
+	repo, head string
+	reads      ciWholeReads
 }
 
 // checkStateExpiry is the expiry of the records one read of a subject found: the subject's
@@ -618,7 +628,8 @@ type checkStateSubject struct {
 // GitHub: the `before_merge` checks of its Verification document with their results and
 // retractions, its pull request heads as stored (open ones are subjects, merged ones a basis a
 // result is placed at), the former heads of its open pull requests, the repository it resolves
-// to, and the CI record of each subject.
+// to, the version of the CI checks map of each subject's repository, in one statement, where a
+// subject holds a check CI proves (cichecks.ReadHeads), and the CI record of each subject.
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
 	artifact, held, err := verificationOf(ctx, c.pool, issue)
@@ -655,17 +666,29 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		cis    map[string]checkStateCI
 	}
 	reads := make([]subjectCI, len(subjects))
+	var mapRepos []string
+	for index, subject := range subjects {
+		reads[index].checks = placement.checksAt(subject.repo, checks)
+		if key := refs.RepoKey(subject.repo); !slices.Contains(mapRepos, key) && slices.ContainsFunc(reads[index].checks, func(check displaymodel.CheckBlock) bool {
+			return validCICheck(check, len(check.Results) > 0)
+		}) {
+			mapRepos = append(mapRepos, key)
+		}
+	}
+	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
-		scoped := placement.checksAt(subject.repo, checks)
-		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, whole, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head,
+			checks: reads[index].checks, pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
 		reads[index].cis = cis
 		if len(expiry.byPR) > 0 {
 			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+		}
+		if len(whole.ask) > 0 || len(whole.clear) > 0 {
+			computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
 		}
 		for block, read := range cis {
 			if read.result == nil {
@@ -841,13 +864,14 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 // repository (check_states_repo_spellings) and kept only where it is of the pull request's open
 // lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
 // opened_at), or the push that left the head came after the latest of those. A pull request at a
-// head now and at the same head before (a force push back) is at it once, as its open head. The
-// subjects are in order of repository and commit.
+// head now and at the same head before (a force push back) is at it once, as its open head, which
+// carries the commit its row's request for a whole read names. The subjects are in order of
+// repository and commit.
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head string, number int, isFormer bool) {
+	add := func(repo, head string, pr checkStatePullRequest) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -855,17 +879,17 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
+		if slices.ContainsFunc(subject.pullRequests, func(held checkStatePullRequest) bool { return held.number == pr.number }) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, isFormer: isFormer})
-		subject.current = subject.current || !isFormer
+		subject.pullRequests = append(subject.pullRequests, pr)
+		subject.current = subject.current || !pr.isFormer
 	}
 	var repos []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			add(head.Repo, head.HeadSHA, head.Number, false)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, wholeRead: head.CIReadWholeSHA})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 		}
 	}
@@ -899,7 +923,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.number, true)
+			add(f.repo, f.head, checkStatePullRequest{number: f.number, isFormer: true})
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -1003,8 +1027,12 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 
 // recordCIExpiry stores, before the settle's transaction opens, when the records of each current
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the CI
-// reconcile pass reads to read a current head again once its record expires. It then sets
+// repository: pull_request_heads.ci_record_expires_at, which the CI reconcile pass reads to read a
+// current head again once its record expires. It sets a row's first expiry and moves one that has
+// not passed later (greatest), and leaves one that has passed as it is, for the reconcile pass to
+// read the head whole (cireconcile's checkExpired): the record may be one a webhook made again
+// after the bucket dropped the one before, holding only the runs written since, and a settle reads
+// when the newest key expires but not when it was put, so it cannot tell. It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
 // record of a former head, which no reconcile pass reads again; one of a pull request whose
 // record is under more than one key, of which one can go while another stays; one of a pull
@@ -1018,7 +1046,8 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 			if !pr.isFormer && !pr.latest.IsZero() {
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
-					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
+					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
+						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 					returning coalesce(ci_gave_up_sha = head_sha, false)`, subject.repo, number, pr.latest, subject.head)
 				if err != nil {
@@ -1035,6 +1064,33 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 			}
 			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
 				computed.expiresAt = pr.earliest
+			}
+		}
+	}
+	return nil
+}
+
+// askWholeReads writes what each read of a subject asks of the CI reconcile, before the settle's
+// transaction opens, as recordCIExpiry does: a request for a whole read of the subject's commit on
+// each pull request's row that asks one, every one of them in one statement
+// (delivery.RequestCIWholeReads), and a clear of it on each that clears one
+// (delivery.ClearCIWholeRead). Each is a conditional statement, so a row whose head moved since the
+// compute keeps what it holds. A process with no GitHub App key writes them too, for the reconcile
+// of a process that holds one.
+func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	var asks []delivery.CIWholeRead
+	for _, subject := range wholeReads {
+		for _, number := range subject.reads.ask {
+			asks = append(asks, delivery.CIWholeRead{Repo: subject.repo, Number: number, SHA: subject.head})
+		}
+	}
+	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
+		return err
+	}
+	for _, subject := range wholeReads {
+		for _, number := range subject.reads.clear {
+			if err := delivery.ClearCIWholeRead(ctx, c.pool, subject.repo, number, subject.head); err != nil {
+				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", subject.repo, number, subject.head, err)
 			}
 		}
 	}

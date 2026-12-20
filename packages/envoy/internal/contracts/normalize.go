@@ -227,9 +227,13 @@ type CIObservation struct {
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
-	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
-	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
-	StartedAt string
+	// StartedAt and CompletedAt are a check run's started_at and completed_at as GitHub gives
+	// them, "" where it gives none and on a suite. A run belongs to the attempt of its suite's
+	// workflow run whose start it follows, and GitHub's copy of a job a partial re-run did not run
+	// shares its start and end, so the CI record keeps both apart from ObservedAt. The start also
+	// decides whether a run of ci-ok's proves a check (CIOKRunProves).
+	StartedAt   string
+	CompletedAt string
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both
@@ -368,9 +372,11 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 			return CIObservation{}, false
 		}
 		obs.CheckName = stringValue(object["name"])
+		obs.SuiteID = nestedNumberString(object, "check_suite", "id")
 		obs.URL = stringValue(object["html_url"])
-		obs.ObservedAt = cmp.Or(stringValue(object["completed_at"]), stringValue(object["started_at"]))
 		obs.StartedAt = stringValue(object["started_at"])
+		obs.CompletedAt = stringValue(object["completed_at"])
+		obs.ObservedAt = cmp.Or(obs.CompletedAt, obs.StartedAt)
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
 		if listed, ok := object["pull_requests"].([]any); ok {
@@ -393,6 +399,7 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.ObservedAt = truncateWithEllipsis(obs.ObservedAt, maxEnvelopeTextRunes)
 	obs.StartedAt = truncateWithEllipsis(obs.StartedAt, maxEnvelopeTextRunes)
+	obs.CompletedAt = truncateWithEllipsis(obs.CompletedAt, maxEnvelopeTextRunes)
 	return obs, true
 }
 
@@ -466,6 +473,75 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.Description = truncateWithEllipsis(obs.Description, maxEnvelopeTextRunes)
 	return obs, true
+}
+
+// SuiteEventObservation is what one workflow_run delivery says of its GitHub Actions check suite
+// at one pull request's head: the event that started the suite's workflow run, which decides
+// whether GitHub counts the suite's check runs for the pull request (CountedWorkflowEvent), the
+// workflow file, the run's id, and the attempt with its start.
+type SuiteEventObservation struct {
+	Owner, Repo, Number, SHA string
+	// SuiteID is the decimal check suite id (workflow_run.check_suite_id).
+	SuiteID string
+	// Event is workflow_run.event, lower case as GitHub spells it.
+	Event string
+	// Path is workflow_run.path, the workflow file.
+	Path string
+	// RunID is the decimal workflow run id (workflow_run.id), which a re-run keeps.
+	RunID string
+	// Attempt is workflow_run.run_attempt, which a re-run raises, and 0 where the delivery names none.
+	Attempt int
+	// RunStartedAt is workflow_run.run_started_at, the start of that attempt, "" where none.
+	RunStartedAt string
+}
+
+// GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
+// request it lists (workflow_run.pull_requests[].number), and nil for any other event or a body
+// missing the suite id, the event or the head sha. A check run names its suite alone, never the
+// workflow run that made it, so this is how the CI store learns a suite's event, workflow file
+// and attempts.
+func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEventObservation {
+	if event != "workflow_run" {
+		return nil
+	}
+	run := mapValue(body["workflow_run"])
+	observation := SuiteEventObservation{
+		SHA:          stringValue(run["head_sha"]),
+		SuiteID:      nestedNumberString(run, "check_suite_id"),
+		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
+		Path:         stringValue(run["path"]),
+		RunID:        nestedNumberString(run, "id"),
+		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
+	}
+	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
+		return nil
+	}
+	if attempt, err := strconv.Atoi(nestedNumberString(run, "run_attempt")); err == nil && attempt > 0 {
+		observation.Attempt = attempt
+	}
+	observation.Owner, observation.Repo = githubRepo(body)
+	var out []SuiteEventObservation
+	for _, pullRequest := range sliceValue(run["pull_requests"]) {
+		if number := nestedNumberString(mapValue(pullRequest), "number"); number != "" {
+			observation.Number = number
+			out = append(out, observation)
+		}
+	}
+	return out
+}
+
+// CountedWorkflowEvent reports whether event is one of push, pull_request, pull_request_review,
+// pull_request_target, deployment and deployment_status: the events whose GitHub Actions runs GitHub
+// evaluates for a pull request's required checks ("Troubleshooting required status checks",
+// https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks,
+// "Checks from some workflow jobs are not evaluated"). A workflow_dispatch run of the branch is not
+// evaluated, though its check runs share the head.
+func CountedWorkflowEvent(event string) bool {
+	switch event {
+	case "push", "pull_request", "pull_request_review", "pull_request_target", "deployment", "deployment_status":
+		return true
+	}
+	return false
 }
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.

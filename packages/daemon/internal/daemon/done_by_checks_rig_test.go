@@ -717,8 +717,8 @@ func (r *doneByChecksRig) record(verdict, commit string) string {
 
 // recordCheck records verdict of check, a check of the walk's issue, at commit through Dispatch's
 // results route, as the tester's session with the agent bearer, and answers the result's id. Each
-// result states its negative control, since Dispatch refuses a pass of a before_merge check that
-// states none (NEGATIVE_CONTROL_REQUIRED) and takes one on every other result.
+// result states its negative control, since Dispatch refuses a pass that states none
+// (NEGATIVE_CONTROL_REQUIRED) and takes one on a fail.
 func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	t := r.t
 	t.Helper()
