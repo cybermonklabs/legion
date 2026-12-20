@@ -261,17 +261,22 @@ func r4PreparedSeedClaims(t *testing.T, h *identifierRefusalsHarness, suite stri
 	return dbURL, seeded
 }
 
-func r4PreparedScanClaim(t *testing.T, label string, stack *r4PreparedStack, answer httpAnswer, holder string) {
+// r4PreparedScanClaim scans the head's logs for a lone-CR holder and, where scanAnswer is set, its
+// answer, whose claim text names such a holder in words. The rehearsal's claim text names the raw
+// holder as B's does, and is held to B's sentence instead (r4PreparedRequireClaimAnswer).
+func r4PreparedScanClaim(t *testing.T, label string, stack *r4PreparedStack, answer httpAnswer, holder string, scanAnswer bool) {
 	t.Helper()
 	if !r4PreparedHoldsLoneCR(holder) {
 		return
 	}
 	tokens := r4NativeLoneCRTokens("claim.actor.id", holder)
-	var exceptions []identifierStructuredException
-	if answer.status == http.StatusConflict {
-		exceptions = []identifierStructuredException{{JSONPath: "$.claim.actor.id", CallerReadSHA: sha256HexString(holder)}}
+	if scanAnswer {
+		var exceptions []identifierStructuredException
+		if answer.status == http.StatusConflict {
+			exceptions = []identifierStructuredException{{JSONPath: "$.claim.actor.id", CallerReadSHA: sha256HexString(holder)}}
+		}
+		r4NativeAssertNoLeakOnH(t, label, answer.body, answer.header, nil, tokens, exceptions)
 	}
-	r4NativeAssertNoLeakOnH(t, label, answer.body, answer.header, nil, tokens, exceptions)
 	r4NativeAssertNoLeakOnH(t, label+"/logs", nil, nil, strings.Split(stack.Process.Output.String(), "\n"), tokens, nil)
 }
 
@@ -434,6 +439,7 @@ func r4PreparedIssueClaimSource(t *testing.T, s *r4PreparedStack, issueKey strin
 
 func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, source string) {
 	roles := r4PreparedRolesOf(h)
+	raw := r4ExpectsRaw(h)
 	variants := r4PreparedClaimVariants(kind, source)
 	wantStatus, wantCode := http.StatusConflict, "ISSUE_CLAIMED"
 	switch kind {
@@ -499,11 +505,12 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 					r4PreparedRememberSource(obs, "answer:"+prefix+":$.claim.at", claimTime)
 				}
 				holder := r4PreparedStoredHolder(t, stack, issueKey)
-				if role.Name == roles.Head.Name {
-					r4PreparedScanClaim(t, prefix, stack, ans, holder)
+				head := role.Name == roles.Head.Name
+				if head {
+					r4PreparedScanClaim(t, prefix, stack, ans, holder, !raw)
 				}
 				if wantStatus == http.StatusConflict {
-					r4PreparedRequireClaimAnswer(t, stack, issueKey, route.method, ans, variant, kind, role.Name == roles.Head.Name)
+					r4PreparedRequireClaimAnswer(t, stack, issueKey, route.method, ans, variant, kind, head && !raw, head && raw)
 				}
 				if errorText, _ := r4PreparedDecodeMember(ans.body, "error").(string); kind == "unreachable-listener" && !strings.HasPrefix(errorText, r4PreparedUnreachableListenerPrefix) {
 					t.Fatalf("%s unreachable-listener %s %s: the 503 is not fetchHolderLiveness's unreachable-listener answer (%s)", role.Name, variant.name, route.name, r4PreparedShape(errorText))
@@ -525,8 +532,8 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 						name := prefix + r4PreparedClaimReplayMark + prefer
 						replay := r4PreparedSendClaim(t, obs, name, stack, route, body, replayHeader)
 						r4PreparedRememberSource(obs, "answer:"+name+":$.claim.at", claimTime)
-						if role.Name == roles.Head.Name {
-							r4PreparedScanClaim(t, prefix+" replay", stack, replay, holder)
+						if head {
+							r4PreparedScanClaim(t, prefix+" replay", stack, replay, holder, !raw)
 						}
 						if !bytes.Equal(replay.body, ans.body) || replay.status != ans.status {
 							t.Errorf("%s %s: retained claim refusal replay changed status or body bytes", role.Name, prefix)
@@ -600,7 +607,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 	for _, variant := range variants {
 		r4PreparedClaimPermitted(t, kind, source, variant, left, hObs, &bToH)
 	}
-	r4PreparedCompare(t, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4PreparedClaimListCase(left), bToH)
+	r4PreparedCompareFor(t, h, fmt.Sprintf("claim-title/%s/%s", kind, source), wObs, nil, bObs, hObs, r4PreparedClaimListCase(left), bToH)
 }
 
 // r4PreparedClaimListCase is the compatibility list case of a claim-title comparison: each replay
@@ -616,7 +623,10 @@ func r4PreparedClaimListCase(obs *r4Observation) r4ComparisonConfig {
 	return cfg
 }
 
-func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, method string, answer httpAnswer, variant r4PreparedClaimVariant, kind string, prepared bool) {
+// r4PreparedRequireClaimAnswer holds a conflict's claim sentence to the stored holder, the selected
+// title and the stored claim time: the title's lone CRs as LF and a lone-CR holder as words where
+// prepared is set, and where kept is set each difference is a protection the rehearsal head kept.
+func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, method string, answer httpAnswer, variant r4PreparedClaimVariant, kind string, prepared, kept bool) {
 	t.Helper()
 	var rawActor []byte
 	var at time.Time
@@ -657,7 +667,14 @@ func r4PreparedRequireClaimAnswer(t *testing.T, stack *r4PreparedStack, key, met
 		want = label + r4PreparedClaimedAt(at) + " and is still running; ask that session to release it, " + alternative
 	}
 	if got, _ := r4PreparedDecodeMember(answer.body, "error").(string); got != want {
-		t.Errorf("%s: claim sentence differs from selected title, stored holder and source time (got %s want %s)", variant.name, r4PreparedShape(got), r4PreparedShape(want))
+		switch {
+		case kept && variant.prepared:
+			r4RequireRaw(t, variant.name+": claim sentence", "P16-title", want, got)
+		case kept && variant.idWords:
+			r4RequireRaw(t, variant.name+": claim sentence", "P16-holder-id", want, got)
+		default:
+			t.Errorf("%s: claim sentence differs from selected title, stored holder and source time (got %s want %s)", variant.name, r4PreparedShape(got), r4PreparedShape(want))
+		}
 	}
 }
 
@@ -739,9 +756,13 @@ var r4PreparedHistoricalClaims = []r4PreparedHistoricalClaim{
 // are compared with H's in W-to-H and B's in B-to-H.
 func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
+	raw := r4ExpectsRaw(h)
 	baseSeed, warningSeed := r4PreparedHistoricalSeedRoles(h)
 	for _, producer := range []r4PreparedRole{warningSeed, baseSeed} {
 		t.Run(producer.Name, func(t *testing.T) {
+			if producer.Name == warningSeed.Name && roles.Warning == nil {
+				t.Skip("the rehearsal runs no W, so no W producer's replays are compared")
+			}
 			var variants []r4PreparedClaimVariant
 			for _, claim := range r4PreparedHistoricalClaims {
 				variants = append(variants, r4PreparedClaimVariant{
@@ -800,7 +821,8 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 			replay := func(obs *r4Observation, s *r4PreparedStack, entry stored, key string) {
 				before := r4PreparedKeySnapshot(t, s, key)
 				expectedBody := entry.storedAnswers
-				if obs.Role == roles.Head.Name && entry.claim.loneCR {
+				converts := obs.Role == roles.Head.Name && entry.claim.loneCR
+				if converts && !raw {
 					message, _ := r4PreparedDecodeMember(expectedBody, "error").(string)
 					oldJSON, err := json.Marshal(message)
 					if err != nil {
@@ -823,11 +845,15 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 					name := entry.claim.name + r4PreparedClaimReplayMark + prefer
 					ans := r4PreparedSendClaim(t, obs, name, s, entry.route, entry.body, header)
 					r4PreparedRememberSource(obs, "answer:"+name+":$.claim.at", claimTime)
-					if ans.status != http.StatusConflict || ans.code() != "CLAIM_CONTENDED" || !bytes.Equal(ans.body, expectedBody) {
+					held := ans.status == http.StatusConflict && ans.code() == "CLAIM_CONTENDED"
+					switch {
+					case raw && converts && held:
+						r4RequireRaw(t, obs.Role+" historical "+entry.claim.name+" replay", "P16-holder-id-replay", string(expectedBody), string(ans.body))
+					case !held || !bytes.Equal(ans.body, expectedBody):
 						t.Errorf("%s historical %s: replay changed bytes outside the exact holder-ID substitution", obs.Role, entry.claim.name)
 					}
 					if obs.Role == roles.Head.Name {
-						r4PreparedScanClaim(t, entry.claim.name+" historical replay", s, ans, entry.holder)
+						r4PreparedScanClaim(t, entry.claim.name+" historical replay", s, ans, entry.holder, !raw)
 					}
 				}
 				r4PreparedObserveRequestKey(t, obs, entry.claim.name+"|request_keys", "historical", s, key)
@@ -876,7 +902,7 @@ func r4PreparedClaimHistoricalReplay(t *testing.T, h *identifierRefusalsHarness)
 			if producer.Name == warningSeed.Name {
 				r4PreparedClaimCompareWToH(t, caseID, pObs, hObs, toHead)
 			} else {
-				r4PreparedCompare(t, caseID, nil, nil, pObs, hObs, r4ComparisonConfig{}, toHead)
+				r4PreparedCompareFor(t, h, caseID, nil, nil, pObs, hObs, r4ComparisonConfig{}, toHead)
 			}
 		})
 	}

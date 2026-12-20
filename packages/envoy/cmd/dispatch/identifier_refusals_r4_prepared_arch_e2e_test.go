@@ -1030,6 +1030,7 @@ func r4PreparedArchTitleDigestPermissions(b, h *r4Observation) []r4TablePermissi
 
 func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
+	raw := r4ExpectsRaw(h)
 	gh := r4PreparedNewArchGitHub(t)
 	mergedAt := r4PreparedDeliveryTo.Add(-time.Hour)
 	engine := r4PreparedArchTitleComponents()[0]
@@ -1191,6 +1192,16 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			t.Errorf("architecture-title/%s: %d architecture.synced events, want only the first sync's", name, synced)
 		}
 	}
+	if raw {
+		var bTitle string
+		for _, row := range bObs.Tables["components"] {
+			if row.Key == "id=engine" {
+				bTitle, _ = row.Columns["title"].(string)
+			}
+		}
+		hTitle, _ := engineRow["title"].(string)
+		r4RequireRaw(t, "architecture-title/"+name+": stored engine title", "P13-title", bTitle, hTitle)
+	}
 	if bObs == nil {
 		if title, _ := engineRow["title"].(string); r4PreparedHoldsLoneCR(title) {
 			t.Errorf("architecture-title/%s: P stored component title holds a raw lone CR", name)
@@ -1205,9 +1216,13 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	if left == nil {
 		left, leftFacts, recipientEvents = wObs, wFacts, hEvents
 	}
-	baseline := r4PreparedArchTitleView(name, left)
-	if err := r4PreparedArchTitleWindowView(name, baseline, leftFacts); err != nil {
-		t.Errorf("architecture-title/%s: %s's windows as H's contract expects them: %v", name, left.Role, err)
+	// The rehearsal head judges a change on B's raw digest, so B's facts rows stand as B left them.
+	baseline := left
+	if !raw {
+		baseline = r4PreparedArchTitleView(name, left)
+		if err := r4PreparedArchTitleWindowView(name, baseline, leftFacts); err != nil {
+			t.Errorf("architecture-title/%s: %s's windows as H's contract expects them: %v", name, left.Role, err)
+		}
 	}
 	var permitted []r4PermittedTransform
 	for _, title := range r4PreparedArchTitleSources(baseline) {
@@ -1236,7 +1251,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			t.Errorf("architecture-title/%s: W-to-B generated values do not pair: %v", name, err)
 		}
 	}
-	r4PreparedCompareWitnessed(t, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
+	r4PreparedCompareWitnessedFor(t, h, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
 }
 
 func r4PreparedArchTitleDeclare(cfg *r4ComparisonConfig, left, right *r4Observation) error {

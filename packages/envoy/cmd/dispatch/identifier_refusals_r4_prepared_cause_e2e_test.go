@@ -398,7 +398,7 @@ func r4PreparedSeedCauseFamily(t *testing.T, s *r4PreparedStack, family githubre
 		r4PreparedAwaitRankCutover(t, s)
 	case githubreads.CIReconcile:
 		makeCIStateBucket(t, s.NATSURL)
-		if s.Input.DispatchCommit == s.harness.Inputs.Warning.DispatchCommit {
+		if identifierRunsWarning(s.harness) && s.Input.DispatchCommit == s.harness.Inputs.Warning.DispatchCommit {
 			r4PreparedSeedWarningCIHead(t, s)
 		} else {
 			seedCIReconcileHead(t, s.storeOf(t))
@@ -570,6 +570,7 @@ func r4PreparedPassCopies(left, right r4Observation, rule, table, key, column st
 
 func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githubreads.Read, branch string) {
 	roles := r4PreparedRolesOf(h)
+	expectsRaw := r4ExpectsRaw(h)
 	modes := []r4PreparedCauseBodyMode{
 		r4PreparedCauseShortLoneCR,
 		r4PreparedCauseShortPlain,
@@ -641,7 +642,9 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			if stored != nil && (prior == nil || *stored != *prior) {
 				written[mode] = true
 			}
-			if stored != nil && role.Name == roles.Head.Name {
+			// In the rehearsal a last_error the head stores where B's database refused it is a kept
+			// protection, so no head diagnostic is set aside.
+			if stored != nil && role.Name == roles.Head.Name && !expectsRaw {
 				_, failed := r4PreparedReconcileFailures(t, stack.Process)
 				var previous any
 				if prior != nil {
@@ -744,8 +747,11 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, nil, nil, head, wToB, bToH)
 		return
 	}
-	baseline := r4PreparedCauseRejectedView(t, bObs, hObs, hWritten, modes)
-	r4PreparedCompare(t, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, head, wToB, bToH)
+	baseline := bObs
+	if !expectsRaw {
+		baseline = r4PreparedCauseRejectedView(t, bObs, hObs, hWritten, modes)
+	}
+	r4PreparedCompareFor(t, h, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, head, wToB, bToH)
 }
 
 // r4PreparedCauseRejectedView is B's observation as H's contract expects it where the database
@@ -931,7 +937,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			r4PreparedPassCopies(*left, *hObs, "P10-last-error", "delivery_settings", "singleton=true", "last_error")...)
 	}
 	var wToB r4ComparisonConfig
-	r4PreparedCompareWitnessed(t, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareWitnessedFor(t, h, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedCauseReadPaths is the path of the first GitHub read each loop's pass sends.
@@ -1044,7 +1050,7 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: copied}
 	r4AddEffectCopies(t, &bToH, *left, *hObs, sources, r4EventPayloadError)
 	var wToB r4ComparisonConfig
-	r4PreparedCompare(t, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareFor(t, h, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedSeedRedeliveryCursor writes the native redelivery cursor and starts the process again
@@ -1239,16 +1245,31 @@ func TestPreparedCauseCopiesHoldEachSideToItsStoredCause(t *testing.T) {
 				}, map[string][]map[string]any{}),
 			}}
 	}
-	compare := func(b, h r4Observation) identifierComparisonResult {
+	config := func(b, h r4Observation) r4ComparisonConfig {
 		permissions, _ := r4PreparedCauseCopies(b, h, table, key)
-		return compareR4BToH(b, h, r4ComparisonConfig{
+		return r4ComparisonConfig{
 			Permitted:        []r4PermittedTransform{r4PreparedLineFeedsAt("P09-cause", r4TableLocation(table, key, "cause"))},
 			TablePermissions: permissions,
-		})
+		}
+	}
+	compare := func(b, h r4Observation) identifierComparisonResult {
+		return compareR4BToH(b, h, config(b, h))
 	}
 	b := observe("B", bCause, bCause, bCause, "")
 	if result := compare(b, observe("H", hCause, hCause, hCause, "")); !result.Equal {
 		t.Fatalf("each side's copies of its own stored cause did not compare equal: %s", strings.Join(result.Differences, "; "))
+	}
+	// The rehearsal compares under none of the case's permissions: a head holding B's cause
+	// compares, and one holding H's conversion fails as the protection it kept.
+	kept := observe("Rehearsal", bCause, bCause, bCause, "")
+	if result := compareR4Raw(b, kept, config(b, kept)); !result.Equal {
+		t.Errorf("a rehearsal head holding B's cause did not compare raw: %s", strings.Join(result.Differences, "; "))
+	}
+	converted := observe("Rehearsal", hCause, hCause, hCause, "")
+	if result := compareR4Raw(b, converted, config(b, converted)); result.Equal || !slices.ContainsFunc(result.Differences, func(d string) bool {
+		return strings.HasPrefix(d, "kept protection (R4 rules P09-cause): ")
+	}) {
+		t.Errorf("a rehearsal head holding H's converted cause did not fail as the kept P09-cause protection: %s", strings.Join(result.Differences, "; "))
 	}
 	for name, h := range map[string]r4Observation{
 		"another-value-at-a-permitted-row":                 observe("H", hCause, other, hCause, ""),

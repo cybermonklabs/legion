@@ -714,7 +714,7 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 		r4PreparedCIBindInstances(t, &wToB, wInstances, bInstances)
 		r4PreparedCIBindInstances(t, &bToH, leftInstances, hInstances)
 	}
-	r4PreparedCompare(t, fmt.Sprintf("ci-refusal/%s/%s", entry, kind), wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareFor(t, h, fmt.Sprintf("ci-refusal/%s/%s", entry, kind), wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 // r4PreparedCIHistorical has B record the refused run, read the same key once more itself, and
@@ -805,7 +805,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 		}
 		r4PreparedCIBindInstances(t, &bToH, []string{bInstance}, []string{hInstance})
 	}
-	r4PreparedCompare(t, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, wToB, bToH)
+	r4PreparedCompareFor(t, h, "ci-refusal/"+entry+"/historical-row", wObs, nil, bObs, hObs, wToB, bToH)
 }
 
 func r4PreparedCIEnv(t *testing.T, entry string) map[string]string {

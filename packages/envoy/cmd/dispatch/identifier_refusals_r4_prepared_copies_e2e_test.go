@@ -82,6 +82,7 @@ func r4PreparedCRAtCutMessage(prefixLen int, tag string) string {
 
 func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	roles := r4PreparedRolesOf(h)
+	expectsRaw := r4ExpectsRaw(h)
 	type observed struct {
 		stored    string
 		transient string
@@ -319,7 +320,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	bToH := r4ComparisonConfig{Permitted: identifierUniquePermissions(permitted)}
 	r4PreparedPermitContributionLines(&bToH, leftObs, head.obs, "error-log")
-	r4PreparedCompareWitnessed(t, "copies/"+name, wObs, nil, bObs, copiesObs(&head), r4ComparisonConfig{}, bToH)
+	r4PreparedCompareWitnessedFor(t, h, "copies/"+name, wObs, nil, bObs, copiesObs(&head), r4ComparisonConfig{}, bToH)
 
 	switch name {
 	case "last-error-notification", "last-error-live-frame":
@@ -348,12 +349,24 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		r4PreparedRequireSame(t, "copies/"+name+"/stored-crlf",
 			left.stored[strings.Index(left.stored, tag):], head.stored[strings.Index(head.stored, tag):])
 	case "last-error-reads", "cause-healthz":
-		for _, value := range []struct{ name, text string }{
-			{"last_error", head.stored}, {"cause", head.cause}, {"health", head.health},
+		tag := r4PreparedCopiesTags[name]
+		for _, value := range []struct{ name, rule, b, text string }{
+			{"last_error", "P10-last-error", left.stored, head.stored}, {"cause", "P09-cause", left.cause, head.cause}, {"health", "P09-cause", left.health, head.health},
 		} {
-			if r4PreparedHoldsLoneCR(value.text) {
-				t.Errorf("copies/%s: newly stored or served %s holds a lone CR", name, value.name)
+			if !expectsRaw {
+				if r4PreparedHoldsLoneCR(value.text) {
+					t.Errorf("copies/%s: newly stored or served %s holds a lone CR", name, value.name)
+				}
+				continue
 			}
+			if value.b == "" && value.text == "" {
+				continue
+			}
+			// Each side's text prints its own pass's window before the tag, and nothing a clock
+			// writes after it.
+			_, bTail, _ := strings.Cut(value.b, tag)
+			_, hTail, _ := strings.Cut(value.text, tag)
+			r4RequireRaw(t, "copies/"+name+"/"+value.name, value.rule, bTail, hTail)
 		}
 	}
 }
@@ -957,12 +970,16 @@ var r4PreparedHistoryIDForms = []struct{ name, id string }{
 
 func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarness) {
 	roles := r4PreparedRolesOf(h)
+	expectsRaw := r4ExpectsRaw(h)
 	baseSeed, warningSeed := r4PreparedHistoricalSeedRoles(h)
 	for _, form := range r4PreparedHistoryIDForms {
 		h.Rig.protectTokens(r4NativeLoneCRTokens("session_ids[]", form.id)...)
 	}
 	for _, producer := range []r4PreparedRole{warningSeed, baseSeed} {
 		t.Run(producer.Name, func(t *testing.T) {
+			if producer.Name == warningSeed.Name && roles.Warning == nil {
+				t.Skip("the rehearsal runs no W, so no W producer's keys are compared")
+			}
 			bObs, hObs := r4PreparedNewObservation(baseSeed.Name), r4PreparedNewObservation(roles.Head.Name)
 			producerObs := r4PreparedNewObservation(producer.Name)
 			r2Base := r4PreparedNewObservation(baseSeed.Name)
@@ -1014,17 +1031,20 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 			replay := func(obs *r4Observation, s *r4PreparedStack) {
 				for _, entry := range all {
 					key := entry.keys[obs]
+					// The head refuses a lone-CR id before its claim (R2), so those replays stay out of
+					// the comparison; the rehearsal refuses none, so it compares them all.
+					split := !expectsRaw && r4PreparedHoldsLoneCR(entry.identifier)
 					before := r4PreparedKeySnapshot(t, s, key)
 					s.openWindow(t, s.Role+" before historical broadcast replays "+entry.prefix)
 					var beforeEffects identifierEffectSnapshot
 					var listenerBefore int64
-					if obs == hObs && r4PreparedHoldsLoneCR(entry.identifier) {
+					if obs == hObs && split {
 						beforeEffects = captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, []string{"broadcasts", "messages", "message_deliveries"})
 						listenerBefore = r4PreparedListenerCalls(s, "")
 					}
 					for _, prefer := range []string{"", "return=representation"} {
 						destination := obs
-						if r4PreparedHoldsLoneCR(entry.identifier) {
+						if split {
 							destination = r2Base
 							if obs == hObs {
 								destination = r2Head
@@ -1048,7 +1068,7 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 					if r4PreparedKeySnapshot(t, s, key) != before {
 						t.Errorf("%s historical/broadcast-id-slot %s: the stored request-key row changed during replay", s.Role, entry.prefix)
 					}
-					if obs == hObs && r4PreparedHoldsLoneCR(entry.identifier) {
+					if obs == hObs && split {
 						afterEffects := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, []string{"broadcasts", "messages", "message_deliveries"})
 						r4PreparedClaimEffects(t, entry.prefix+" R2 preclaim", beforeEffects, afterEffects, "", "", false)
 						if r4PreparedListenerCalls(s, "") != listenerBefore {
@@ -1095,7 +1115,7 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 					t.Fatal(err)
 				}
 			}
-			r4PreparedCompare(t, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+			r4PreparedCompareFor(t, h, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 		})
 	}
 }
@@ -1883,7 +1903,7 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		bRead := r4PreparedHistoryReads(t, name, baseFixture, baseFixture.reader, bObs, asOf)
 		hRead := r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on historical source and target", fmt.Sprintf("answers=%d", len(hObs.Answers)))
-		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4PreparedHistoryReadBindings(bRead, hRead))
+		r4PreparedCompareFor(t, h, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4PreparedHistoryReadBindings(bRead, hRead))
 	}
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	r4PreparedAssertHistoricalStorage(t, fixture)
@@ -1898,7 +1918,7 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		if name == "anchor-refresh" {
 			r4PreparedRefreshBindings(&bToH, bRefresh, hRefresh)
 		}
-		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+		r4PreparedCompareFor(t, h, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 	}
 	if name == "publication" {
 		var tokens []identifierSideTokenPair
