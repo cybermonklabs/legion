@@ -263,14 +263,17 @@ git init -q --bare "$work/repo"
 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
 # The pin must be a commit of main, not one of refs/pull/*: a fetch by sha takes any commit the
 # remote holds, and a pull request's head is one. main's history alone, without its trees or blobs,
-# answers that in seconds (measured 1-2 s, about 8 MB; 7 s with --unshallow). --unshallow gives the
-# pin its parents, which the fetch above left out, so the floor check below can walk them.
-git -C "$work/repo" fetch -q --filter=tree:0 --unshallow "$remote" refs/heads/main:refs/heads/main
-git -C "$work/repo" merge-base --is-ancestor "$commit" refs/heads/main ||
+# answers that in seconds (measured 8.5 s and 39 MB on 2026-12-18), and it holds the pin's parents,
+# so the floor check below can walk them. It goes in a repository of its own: git 2.56 aborts a
+# --filter=tree:0 --unshallow fetch into the repository that holds the pin's shallow commit ("BUG:
+# should_include_obj should only be called on existing objects", as it repacks local links).
+git init -q --bare "$work/history"
+git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
+git -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
   { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
 # No pin older than the floor release, which build-dispatch-build.sh refuses only for a build from
 # git history: a build from this fetch's archive makes no history check of its own.
-git -C "$work/repo" merge-base --is-ancestor "$floor" "$commit" ||
+git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
   { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
 # A tar of the commit, not a bare repository: Bazel drops a tree artifact's empty directories, which
 # leaves a bare repo's refs/ missing, so git no longer recognizes it. build-dispatch-build.sh
