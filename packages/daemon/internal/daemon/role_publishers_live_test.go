@@ -1104,7 +1104,13 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 		}
 		rpCall(t, control, http.MethodPost, "/release", map[string]string{"id": started.ID}, nil)
 	}
-	followUp := rpHookFollowUp(t, rig, flow, scenario.Row == "b" || scenario.Row == "c")
+	// The listener's 400 and 413 refuse the message itself (notify.ErrMessageRefused), which no
+	// role or architect can repair, so a hook prompt they end queues no follow-up (finishRefused).
+	refusedForItself := status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
+	followUp := rpHookFollowUp(t, rig, flow, (scenario.Row == "b" || scenario.Row == "c") && !refusedForItself)
+	if refusedForItself {
+		rpNoHookFollowUp(t, rig, flow)
+	}
 	drainAt(t, rig.runner, 2*time.Minute, "the live row after its backoff")
 	var observed rpObserved
 	rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &observed)
@@ -1227,6 +1233,21 @@ func rpHookFollowUp(t *testing.T, rig roleRig, flow roleFlow, refused bool) int6
 		t.Fatalf("the refused hook's issue-message rows = %v, want its one undelivered message", messages)
 	}
 	return id
+}
+
+func rpNoHookFollowUp(t *testing.T, rig roleRig, flow roleFlow) {
+	t.Helper()
+	if flow.kind != record.OutboxKindHookPrompt {
+		return
+	}
+	var notices int
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where kind='notice' and payload->>'kind'=$1`,
+		string(record.HookPromptUndeliveredNotice)).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if messages := issueMessages(t, rig.pool); notices != 0 || len(messages) != 0 {
+		t.Fatalf("the hook prompt refused for its message queued %d architect notices and issue messages %v, want none", notices, messages)
+	}
 }
 
 // rpOriginalObservation keeps original-row assertions exact without discarding the required hook

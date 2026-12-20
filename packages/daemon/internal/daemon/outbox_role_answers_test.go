@@ -218,6 +218,7 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindAgentMessage:             "is a message for an agent whose claim the daemon released, and no executor publishes it (run has no case for it)",
 	record.OutboxKindCoreOutage:               "opens or closes the project's outage issue through Dispatch's outage route (coreOutage); it publishes nothing to the listener",
 	record.OutboxKindCorePoint:                "applies one point of an obligation in the workflow core's runner (corePoint); a notice the point queues is a notice or controller_notice row of its own",
+	record.OutboxKindGatewayClass:             "writes or removes the gateway-class mark and its fencing counter on one Sandbox's pod template through the runtime (gatewayClass); the follow-up it queues is a gateway_class row, and it publishes nothing to the listener",
 }
 
 // answerEnd is what an answer of the listener's publish route does to a role row (runRoleAnswer
