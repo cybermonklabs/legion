@@ -5340,6 +5340,8 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
+When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one nats-server STATSZ interval and one pause (`peerOfflineWait` in `infra/topology/command.go`), a bound that holds for any pause longer than one run. It logs each such answer with the time on stderr, prints each item made once, and past that wait exits 1 with the answer.
+"No suitable peers" for any other reason, every other failed request, and that answer beside another refusal end `apply` at once.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
@@ -7451,3 +7453,14 @@ A plugin release is cut by a commit that changes a file in a package directory t
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build
 that the "Determine next version" step of `.github/workflows/release-envoy-infra.yaml` lists. A
 commit to this README or to `docs/` cuts none.
+
+## Standalone intake receiver permissions
+
+`core.IntakeReceiverPermissions()` is the static-user form of `natsgrant.IntakeReceiver()`.
+The broker's `intake-receiver` NATS service kind uses that same grant.
+It publishes delivery subjects, writes body chunks and metadata, purges body objects, and reads only its stores' and route durables' configuration.
+Its body-stream message-get and purge calls are stream-wide because NATS cannot scope those calls to one object's metadata.
+The receiver restricts their use to its own attempt objects.
+Its one subscription is `_INBOX_envoy._intake_receiver.>`.
+The grant has no stream creation/update, delivery read, notification or CI-store permission.
+This wrapper creates no deployment or topology; provision the stores separately from `internal/intake/stores.Declared` (or, for test and harness clusters, `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`).
