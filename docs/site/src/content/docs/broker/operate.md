@@ -3113,6 +3113,13 @@ Its fields:
   Cloud Logging refuses an entry over 256 KiB.
 - `secrets_count`: how many secret names the request named, the ones `secrets` left out included.
 - `secrets_omitted`: how many names `secrets` left out, and only when it left any out.
+- `hint`: on `POST /v1/oauth/device_authorization` and `POST /v1/oauth/token`, why the request
+  was refused, as the OAuth hint the caller's `error_description` ends with, at most its first
+  256 bytes, and only when the refusal has one.
+  The OAuth library answers `invalid_request` to every malformed request and to every token
+  exchange the broker refuses on policy, so the code alone does not say which: a missing form
+  parameter (`Mandatory parameter 'subject_token_type' is missing.`), a session name the exchange
+  does not give, a project the person cannot see and dozens more each have their own hint.
 - `correlation_id`: the request's `X-Correlation-Id`, at most 256 bytes of its printable ASCII,
   and only when the request sent one. On the airlock's proxy port a placeholder in it is written
   as `[placeholder]`, as it is in every other field of that port's lines (below).
@@ -3397,8 +3404,8 @@ asked for lists every name in it, so the `error` of `airlock proxy: upstream`, t
 reason, line and answer of an Azure exchange whose token endpoint's certificate names other hosts
 write `tls: the service's certificate is not valid for this host; the names it holds are not shown`
 in its place. The API port's refusal line takes its `correlation_id` from the caller's
-`X-Correlation-Id` too; its line names the code, and holds no message text but the `reason` of a
-token route's `invalid_grant`. Each
+`X-Correlation-Id` too; its line names the code, and holds no message text but the refusal's
+OAuth hint (`hint`) on the two OAuth routes and the `reason` of a token route's `invalid_grant`. Each
 answer, a refusal or not, also counts in `broker_answers_total` ([Metrics](#metrics)), which is
 the one record of the API port's and the edge's `429` and of a device grant's poll answers.
 
