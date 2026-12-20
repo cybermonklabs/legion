@@ -225,16 +225,11 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
 		apply := applyFacts(t, pool, engine)
-		for _, fact := range []struct {
-			id   string
-			fact intake.Fact
-		}{
-			{"tester-failed", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleTester}},
-			{"escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}},
-		} {
-			if result := apply(fact.id, fact.fact); result.Refusal != nil {
-				t.Fatalf("%s of %s was refused: %+v", fact.id, root.Key, result.Refusal)
-			}
+		// The tester's failed claim held the issue as an earlier release held it (heldByFailure; no
+		// release makes this hold now, INFRA-3570 S6), and the owner escalated that hold.
+		heldByFailure(t, pool, engine, root.Key, claim.RoleTester, "")
+		if result := apply("escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}); result.Refusal != nil {
+			t.Fatalf("the escalation of %s was refused: %+v", root.Key, result.Refusal)
 		}
 		if task := soleTask(t, pool, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldEscalated {
 			t.Fatalf("the task of %s after the escalation = %+v, want it held, escalated", root.Key, task)

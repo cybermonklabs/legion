@@ -103,6 +103,29 @@ func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
 	}
 }
 
+// A retro hold entered by a move back out of merging keeps that move across facts, as the engine's
+// mark retro-held-moved-back of the retro's run kept it (workflow/retro_hold.go:100-124): saved, the
+// task marks the run, and loaded again it reads the move, so a later settle's tell of a new hold for
+// that run says "moved back from merging" (Task.RetroHeldMovedBack, LEGION's shape of 2026-12-18,
+// INFRA-3570 S6). A hold the pass of the last step entered marks nothing and loads back with no move.
+func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
+	t.Parallel()
+	for _, movedBack := range []bool{true, false} {
+		r := newRig(t, phase.Accepting, nil)
+		r.carry("hold", func(s *workflow.State) {
+			s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldMovedBack = 6, workflow.TaskHeldForChildren, movedBack
+			s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
+		})
+		if task := r.load(workflow.Event{}).Tasks[0]; task.State != workflow.TaskHeldForChildren || task.RetroHeldMovedBack != movedBack {
+			t.Errorf("the hold entered with movedBack %t loads back as %+v, want held with RetroHeldMovedBack %t", movedBack, task, movedBack)
+		}
+		marks := r.count(`select count(*) from processed_events where source = 'retro-held-moved-back' and event_id = 'LEGION-208:7:default:0'`)
+		if want := map[bool]int{true: 1, false: 0}[movedBack]; marks != want {
+			t.Errorf("marks of the run's move back after a hold with movedBack %t = %d, want %d", movedBack, marks, want)
+		}
+	}
+}
+
 // The merger's completion in verifying keeps its receipt, ends the owed completion and has the
 // issue's close judged; sent again from a claim that serves no run, the receipt has the step refuse
 // it 409 HANDOFF_ALREADY_RECORDED, unspent: the same repeat once more is refused again, not answered

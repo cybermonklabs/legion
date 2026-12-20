@@ -165,7 +165,8 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
+		ReadComparedKnown: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -174,7 +175,7 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Key: g.text()}
 }
 
 func (g *codecGen) run() workflow.Run {

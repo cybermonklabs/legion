@@ -72,8 +72,8 @@ theorem count_ite_emit_id' (p : Effect → Bool) {c : Prop} [Decidable c] (X : S
 
 set_option maxHeartbeats 4000000 in
 theorem starts_enterReady_le (i : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    starts i (enterReady st t step claim mb c reason ended fromAgent failed) ≤ starts i st + one t.id i := by
+    (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool := false) :
+    starts i (enterReady st t step claim mb c reason ended fromAgent failed fresh) ≤ starts i st + one t.id i := by
   have htm := fun x => starts_takeMerge_le i x t step claim ended
   cases fromAgent
   all_goals

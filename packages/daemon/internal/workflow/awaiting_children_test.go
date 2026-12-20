@@ -634,10 +634,12 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Each release of a hold is a phase start (R9): the architect's retry, the operator's restart and
-// a todo on a held root each move a parent with an open child to awaiting_children, holding the
-// retried phase with the retry's reason, and start nobody; the todo's release writes in_progress
-// over the todo Dispatch shows. An escalation stays as it is today.
+// Each release of a hold is a phase start (R9): the architect's retry and a todo on a held root
+// each move a parent with an open child to awaiting_children, holding the retried phase with the
+// retry's reason, and start nobody; the todo's release writes in_progress over the todo Dispatch
+// shows. An escalation stays as it is today. The operator's retry of a worker of a phase that is
+// not held releases no hold: it is the workflow core's retry, which re-sends the worker's entry
+// (INFRA-3570 S6), and a parent's wait on its children is the core's to decide at its moves.
 func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	heldFrom := func(from phase.Phase) func(*record.Issue) {
@@ -659,10 +661,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
 			start: phase.Testing, reason: "the runner is back",
 			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
-		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
-			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
-			start: phase.Reviewing, reason: "the operator retried this phase's worker",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", "")}},
 		{name: "a todo on a held root", at: phase.Held, change: heldFrom(phase.Implementing),
 			fact: intake.DispatchIssue{Key: cwParent, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 				Title: "parent", Rank: "U", HandedOver: true},

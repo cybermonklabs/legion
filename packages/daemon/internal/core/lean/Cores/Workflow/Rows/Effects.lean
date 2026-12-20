@@ -359,8 +359,8 @@ set_option maxHeartbeats 2000000 in
 /-- An entry opens at most one obligation: the step obligation of the task it owes. Its moots, the merge it may
 take and the notices it tells open none. -/
 theorem opens_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    opens (enterReady st t step claim mb c reason ended fromAgent failed) ≤ opens st + 1 := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool := false) :
+    opens (enterReady st t step claim mb c reason ended fromAgent failed fresh) ≤ opens st + 1 := by
   have htm : ∀ x : Stepping, count (fun e => e.kind == EffectOpen) (takeMerge x t step claim ended) =
       count (fun e => e.kind == EffectOpen) x := fun x => opens_takeMerge x t step claim ended
   unfold enterReady
@@ -393,8 +393,9 @@ theorem owes_owe (st : Stepping) (o : Owe) :
 set_option maxHeartbeats 2000000 in
 /-- An entry at a step that is no merge owes its task: one `owe_task` more than it was handed. -/
 theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    count (fun e => e.kind == EffectOweTask) (enterReady st t step claim mb c reason ended fromAgent failed) =
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) :
+    count (fun e => e.kind == EffectOweTask) (enterReady st t step claim mb c reason ended fromAgent failed fresh) =
       count (fun e => e.kind == EffectOweTask) st + 1 := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   have hmo : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectOweTask) e = false := by
@@ -416,8 +417,8 @@ theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : St
 set_option maxHeartbeats 2000000 in
 /-- An entry at a step that is no merge opens one obligation: the step obligation of the task it owes. -/
 theorem opens_enterReady_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    opens (enterReady st t step claim mb c reason ended fromAgent failed) = opens st + 1 := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) : opens (enterReady st t step claim mb c reason ended fromAgent failed fresh) = opens st + 1 := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
@@ -435,8 +436,8 @@ set_option maxHeartbeats 2000000 in
 /-- An entry writes no `await_agent`: it owes the start, or takes a merge already made, or tells the phase; it
 never holds the start in a wait. -/
 theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    count (fun e => e.kind == EffectAwaitAgent) (enterReady st t step claim mb c reason ended fromAgent failed) =
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool := false) :
+    count (fun e => e.kind == EffectAwaitAgent) (enterReady st t step claim mb c reason ended fromAgent failed fresh) =
       count (fun e => e.kind == EffectAwaitAgent) st := by
   have hm : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectAwaitAgent) e = false := by
     intro e h

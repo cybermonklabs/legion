@@ -926,8 +926,9 @@ theorem onMain_of_take {s : State} {t : Task} {step : LineStep}
   exact h.2.1
 
 theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMain a x)
-    (ht : EnterMain a t) : KeepsMain a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsMain a x) (ht : EnterMain a t) :
+    KeepsMain a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kmn_step

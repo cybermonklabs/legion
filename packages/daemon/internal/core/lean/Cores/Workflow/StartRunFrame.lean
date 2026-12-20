@@ -86,12 +86,13 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at' : Core.Time}
+    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
+    {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, openStep⟩, effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -494,7 +495,7 @@ theorem Rf.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Strin
 
 theorem Rf.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Rf X G st) :
-    Rf X G (enterReady st t step claim mb c reason n fromAgent failed) := by
+    Rf X G (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   repeat' rf_step
 
@@ -714,6 +715,33 @@ theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
+theorem Rf.moveBack {st : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice} {w : StepRecord}
+    (h : Rf X G st) : Rf X G (moveBack st ti target reason n w) := by
+  ok_unfold [Workflow.moveBack]
+  repeat' rf_step
+
+theorem backward_runsKept (s : State) (t : Core.Time) (b : Backward) : RunsKept s (backward s t b) := by
+  have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
+  unfold backward
+  split
+  · exact runsKept_refuse h0
+  · refine runsKept_of ?_
+    unfold applyBackward
+    dsimp only
+    refine rf_emit (Rf.moveBack ?_)
+    split
+    · exact rf_emit h0
+    · exact h0
+
+theorem restartOut_runsKept (s : State) (t : Core.Time) (j : Restart) : RunsKept s (restartOut s t j) := by
+  have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
+  cases j with
+  | refused status code words => exact runsKept_refuse h0
+  | nothing => exact runsKept_same s
+  | rehold ti start since => exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
+  | reowe o => exact runsKept_of (Rf.owe h0)
+  | resend o => exact runsKept_of (rf_emit h0)
+
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
 theorem step_runs_sublist (s : State) (e : Event) :
@@ -743,6 +771,15 @@ theorem step_runs_sublist (s : State) (e : Event) :
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventBackward) = true
+  · rw [if_pos h9]; exact backward_runsKept s e.«at» e.backward
+  rw [if_neg h9]
+  by_cases h10 : (e.kind == EventRetry) = true
+  · rw [if_pos h10]; exact restartOut_runsKept s e.«at» _
+  rw [if_neg h10]
+  by_cases h11 : (e.kind == EventWorkerLost) = true
+  · rw [if_pos h11]; exact restartOut_runsKept s e.«at» _
+  rw [if_neg h11]
   exact runsKept_same s
 
 /-- At most one open run per task, place and role after every event of `stepFn`, from every state that meets it. -/

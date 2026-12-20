@@ -352,9 +352,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the requests' and the merged gate's, each on a
+// stream of its own, and the tasks of each start but the requests' and the merged gate's given their
+// own pull requests and on-main facts (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -362,6 +362,7 @@ func seedRuns(seed uint64) []seedRun {
 	settleStart, settleEvents := generateSettle(seed)
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
+	requestStart, requestEvents := generateRequests(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
@@ -369,7 +370,103 @@ func seedRuns(seed uint64) []seedRun {
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+}
+
+// generateRequests draws, on a stream of its own, task a on the default line at a place, each step
+// before it and its own entered once, with by chance: its pull request merged to main, the tree
+// lingering, the issue out of the workflow, its step's entry raised since, that entry owed, its
+// start held for a busy agent (fresh or not), task a held before its retro, and the open run the
+// architect's move back is fenced on. The events are moves back, retries and lost workers, each
+// drawn whole: its role, its claim, the phase and the place it names, its entry, generation and run.
+func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6539))
+	line := genDefaultLine(false)
+	at := int64(1 + r.IntN(len(line)))
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "a", Line: line, At: at, State: workflow.TaskRunning}}}
+	for p := int64(1); p <= at; p++ {
+		entry := int64(1)
+		if line[p-1].Role == workflow.Implementer && p > 2 {
+			entry = 2
+		}
+		s.Runs = append(s.Runs, caseRun("a", p, line[p-1].Role, entry))
+	}
+	switch r.IntN(8) {
+	case 0:
+		s.Tasks[0].PullState = workflow.PullRequestMerged
+	case 1:
+		s.Lingers = true
+	case 2:
+		s.OutOfWorkflow = true
+	case 3:
+		s.Tasks[0].State = workflow.TaskHeldForChildren
+	case 4:
+		s.Tasks[0].State = workflow.TaskPassed
+	}
+	role := line[at-1].Role
+	if r.IntN(3) == 0 {
+		s.Runs = append(s.Runs, caseRun("a", at, role, 3))
+	}
+	if r.IntN(3) == 0 {
+		s.Owed = []workflow.Owed{{Effect: 4, Claim: line[at-1].Claim, Task: "a", Place: at, Role: role, Entry: 1}}
+	}
+	if r.IntN(3) == 0 && s.Tasks[0].State == workflow.TaskRunning {
+		start := workflow.Owe{Claim: line[at-1].Claim, Role: role, Task: "a", Place: at, Phase: line[at-1].Phase,
+			Fresh: r.IntN(2) == 0}
+		s.Tasks[0].Wait = workflow.WaitAgent
+		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: at, Role: role, Claim: start.Claim,
+			ClaimAgent: start.Claim, Since: 120, Episode: core.EffectID(r.IntN(2) * 7), Start: start}}
+	}
+	if r.IntN(2) == 0 {
+		s.OpenStep = workflow.StepEntry{Task: "a", Kind: "step", Place: at, Starts: 1}
+	}
+	s.LastEffect = 7
+	roles := []string{workflow.Planner, workflow.Implementer, workflow.Tester, workflow.Reviewer, workflow.Merger, workflow.Architect}
+	phases := []workflow.Phase{workflow.Planning, workflow.Implementing, workflow.Testing, workflow.Reviewing, workflow.StepPhase, ""}
+	var events []workflow.Event
+	for i := range 1 + r.IntN(3) {
+		when := core.Time(200 + 10*i)
+		pick := roles[r.IntN(len(roles))]
+		if r.IntN(2) == 0 {
+			pick = role
+		}
+		claim := genClaim(pick)
+		if r.IntN(4) == 0 {
+			claim = genClaim("other")
+		}
+		switch r.IntN(3) {
+		case 0:
+			b := workflow.Backward{Task: "a", Role: pick, To: phases[r.IntN(len(phases))], Reason: genSummaries[r.IntN(len(genSummaries))],
+				By: claim, Entry: int64(r.IntN(4))}
+			if r.IntN(3) == 0 {
+				b.Task = ""
+			}
+			if r.IntN(3) == 0 {
+				b.ReturnTo = int64(r.IntN(len(line) + 1))
+			}
+			if pick == workflow.Architect {
+				b.Generation = int64(r.IntN(4))
+				if r.IntN(2) == 0 {
+					b.Run = s.OpenStep
+				}
+			}
+			events = append(events, workflow.NewBackward(when, b))
+		case 1:
+			rt := workflow.Retry{Role: pick, Fresh: r.IntN(2) == 0, Reason: genSummaries[r.IntN(len(genSummaries))]}
+			if r.IntN(2) == 0 {
+				rt.Claim = claim
+			}
+			if r.IntN(3) == 0 {
+				rt.Task = "a"
+			}
+			events = append(events, workflow.NewRetry(when, rt))
+		default:
+			events = append(events, workflow.NewWorkerLost(when, workflow.WorkerLost{Claim: line[r.IntN(len(line))].Claim, Role: pick}))
+		}
+	}
+	return s, events
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -2210,10 +2307,13 @@ var stepRules = []string{
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
+	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
+	"refuse HELD_FOR_CHILDREN",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
+	"effect carry_defects", "effect post",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",

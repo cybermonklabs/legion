@@ -887,7 +887,8 @@ theorem waitAgent_shape (q : Stepping) (t : Task) (step : LineStep) (start : Owe
       aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
         claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-        movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } ∧
+        movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+        fresh := start.fresh } ∧
       OpenRight q.s.issue q.s.owner aa op ∧
       out.s.agentWaiters = put (q.s.agentWaiters.filter (·.task != t.id)) w cmp ∧
       (∀ y : AgentWaiter, y.task ≠ t.id → cmp y w ≠ .eq) ∧

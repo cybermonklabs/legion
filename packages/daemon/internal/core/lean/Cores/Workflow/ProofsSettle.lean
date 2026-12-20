@@ -745,7 +745,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
     (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (enterReady st t step claim mb c reason n fromAgent failed) := by
+    Frame j st (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' frame_split

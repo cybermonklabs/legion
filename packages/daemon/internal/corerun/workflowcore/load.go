@@ -159,6 +159,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if task, ok := settleSubject(s.Tasks); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
+	case workflow.EventBackward:
+		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
+		// open run of that run's task at the issue's generation, as the record holds it now.
+		if e.Backward.Role == workflow.Architect {
+			var open record.StepEntry
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+				s.OpenStep = StepEntryOf(open)
+			}
+		}
 	}
 	if err != nil {
 		return workflow.State{}, err
@@ -282,10 +291,29 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 	}
-	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
+	held := t.State == workflow.TaskHeldForChildren
+	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
+		return workflow.Task{}, err
+	}
+	if t.RetroHeldMovedBack, err = c.retroHeldMovedBack(ctx, tx, issue, l, held); err != nil {
 		return workflow.Task{}, err
 	}
 	return t, nil
+}
+
+// retroHeldMovedBack says whether the hold before l's retro, which its task stands in (held), was
+// entered by a move back out of merging: the retro-held-moved-back mark of the retro's latest run,
+// as the engine's tellRetroHeld reads it (workflow/retro_hold.go:120-124). A task not held reads
+// false, so a later hold of it takes its own move (Task.RetroHeldMovedBack).
+func (c Core) retroHeldMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) (bool, error) {
+	if !held {
+		return false, nil
+	}
+	run, err := c.retroRun(ctx, tx, issue, l)
+	if err != nil || run == "" {
+		return false, err
+	}
+	return c.store.Processed(ctx, tx, "retro-held-moved-back", run)
 }
 
 // retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the

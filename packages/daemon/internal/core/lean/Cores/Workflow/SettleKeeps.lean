@@ -63,11 +63,12 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {effects : List Effect} (h : Kept a x) :
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry} {effects : List Effect}
+    (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep⟩,
       effects, x.«at»⟩ :=
   h
 
@@ -398,7 +399,7 @@ theorem Kept.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Str
 
 theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Kept a st) :
-    Kept a (enterReady st t step claim mb c reason n fromAgent failed) := by
+    Kept a (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   kept_unfold [Workflow.enterReady]
   repeat' kept_step
 

@@ -523,6 +523,61 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
+/-- A move back of the task at `ti`, which stands in the list: written at an earlier place, waiting for nothing, its
+count raised, in its state and with its own pull request's facts, then entered there. -/
+theorem KeepsMain.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsMain a x) (hti : ti < x.s.tasks.length) :
+    KeepsMain a (moveBack x ti target reason n w) := by
+  have hT : TaskMain a.s ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by kmn_dec)
+  have hP : KeepsMain a { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } } :=
+    KeepsMain.put h rfl hT
+  have hE : EnterMain a { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    EnterMain.waitOff (KeepsMain.fresh_at h hti) rfl rfl rfl rfl (by kmn_dec)
+  unfold Workflow.moveBack
+  exact KeepsMain.emit (KeepsMain.enter hP hE)
+
+/-- A move back makes no task verifying or done: its refusal writes none, and its move enters a task at an earlier
+place, waiting for nothing. -/
+theorem mainOut_backward (s : State) (t : Core.Time) (b : Backward) (hc : Rows.Contract s) (hm : MergeContract s) :
+    MainOut s (backward s t b) := by
+  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
+    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
+  unfold backward
+  split
+  · exact mainOut_refuse hk
+  · rename_i ti target hj
+    have hti := (S6Judge.backwardJudge_applied hj).index
+    refine mainOut_of (t := t) ?_
+    unfold applyBackward
+    dsimp only
+    refine KeepsMain.emit (KeepsMain.moveBack ?_ ?_)
+    · split
+      · exact KeepsMain.emit (KeepsMain.mk hk rfl)
+      · exact KeepsMain.mk hk rfl
+    · split
+      · rw [emit_eq]; exact hti
+      · exact hti
+
+/-- What a retry's or a lost worker's decision does makes no task verifying or done: a start held again sets only its
+task's wait for its agent, and an owe or a re-send writes no task. -/
+theorem mainOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hc : Rows.Contract s) (hm : MergeContract s)
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length) :
+    MainOut s (restartOut s t j) := by
+  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
+    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
+  cases j with
+  | refused status code words => exact mainOut_refuse hk
+  | nothing => exact mainOut_same hc hm []
+  | rehold ti start since =>
+    exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk))
+      (KeepsMain.fresh_at hk (hrh ti start since rfl)))
+  | reowe o => exact mainOut_of (KeepsMain.owe hk)
+  | resend o => exact mainOut_of (KeepsMain.emit hk)
+
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
 theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeContract s) :
@@ -557,7 +612,18 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_backward _ _ _ hc hm
+  by_cases h11 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_restartOut _ _ _ hc hm fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_restartOut _ _ _ hc hm fun _ _ _ hj => by
+      rcases S6Judge.workerLostJudge_shape s e.workerLost with h' | ⟨o, h'⟩ <;> rw [h'] at hj <;>
+        exact absurd hj (by simp)
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_same hc hm []
 
 /-- A step keeps the loader's contract on tasks that merge. -/

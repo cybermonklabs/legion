@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -307,53 +308,24 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 }
 
 // restartPhase is the operator's retry of a phase worker through `legion claims retry` (api's
-// retryClaim): the worker failed, or an operator stopped it, and a stop is no death, so no hold
-// may be waiting for its architect to decide. The phase the worker works is started again, which
-// is what gives it the task of that phase; an issue held for this role is restored from its hold
-// first, as the architect's retry does. One whose phase another role works, or that has left the
-// workflow, is refused, since starting that phase under this claim's name would run the wrong
-// role. A restart that asks for a new session (`--fresh-session`) says so on the start it
-// queues, so the claim forgets its recorded session in the retry that start makes and no refusal
-// above can leave a session discarded for a restart that never happened. An issue its plan holds
-// is refused as the architect's retry is (planHoldRefusal). The phase is that of the step the
-// restart's claim runs (scopeOfRole: the claim's step, else the step the role runs), or of the held
-// or stopped task whose step is the role's, read for that step's task, so the restart releases and
-// starts that task alone; a role that runs no step of the plan and stands at no held or stopped one
-// is read on the task that stands where the issue stands, whose phase the role works or not.
-// scopeOfRole reads all three on one read of the plan, the last through standingScopeOn.
+// restartWorkedPhase), of a claim that failed or that an operator stopped, which the workflow core
+// judges and applies (its retry event, INFRA-3570 S6): the one restart of the step's worker. A task
+// that runs free at its step has the entry its step stands on owed again to the step's worker,
+// raising none (re-sent where the core owes it already), and a start held for a busy agent stays
+// held, held again fresh where the retry asks for a fresh session (`--fresh-session`, the owe's
+// Fresh, which the start reads). The core refuses a role that does not work the task's step
+// (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree
+// (TREE_LINGERING), and a retry of one claim where another works the step now (PHASE_NOT_RESTARTED).
+// A task held by a failure is no restart's: the operator's retry of it is the architect's retry of
+// its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue the record does not hold
+// changes nothing.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	working := s.standsAt()
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !InWorkflow(*issue) || !works {
-		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
-			fact.Role, issue.Key, working)), nil
-	}
-	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
-	}
-	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
-	}
-	_, err = e.retryPhase(ctx, tx, s, operatorRetryReason, fact.FreshSession, fact.Role)
-	return intake.Result{}, err
+	return e.coreEvents.Request(ctx, tx, issue.Key, "", coreworkflow.NewRetry(0, coreworkflow.Retry{Role: string(fact.Role),
+		Claim: string(fact.Claim), Fresh: fact.FreshSession, Reason: operatorRetryReason}))
 }
 
 // retryPhase gives s's task back the phase it stands at (TaskScope.standsAt) — a held task leaves

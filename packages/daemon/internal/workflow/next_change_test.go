@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1321,9 +1322,17 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
 			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
 
-		starts = startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		// A merger's move back ends no retro (LEGION's Q9 of INFRA-3570 S6): the retro beside the merge
+		// that a's move into merging started keeps its start (RetroRun), and a's implementer has one
+		// start of its step beside it, the return's.
+		all := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		retros := slices.DeleteFunc(slices.Clone(all), func(start record.SuperviseRequest) bool { return start.RetroRun == 0 })
+		starts = slices.DeleteFunc(all, func(start record.SuperviseRequest) bool { return start.RetroRun != 0 })
+		if len(retros) != 1 {
+			t.Fatalf("a's retro starts after the return = %+v, want the retro beside the merge's one: the merger's return ends no retro", retros)
+		}
 		if len(starts) != 1 || starts[0].Entry <= restarted {
-			t.Fatalf("a's implementer starts after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
+			t.Fatalf("a's implementer starts of its step after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
 		}
 		if !strings.Contains(starts[0].Task, named(first, text)) {
 			t.Fatalf("the return's start of a = %q, want it to name defect %d, which the restart carries for a", starts[0].Task, first)
@@ -2995,7 +3004,8 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
 // The active issue's architect is told which look failed, but parked and lingering exits stay silent.
-// Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
+// Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
+// a failure a phase owns holds nothing (the workflow core's worker_lost, INFRA-3570 S6).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3069,12 +3079,14 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a served phase with no pending delivery", want: phase.Held,
+		// A failure the served phase owns holds nothing: the workflow core takes it (worker_lost,
+		// INFRA-3570 S6) and the issue stays in testing.
+		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return nil
 			}},
-		{name: "a pending phase delivery", want: phase.Held,
+		{name: "a pending phase delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return &supervise.Delivery{Phase: phase.Testing, Generation: changeGeneration, Entry: 1}

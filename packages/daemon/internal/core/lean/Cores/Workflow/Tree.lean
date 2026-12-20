@@ -125,10 +125,14 @@ def fillFirst (arg : List Char) : List Char → List Char
   | c :: rest => c :: fillFirst arg rest
   | [] => []
 
-def retroHeldWords (parent : String) (hold : RetroHold) : String := Id.run do
+/-- Go's `retroHeldWords` (the engine's `retroHeldNotice`, `workflow/retro_hold.go:56-68`): the move that entered the
+hold, the pass of the task's last step or, where `movedBack`, a move back out of merging; what the hold holds the parent
+before, the issues of the hold, what to do about them, and what starts the retro. -/
+def retroHeldWords (parent : String) (hold : RetroHold) (movedBack : Bool) : String := Id.run do
   let (holding, retro, childRules) := retroHoldTexts hold.code
+  let entered := if movedBack then s!"{parent} moved back from merging" else s!"{parent} passed its last step"
   let mut words :=
-    s!"{parent} passed its last step, and Legion holds it before {hold.before} while {holding ++ ": " ++ hold.names}. " ++
+    s!"{entered}, and Legion holds it before {hold.before} while {holding ++ ": " ++ hold.names}. " ++
       String.ofList (fillFirst parent.toList retro.toList) ++ s!" {heldParentRetroStarts}"
   if childRules then
     words := words ++ " " ++ endChildWords
@@ -197,6 +201,9 @@ def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
   else (default, false)
 
+/-- Go's `holdRetro`: `t` held for its children at its retro, which starts nothing: the owner is told the step finished,
+and told the hold once for each hold and each run of the retro, in the words of the move that entered the hold, which
+`t` carries (`retroHeldMovedBack`, set by `holdsStart` from its move and kept by the settle's later tells). -/
 def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
   let mut st := st
   let mut t := { t with state := TaskHeldForChildren }
@@ -210,7 +217,7 @@ def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : 
       kind := EffectNotice
       notice := { (default : Notice) with
         to := st.s.owner, kind := NoticeRetroHeld, task := t.id, place := t.«at», role := Implementer, phase := Retro,
-        why := retroHeldWords st.s.issue hold } }).2
+        why := retroHeldWords st.s.issue hold t.retroHeldMovedBack } }).2
   return st
 
 def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
@@ -256,7 +263,7 @@ def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff)
   let (ti, _) := taskIndex st.s.tasks t.id
   let (hold, ok) := retroHoldOf st.s t
   if ok then
-    return (true, holdRetro st ti t hold ended)
+    return (true, holdRetro st ti { t with retroHeldMovedBack := movedBack } hold ended)
   if childrenHold st t ended.phase then
     return (true, awaitChildren st ti t movedBack carried ended)
   let mut st := st

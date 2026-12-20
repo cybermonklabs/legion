@@ -255,15 +255,14 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 // agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
 // the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
 // a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
-// own agent, so its entry names no claim. The failure of test-c holds b, and the owner's retry
-// starts test-c again, at the entry b's row names, which leaves a's row the role's row now, and
-// holds it for the merge: one hold, to test-c, naming #45.
+// own agent, so its entry names no claim. The hold test-c's failed claim left (heldByFailure, as
+// an earlier release held it; no release makes this hold now, INFRA-3570 S6) holds b, and the
+// owner's retry starts test-c again, at the entry b's row names, which leaves a's row the role's
+// row now, and holds it for the merge: one hold, to test-c, naming #45.
 //
-// The fault it catches is the worker selected for the issue's role instead of the task's. The
-// first control is holdOf calling RoleWorker over the same runs instead of
-// mergeForwardAskedWorker(s, worker, runs): a's tester claim receives b's hold instead of test-c.
-// The second is claimWorksOn reading the role's worker over the issue's open runs instead of e.taskWorkerOf:
-// test-c's failure is then not recognized as b's worker's, so b is not held.
+// The fault it catches is the worker selected for the issue's role instead of the task's (its
+// control: holdOf calling RoleWorker over the same runs instead of mergeForwardAskedWorker(s,
+// worker, runs): a's tester claim receives b's hold instead of test-c).
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -273,7 +272,7 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 		agentClaim(t, "LEGION-208", "test-c"), record.RunEntry{Entry: 1}, stepClock, true)
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of b's tester", apply("tester-failed", failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c")))
+	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleTester, failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c").Claim)
 	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
 	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
 

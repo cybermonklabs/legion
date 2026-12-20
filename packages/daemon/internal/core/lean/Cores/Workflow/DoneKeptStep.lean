@@ -237,6 +237,62 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 
+/-- A move back of the task at `ti`, which stands in the list and is not done: written at an earlier place, its wait
+cleared and its count raised, in its state, then entered there. -/
+theorem KeepsPast.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
+    (hnd : (x.s.tasks.getD ti default).state ≠ TaskDone) : KeepsPast a (moveBack x ti target reason n w) := by
+  have hT : TaskPast a.s ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    TaskPast.notDone (h.task ti) rfl hnd
+  have hP : KeepsPast a { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } } :=
+    KeepsPast.put h rfl rfl hT
+  have hE : EnterPast a { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    EnterPast.notDone (KeepsPast.fresh_at h hti) rfl hnd
+  unfold Workflow.moveBack
+  exact KeepsPast.emit (KeepsPast.enter hP hE)
+
+/-- A move back makes no task done: its refusal writes none, and its move enters a running task at an earlier place. -/
+theorem pastOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (backward s t b) := by
+  have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
+  unfold backward
+  split
+  · exact pastOut_refuse hk
+  · rename_i ti target hj
+    have hM := S6Judge.backwardJudge_applied hj
+    have hnd : (s.tasks.getD ti default).state ≠ TaskDone := by rw [hM.running]; decide
+    refine pastOut_keeps ?_
+    unfold applyBackward
+    dsimp only
+    refine KeepsPast.emit (KeepsPast.moveBack ?_ ?_ ?_)
+    · split
+      · exact KeepsPast.emit (KeepsPast.mk hk rfl rfl)
+      · exact KeepsPast.mk hk rfl rfl
+    · split
+      · rw [emit_eq]; exact hM.index
+      · exact hM.index
+    · split
+      · rw [emit_eq]; exact hnd
+      · exact hnd
+
+/-- What a retry's or a lost worker's decision does makes no task done: a start held again sets only its task's
+wait, and an owe or a re-send writes no task. -/
+theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks.map (·.id)).Nodup)
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length) :
+    PastOut s (restartOut s t j) := by
+  have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
+  cases j with
+  | refused status code words => exact pastOut_refuse hk
+  | nothing => exact pastOut_same hN []
+  | rehold ti start since =>
+    exact pastOut_keeps (KeepsPast.waitAgent (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed hk))
+      (KeepsPast.fresh_at hk (hrh ti start since rfl)))
+  | reowe o => exact pastOut_keeps (KeepsPast.owe hk)
+  | resend o => exact pastOut_keeps (KeepsPast.emit hk)
+
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
   unfold step
@@ -267,7 +323,18 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_backward _ _ _ hN
+  by_cases h11 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_restartOut _ _ _ hN fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_restartOut _ _ _ hN fun _ _ _ hj => by
+      rcases S6Judge.workerLostJudge_shape s e.workerLost with h' | ⟨o, h'⟩ <;> rw [h'] at hj <;>
+        exact absurd hj (by simp)
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_same hN []
 
 end DoneKept

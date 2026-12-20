@@ -49,20 +49,24 @@ theorem holdsStale_withdraws :
 
 /-- `staleAwait` enters `z` at place 1 at no step: the guard fails on the claim. -/
 theorem not_entered : ¬ C5Frames.EnteredByEvent retroState staleAwait "z" 1 := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact (by decide +kernel : ∀ t ∈ retroState.tasks, t.id = "z" → claimOf retroState t 1 ≠ "old") t ht hid hcl
   · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
 
 /-- Nor at the place after the retro run's: no attestation wait answers for the moot. -/
 theorem not_entered_after : ¬ C5Frames.EnteredByEvent retroState staleAwait zRetroOwed.task (zRetroOwed.place + 1) := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hp (by decide +kernel)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
 theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
