@@ -411,13 +411,13 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
 	})
 	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by the row's messages and the row counted", func() (string, bool) {
+	// The counter counts one for each gap row, whoever wrote it, not one for each message it holds.
+	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
-		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows),
-			len(rows) == 1 && rows[0].counted && after == before+float64(rows[0].last-rows[0].first+1)
+		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
 	})
-	t.Logf("the gap's counter %s is up from %v by the messages of its row %+v, which is counted", bootReadsGapCounter, before, s.gapRows())
+	t.Logf("the gap's counter %s is up by 1 from %v and its row %+v is counted", bootReadsGapCounter, before, s.gapRows())
 }
 
 // purge runs `envoy-dispatch ci-purge --seq seq` as an operator runs it and answers its output.
