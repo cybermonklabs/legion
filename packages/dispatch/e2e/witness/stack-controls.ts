@@ -189,6 +189,8 @@ export async function runStackControl(
           timeout: within(),
         })
         .toBeGreaterThanOrEqual(rooms);
+      // No observer may receive a typed word while the lock keeps its append from storage; a
+      // relay nothing holds arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
       await sleep(UNSTORED_WATCH_MS);
       const received = probes.flatMap((probe) =>
         typed

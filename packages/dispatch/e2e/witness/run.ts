@@ -314,6 +314,8 @@ async function bothLocal(driving: Driving): Promise<void> {
       timeout: remaining(driving, 30_000),
     })
     .toBeGreaterThanOrEqual(2);
+  // Neither room may relay its writer's held updates while the lock keeps them from storage; a
+  // relay that nothing holds arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
   await sleep(UNSTORED_WATCH_MS);
   const holdsAny = (probe: RoomProbe, updates: readonly Uint8Array[]) =>
     updates.some((update) => probe.holds(update));
@@ -400,6 +402,8 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
         timeout: remaining(driving, 30_000),
       })
       .toBeGreaterThan(0);
+    // The page's room may not relay its updates while their append waits behind the parked API
+    // write; a relay nothing holds arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
     await sleep(UNSTORED_WATCH_MS);
     const received = updates.filter((update) => room.holds(update)).length;
     const effect = apiEffect(prepared.step, room.tree());
