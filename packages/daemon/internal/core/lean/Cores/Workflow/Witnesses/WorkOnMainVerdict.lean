@@ -582,6 +582,67 @@ theorem control_reviewer_naming_without_verdict_taken :
       attested (step (integration default false) (reviewOf "c" "c1" "" ["a"])).1 "c" 1 = [("a", VerdictFail)] := by
   decide +kernel
 
+/-! ## A report-decided attester passes at its own pull request's head
+
+Go's `TestAReportDecidedAttesterPassesAtItsPullRequestsHead` (`passedReviewHead`): `c` reviews `a`, `a` on main, so `c`'s
+report decides its step; GitHub's approval is at `c0`, `c`'s own pull request at `c1`, and `c`'s reviewer reports at
+`c1`. `c` passes and ends at `c1`, its pull request's head, which its gate waits on, not at the set-aside approval's head.
+The control, `a` off main: GitHub decides the step, its approval is behind `c`'s head, so the round waits and nothing
+ends. -/
+
+/-- The commits each end of `c`'s run names, and `c`'s joined head. -/
+def cEndedAt (out : State × List Effect) : List String × String :=
+  (endsOf "c" out, ((out.1.tasks.find? (·.id == "c")).getD default).joinedHead)
+
+theorem case_attester_passes_at_pull_head :
+    cEndedAt (step (integration (decision DecisionApproved "c0") true) (reviewOf "c" "c1" VerdictPass [])) =
+      (["c1"], "c1") := by
+  decide +kernel
+
+theorem control_attester_round_waits_off_main :
+    endsOf "c" (step (integration (decision DecisionApproved "c0") false) (reviewOf "c" "c1" VerdictPass [])) = [] := by
+  decide +kernel
+
+/-! ## An approval does not stand a report-decided attester's step
+
+Go's `TestAnApprovalDoesNotStandAReportDecidedAttestersStep` (the settle's early wait reads `githubDecides`): `c` waits
+for its attestation at its review, its reviewer's row approved at `c1`, `c`'s pull request's head, with no completion.
+With `a` on main GitHub does not decide `c`'s step, so the approval stands nothing and the settle moves nothing. The
+control, `a` off main: GitHub decides it, and its approval at the head moves `c` on. -/
+
+/-- `integration` with `c` waiting for its attestation, its reviewer's row holding `d` and no completion. -/
+def waitingIntegration (d : ReviewDecision) (onMain : Bool) : State :=
+  { integration d onMain with
+    tasks := (integration d onMain).tasks.map fun u => if u.id == "c" then { u with wait := WaitAttestation } else u }
+
+/-- Whether the step ended `c`'s run. -/
+def cEnded (out : State × List Effect) : Bool :=
+  out.2.any fun e => e.kind == EffectEndStep && e.step.task == "c"
+
+theorem case_approval_stands_nothing_on_main :
+    cEnded (step (waitingIntegration (decision DecisionApproved "c1") true) (NewSettle 300)) = false := by
+  decide +kernel
+
+theorem control_approval_moves_off_main :
+    cEnded (step (waitingIntegration (decision DecisionApproved "c1") false) (NewSettle 300)) = true := by
+  decide +kernel
+
+/-! ## A pass naming a task beside a request for changes is refused
+
+The L3 test's new rows: `c`'s reviewer passes naming `a` beside a request for changes on GitHub. Off main the request
+would have turned the pass into a fail of `a` (`reportFails`); the report's own pass that names a task is refused
+FAILED_TASKS_NEED_FAILURE before its failure is read. With `a` on main it was refused before too (`guard_`). -/
+
+theorem case_pass_naming_beside_request_refused :
+    refusedOf (step (integration (decision DecisionChangesRequested "c1") false) (reviewOf "c" "c1" VerdictPass ["a"])) =
+      ["FAILED_TASKS_NEED_FAILURE"] := by
+  decide +kernel
+
+theorem guard_pass_naming_beside_request_refused_on_main :
+    refusedOf (step (integration (decision DecisionChangesRequested "c1") true) (reviewOf "c" "c1" VerdictPass ["a"])) =
+      ["FAILED_TASKS_NEED_FAILURE"] := by
+  decide +kernel
+
 /--
 info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request' depends on axioms: [propext,
  Classical.choice,
@@ -840,5 +901,41 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_naming_without_verd
  Quot.sound]
 -/
 #guard_msgs in #print axioms control_reviewer_naming_without_verdict_taken
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_attester_passes_at_pull_head' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_attester_passes_at_pull_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_attester_round_waits_off_main' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_attester_round_waits_off_main
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_approval_stands_nothing_on_main' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_approval_stands_nothing_on_main
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_approval_moves_off_main' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_approval_moves_off_main
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_naming_beside_request_refused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_pass_naming_beside_request_refused
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_pass_naming_beside_request_refused_on_main' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms guard_pass_naming_beside_request_refused_on_main
 
 end Workflow.Witnesses.WorkOnMainVerdict
