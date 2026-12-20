@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The three migrations of a project's delivery-rank setting: the table project_rank_orders
@@ -157,9 +155,8 @@ func storeRankOrder(database *Store, project, value string) error {
 // requireRankOrderRefused fails t unless err is the refusal of project_rank_orders' check.
 func requireRankOrderRefused(t *testing.T, err error, what string) {
 	t.Helper()
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "project_rank_orders_rank_order_check" {
-		t.Fatalf("%s: %v, want SQLSTATE 23514 from project_rank_orders_rank_order_check", what, err)
+	if refusal := ReadSQLState(err); !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != "project_rank_orders_rank_order_check" {
+		t.Fatalf("%s: %v, want SQLSTATE %s from project_rank_orders_rank_order_check", what, err, pgerrcode.CheckViolation)
 	}
 }
 

@@ -21,7 +21,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1759,11 +1758,10 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 				}
 				var snapshot string
 				err = tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot)
-				var refused *pgconn.PgError
-				switch {
-				case errors.As(err, &refused) && refused.Code == "25001":
+				switch refused := store.ReadSQLState(err); {
+				case refused.Is(pgerrcode.ActiveSQLTransaction):
 					t.Errorf("pg_export_snapshot() after the progress read failed with SQLSTATE %s (%s): the transaction is still inside the read's savepoint",
-						refused.Code, refused.Message)
+						refused.PgError().Code, refused.PgError().Message)
 				case err != nil:
 					t.Fatalf("pg_export_snapshot() after the progress read: %v", err)
 				}
