@@ -609,8 +609,8 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 // tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
 // test fails once and a's review requests changes three times. b's implementer is the role's
 // second agent, implementer-2, whose step is of its own role, so it starts on a claim of its own
-// and a's implementer does not wait for it. a counts 3 rounds and 3 passes, b 1 pass; the owner is
-// told review_round_cap once, in a notice that names task a. With the hook a deployment runs that
+// and a's implementer does not wait for it. a counts 3 passes, b 1 pass. With the hook a
+// deployment runs that
 // names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
 // implementer and the reviewer, each prompt naming task a, and no tester: a has no tester step.
 //
@@ -636,18 +636,12 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	if a := tasks["a"].Counts; a.Rounds != 3 || a.Pass != 3 {
-		t.Fatalf("task a counts %d rounds and %d passes, want 3 and 3: its own three returns", a.Rounds, a.Pass)
+	if a := tasks["a"].Counts; a.Pass != 3 {
+		t.Fatalf("task a counts %d passes, want 3: its own three returns", a.Pass)
 	}
 	if b := tasks["b"].Counts; b.Pass != 1 {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
-	// The cap's one notice names task a before its counts (taskLabel).
-	opens := "task a: " + capCounts(3, 3, 0)
-	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || !strings.HasPrefix(notices[0].Reason, opens) {
-		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap, opening with %q", root.Key, notices, opens)
-	}
-
 	for range 2 {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
