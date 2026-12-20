@@ -44,7 +44,7 @@
 #                             reported /healthz, the corpus cmd/dispatch-seed made (fail, below)
 #   LISTS_CORPUS_BOOT_SECONDS default 10800: how long the first boot on the corpus may take to
 #                             report /healthz (LOADTEST_CORPUS_BOOT_SECONDS, at most 86400); the
-#                             base build's boot on the ten-times corpus took more than 3 h
+#                             base build's boot on the ten-times corpus can take hours
 #
 # It exits 0 when every route met the read limits, 3 when the run completed and at least one route
 # failed them (the report says which: at the base, the agents lists are c-limits' negative control

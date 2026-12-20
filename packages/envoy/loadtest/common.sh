@@ -1397,9 +1397,8 @@ corpus_boot() {
 # no node of the graph, and a boot's decisions step states every ask and message that names none
 # before the server listens (docs.DecisionStep, graphcensus.AsksOwed's objectKinds). Left to the
 # step, every step's boot on a clone of the template would owe them: on the ten-times corpus, the
-# step's boot after the list seed did not report /healthz within its 120 s (Job
-# infra-7293-lists-tbvps, 2026-12-04), where the first boot's statements of asks had taken 9 to 54
-# s a batch. Stated here, once, the template holds them as production's database holds the rows
+# step's boot after the list seed would state them all and not report /healthz within its 120 s.
+# Stated here, once, the template holds them as production's database holds the rows
 # its server wrote.
 list_seed_boot() {
   local began=$SECONDS
@@ -1410,10 +1409,10 @@ list_seed_boot() {
 
 # corpus_boot_seconds: how long the boot after the ten-times corpus may take to report /healthz
 # ok, LOADTEST_CORPUS_BOOT_SECONDS or 10,800 (3 h), a whole number of seconds from 1 to 86,400.
-# The base build's first boot on the corpus ran the decisions step's first phase over its 80,000
-# asks and had not reported ok after 120 s, the wait every other boot of the stack takes
-# (Job infra-7293-lists-blgbp, 2026-12-03); the passes it runs grow with the corpus, not with the
-# stack, so the wait is the corpus's own, and a boot that exits ends the wait at once (wait_for).
+# The base build's first boot on the corpus runs the decisions step's first phase over its 80,000
+# asks, which outlasts the 120 s every other boot of the stack waits; the passes it runs grow with
+# the corpus, not with the stack, so the wait is the corpus's own, and a boot that exits ends the
+# wait at once (wait_for).
 corpus_boot_seconds() {
   local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
   if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then

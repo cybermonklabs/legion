@@ -4109,8 +4109,8 @@ keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
 with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, a 4 GiB
-memory-backed `/dev/shm` for Postgres's dynamic shared memory (a container's own is 64 MB, which
-the corpus restore's parallel index builds overran), and a
+memory-backed `/dev/shm` for Postgres's dynamic shared memory (a container's own is 64 MB, too
+little for the corpus restore's parallel index builds), and a
 24-hour deadline (86400 s), the most the on-demand class admits and past the 4 hours the Spot
 class gives a pod that cannot resume; its header gives each size's source. It holds ten
 placeholders, which these lines

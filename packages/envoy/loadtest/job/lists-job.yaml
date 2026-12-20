@@ -57,11 +57,10 @@ spec:
   backoffLimit: 2                # a lost node starts the run again from nothing; two more tries bound the cost
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
-  # 24 h, the most the class admits. Measured: cmd/dispatch-seed --scale 1 took 3 h 24 min at the
-  # base on this Job's 12 CPUs (Job infra-7293-lists-blgbp, 2026-12-03; the server guide
-  # large-test-database.md estimates 80 min), and the base build's first boot on the corpus had
-  # not reported /healthz after 3 h (Job infra-7293-lists-zqt5p, 2026-12-03), so a run that seeds
-  # gives that boot up to LISTS_CORPUS_BOOT_SECONDS. Estimated: loadgen seed 14 to 27 min and
+  # 24 h, the most the class admits. cmd/dispatch-seed --scale 1 takes hours on this Job's 12 CPUs
+  # (the server guide large-test-database.md estimates 80 min), and so can the base build's first
+  # boot on the corpus, so a run that seeds gives that boot up to LISTS_CORPUS_BOOT_SECONDS.
+  # Estimated: loadgen seed 14 to 27 min and
   # seed-refs about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's
   # vacuum, the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min
   # window, grace and tables. The pod cannot resume, so the run is on the on-demand class with no
@@ -122,10 +121,10 @@ spec:
                     # and module caches and the logs: about 45 GB, with a margin of three.
                     storage: 150Gi
         # Postgres's dynamic shared memory (parallel index builds and parallel queries) is in
-        # /dev/shm, which is 64 MB in a container: the head run's pg_restore -j of the corpus
-        # dump failed with "could not resize shared memory segment ... to 64000224 bytes: No space
-        # left on device" (Job infra-7293-lists-g9wjp, 2026-12-04). A memory-backed volume there,
-        # counted against the container's memory limit, gives it room. [placeholder] 4 GiB.
+        # /dev/shm, which is 64 MB in a container: pg_restore -j of the corpus dump fails there
+        # with "could not resize shared memory segment ...: No space left on device". A
+        # memory-backed volume there, counted against the container's memory limit, gives it room.
+        # [placeholder] 4 GiB.
         - name: dshm
           emptyDir: {medium: Memory, sizeLimit: 4Gi}
       containers:
