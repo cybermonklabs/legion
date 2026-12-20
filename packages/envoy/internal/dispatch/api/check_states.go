@@ -196,7 +196,7 @@ func (r *refusedIssues) list() []string {
 // of the lease pool. It takes from deps what a settle reads and nothing else.
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, evidence: deps.CIEvidence, heads: deps.Attributor, leases: leases,
+		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), heads: deps.Attributor, leases: leases,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {

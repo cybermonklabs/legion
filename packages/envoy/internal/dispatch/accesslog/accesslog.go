@@ -195,6 +195,9 @@ type recorder struct {
 	inboxDismissedSet, inboxGatedSet, inboxQuotedSet bool
 	inboxState                                       InboxState
 	inboxPage                                        InboxPage
+	// ciHeads is the count NoteCIHeads recorded, written where ciHeadsSet says it was noted.
+	ciHeads    CIHeads
+	ciHeadsSet bool
 }
 
 // log is the logger the request's lines are written to: its logger, and slog.Default() while that
@@ -786,6 +789,31 @@ func NoteInboxGated(ctx context.Context, n int) {
 	rec.mu.Unlock()
 }
 
+// CIHeads counts the heads a read of Dispatch's CI record read: Whole, those no gap touches;
+// NotWhole, those a gap touches; Unknown, those the record holds no row of; Failed, those whose
+// read failed.
+type CIHeads struct {
+	Whole, NotWhole, Unknown, Failed int
+}
+
+// NoteCIHeads adds counts to its request's line, as ci_heads_whole, ci_heads_not_whole,
+// ci_heads_unknown and ci_heads_failed: a read that reads the record more than once (the results
+// read's scopes, a gate's two reads) adds each count to the line's. A context with no recorder does
+// nothing.
+func NoteCIHeads(ctx context.Context, counts CIHeads) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.ciHeads.Whole += counts.Whole
+	rec.ciHeads.NotWhole += counts.NotWhole
+	rec.ciHeads.Unknown += counts.Unknown
+	rec.ciHeads.Failed += counts.Failed
+	rec.ciHeadsSet = true
+	rec.mu.Unlock()
+}
+
 // NoteInboxQuoted records how many rows an Inbox read answered that are comments anchored to
 // document text, as inbox_quoted; 0 is written, and a later call replaces the earlier. The line
 // names it only on a signed-in person's successful request.
@@ -1152,6 +1180,14 @@ const (
 	// document text, including zero, only on a signed-in person's successful request.
 	fieldInboxQuoted = "inbox_quoted"
 
+	// fieldCIHeadsWhole, fieldCIHeadsNotWhole, fieldCIHeadsUnknown and fieldCIHeadsFailed are the
+	// heads a read of Dispatch's CI record read (NoteCIHeads): whole, holding a gap, holding no row,
+	// and whose read failed, each written, including zero, on every line of a request that noted them.
+	fieldCIHeadsWhole    = "ci_heads_whole"
+	fieldCIHeadsNotWhole = "ci_heads_not_whole"
+	fieldCIHeadsUnknown  = "ci_heads_unknown"
+	fieldCIHeadsFailed   = "ci_heads_failed"
+
 	// fieldAborted is true only when the handler panics, as an artifact download does if
 	// streaming from its store fails after it starts the response. The line is still written
 	// and the panic still reaches net/http.
@@ -1175,6 +1211,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxState, inboxPage := rec.inboxState, rec.inboxPage
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
+	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -1233,6 +1270,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, fieldSearchFallback, searchFallback)
+	}
+	if ciHeadsSet {
+		attrs = append(attrs, fieldCIHeadsWhole, ciHeads.Whole, fieldCIHeadsNotWhole, ciHeads.NotWhole,
+			fieldCIHeadsUnknown, ciHeads.Unknown, fieldCIHeadsFailed, ciHeads.Failed)
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, fieldCut, word)

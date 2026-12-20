@@ -243,7 +243,7 @@ type gateHead struct {
 // are not read (Read false), and Failing names the check too. The bot leaves such a pull request
 // out of its group either way, but the window must not take a failed read for the bot's refusal:
 // a lower pull request that conflicts with it is then not judged rather than free (spec R12).
-// A check the gate's read of the listener's record could not decide at head (record_undecided,
+// A check the gate's read of Dispatch's CI record could not decide at head (record_undecided,
 // passStandsReasonRecordUndecided) is unknown and fails, but no read failed, so the results stay
 // read. unread holds each check a read that failed decided, with that read, for the gate's line.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) (mergebot.IssueResults, []gateUnread) {

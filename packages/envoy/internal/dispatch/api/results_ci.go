@@ -10,12 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/go-github/v93/github"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -346,7 +343,7 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		if at.skipped {
 			continue
 		}
-		recorded, err := s.deps.CIEvidence.Read(ctx, head.Repo, head.HeadSHA)
+		recorded, err := s.deps.ciEvidence().Read(ctx, head.Repo, head.HeadSHA)
 		switch {
 		case err != nil:
 			at.recordErr = err

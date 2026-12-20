@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -16,12 +14,10 @@ import (
 )
 
 // The names StartIntakes asks connect for, one per intake, so the NATS server's connection
-// listings tell each intake's connection from Dispatch's publisher and from every listener: the
-// two intakes' with the GitHub App key, and the CI record watch's alone without it.
+// listings tell each intake's connection from Dispatch's publisher and from every listener.
 const (
-	intakeConnectionName        = "dispatch-intake"
-	jobIntakeConnectionName     = "dispatch-job-intake"
-	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
+	intakeConnectionName    = "dispatch-intake"
+	jobIntakeConnectionName = "dispatch-job-intake"
 )
 
 // IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
@@ -99,15 +95,9 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // server, the architecture importer, which imports nothing without the App either. nil hands
 // pushes nowhere.
 //
-// Without the GitHub App neither intake reads anything, so neither connects. The CI record's
-// writes still change the check states, and with no intake no settlement of a pull request's
-// checks marks them (handleChecksEnvelope), so where connect and pool are given it opens one
-// connection (dispatch-ci-record-watch) and runs the CI record watch alone, marking every write
-// that can change a state (recordWatch, markAll), under a hold of its own (ciRecordWatchHoldName)
-// taken on the delivery intake's reservation of the lease pool, which no intake of this process
-// uses then; so it adds no connection to the lease pool, makes no call to GitHub, and never keeps
-// a process with the App key from the delivery durable's hold. With no connect or no pool it opens
-// nothing, and its stop returns at once.
+// Without the GitHub App neither intake reads anything, so neither connects, and its stop returns
+// at once. The check states still follow Dispatch's CI record then: the CI-lane intake, which runs
+// without the App, marks them (check_states_owe_commit).
 //
 // leases is each intake's reservation of the lease pool (ReserveIntakeLeases), taken by the
 // caller while it wires itself rather than here, so that a configuration these intakes are idle
@@ -168,11 +158,8 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 // moves it.
 func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
-		if connect == nil || pool == nil {
-			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
-			return func() {}, nil
-		}
-		return startRecordWatchOnly(ctx, tuning, connect, pool, leases, attributor)
+		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
+		return func() {}, nil
 	}
 	intakeClient, err := connect(intakeConnectionName)
 	if err != nil {
@@ -196,29 +183,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	running.Go(func() { job.Run(ctx) })
 	return sync.OnceFunc(func() {
 		stopIntakes(&running, &intake.heldDurable, &job.heldDurable)
-	}), nil
-}
-
-// startRecordWatchOnly is StartIntakes without the GitHub App key: it connects the CI record
-// watch's client (ciRecordWatchConnectionName) and runs the watch alone, marking every write that
-// can change a state (markAll), under its own hold on leases' delivery reservation
-// (watchOnlyRecords), until ctx ends. Its stop waits for the watch to stop and release its hold
-// through the still-open pool, then closes the client.
-func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, attributor *Attributor) (stop func(), err error) {
-	client, err := connect(ciRecordWatchConnectionName)
-	if err != nil {
-		return nil, fmt.Errorf("connect the CI record watch: %w", err)
-	}
-	tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone")
-	watch := &watchOnlyRecords{
-		watch:  &recordWatch{nats: client, pool: pool, markAll: true, tuning: tuning},
-		leases: leases.events, holder: uuid.New(), throttle: &bindThrottle{},
-	}
-	var running sync.WaitGroup
-	running.Go(func() { watch.run(ctx) })
-	return sync.OnceFunc(func() {
-		running.Wait()
-		client.Close()
 	}), nil
 }
 

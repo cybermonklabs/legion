@@ -80,7 +80,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
 			"and retracted where a " +
 			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
-			"read from that check run at the head of each open pull request of " +
+			"read from Dispatch's CI record of the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
@@ -90,7 +90,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. One selection decides each check at each head, as the check-state settler " +
-			"decides it from the listener's CI record. A run of a name counts only by the CI App of that name: " +
+			"and the merge bot gate decide it from the same record, which only the CI lane's events write " +
+			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +
+			"them and the backfill); the read sends GitHub no request for CI. A run Dispatch writes itself (the " +
+			"merge window's own run, legion-verdict and Legion verification, each by its App) is never CI " +
+			"evidence. A run of a name counts only by the CI App of that name: " +
 			"the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else the " +
 			"file's app_id, else GitHub Actions (App 15368); a run of that name by any other App proves nothing. " +
 			"The run of the check's own name decides where the head holds one; else each name that the file's " +
@@ -115,11 +119,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"decides. Else ci reads no_result for the case ambiguous, and its detail names each run and the " +
 			"recovery: for runs of two or more workflow files, a workflows entry for the name in a pull request of " +
 			"that repository; for two or more runs of the name in one attempt of one suite, distinct job names or " +
-			"a new head; where earlier attempts of the suite are not recorded, a new head. Where the record lacks " +
-			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed. " +
-			"At an open pull request's current head where GitHub lists a GitHub Actions run whose " +
-			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +
-			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. ci's line, on " +
+			"a new head; where earlier attempts of the suite are not recorded, a new head. A name a gap of the " +
+			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
+			"carried without its body, a run GitHub answered 404 or 410 to, or a check suite whose completion, " +
+			"workflow run, attempts or runs the record lacks) reads unread for read_failed whatever its runs say, " +
+			"and its detail names the gap; so does every name at a head the record holds no row of, and a name " +
+			"whose GitHub Actions suite's facts the record lacks. ci's line, on " +
 			"the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check that names branches takes these reads only at the " +
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
