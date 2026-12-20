@@ -24,8 +24,9 @@ go_library(
 )
 
 # The approval inventory's scan of every production Go file of the daemon: it is
-# dispatch_approval_scan_test's, whose data is //packages/daemon:tree; dispatch_test skips it, so a
-# change to the daemon outside this package's data reaches that part alone.
+# dispatch_approval_scan_test's, whose data is //packages/daemon:go_source_files, every Go file of
+# the daemon module but its tests; dispatch_test skips it, so a change to the daemon's Go files
+# outside this package's data reaches that part alone.
 APPROVAL_SCAN = ["TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory"]
 
 go_test(
@@ -95,7 +96,7 @@ go_test_part(
     ],
     data = [
         "//packages/contracts:testdata/approval-readers.json",
-        "//packages/daemon:tree",
+        "//packages/daemon:go_source_files",
     ],
     # The scan reads files alone, so it starts no Postgres.
     tags = [

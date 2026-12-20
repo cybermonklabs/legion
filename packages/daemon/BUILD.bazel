@@ -196,8 +196,10 @@ bun_script_test(
 
 # Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
+# job. The host go reads this module, the Envoy packages it imports through go.work, the workspace
+# files and the module cache, so its data are this module's tree, Envoy's go_list_files (every file
+# go list reads to load an Envoy package, test files and go.mod files among them) and go_tree (the
+# files Envoy's packages embed), and the workspace files.
 # keep
 step_test(
     name = "go_vet_e2e",
@@ -212,7 +214,8 @@ step_test(
     data = [
         ":tree",
         "//:go_work",
-        "//packages/envoy:tree",
+        "//packages/envoy:go_list_files",
+        "//packages/envoy:go_tree",
     ],
     deadline = 1800,
     directory = "packages/daemon",
@@ -225,11 +228,15 @@ step_test(
 # Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
 # go_vet_darwin). exclusive: its go vet compiles the module's packages for darwin several at once,
 # the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
+# //packages/envoy/infra:go_vet_darwin does. Of Envoy it reads go_list_files and go_tree, as
+# go_vet_e2e does.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
+    data = [
+        "//packages/envoy:go_list_files",
+        "//packages/envoy:go_tree",
+    ],
     deadline = 1800,
     tags = ["exclusive"],
 )
@@ -242,6 +249,37 @@ tree_files(
     name = "gofmt_files",
     srcs = [":tree"],
     name_suffixes = [".go"],
+)
+
+# The module's production Go files, for the source walks that read every Go file of the module but
+# its tests: every *.go file of :tree but a *_test.go file, testdata's among them, which the record
+# census parses and the other walks skip, and the module's go.mod, which a walk finds the module's
+# root by (bazel/tree_files.bzl). An edit to a test file, a document, a prompt or any other file of the
+# module leaves those walks cached. Readers: internal/api's api_contract_walk_test, internal/dispatch's
+# dispatch_approval_scan_test, internal/record's record_copy_writers_test, internal/platform/pg's
+# pg_source_walk_test, and internal/textcheck's textcheck_test, with go_test_sources.
+# keep
+tree_files(
+    name = "go_source_files",
+    srcs = [":tree"],
+    drop_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+    names = ["go.mod"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# The module's Go test files, for the walks that read every test file of the module: every
+# *_test.go file of :tree, and the module's go.mod, which a walk finds the module's root by. An edit
+# to a production file, a document or any other file of the module leaves those walks cached.
+# Readers: internal/testtmp's testtmp_test, internal/fixtureenv's fixtureenv_test, and
+# internal/textcheck's textcheck_test, with go_source_files.
+# keep
+tree_files(
+    name = "go_test_sources",
+    srcs = [":tree"],
+    name_suffixes = ["_test.go"],
+    names = ["go.mod"],
+    visibility = ["//packages/daemon:__subpackages__"],
 )
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,

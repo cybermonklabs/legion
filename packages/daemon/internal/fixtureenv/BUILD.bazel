@@ -21,8 +21,10 @@ go_test(
         "live_internal_test.go",
         "mustguard_internal_test.go",
     ],
+    # The guard checks (guardingpackages_test.go) read every test file of the module, from the
+    # directory of its go.mod; no other test of the package reads a file of the module.
     data = [
-        "//packages/daemon:tree",  # keep
+        "//packages/daemon:go_test_sources",  # keep
     ],
     deadline = 900,  # keep
     embed = [":fixtureenv"],
