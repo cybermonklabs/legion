@@ -643,9 +643,9 @@ test("an Undo of the requirement the page inserted keeps the list another proces
 
       await placeCaret(page, "after", "Closing paragraph of the Undo row.");
       await page.keyboard.press("ControlOrMeta+z");
-      // One read, at once: the outgoing backstop can stop the frame of an Undo that deleted the
-      // list, and the page then loads the document again with the list in it, so a later or
-      // retried read would miss the loss.
+      // One read, not a poll: once the backstop keeps the frame of an Undo that deleted the list,
+      // the page loads the document again with the list in it, so a retried read passes after the
+      // loss. That reload can come before even this read, so the socket read below shows the trip.
       expect(
         await editorBlock(page, requirement),
         "the Undo leaves the requirement, its words and the list in the editor"
