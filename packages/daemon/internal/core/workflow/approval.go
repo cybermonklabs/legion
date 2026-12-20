@@ -334,10 +334,12 @@ func rerunDelivered(s State, t Task, place int64) bool {
 
 // supersedeReruns withdraws, as superseded by a reset (core.EntrySuperseded), the starts of t's
 // reruns that have not run: each start owed at a rerun place and not yet delivered, and each start
-// held for its agent at a rerun place (rerunWaits). A run already delivered is not withdrawn here:
-// at the first place of the joined reruns rerunAgain decides whether it stands, and a report of one
-// at a later place is judged by the existing rules (not current: rule 10, spent, moving no
-// decision; Main's ruling of 2026-12-20 07:2xZ).
+// held for its agent at a rerun place, through the same withdrawal mootAgentTask makes
+// (withdrawAgentWaits: a held start loaded with no episode is removed with no moot, one of an
+// earlier generation is mooted as its run's end). A run already delivered is not withdrawn here: at
+// the first place of the joined reruns rerunAgain decides whether it stands, and a report of one at
+// a later place is judged by the existing rules (not current: rule 10, spent, moving no decision;
+// Main's ruling of 2026-12-20 07:2xZ).
 func (st *stepping) supersedeReruns(t Task) {
 	for _, place := range t.Reruns {
 		step, ok := stepAt(t, place)
@@ -346,13 +348,9 @@ func (st *stepping) supersedeReruns(t Task) {
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.EntrySuperseded)
 	}
-	for i := 0; i < len(st.s.AgentWaiters); {
-		if w := st.s.AgentWaiters[i]; w.Task == t.ID && slices.Contains(t.Reruns, w.Place) && w.Place != t.At {
-			st.mootAgentWait(i, core.EntrySuperseded)
-			continue
-		}
-		i++
-	}
+	st.withdrawAgentWaits(func(w AgentWaiter) bool {
+		return w.Task == t.ID && slices.Contains(t.Reruns, w.Place) && w.Place != t.At
+	}, core.EntrySuperseded)
 }
 
 // resetOn resets the approval of the task at ti where e, an event of its own pull request, is a
