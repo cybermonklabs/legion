@@ -1031,7 +1031,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 
 		var rnkPrefCalls, rnkBareCalls, msCalls, resumedCalls atomic.Int64
-		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+		eph.ListenerProxy.SetIntercept(r4AnswersInPlace(t, eph.Stack, func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 				raw, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(strings.NewReader(string(raw)))
@@ -1080,7 +1080,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				}
 			}
 			return false
-		})
+		}))
 
 		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})

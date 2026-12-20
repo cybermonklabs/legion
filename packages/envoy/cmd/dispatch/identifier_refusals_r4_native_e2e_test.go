@@ -1182,16 +1182,27 @@ func r4NativeBindClaimRevision(t *testing.T, cfg *r4ComparisonConfig, left, righ
 	}
 }
 
-// r4NativeCutListenerNATS cuts the listener's bus proxy and returns once the listener logs a
-// disconnect (bus/connect.go DisconnectedErrCB), so the reads that follow start on a client that
-// is already reconnecting rather than racing the cut.
-func r4NativeCutListenerNATS(t *testing.T, proxy *testnats.Proxy, listenerOutput func() string) {
+// r4NativeCutListenerNATS cuts s's listener off its bus at proxy once that listener has decided
+// every message its outbox gave it, and returns once the listener logs a disconnect (bus/connect.go
+// DisconnectedErrCB), so the reads that follow start on a client that is already reconnecting
+// rather than racing the cut. A cut listener acknowledges nothing until the case restores proxy
+// after its windows, so a message its durable took and had not yet acknowledged would stay owed
+// through each of them (r4ListenerCopiesPending); the wait for that decision
+// (r4NativeCopiesUndecided) fails the case, named, at r4WindowSettleBound.
+func r4NativeCutListenerNATS(t *testing.T, s *identifierRoleStack, proxy *testnats.Proxy) {
 	t.Helper()
+	r4PreparedPoll(t, s.Role+" listener deciding every message before its bus is cut", r4WindowSettleBound, func() (string, bool) {
+		pending, err := r4NativeCopiesUndecided(context.Background(), s)
+		if err != nil {
+			t.Fatalf("%s: read what its listener owes before the cut: %v", s.Role, err)
+		}
+		return pending, pending == ""
+	})
 	const line = "envoy nats disconnected"
-	before := strings.Count(listenerOutput(), line)
+	before := strings.Count(s.Listener.Output.String(), line)
 	proxy.Cut()
 	r4NativeWaitUntil(t, 10*time.Second, "listener logs its bus disconnect after the cut", func() bool {
-		return strings.Count(listenerOutput(), line) > before
+		return strings.Count(s.Listener.Output.String(), line) > before
 	})
 }
 
@@ -3458,7 +3469,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 			t.Fatalf("%s D05 seed stored lone-CR claim: %v", role, err)
 		}
 
-		r4NativeCutListenerNATS(t, proxy, eph.Stack.Listener.Output.String)
+		r4NativeCutListenerNATS(t, eph.Stack, proxy)
 		defer proxy.Restore()
 		defer r4HoldEffects(eph.Stack.Pool, r4HeldDeliveries)()
 
@@ -4697,7 +4708,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D07 nonleader interest")
 		docID := r4NativeCreateProjectDoc(t, eph.Stack, "d07-doc.md", "# D07\n\nBody.\n")
 
-		r4NativeCutListenerNATS(t, lstProxy, eph.Stack.Listener.Output.String)
+		r4NativeCutListenerNATS(t, eph.Stack, lstProxy)
 		defer lstProxy.Restore()
 		defer r4HoldEffects(eph.Stack.Pool, r4HeldDeliveries)()
 

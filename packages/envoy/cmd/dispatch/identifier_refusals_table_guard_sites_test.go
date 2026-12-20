@@ -32,21 +32,28 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // identifierGuardWindow is the table guard (identifierTableGuard) of one request whose case
@@ -931,13 +938,14 @@ func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, le
 }
 
 // r4OwedWakesPending is each agent wake s's listener owes for work done before now, and each
-// decision it owes that may store one: every send since the stack started that owes its target's
-// agent wake (identifierSendOwesWake) with no acknowledged publish of it, counted by target as
-// awaitOwedWakes counts them (identifierWakesUnacked), and each message the listener's durable has
-// yet to decide (r4ListenerCopiesPending), which names the wakes of the copies Dispatch's outbox
-// stored on a session's agent subject under dispatch-<event id>, which no send names. A stack whose
-// probes leave the durable unset for quiesce is read for the durable its running listener command
-// names. It is empty once nothing is owed, and answers the agent copies whose wakes it names.
+// decision it owes that may store one: every send since the stack started that the listener itself
+// answered (r4ListenerAnsweredSends) and that owes its target's agent wake (identifierSendOwesWake)
+// with no acknowledged publish of it, counted by target as awaitOwedWakes counts them
+// (identifierWakesUnacked), and each message the listener's durable has yet to decide
+// (r4ListenerCopiesPending), which names the wakes of the copies Dispatch's outbox stored on a
+// session's agent subject under dispatch-<event id>, which no send names. A stack whose probes
+// leave the durable unset for quiesce is read for the durable its running listener command names.
+// It is empty once nothing is owed, and answers the agent copies whose wakes it names.
 func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []r4AgentCopy, error) {
 	var pending []string
 	var held []r4AgentCopy
@@ -963,6 +971,7 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 	}
 	if s.wakesObserved() {
 		sends, _ := s.Probes.ListenerProxy.Sends(0)
+		sends = r4ListenerAnsweredSends(s.Probes.ListenerProxy, sends)
 		wakes, _ := s.Probes.ListenerNATS.WakePublishes(0)
 		owed := map[string]int{}
 		for _, send := range sends {
@@ -990,6 +999,172 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 		}
 	}
 	return strings.Join(pending, "; "), held, nil
+}
+
+// r4InPlaceSends is, by the proxy in front of a stack's listener (identifierListenerProxy), each
+// send a case's intercept answered in the listener's place (r4AnswersInPlace). That proxy records
+// every send whose answer comes back through it, but such a send never reaches the listener, and a
+// listener reports a session's agent wake only from its own send route, off its own answer
+// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1196 at B 7e7470c1, :1197 at H), so
+// no build owes a wake for it.
+var (
+	r4InPlaceSendsMu sync.Mutex
+	r4InPlaceSends   = map[*identifierListenerProxy][]identifierListenerSend{}
+)
+
+// r4AnswersInPlace is intercept, an intercept of the fault proxy between s's Dispatch and its
+// listener, keeping each send it answers itself in r4InPlaceSends until t ends. A send is kept
+// before its answer leaves, so a reading of the proxy's sends that holds the answer finds it kept.
+// The answer leaves as intercept wrote it.
+func r4AnswersInPlace(t testing.TB, s *identifierRoleStack, intercept func(http.ResponseWriter, *http.Request) bool) func(http.ResponseWriter, *http.Request) bool {
+	proxy := s.Probes.ListenerProxy
+	t.Cleanup(func() {
+		r4InPlaceSendsMu.Lock()
+		defer r4InPlaceSendsMu.Unlock()
+		delete(r4InPlaceSends, proxy)
+	})
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			return intercept(w, r)
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		answer := httptest.NewRecorder()
+		if !intercept(answer, r) {
+			return false
+		}
+		var in struct {
+			TargetSession string `json:"target_session"`
+		}
+		_ = json.Unmarshal(body, &in)
+		r4InPlaceSendsMu.Lock()
+		r4InPlaceSends[proxy] = append(r4InPlaceSends[proxy], identifierListenerSend{Target: in.TargetSession, Status: answer.Code, Answer: answer.Body.Bytes()})
+		r4InPlaceSendsMu.Unlock()
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+		return true
+	}
+}
+
+// r4ListenerAnsweredSends is sends, a reading of proxy's sends, without each one a case's intercept
+// answered in the listener's place (r4InPlaceSends), one kept send taking out one read send of the
+// same target, status and answer. The kept sends are read after sends, and each is kept before the
+// proxy records it, so every send of the reading that an intercept answered is taken out.
+func r4ListenerAnsweredSends(proxy *identifierListenerProxy, sends []identifierListenerSend) []identifierListenerSend {
+	r4InPlaceSendsMu.Lock()
+	inPlace := slices.Clone(r4InPlaceSends[proxy])
+	r4InPlaceSendsMu.Unlock()
+	answered := make([]identifierListenerSend, 0, len(sends))
+	for _, send := range sends {
+		i := slices.IndexFunc(inPlace, func(kept identifierListenerSend) bool {
+			return kept.Target == send.Target && kept.Status == send.Status && bytes.Equal(kept.Answer, send.Answer)
+		})
+		if i < 0 {
+			answered = append(answered, send)
+			continue
+		}
+		inPlace = slices.Delete(inPlace, i, i+1)
+	}
+	return answered
+}
+
+// TestR4OwedWakesLeaveOutSendsAnsweredInPlace holds the agent wakes a stack's listener owes
+// (r4OwedWakesPending) to the sends that listener answered, behind a fault proxy whose intercept
+// answers a session's first send itself, as listener-reason's resumed attempt does: that in-place
+// no-live-session 404 owes no wake, while the listener's own no-live-session 404 to the session's
+// next send owes one, so a wait for it fails at its bound naming the session and counting that one
+// wake alone, and the reading is empty once the stream acknowledges the wake.
+func TestR4OwedWakesLeaveOutSendsAnsweredInPlace(t *testing.T) {
+	t.Parallel()
+	_, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			TargetSession string `json:"target_session"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": contracts.NoLiveSession + " " + in.TargetSession, "state": "gone"})
+	}))
+	t.Cleanup(listener.Close)
+	fault := r4NativeNewFaultProxy(t, listener.URL)
+	wakes := newIdentifierNATSProxy(t, natsURL)
+	s := &identifierRoleStack{Role: "R4INPLACE", Listener: &nativeListenerProcess{}, Probes: &identifierExternalProbes{
+		ListenerProxy: startIdentifierListenerProxy(t, fault.URL()),
+		ListenerNATS:  wakes,
+	}}
+	const session = "r4-in-place-session"
+	var sends atomic.Int64
+	fault.SetIntercept(r4AnswersInPlace(t, s, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || sends.Add(1) > 1 {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": contracts.NoLiveSession + " RESUMAA\rRESUMBB"})
+		return true
+	}))
+	client := &http.Client{Timeout: 10 * time.Second}
+	send := func() {
+		t.Helper()
+		resp, err := client.Post(s.Probes.ListenerProxy.URL()+"/v1/messages/send", "application/json", strings.NewReader(`{"target_session":"`+session+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("send through the proxies: status=%d err=%v", resp.StatusCode, err)
+		}
+	}
+	owed := func() string {
+		t.Helper()
+		pending, _, err := r4OwedWakesPending(t.Context(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	send()
+	if pending := owed(); pending != "" {
+		t.Fatalf("the send the intercept answered in the listener's place reads %q, want no wake owed", pending)
+	}
+	send()
+	const bound = 500 * time.Millisecond
+	var pending string
+	if identifierAwait(bound, func() bool { pending = owed(); return pending == "" }) {
+		t.Fatal("the wake the listener's own answer owes was waited out with no wake published")
+	}
+	want := "the listener's sends to session " + session + " owe 1 agent wakes (legion.wake.agent.<session>.<send dedupe key>), 1 with no acknowledged publish"
+	if pending != want {
+		t.Fatalf("waited %s; the reading is %q, want %q", bound, pending, want)
+	}
+	t.Logf("must-fail control, the listener's own no-live-session answer with no wake published: waited %s; last reading: %s", bound, pending)
+	nc, err := natsgo.Connect(wakes.URL())
+	if err != nil {
+		t.Fatalf("connect through the NATS proxy: %v", err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	report, err := json.Marshal(map[string]string{"kind": identifierAgentWakeKind, "session": session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(map[string]string{"payload": string(report)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(bus.LegionWakeTopic, envelope, natsgo.MsgId("legion.wake.agent."+session+".r4-in-place")); err != nil {
+		t.Fatalf("store the wake: %v", err)
+	}
+	if !identifierAwait(10*time.Second, func() bool { pending = owed(); return pending == "" }) {
+		t.Fatalf("with the wake acknowledged the reading is %q, want nothing owed", pending)
+	}
 }
 
 // r4ListenerConsumerHold is the file of the listener build that holds a copy left to a session's
