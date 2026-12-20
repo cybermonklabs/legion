@@ -13,14 +13,21 @@ import { CONTROL } from "../web/src/components/control-names";
 import { expectDesignAudits } from "./design-audits";
 import { nextFrames } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions, seedTwelve } from "./inbox-layout-widths";
-import { dragDividerTo, inboxPane, selectRow } from "./inbox-pane";
+import {
+  dragDividerTo,
+  inboxPane,
+  inboxRow,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
 import { openSurface, seedSurfaces } from "./table-controls";
-import { expect, type Page, type TestInfo } from "./test";
+import { expect, type Locator, type Page, type TestInfo } from "./test";
 
 /** The twelve items c-two-layouts and c-no-empty-band read. */
 const test = stubbed(seedTwelve);
@@ -631,6 +638,153 @@ twoQuestionsTest.describe("with touch", () => {
       }
     }
   );
+});
+
+/** Row 8's windows beside the column: the split width at a laptop's 768 px height, and 1180x820.
+ *  `main` draws its middle view in both, which hides the list once an item opens. */
+const SIDE_WINDOWS = [
+  { height: 768, width: 1024 },
+  { height: 820, width: 1180 },
+] as const;
+
+/** Row 8's windows of the phone layout, read with touch: the split width less 2 px at 768 px, and
+ *  820x1000, a tri-fold phone open. `main` draws its middle view in both, with no Previous or
+ *  Next. */
+const PHONE_WINDOWS = [
+  { height: 768, width: 1022 },
+  { height: 1000, width: 820 },
+] as const;
+
+/** The most of the window's top that may stand above the opened item's card. */
+const CARD_AT_MOST = 128;
+
+/** The opened item's card, whatever its kind: a question's card or record, an approval's
+ *  question, or a thread. */
+const ITEM_CARD =
+  ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-inbox-thread])";
+
+/** How the reader presses a row: the mouse clicks it and a finger taps it. */
+type Press = "click" | "tap";
+
+/**
+ * Loads the Inbox in `size` and presses its third row's age, the part of a row that is neither
+ * its owner link nor a control, as a reader opens it. From the split width the column picks a
+ * row by itself once the list has drawn, and a press before that pick can land on the pane it
+ * opens (`selectRow`), so the press waits for that pick where a column is drawn. `main` draws no
+ * column in these windows: the wait there ends with no column, and the press reads its middle
+ * view. Returns the pressed row's id.
+ */
+async function openThird(
+  page: Page,
+  size: { readonly height: number; readonly width: number },
+  press: Press
+): Promise<string> {
+  await page.setViewportSize(size);
+  await page.goto("/");
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
+  const third = (await drawnIds(page))[2] ?? "";
+  const column = await inboxPane(page)
+    .waitFor({ state: "visible", timeout: 5_000 })
+    .then(
+      () => true,
+      () => false
+    );
+  if (column) await expect(selectedRow(page)).toHaveCount(1);
+  const age = inboxRow(page, third).locator("time").first();
+  await (press === "tap" ? age.tap() : age.click());
+  return third;
+}
+
+/** The top of the opened item's card inside `within`, in px from the window's top. */
+async function cardTop(within: Locator, named: string): Promise<number> {
+  const card = within.locator(ITEM_CARD).filter({ visible: true }).first();
+  await expect(card, `${named}: the opened item's card`).toBeVisible();
+  return Math.round((await boxOf(card, `${named}: the opened item's card`)).y);
+}
+
+/**
+ * Row 8 beside the column: in each window the reader opens the third item, and the list and the
+ * item stand side by side, the item in the pane and its row still shown and selected. The card's
+ * top is recorded here and not held: the reading pane's own head strip (`ReadingPane.tsx`) stands
+ * over the card until `t-card-head` takes it away, so its 128 px bound is that task's (the plan's
+ * row 8 and its hardening ledger).
+ */
+async function sideBySideInEachWindow(
+  page: Page,
+  press: Press,
+  numbers: Record<string, number>
+): Promise<void> {
+  for (const size of SIDE_WINDOWS) {
+    const named = `${size.width}x${size.height} by ${press}`;
+    const third = await openThird(page, size, press);
+    expect
+      .soft(await layoutNow(page), `${named}: the list and the opened item stand side by side`)
+      .toBe("side");
+    await expect
+      .soft(inboxRow(page, third), `${named}: the opened item's row is shown and selected`)
+      .toHaveAttribute("data-inbox-selected", "true");
+    numbers[`card top ${named}`] = await cardTop(inboxPane(page), named);
+  }
+}
+
+// Plan row 8, "the middle width layout is fixed": the owner asked on the roadmap to fix the
+// middle width (dispatch://INFRA-9221/comment/aa4248e5-fb62-43b6-a63f-0a945b112e58), where
+// `main`'s middle view draws a header a third of the page tall, none of the phone's arrows and no
+// swipe (dispatch://INFRA-1196/ask/d6cd01ca-590f-431a-8d63-6c0fec00af08). On row 1's twelve items,
+// with the third opened: at 1024x768 and 1180x820 the list and the item stand side by side, with
+// a mouse and with touch; at 1022x768 and 820x1000 with touch the item opens in the phone reading
+// view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
+// and 6 keep the swipe and `j` and `k`.
+// SLOW(>=2s): twelve items seeded, two windows loaded and an item opened in each.
+test("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820 with a mouse @pr", async ({
+  page,
+  scene: _twelve,
+}, testInfo) => {
+  const numbers: Record<string, number> = {};
+  try {
+    await sideBySideInEachWindow(page, "click", numbers);
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+});
+
+test.describe("with touch", () => {
+  test.use({ hasTouch: true });
+  // SLOW(>=2s): twelve items seeded, four windows loaded and an item opened in each.
+  test("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1022x768 and 820x1000, with touch @pr", async ({
+    page,
+    scene: _twelve,
+  }, testInfo) => {
+    const numbers: Record<string, number> = {};
+    try {
+      await sideBySideInEachWindow(page, "tap", numbers);
+      for (const size of PHONE_WINDOWS) {
+        const named = `${size.width}x${size.height} by tap`;
+        await openThird(page, size, "tap");
+        const view = readingView(page);
+        await expect.soft(view, `${named}: the opened item's reading view`).toBeVisible();
+        expect
+          .soft(
+            await layoutNow(page),
+            `${named}: the item opens in the phone reading view, in the list's place`
+          )
+          .toBe("phone");
+        const strip = view.locator("[data-inbox-reading-bar]");
+        for (const name of ["Previous item", "Next item"]) {
+          await expect
+            .soft(strip.getByRole("button", { exact: true, name }), `${named}: the strip's ${name}`)
+            .toBeEnabled();
+        }
+        const top = await cardTop(view, named);
+        numbers[`card top ${named}`] = top;
+        expect
+          .soft(top, `${named}: the opened item's card starts ${top} px below the window's top`)
+          .toBeLessThanOrEqual(CARD_AT_MOST);
+      }
+    } finally {
+      await recordNumbers(testInfo, numbers);
+    }
+  });
 });
 
 /** The widths the card rows read the opened item at: a phone, either side of the split width, a
