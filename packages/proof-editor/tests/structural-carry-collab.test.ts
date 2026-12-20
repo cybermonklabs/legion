@@ -64,6 +64,7 @@ import {
   STRUCTURAL_CARRY_TR_META,
   structuralCarryOf,
 } from "../src/structural-carry-plugin";
+import { DeliberateDeleteLog } from "../src/structural-carry-log";
 import * as carryRead from "../src/structural-carry-read";
 import {
   type CarryPlan,
@@ -13720,6 +13721,31 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     }
     return { atMain, bare, damaged, familyLetters, familyRuns, head, verdict, worse };
   }
+
+  test("seed 1093, its own delivery: Bob types b again where he deleted the seed's b, and Carol's retyped a, which Yjs orders before his b, keeps the alignment from pairing his b with Alice's copy of the deleted one; that copy, in the deleted b's look, stands for his b, which is not carried, so every surface reads as main; with a restored letter's spare taken in its own written look alone, the rule before (a control), his b is carried and reads twice", async () => {
+    const read = async (mode: Mode) =>
+      [...(await play(1093, mode)).reads].map(([surface, tokens]) => [
+        surface,
+        tokens.map(({ id, look }) => `${id}=${describeLook(look)}`),
+      ]);
+    const atMain = await read("main");
+    expect(await read("the carry")).toEqual(atMain);
+    const restoredLook = DeliberateDeleteLog.prototype.restoredLook;
+    const ownLookAlone = spyOn(DeliberateDeleteLog.prototype, "restoredLook").mockImplementation(
+      function (this: DeliberateDeleteLog, id) {
+        return restoredLook.call(this, id) === undefined ? undefined : this.writtenLook(id);
+      }
+    );
+    try {
+      const before = await read("the carry");
+      expect(before).not.toEqual(atMain);
+      for (const [, tokens] of before) {
+        expect(tokens.filter((token) => token.endsWith("=b (by human:bob)"))).toHaveLength(2);
+      }
+    } finally {
+      ownLookAlone.mockRestore();
+    }
+  });
 
   const windowSeeds = seedRuns("STRUCTURAL_CARRY", 60, [...STATED.map(([run]) => run), ...PINNED]);
   for (const run of windowSeeds) {

@@ -224,8 +224,11 @@ export interface DeletionLog {
   units(): Iterable<ItemId>;
   element(blockId: string): LoggedElement | undefined;
   characters(unitBlockId: string): readonly LoggedCharacter[];
-  /** Whether `id` is a character the page's Undo put back where it had deleted a logged one. */
-  restored(id: ItemId): boolean;
+  /**
+   * Where `id` is a character the page put back where it had deleted a logged one, by its Undo or
+   * by typing it again, the look of that logged one, as `marksKey` wrote it; else undefined.
+   */
+  restoredLook(id: ItemId): string | undefined;
   /**
    * The format items the page's own transactions removed from the textblock with `unitBlockId`
    * while it held a logged character, by item as `client:clock`.

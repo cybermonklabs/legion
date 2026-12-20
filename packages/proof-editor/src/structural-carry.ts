@@ -639,11 +639,15 @@ class Carry {
   /**
    * The page's own characters and inline nodes of `unit` above the boundary that the alignment
    * left unmatched, each run placed after the counterpart of the nearest matched one to its left.
-   * A character the page's Undo put back where it had deleted a logged one is not carried where
-   * the update holds a spare equal one, in content and marks, that no token matched, no delete
-   * takes and the replacer did not write after its copy (`later`): the replacer's copy of the one
-   * it puts back, which the Undo placed elsewhere. A letter written after the copy is no copy,
-   * though y-prosemirror's diff can give it the copied letter's look.
+   * A character the page put back where it had deleted a logged one, by its Undo or by typing it
+   * again, is not carried where the update holds a spare equal one, in content and in its own
+   * marks or the logged one's (`DeletionLog.restoredLook`), that no token matched, no delete takes
+   * and the replacer did not write after its copy (`later`): the replacer's copy of the one it puts
+   * back, which the alignment did not pair with it, since the Undo can place it among equal
+   * letters elsewhere and a third writer's letter that Yjs orders before it can cross the pairing.
+   * A letter typed again wears its own look, and the copy holds the deleted one in that one's
+   * look. A letter written after the copy is no copy, though y-prosemirror's diff can give it the
+   * copied letter's look.
    * Nor is a character whose marks name its author, where such a spare stands anywhere in the
    * update: the replacer copied it, and the alignment paired the letters around it otherwise.
    * Without an authorship mark, a spare equal to it can be another writer's letter, so it is
@@ -715,10 +719,14 @@ class Carry {
       token: UnitCharacter,
       look: string,
       at: number,
-      afterDelete: boolean
+      afterDelete: boolean,
+      deletedLook: string | undefined
     ): SparedLetter["pool"] | undefined => {
       spare ??= sparePool(this.reading, this.log, unit, boundary);
       if (spare.take(token.key, look)) return "spare";
+      if (deletedLook !== undefined && deletedLook !== look && spare.take(token.key, deletedLook)) {
+        return "spare";
+      }
       // A letter the page wrote after a deliberate delete in the textblock, where it has another of
       // its content, was typed again: it takes only the copy beside it.
       const anywhere = !afterDelete || !anotherOfIts(token);
@@ -741,7 +749,8 @@ class Carry {
         anchor = offset;
       } else if (token.clock <= boundary(token.client)) return;
       const { node } = token;
-      const restored = node.kind === "text" && this.log.restored(token);
+      const deletedLook = node.kind === "text" ? this.log.restoredLook(token) : undefined;
+      const restored = deletedLook !== undefined;
       const written = node.kind === "text" ? this.log.writtenLook(token) : undefined;
       const copied =
         restored ||
@@ -749,7 +758,7 @@ class Carry {
           authored(written === undefined ? node.marks : (JSON.parse(written) as Marks)));
       const look = written ?? token.marks ?? marksKey({});
       const afterDelete = !restored && written !== undefined;
-      const pool = copied ? takeSpare(token, look, at, afterDelete) : undefined;
+      const pool = copied ? takeSpare(token, look, at, afterDelete, deletedLook) : undefined;
       if (pool !== undefined) {
         if (!restored || pool === "unlike") {
           carryWork.spared?.push({ client: token.client, clock: token.clock, pool });

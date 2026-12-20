@@ -121,10 +121,14 @@ export class DeliberateDeleteLog implements DeletionLog {
   /** Each character entry's number, by the entry: `follow` finds a plan's entry by it. */
   private readonly numbers = new Map<LoggedCharacter, number>();
   /**
-   * The characters the page's Undo put back where it had deleted a logged one, by item, with
-   * when, oldest first: `restored` answers them within 60 s.
+   * The characters the page put back where it had deleted a logged one, by its Undo or by typing
+   * it again, by item, with the look of the logged one each put back and when, oldest first:
+   * `restoredLook` answers them within 60 s.
    */
-  private readonly restoredItems = new Map<string, number>();
+  private readonly restoredItems = new Map<
+    string,
+    { readonly at: number; readonly marks: string }
+  >();
   /**
    * The format items the page's own transactions removed from a textblock that holds a logged
    * character, by item, with that textblock's block id and when, oldest first; and by block id:
@@ -174,9 +178,9 @@ export class DeliberateDeleteLog implements DeletionLog {
     return [...(this.characterEntries.get(unitBlockId)?.values() ?? [])];
   }
 
-  restored(id: ItemId): boolean {
+  restoredLook(id: ItemId): string | undefined {
     this.prune();
-    return this.restoredItems.has(itemKey(id));
+    return this.restoredItems.get(itemKey(id))?.marks;
   }
 
   removedFormats(unitBlockId: string): ReadonlyMap<string, RemovedFormat> {
@@ -196,7 +200,7 @@ export class DeliberateDeleteLog implements DeletionLog {
       if (now - value.at < DELETION_LOG_WINDOW_MS) break;
       this.remove(number);
     }
-    for (const [key, at] of this.restoredItems) {
+    for (const [key, { at }] of this.restoredItems) {
       if (now - at < DELETION_LOG_WINDOW_MS) break;
       this.restoredItems.delete(key);
     }
@@ -501,19 +505,24 @@ export class DeliberateDeleteLog implements DeletionLog {
    * an entry that followed a copy is filed after the entries it was logged before. Every other
    * entry that stands between the same two visible tokens as the restored character retires with
    * it: Yjs places the restore after the deleted run there, so its place beside each of those
-   * entries says nothing of where the replacer's copy holds them. The restore is noted
-   * (`restored`), since the replacer's copy can hold the one it puts back elsewhere.
+   * entries says nothing of where the replacer's copy holds them. The restore is noted with the
+   * look of the one it puts back (`restoredLook`), since the replacer's copy can hold that one
+   * elsewhere, in that look.
    */
   private retireCharacter(unitBlockId: string, character: Restored): void {
     const entries = this.characterEntries.get(unitBlockId);
     let oldest: number | undefined;
+    let marks = "";
     for (const [number, logged] of entries ?? []) {
-      if (restores(character, logged) && (oldest === undefined || number < oldest)) oldest = number;
+      if (restores(character, logged) && (oldest === undefined || number < oldest)) {
+        oldest = number;
+        marks = logged.marks;
+      }
     }
     if (oldest === undefined) return;
     this.remove(oldest);
     this.restoredItems.delete(itemKey(character.id));
-    this.restoredItems.set(itemKey(character.id), this.now());
+    this.restoredItems.set(itemKey(character.id), { at: this.now(), marks });
     for (const [key] of this.restoredItems) {
       if (this.restoredItems.size <= DELETION_LOG_BOUND) break;
       this.restoredItems.delete(key);
