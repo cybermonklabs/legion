@@ -58,7 +58,7 @@ export function contextShare(usage: ContextUsage | undefined): number | undefine
 }
 
 export interface ContextRingProps {
-  /** Closing and opening the panel, so the host can keep one panel of its row open at a time. */
+  /** The host changes whether the panel is open. */
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   /** The session's newest `context` frame, or undefined for a session that published none. */
