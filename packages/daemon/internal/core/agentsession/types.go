@@ -127,6 +127,28 @@ func (f Fault) Code() TurnCode {
 	return CodeProviderError
 }
 
+// The words the log's event bodies use for each value.
+var (
+	placementWords = [...]string{"executor", "driver"}
+	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run"}
+	codeWords      = [...]string{"done", "cancelled", "busy", "cost_limit", "context_overflow", "model_refused",
+		"provider_error", "refused_loop"}
+	faultWords = [...]string{"none", "busy", "cost_limit", "context_overflow", "model_refused", "provider_error",
+		"refused_loop"}
+)
+
+func word(words []string, v uint8) string {
+	if int(v) < len(words) {
+		return words[v]
+	}
+	return "unknown"
+}
+
+func (p Placement) String() string    { return word(placementWords[:], uint8(p)) }
+func (r ResultStatus) String() string { return word(resultWords[:], uint8(r)) }
+func (c TurnCode) String() string     { return word(codeWords[:], uint8(c)) }
+func (f Fault) String() string        { return word(faultWords[:], uint8(f)) }
+
 // Call is a tool call the state remembers: every call since the newest checkpoint.
 type Call struct {
 	ID        CallID
@@ -256,6 +278,9 @@ type Recovered struct{ Live, Exited, Missing []CallID }
 // of the agent's order.
 type ContextFull struct{ Method string }
 
+// CompactFailed says no compaction method produced a checkpoint.
+type CompactFailed struct{}
+
 func (Opened) isEvent()            {}
 func (Input) isEvent()             {}
 func (TurnStarted) isEvent()       {}
@@ -272,6 +297,7 @@ func (ChildEndPublished) isEvent() {}
 func (LeaseLost) isEvent()         {}
 func (Recovered) isEvent()         {}
 func (ContextFull) isEvent()       {}
+func (CompactFailed) isEvent()     {}
 
 // Effect is what Step asks the driver to do.
 type Effect interface{ isEffect() }

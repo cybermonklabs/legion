@@ -1,0 +1,366 @@
+//go:build leancopy
+
+package leancopy_test
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
+	"github.com/sjawhar/legion/daemon/internal/core/leancodec"
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+)
+
+// The fixed seeds TestStepAgreesWithLean compares, so each run compares the same events.
+const (
+	seedBase  uint64 = 9156
+	seedCount        = 600
+	runLength        = 80
+)
+
+// requireLean stops a comparison where no copy is linked. This file builds only with the tag
+// leancopy; where the run expects the copy (leanlink.Expected) and none is linked, the binary was
+// built without cgo or without the entry's archive, and the test fails rather than report a
+// comparison it never ran.
+func requireLean(tb testing.TB) {
+	tb.Helper()
+	if leanlink.Available {
+		return
+	}
+	if leanlink.Expected() {
+		tb.Fatal("no Lean copy is linked, though this run expects one (the tag leancopy or LEGION_LEAN_EXPECTED): build with the tags leancopy and cgo and the entry's archive, as cores.bzl's entry tests do")
+	}
+	tb.Skip("built without the tags leancopy and cgo: no Lean copy is linked")
+}
+
+type stepFunc func(agentsession.State, agentsession.Event) (agentsession.State, []agentsession.Effect)
+
+// firstDifference runs the events from start through step and through the Lean copy, and answers
+// the index of the first event after which their encodings of the next state and the effects
+// differ, -1 where none does, and there the first field that differs. seen, where not nil, counts
+// each event and effect type of the events both agree on.
+func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (int, string) {
+	t.Helper()
+	h, err := leancopy.AgentSession.Load(agentsession.EncodeState(r.start))
+	if err != nil {
+		t.Fatalf("the copy does not load the start state %+v: %v", r.start, err)
+	}
+	defer h.Close()
+	s := r.start
+	for i, e := range r.events {
+		next, effects := step(s, e)
+		got, err := h.Step(leancopy.EncodeEvent(e))
+		if err != nil {
+			t.Fatalf("events[%d] %s: %v", i, leancopy.FormatEvent(e), err)
+		}
+		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+			return i, fmt.Sprintf("events[%d] %s: %s", i, leancopy.FormatEvent(e), differ(t, want, got))
+		}
+		if seen != nil {
+			seen[fmt.Sprintf("%T", e)]++
+			for _, effect := range effects {
+				seen[fmt.Sprintf("%T", effect)]++
+			}
+		}
+		s = next
+	}
+	return -1, ""
+}
+
+func differ(t testing.TB, goBytes, leanBytes []byte) string {
+	goState, goEffects, err := leancopy.DecodeStep(goBytes)
+	if err != nil {
+		t.Fatalf("Go's encoding of its own answer does not decode: %v", err)
+	}
+	leanState, leanEffects, err := leancopy.DecodeStep(leanBytes)
+	if err != nil {
+		return "the copy's answer does not decode: " + err.Error()
+	}
+	if !reflect.DeepEqual(goState, leanState) {
+		return fieldDifference("State", reflect.ValueOf(goState), reflect.ValueOf(leanState))
+	}
+	return fmt.Sprintf("the effects are %s in Go and %s in the copy", effectList(goEffects), effectList(leanEffects))
+}
+
+func effectList(effects []agentsession.Effect) string {
+	words := make([]string, len(effects))
+	for i, e := range effects {
+		words[i] = fmt.Sprintf("%T%+v", e, e)
+	}
+	return "[" + strings.Join(words, " ") + "]"
+}
+
+// fieldDifference names the first field of two decoded states that differs.
+func fieldDifference(path string, g, l reflect.Value) string {
+	if g.Kind() == reflect.Struct {
+		for i := range g.NumField() {
+			if !reflect.DeepEqual(g.Field(i).Interface(), l.Field(i).Interface()) {
+				return fieldDifference(path+"."+g.Type().Field(i).Name, g.Field(i), l.Field(i))
+			}
+		}
+	}
+	return fmt.Sprintf("%s is %+v in Go and %+v in the copy", path, g.Interface(), l.Interface())
+}
+
+// runs are the fixed seeds' runs, each also from the state halfway through it, so the copy loads
+// states with open turns, calls and compactions as a checkpoint's core_state holds them.
+func runs() []run {
+	var out []run
+	for seed := seedBase; seed < seedBase+seedCount; seed++ {
+		r := generate(seeded(seed), runLength)
+		out = append(out, r)
+		half := len(r.events) / 2
+		s := r.start
+		for _, e := range r.events[:half] {
+			s, _ = agentsession.Step(s, e)
+		}
+		out = append(out, run{start: s, events: r.events[half:]})
+	}
+	return out
+}
+
+// schedules are the saved schedules of testdata/schedules, by file name.
+func schedules(t testing.TB) map[string]run {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("testdata", "schedules", "*.sched"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("UNKNOWN: testdata/schedules holds no saved schedule, so no saved schedule was compared")
+	}
+	out := map[string]run{}
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, events, err := leancopy.ParseSchedule(string(text))
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		out[filepath.Base(file)] = run{start: start, events: events}
+	}
+	return out
+}
+
+// Each event and effect type, which the comparison must have seen answered alike at least once: a
+// comparison that never reached a branch of Step says nothing of it.
+var stepTypes = []any{
+	agentsession.Opened{}, agentsession.Input{}, agentsession.TurnStarted{}, agentsession.Reply{},
+	agentsession.ToolPlanned{}, agentsession.ToolStarted{}, agentsession.ToolResult{}, agentsession.CancelRequested{},
+	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{}, agentsession.SessionEnded{},
+	agentsession.ChildEndPublished{}, agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
+	agentsession.CompactFailed{},
+	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
+	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
+	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
+}
+
+// The Go step and its Lean copy (Cores/AgentSession/Step.lean) agree on the whole next state and
+// every effect after each event of the fixed seeds' runs and of each saved schedule, which between
+// them reach every event and effect type; the planted fault in the Go step makes them differ first
+// at the first event where the fault answers otherwise than the step.
+func TestStepAgreesWithLean(t *testing.T) {
+	requireLean(t)
+	all := runs()
+	seen := map[string]int{}
+	for i, r := range all {
+		if at, diff := firstDifference(t, agentsession.Step, r, seen); at >= 0 {
+			t.Fatalf("run %d: the Go step and its Lean copy differ first at %s\n%s", i,
+				diff, leancopy.FormatSchedule(r.start, r.events[:at+1]))
+		}
+	}
+	saved := schedules(t)
+	for name, r := range saved {
+		if at, diff := firstDifference(t, agentsession.Step, r, seen); at >= 0 {
+			t.Fatalf("schedule %s: the Go step and its Lean copy differ first at %s", name, diff)
+		}
+	}
+	for _, typ := range stepTypes {
+		if name := fmt.Sprintf("%T", typ); seen[name] == 0 {
+			t.Errorf("no run or schedule reached %s, so the comparison says nothing of it", name)
+		}
+	}
+	t.Logf("compared %d runs and %d saved schedules; events and effects answered alike: %v", len(all), len(saved), seen)
+	for _, f := range plantedFaults() {
+		t.Run(f.name, func(t *testing.T) {
+			r, want := firstChange(t, all, f.step)
+			got, diff := firstDifference(t, f.step, r, nil)
+			if got != want {
+				t.Fatalf("the faulted step first differs from the copy at event %d, want event %d, the first it changes\n%s",
+					got, want, diff)
+			}
+			t.Logf("the comparison failed as planted: %s", diff)
+		})
+	}
+}
+
+// The deep run's target: the comparison over runs a fuzz input's bytes draw.
+func FuzzStepAgreesWithLean(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+	f.Add(bytes.Repeat([]byte{3, 0, 7, 11, 19, 2}, 20))
+	f.Fuzz(func(t *testing.T, input []byte) {
+		requireLean(t)
+		r := generate(&byteSource{b: input}, 4*runLength)
+		if at, diff := firstDifference(t, agentsession.Step, r, nil); at >= 0 {
+			t.Fatalf("the Go step and its Lean copy differ first at %s\n%s", diff,
+				leancopy.FormatSchedule(r.start, r.events[:at+1]))
+		}
+	})
+}
+
+type plantedFault struct {
+	name string
+	step stepFunc
+}
+
+func plantedFaults() []plantedFault {
+	return []plantedFault{
+		{"RunTool for a started call", func(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
+			next, effects := agentsession.Step(s, e)
+			out := make([]agentsession.Effect, len(effects))
+			for i, effect := range effects {
+				if m, ok := effect.(agentsession.MarkMayHaveRun); ok {
+					effect = agentsession.RunTool{Call: m.Call}
+				}
+				out[i] = effect
+			}
+			if len(out) == 0 {
+				out = nil
+			}
+			return next, out
+		}},
+	}
+}
+
+// firstChange is the first run and event of the fixed runs at which step answers otherwise than
+// agentsession.Step, given the same state.
+func firstChange(t *testing.T, all []run, step stepFunc) (run, int) {
+	t.Helper()
+	for _, r := range all {
+		s := r.start
+		for i, e := range r.events {
+			want, wantEffects := agentsession.Step(s, e)
+			got, gotEffects := step(s, e)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotEffects, wantEffects) {
+				return r, i
+			}
+			s = want
+		}
+	}
+	t.Fatal("no fixed run has an event this fault changes")
+	return run{}, 0
+}
+
+// Accept and Admit agree with the copy's accept and admit on heads, writes and clock values at
+// and around each edge, and a planted Accept that ignores expiry differs from the copy.
+func TestRulesAgreeWithLean(t *testing.T) {
+	requireLean(t)
+	edges := []int64{-1 << 63, -1, 0, 1, 2, 999, 1000, 1001, 1<<63 - 1}
+	var cases []leancopy.AcceptCase
+	for _, epoch := range edges[2:5] {
+		for _, wepoch := range edges[1:5] {
+			for _, expires := range edges {
+				for _, now := range edges {
+					cases = append(cases, leancopy.AcceptCase{Head: agentsession.Head{Epoch: epoch, ExpiresAt: expires},
+						W: agentsession.Write{Epoch: wepoch}, Now: now})
+				}
+			}
+		}
+	}
+	accept := func(name string, rule func(agentsession.Head, agentsession.Write, int64) bool) error {
+		for _, c := range cases {
+			var w leancodec.Writer
+			leancopy.PutAcceptCase(&w, c)
+			got, err := leancopy.AgentSession.RoundTrip(leancopy.KindAccept, w.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := leancodec.NewReader(got)
+			lean := r.Bool()
+			if err := r.Done(); err != nil {
+				t.Fatal(err)
+			}
+			if want := rule(c.Head, c.W, c.Now); lean != want {
+				return fmt.Errorf("%s(%+v): the copy answers %v and Go %v", name, c, lean, want)
+			}
+		}
+		return nil
+	}
+	if err := accept("Accept", agentsession.Accept); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []agentsession.Entry{{Seq: 1}, {Seq: 7, Dup: true}, {Seq: -1 << 63}, {Seq: 1<<63 - 1, Dup: true}} {
+		var w leancodec.Writer
+		leancopy.PutEntry(&w, e)
+		got, err := leancopy.AgentSession.RoundTrip(leancopy.KindAdmit, w.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := leancodec.NewReader(got)
+		if ack := leancopy.GetAck(r); r.Done() != nil || ack != agentsession.Admit(e) {
+			t.Fatalf("Admit(%+v): the copy answers %+v (%v) and Go %+v", e, ack, r.Done(), agentsession.Admit(e))
+		}
+	}
+	t.Run("an Accept that ignores expiry", func(t *testing.T) {
+		err := accept("the planted Accept", func(h agentsession.Head, w agentsession.Write, _ int64) bool { return w.Epoch == h.Epoch })
+		if err == nil {
+			t.Fatal("the planted Accept agrees with the copy on every case")
+		}
+		t.Logf("the comparison failed as planted: %v", err)
+	})
+}
+
+// Each value of the core's types that the fixed runs reach crosses to the copy and back marked as
+// Cores/Codec.lean marks it, so the Go encoding and the copy's agree field by field; and each state
+// reached encodes as agentsession.EncodeState writes a checkpoint's core_state, so the copy loads a
+// checkpoint's own bytes.
+func TestCodecAgreesWithLean(t *testing.T) {
+	requireLean(t)
+	var (
+		states  []agentsession.State
+		calls   []agentsession.Call
+		tools   []agentsession.ToolCall
+		events  []agentsession.Event
+		effects []agentsession.Effect
+	)
+	for _, r := range runs()[:40] {
+		s := r.start
+		for _, e := range r.events {
+			var out []agentsession.Effect
+			s, out = agentsession.Step(s, e)
+			states = append(states, s)
+			calls = append(calls, s.Calls...)
+			events = append(events, e)
+			effects = append(effects, out...)
+			if reply, ok := e.(agentsession.Reply); ok {
+				tools = append(tools, reply.Calls...)
+			}
+		}
+	}
+	for _, s := range states {
+		var w leancodec.Writer
+		leancopy.PutState(&w, s)
+		if !bytes.Equal(w.Bytes(), agentsession.EncodeState(s)) {
+			t.Fatalf("leancopy and agentsession.EncodeState write %+v differently", s)
+		}
+	}
+	for _, err := range []error{
+		leancodec.RoundTrip(leancopy.AgentSession, leancopy.KindState, states, leancopy.PutState, leancopy.GetState, leancopy.MarkState),
+		leancodec.RoundTrip(leancopy.AgentSession, leancopy.KindCall, calls, leancopy.PutCall, leancopy.GetCall, leancopy.MarkCall),
+		leancodec.RoundTrip(leancopy.AgentSession, leancopy.KindToolCall, tools, leancopy.PutToolCall, leancopy.GetToolCall, leancopy.MarkToolCall),
+		leancodec.RoundTrip(leancopy.AgentSession, leancopy.KindEvent, events, leancopy.PutEvent, leancopy.GetEvent, leancopy.MarkEvent),
+		leancodec.RoundTrip(leancopy.AgentSession, leancopy.KindEffect, effects, leancopy.PutEffect, leancopy.GetEffect, leancopy.MarkEffect),
+	} {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+}

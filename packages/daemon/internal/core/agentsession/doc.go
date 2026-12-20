@@ -45,12 +45,14 @@
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
 // at its next call. A Reply with calls plans them; one with none ends the turn when Final, unless
 // a wake input waits, which takes another model call; a Reply that is not Final and has no calls
-// takes another model call (a paused turn). A Reply with a Fault ends the turn with the fault's
+// takes another model call (a paused turn, or a Stop hook that continues the run: the driver feeds
+// that reply with Final false). A Reply with a Fault ends the turn with the fault's
 // code. When the last open call of a step gets its result, the turn calls the model again. EndTurn
 // lists every input the turn took: those of its StartTurn and each one a later model call took.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
-// started, marked may-have-run or done. A ToolStarted or ToolResult for a call the state does not
+// started, marked may-have-run or done. A call a before-tool hook refused ends with its
+// tool_result after RunTool and never starts. A ToolStarted or ToolResult for a call the state does not
 // know is remembered as done, so no later reply runs that id. The state remembers each call until
 // the checkpoint that covers its result.
 //
@@ -62,14 +64,17 @@
 // Compaction. ContextFull asks for a checkpoint by its method. Step chooses CoversTo, the newest
 // seq that splits no call (no call's reply at or before it with its result after it, or none), and
 // emits nothing when no such seq is above the newest checkpoint's, or while a Compact waits for its
-// checkpoint. The checkpoint's core_state is the State after the event at CoversTo.
+// checkpoint. The checkpoint's core_state is the State after the event at CoversTo. CompactFailed
+// says no method produced a checkpoint: Step drops the owed Compact and ends a running turn with
+// context_overflow; with none running it emits nothing, and the next input tries again.
 //
 // Sessions. A child session (Opened with a parent) ends when its first turn ends: EndSession with
 // the turn's code, then PublishChildEnd once session_ended is in. A root session does not end in
 // this release.
 //
 // Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
-// (*.sched, one event per line, as leancopy.FormatSchedule writes and ParseSchedule reads): the
+// (*.sched, one event per line after an optional start state, as leancopy.FormatSchedule writes
+// and ParseSchedule reads): the
 // simulation tests write the events their driver fed to Step there, and TestStepAgreesWithLean runs
 // each against the Lean copy.
 package agentsession

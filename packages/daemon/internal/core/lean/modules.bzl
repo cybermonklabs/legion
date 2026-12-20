@@ -220,6 +220,42 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.AgentSession.Faults.AcceptIgnoresExpiry": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.AckNextSeq": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.CancelKillsNothing": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.CompactSplits": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.NoLeaseCheck": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.RunInDoubt": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Link": [
+        "Cores.AgentSession.Step",
+        "Cores.AgentSession.Wire",
+    ],
+    "Cores.AgentSession.Proofs": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Props": [
+        "Cores.AgentSession.Step",
+    ],
+    "Cores.AgentSession.Step": [
+        "Cores.AgentSession.Types",
+    ],
+    "Cores.AgentSession.Types": [],
+    "Cores.AgentSession.Wire": [
+        "Cores.AgentSession.Types",
+        "Cores.Codec",
+    ],
     "Cores.Codec": [
         "Cores.Core",
     ],
@@ -1635,6 +1671,19 @@ MODULES = {
 
 # Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.
 ENTRIES = {
+    "step-agentsession": {
+        "archive": "Cores.AgentSession.Link",
+        "fuzz_package": "packages/daemon/internal/core/agentsession/leancopy",
+        "modules": [
+            "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
+            "Cores.AgentSession.Faults.AckNextSeq",
+            "Cores.AgentSession.Faults.CancelKillsNothing",
+            "Cores.AgentSession.Faults.CompactSplits",
+            "Cores.AgentSession.Faults.NoLeaseCheck",
+            "Cores.AgentSession.Faults.RunInDoubt",
+            "Cores.AgentSession.Proofs",
+        ],
+    },
     "step-daemon": {
         "archive": "Cores.Daemon.WorkflowLink",
         "fuzz_package": "packages/daemon/internal/core/daemon",
