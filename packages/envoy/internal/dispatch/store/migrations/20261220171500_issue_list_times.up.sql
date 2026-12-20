@@ -14,11 +14,12 @@
 -- A row trigger on issues keeps the table, not the code that writes issues, because during a
 -- rolling release the build before this one writes issues too. It writes an issue's row on its
 -- insert, and on every update that changes updated_at, closed_at or key, as an upsert by the new
--- key that changes nothing where the stored times are already the new ones. A close or a reopen
--- changes updated_at too, so closed_at adds no write of its own. An update that changes the key
--- deletes the row of the old key first, so the issue keeps exactly one row whichever runs first of
--- this trigger and the foreign key's on update cascade. The foreign key's on delete cascade
--- removes the row with its issue.
+-- key that changes nothing where the stored times are already the new ones. A close writes the
+-- row twice: its status update moves updated_at and sets closed_at, and the close then stamps
+-- closed_at again at the moment that statement runs, which fires the trigger once more. An update
+-- that changes the key deletes the row of the old key first, so the issue keeps exactly one row
+-- whichever runs first of this trigger and the foreign key's on update cascade. The foreign key's
+-- on delete cascade removes the row with its issue.
 --
 -- create trigger takes SHARE ROW EXCLUSIVE on issues, which holds every write of an issue back
 -- until this migration's transaction commits, so the fill below reads issues with no write between
