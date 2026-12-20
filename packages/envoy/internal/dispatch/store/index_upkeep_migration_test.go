@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
 // indexUpkeepVersion is the migration that creates the index upkeep's record.
@@ -110,11 +112,11 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 		t.Errorf("index_upkeep_state holds %d row(s), paused %t, cycle_turn %t, gauge %q, want one row, unpaused, a want's turn, with no gauge",
 			rows, paused, cycleTurn, gauge)
 	}
-	if _, err := store.Pool.Exec(ctx, `insert into index_upkeep_state (singleton) values (false)`); !isSQLState(err, "23514") {
-		t.Errorf("a second state row: %v, want SQLSTATE 23514 from the singleton check", err)
+	if _, err := store.Pool.Exec(ctx, `insert into index_upkeep_state (singleton) values (false)`); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Errorf("a second state row: %v, want SQLSTATE %s from the singleton check", err, pgerrcode.CheckViolation)
 	}
-	if _, err := store.Pool.Exec(ctx, `insert into index_upkeep_state default values`); !isSQLState(err, "23505") {
-		t.Errorf("a second default state row: %v, want SQLSTATE 23505 from the singleton key", err)
+	if _, err := store.Pool.Exec(ctx, `insert into index_upkeep_state default values`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Errorf("a second default state row: %v, want SQLSTATE %s from the singleton key", err, pgerrcode.UniqueViolation)
 	}
 
 	down, err := migrationFiles.ReadFile("migrations/20261217050530_index_upkeep.down.sql")
