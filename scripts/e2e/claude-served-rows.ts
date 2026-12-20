@@ -1049,7 +1049,7 @@ record.emit({
       : "--no-dispatch-proxy: each session reaches Dispatch directly",
     ...(stack.mainStack
       ? [
-          `main's stack: every part of it is built at ${stack.stackCommit} but the launch builder's helper, which is ${stack.launchHelper.copy === "merge-base" ? "the merge base's own" : `the head's, from ${stack.launchHelper.commit}, run in the merge base's tree`}; the driver is at ${stack.head}; an anchor waits for no write receipt, since main's Dispatch keeps none`,
+          `main's stack: every part of it is built at ${stack.stackCommit}${stack.launchHelper.copy === "head" ? ` but the launch builder's helper, the head's from ${stack.launchHelper.commit}, run in the merge base's tree` : ""}; the driver is at ${stack.head}; an anchor waits for no write receipt, since main's Dispatch keeps none`,
         ]
       : []),
   ],
