@@ -2,7 +2,6 @@
 # The merge job's verdict, which its four readings do not give: they report, and this one fails
 # the job on an upstream job whose result is neither success nor skipped, on a merged report that
 # holds a failed row, and on one whose count of failed rows is no whole number of at most 18 digits.
-# Tests: .github/scripts/dispatch-browser-verdict.test.sh.
 #
 # Who runs it, and what it takes:
 #
