@@ -205,7 +205,7 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 //     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
-//     QueuedRootsUnder, UnfilledIssues and UnnamedIssues;
+//     QueuedRootsUnder, UnfilledIssues, UnnamedIssues and PublicationIssues;
 //   - store.(*PodRecords).listenerClaim is ClaimByToken's and ClaimBySession's;
 //   - store.claimInRelease is ClaimInReleaseByToken's and ClaimInReleaseBySession's.
 //
