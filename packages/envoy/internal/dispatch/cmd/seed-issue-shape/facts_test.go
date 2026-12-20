@@ -620,7 +620,8 @@ func (s *seeder) placeholder(kind string) int {
 
 // factsIssue sets issue's row from facts (§5, Issue row): its status, priority, repository,
 // assignee, closing an hour after its creation, labels, creator and task count, whose version is
-// the newest of its primary document (tasksVersion) so the boot's recount leaves it.
+// the newest of its primary document (tasksVersion) and which writeIssues stamps, so the boot's
+// recount leaves it.
 func (s *seeder) factsIssue(issue *seedIssue, f *IssueFacts, tasksVersion int) {
 	issue.status = cmp.Or(f.Status, issue.status)
 	issue.priority = f.Priority
