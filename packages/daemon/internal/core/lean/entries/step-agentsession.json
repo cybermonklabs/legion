@@ -1,0 +1,153 @@
+{
+  "id": "step-agentsession",
+  "protocol": "the agent-session core's step: the next state and effects of a harness session after each log event or driver event, and the gateway's ack and the log's fenced-write rule (internal/core/agentsession)",
+  "owner": "INFRA-9156",
+  "limit": "5m",
+  "code": [
+    "packages/daemon/internal/core/agentsession/",
+    "packages/daemon/internal/core/lean/Cores/AgentSession/",
+    "packages/daemon/internal/core/lean/Cores/Codec.lean",
+    "packages/daemon/internal/core/leancodec/",
+    "packages/daemon/internal/core/leanlink/"
+  ],
+  "lean": {
+    "modules": [
+      "Cores.AgentSession.Proofs",
+      "Cores.AgentSession.Faults.AckNextSeq",
+      "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
+      "Cores.AgentSession.Faults.CancelKillsNothing",
+      "Cores.AgentSession.Faults.CompactSplits",
+      "Cores.AgentSession.Faults.NoLeaseCheck",
+      "Cores.AgentSession.Faults.RunInDoubt"
+    ],
+    "archive": "Cores.AgentSession.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/agentsession/leancopy/..."],
+    "fuzz": {
+      "package": "./internal/core/agentsession/leancopy",
+      "target": "FuzzStepAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "AgentSession.noSecondRun",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noSecondRun"
+    },
+    {
+      "name": "AgentSession.noEffectAfterLeaseLost",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noEffectAfterLeaseLost"
+    },
+    {
+      "name": "AgentSession.checkpointKeepsPairs",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_checkpointKeepsPairs"
+    },
+    {
+      "name": "AgentSession.cancelKillsRunning",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_cancelKillsRunning"
+    },
+    {
+      "name": "AgentSession.ackAfterCommit",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_ackAfterCommit"
+    },
+    {
+      "name": "AgentSession.noStaleWrite",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noStaleWrite"
+    },
+    {
+      "name": "AgentSession.state_get_put",
+      "module": "Cores.AgentSession.Wire",
+      "test": "TestLean_state_get_put"
+    },
+    {
+      "name": "AgentSession.event_get_put",
+      "module": "Cores.AgentSession.Wire",
+      "test": "TestLean_event_get_put"
+    },
+    {
+      "name": "AgentSession.effect_get_put",
+      "module": "Cores.AgentSession.Wire",
+      "test": "TestLean_effect_get_put"
+    }
+  ],
+  "faults": [
+    {
+      "id": "lean-no-lease-check",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.NoLeaseCheck",
+      "refutes": "AgentSession.noEffectAfterLeaseLost",
+      "witness": "AgentSession.Faults.NoLeaseCheck.breaks_noEffectAfterLeaseLost",
+      "test": "TestLean_Faults_NoLeaseCheck_breaks",
+      "valid": "AgentSession.Faults.NoLeaseCheck.valid",
+      "valid_test": "TestLean_Faults_NoLeaseCheck_valid"
+    },
+    {
+      "id": "lean-accept-ignores-expiry",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
+      "refutes": "AgentSession.noStaleWrite",
+      "witness": "AgentSession.Faults.AcceptIgnoresExpiry.breaks_noStaleWrite",
+      "test": "TestLean_Faults_AcceptIgnoresExpiry_breaks",
+      "valid": "AgentSession.Faults.AcceptIgnoresExpiry.valid",
+      "valid_test": "TestLean_Faults_AcceptIgnoresExpiry_valid"
+    },
+    {
+      "id": "lean-run-in-doubt",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RunInDoubt",
+      "refutes": "AgentSession.noSecondRun",
+      "witness": "AgentSession.Faults.RunInDoubt.breaks_noSecondRun",
+      "test": "TestLean_Faults_RunInDoubt_breaks",
+      "valid": "AgentSession.Faults.RunInDoubt.valid",
+      "valid_test": "TestLean_Faults_RunInDoubt_valid"
+    },
+    {
+      "id": "lean-compact-splits",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CompactSplits",
+      "refutes": "AgentSession.checkpointKeepsPairs",
+      "witness": "AgentSession.Faults.CompactSplits.breaks_checkpointKeepsPairs",
+      "test": "TestLean_Faults_CompactSplits_breaks",
+      "valid": "AgentSession.Faults.CompactSplits.valid",
+      "valid_test": "TestLean_Faults_CompactSplits_valid"
+    },
+    {
+      "id": "lean-cancel-kills-nothing",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CancelKillsNothing",
+      "refutes": "AgentSession.cancelKillsRunning",
+      "witness": "AgentSession.Faults.CancelKillsNothing.breaks_cancelKillsRunning",
+      "test": "TestLean_Faults_CancelKillsNothing_breaks",
+      "valid": "AgentSession.Faults.CancelKillsNothing.valid",
+      "valid_test": "TestLean_Faults_CancelKillsNothing_valid"
+    },
+    {
+      "id": "lean-ack-next-seq",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.AckNextSeq",
+      "refutes": "AgentSession.ackAfterCommit",
+      "witness": "AgentSession.Faults.AckNextSeq.breaks_ackAfterCommit",
+      "test": "TestLean_Faults_AckNextSeq_breaks",
+      "valid": "AgentSession.Faults.AckNextSeq.valid",
+      "valid_test": "TestLean_Faults_AckNextSeq_valid"
+    },
+    {
+      "id": "go-run-a-started-call",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/RunTool_for_a_started_call",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-accept-ignores-expiry",
+      "kind": "go",
+      "test": "TestRulesAgreeWithLean/an_Accept_that_ignores_expiry",
+      "refutes": "TestRulesAgreeWithLean"
+    }
+  ]
+}

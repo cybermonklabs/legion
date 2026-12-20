@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "leancopy",
+    srcs = [
+        "codec.go",
+        "link.go",
+        "schedule.go",
+        "stub.go",
+    ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+    ],
+)
+
+go_test(
+    name = "leancopy_test",
+    srcs = [
+        "copy_test.go",
+        "gen_test.go",
+        "lean_test.go",
+        "schedule_test.go",
+        "step_lean_test.go",
+    ],
+    # copy_test.go reads the copy's .lean files and its entry.
+    data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/lean:all_files"],
+    embed = [":leancopy"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+    ],
+)

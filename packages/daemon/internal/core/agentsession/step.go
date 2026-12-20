@@ -17,6 +17,8 @@ func Step(s State, e Event) (State, []Effect) {
 		return recovered(s, e)
 	case ContextFull:
 		return contextFull(s, e.Method)
+	case CompactFailed:
+		return compactFailed(s)
 	case ToolStarted:
 		// A fact about a call moves it forward whatever its seq, so a call the log shows started
 		// or finished is never run again; only the seq ignores an event at or below it.
@@ -171,7 +173,7 @@ func reply(s State, e Reply) (State, []Effect) {
 		s.Calls = calls
 		return s, plans
 	}
-	if !e.Final || s.Waiting != nil {
+	if !e.Final || len(s.Waiting) > 0 {
 		return callModel(s)
 	}
 	return endTurn(s, CodeDone)
@@ -289,7 +291,7 @@ func turnEnded(s State, e TurnEnded) (State, []Effect) {
 		s.Waiting = nil
 		return s, []Effect{EndSession{Code: e.Code}}
 	}
-	if s.Waiting != nil {
+	if len(s.Waiting) > 0 {
 		return startTurn(s, s.Waiting)
 	}
 	return s, nil
@@ -322,6 +324,18 @@ func sessionEnded(s State) (State, []Effect) {
 	}
 	s.Session = SessionPublishing
 	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
+}
+
+// compactFailed drops the Compact still owed, and ends a running turn with context_overflow; with
+// none running, the next input tries again.
+func compactFailed(s State) (State, []Effect) {
+	s.Compacting = false
+	s.Method = ""
+	s.CoversTo = 0
+	if s.Phase == Running {
+		return endTurn(s, CodeContextOverflow)
+	}
+	return s, nil
 }
 
 func contextFull(s State, method string) (State, []Effect) {
@@ -403,6 +417,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	if len(calls) == 0 {
 		calls = nil
 	}
+	keep := s.Compacting && s.Floor < s.CoversTo && validBoundary(s.Calls, s.CoversTo)
 	s.Calls = calls
 	var effects []Effect
 	if s.Phase == Starting {
@@ -418,14 +433,12 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	case s.Phase == Ending:
 		effects = append(effects, EndTurn{Code: s.Code, Inputs: s.Taken})
 	}
-	if s.Compacting {
-		if validBoundary(calls, s.CoversTo) {
-			effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
-		} else {
-			s.Compacting = false
-			s.Method = ""
-			s.CoversTo = 0
-		}
+	if keep {
+		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})
+	} else {
+		s.Compacting = false
+		s.Method = ""
+		s.CoversTo = 0
 	}
 	switch s.Session {
 	case SessionEnding:
