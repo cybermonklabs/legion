@@ -294,7 +294,7 @@ app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throw
 # Its settings are this shell's and reach the server through the environment
 # (start_with_settings, start_held), so the database password, the agent token and the throwaway
 # App key are in no process's arguments, which every user of the machine reads while it runs.
-settings=(
+verification_settings=(
   PATH="$PATH"
   TMPDIR="$work"
   HOME=/nonexistent
@@ -321,11 +321,11 @@ settings=(
 if [ -z "$dispatch_port" ]; then
   # The server serves on the socket held-port.py opened on 127.0.0.1:0 (DISPATCH_LISTEN_FD) and
   # binds nothing; {port} is that socket's port, which DISPATCH_PORT and the server URL name.
-  setting_flags "${settings[@]}"
+  setting_flags "${verification_settings[@]}"
   start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
 else
-  start_with_settings dispatch "${settings[@]}" \
+  start_with_settings dispatch "${verification_settings[@]}" \
     DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
 fi
 dispatch_url=http://127.0.0.1:$dispatch_port

@@ -2,7 +2,7 @@
 
 `scanSources(tree, scripts, assumptions)` reads each of `scripts` as bash parses it, and names, for every `.` or `source` command a script runs, the file the shell reads there.
 Where it cannot name the file, it refuses the command by name and says why.
-It answers `{ read, readByScript, refused }`: every file it read, the files each script's walk read, and each refusal as `<path>:<line>: <command>: <why>`, or `<path>: <why>` for a script it cannot parse.
+It answers `{ read, refused }`: every file it read, and each refusal as `<path>:<line>: <command>: <why>`, or `<path>: <why>` for a script it cannot parse.
 A refusal is never a skip: a source whose file is not known fails the row that asks for no refusal, so a library the scan could not read is never read as clean.
 
 It reads shell through the syntax tree that `shfmt --to-json` prints.
@@ -61,11 +61,7 @@ The writes include assignments, declarations (`typeset` included), `for` variabl
 The reader parses builtin option clusters to find the variables that `read`, `mapfile` and `readarray` fill.
 Their input includes their own and enclosing redirects, the left side of a pipe, and a function caller's input.
 Substitution output and input data are approximated by the words of their commands or redirects, not by executing them.
-Each script and the libraries its source walk reaches share one variable namespace.
-Independent scripts are read separately; a variable declared `local` is its function's own.
-A function's body is read only where that script's group may run it: where a command calls it by its literal name or a literal word names it (a forwarder may run its arguments), from a trap's or a command string's text, or wherever a command word the reader cannot bound may name any function.
-A command word is bounded by its own text (a fixed piece such as `/bin/claude` names only a function whose name holds it), by a local array's literal first word where nothing can write the array before the use, by a guard on its basename, or by the words a forwarder's callers place there; never by a variable's assignments alone, since the reader does not see every write of a variable (`read`, `printf -v`, `for`, a nameref, an inherited value).
-The source walk takes into each script's group what such a function's body sources.
+All scanned files share one variable namespace; a variable declared `local` is its function's own.
 The same walk reads literal shell programs after `bash -c` or `sh -c`, after their `--`, in `trap` or `mapfile -C` text, and in quoted declaration assignments.
 It follows `builtin`, `command` (including `command -p`), and the command positions of `env`, `exec`, `nice`, `nohup`, `setsid` and `timeout`.
 It also reads a shell's literal `-c` text among a wrapper's arguments.
@@ -86,18 +82,16 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:607-617`, the export at `:614` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
-A command is a settings channel only when its script's source walk finds exactly one definition of its name, in the file the table cites.
-Another definition in that script's source context makes its arguments ordinary process arguments.
+A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.
+Another definition, in that file or elsewhere, makes its arguments ordinary process arguments.
 The channel ends at its first literal `--`, or earlier at a word that may make no word or more than one.
 That is a word with an unquoted expansion, glob or brace expansion, or with a quoted splice that gives each value a word of its own, alone or inside a longer word: `"$@"`, `"${a[@]}"`, the keys `"${!a[@]}"`, the names `"${!prefix@}"`, or an indirect `"${!x}"`, which bash expands as `"${a[@]}"` where `x` holds `a[@]`.
 A quoted scalar, count or `*` join (`"$x"`, `"${#a[@]}"`, `"$*"`, `"${a[*]}"`) is one word.
 A held start's channel also ends at a word that can itself become `--`: one with an expansion before any text other than `-`.
 These checks cover a `--setting` value and each leading service-name, port or descriptor operand, and a leading operand that fails them leaves no channel.
 An exporting wrapper's channel word must also have a literal `NAME=`.
-A whole quoted `[@]` array splice stays in the channel only if every write the reader sees is a list of such settings, or, for held starts, `--setting` pairs or a call of the cited `setting_flags`.
-For a list with a quoted `"$@"`, the reader also proves that every direct call supplies settings in the forwarded positions, after at most one unconditional literal `shift`.
-It makes no such proof for an unknown call, a moved or unplaceable argument, or a word that might be `--`.
-`setting_flags` (lib/rig.sh's function, which fills the array `setting_flags`) is read through each call in that script's source context.
+A whole quoted array splice stays in the channel only if every write the reader sees is a literal list of such settings, or, for held starts, `--setting` pairs or a call of the cited `setting_flags`.
+`setting_flags` (lib/rig.sh's function, which fills the array `setting_flags`) is read through each call of it in every scanned file, since all scanned files share that one array.
 A copied array or any other write ends the channel at the splice, so its contents are read as arguments.
 Shell text a heredoc writes to a file is data, not a program of its writer.
 
@@ -108,13 +102,11 @@ It refuses expansion-built setting names, including names built in a write, and 
 It refuses `eval`, prompt expansion (`@P`), escape decoding (`@E`), replacements that write an `=` or can join one to a secret-named name, and words with more than 64 texts.
 A secret-named name followed by an expansion that can supply its `=` is refused, including a name a variable holds and an array's `[*]` join with IFS.
 An indirect expansion it cannot name, `$_` and `BASH_REMATCH` are unread, in writes as well as arguments.
-A function's own arguments are known from its callers only where the script's source context holds exactly one definition of the function, the reader sees a call of it by its literal name, and its name is no other word there, where a forwarder, a trap or a variable command word could run it with arguments the reader does not see.
-An indirect expansion of a function's own argument, `${!N}`, is then the variable that argument names where every call gives it as a variable's name in literal text, no earlier word of the call may make no word or more than one, and the function moves no argument: `psql_env LEGION_TEST_PG_DSN …` reads `${!1}` as `$LEGION_TEST_PG_DSN`.
+An indirect expansion of a function's own argument, `${!N}`, is the variable that argument names where every call of the function gives it as a variable's name in literal text, no earlier word of the call may make no word or more than one, the function moves no argument, and its name is no other word of a scanned file, where a command the reader cannot place could run it: `psql_env LEGION_TEST_PG_DSN …` reads `${!1}` as `$LEGION_TEST_PG_DSN`.
 A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
 A declaration option that may be `-n` makes the declared nameref's target unread.
 A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.
 A command string that is not literal or does not parse is refused, as is a computed command whose writes name a shell, `eval`, `trap`, `mapfile`, `readarray` or `xargs`.
-A computed command built from a function's own arguments (`"$@"`, `"$1"`, `${!N}`) is read through its callers' words only where those arguments are known, as above; elsewhere it is refused whatever its callers give, and a resolved word is read as the command or function it names.
 `env -S` and `--split-string` are refused because env splits their text into words.
 An `xargs` command, and a shell that the reader places and that reads its program from standard input, are refused, rather than interpreting their input as arguments or shell.
 Behind a runner word the reader cannot place, such as an option it cannot read or a setting that may be no word or many, every later word may be the command, so a shell word there that may read its program from standard input is refused too.

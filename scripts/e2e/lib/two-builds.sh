@@ -101,7 +101,8 @@ two_builds_setup() {
   # The keeper of each held port by the port it holds (two_builds_hold), and the keepers' pids,
   # which cleanup stops after the servers.
   declare -gA two_builds_kept=()
-  two_builds_keeper_pids=()
+  base_port_keeper_pid=''
+  head_port_keeper_pid=''
 
   trap 'cleanup "$?"' EXIT
   trap 'cleanup 130' INT
@@ -119,8 +120,8 @@ cleanup() {
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
-  local keeper
-  for keeper in "${two_builds_keeper_pids[@]}"; do stop_pid "$keeper"; done
+  stop_pid "$base_port_keeper_pid"
+  stop_pid "$head_port_keeper_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -297,12 +298,10 @@ two_builds_fake_envoy() {
 # for the whole run, and start_server hands each server NAME starts on that port a copy of it, so
 # no client socket can take the port and a restart serves the same one. Between two servers the
 # port still listens and nothing answers: every poll of it carries a timeout (curl --max-time), as
-# await_start's do. cleanup stops the keeper.
+# await_start's do. Its keeper's pid is NAME_port_keeper_pid (keep_port), which cleanup stops.
 two_builds_hold() {
   keep_port "${1}_port_keeper" "$2"
-  local pid_var=${1}_port_keeper_pid
   two_builds_kept[${!2}]=${1}_port_keeper
-  two_builds_keeper_pids+=("${!pid_var}")
 }
 
 # two_builds_identity mints the agent bearer both builds take and the key both sign their cookies
@@ -358,12 +357,11 @@ start_server() {
     DISPATCH_WEB_DIST="$work/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$envoy_port"
-    "$@"
   )
   if [ -n "${two_builds_kept[$port]:-}" ]; then
-    setting_flags "${settings[@]}"
+    setting_flags "${settings[@]}" "$@"
     start_kept "$name" "${two_builds_kept[$port]}" DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$binary"
   else
-    start_with_settings "$name" "${settings[@]}" -- "$binary"
+    start_with_settings "$name" "${settings[@]}" "$@" -- "$binary"
   fi
 }
