@@ -35,6 +35,18 @@ func linePhases(t workflow.Task) []workflow.Phase {
 	return phases
 }
 
+// taskByID is the task id of the loaded state s; the test fails when s holds no such task.
+func taskByID(t *testing.T, s workflow.State, id string) workflow.Task {
+	t.Helper()
+	for _, task := range s.Tasks {
+		if task.ID == id {
+			return task
+		}
+	}
+	t.Fatalf("the loaded state holds no task %s: %+v", id, s.Tasks)
+	return workflow.Task{}
+}
+
 // placeName names place as a case names it.
 func placeName(place record.TaskPlace) string {
 	switch place.Kind {
@@ -212,7 +224,7 @@ func TestALoadedAttestationWaitStandsAtAStepPlace(t *testing.T) {
 						t.Errorf("%s: the load refuses the state: %v", name, err)
 						continue
 					}
-					task := verifyingTask(t, s, st.task)
+					task := taskByID(t, s, st.task)
 					if task.Wait != workflow.WaitAttestation || task.State != loadedState[st.keep] || task.At != int64(st.place.Position) {
 						t.Errorf("%s: task %s loads %s at place %d waiting for %q, want %s at place %d waiting for attestation: this case proves nothing",
 							name, st.task, task.State, task.At, task.Wait, loadedState[st.keep], st.place.Position)
@@ -232,7 +244,7 @@ func TestALoadedAttestationWaitStandsAtAStepPlace(t *testing.T) {
 					}
 					off := waitsOffStep(s)
 					if !slices.ContainsFunc(off, func(o string) bool { return strings.HasPrefix(o, "task "+st.task+" ") }) {
-						task := verifyingTask(t, s, st.task)
+						task := taskByID(t, s, st.task)
 						t.Errorf("%s: the load gives task %s %s at place %d of %v waiting for %q, and waitsOffStep names it not: %v",
 							name, st.task, task.State, task.At, linePhases(task), task.Wait, off)
 						continue
