@@ -157,20 +157,26 @@ def after_key_pane($s): .steps[$s].notes.after_key_pane // empty;
            ($inj + $next | map(at)) + [pane_ref("s5a"), pane_ref("s5a-next")])
      end),
 
-  # C8: the reopened client loads S2's session.
+  # C8: the reopened client loads S2's session. A client whose agent answered no initialize in S6
+  # (Nori drops an agent after 15 s) had no agent to load into, which measures the agent's start.
   (if ran("s6") | not then row("C8"; "UNKNOWN"; {why: "S6 did not run"}; [])
    elif $sid == null then row("C8"; "UNKNOWN"; {why: "run 1 recorded no session id"}; [])
    else recs("s6") as $rs | ($e.steps.s6.notes.path // "none") as $path
      | ($rs | frames | map(select(.dir == "c2a" and (.frame.method == "session/load" or .frame.method == "session/resume")))) as $loads
      | ($loads | map(select(.frame.params.sessionId == $sid))) as $mine
      | ($rs | frames | requests("session/list") | length) as $lists
-     | row("C8"; (if ($mine | length) > 0 then "PASS" else "FAIL" end);
+     | ($rs | frames | requests("initialize")) as $inits
+     | if ($mine | length) == 0 and ($inits | length) > 0 and ([$inits[] | answer(.; $rs)] | map(select(. != null)) | length) == 0 then
+         row("C8"; "UNKNOWN"; {why: "the agent answered no initialize in S6, so there was no agent to load the session into"};
+           ($inits | map(at)) + [pane_ref("s6")])
+       else row("C8"; (if ($mine | length) > 0 then "PASS" else "FAIL" end);
          {path: (if $path == "picker" then (if $lists > 0 then "picker through session/list" else "picker through its own store" end)
                  elif $path == "flag" then "flag" elif $path == "store" then "own store" else "none: no attach form and no picker" end),
           method: ($mine[0].frame.method // null), session: $sid,
           other_loads: ($loads - $mine | map(.frame.params.sessionId)),
           new_sessions: ($rs | frames | requests("session/new") | length)};
          ($loads | map(at)) + [pane_ref("s6")])
+       end
    end),
 
   # C9: the reopened session shows S2's reply.

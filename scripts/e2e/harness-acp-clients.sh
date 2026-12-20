@@ -7,6 +7,8 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 usage: harness-acp-clients.sh --client NAME[,NAME...] --agent AGENT[,AGENT...] [--out DIR] [--keep] [--expect FILE]
+       harness-acp-clients.sh --rescore --out DIR [--expect FILE]
+  --rescore: score every pair of DIR again from its evidence.json with this score.jq, and rebuild the matrix
   NAME:  toad, nori, acp-tui, martty, acpx (a file lib/acp-clients/NAME.sh)
   AGENT: sdk-example, omp, claude, broken (legion and legion-split need lib/acp-clients/legion.sh)
 EOF
@@ -15,7 +17,7 @@ EOF
 
 KIT_LIB=$(cd "$(dirname "${BASH_SOURCE[0]}")/lib/acp-clients" && pwd -P)
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-clients=() agents=() out='' keep='' expect=''
+clients=() agents=() out='' keep='' expect='' rescore=''
 while [ $# -gt 0 ]; do
   case $1 in
     --client | --agent | --out | --expect)
@@ -25,11 +27,16 @@ while [ $# -gt 0 ]; do
     --out) out=$2 && shift 2 ;;
     --expect) expect=$2 && shift 2 ;;
     --keep) keep=1 && shift ;;
+    --rescore) rescore=1 && shift ;;
     -h | --help) usage ;;
     *) echo "harness-acp-clients: unknown argument $1" >&2 && usage ;;
   esac
 done
-[ ${#clients[@]} -gt 0 ] && [ ${#agents[@]} -gt 0 ] || usage
+if [ -n "$rescore" ]; then
+  [ ${#clients[@]} -eq 0 ] && [ ${#agents[@]} -eq 0 ] && [ -n "$out" ] && [ -d "$out" ] || usage
+else
+  [ ${#clients[@]} -gt 0 ] && [ ${#agents[@]} -gt 0 ] || usage
+fi
 for c in "${clients[@]}"; do
   [ -f "$KIT_LIB/$c.sh" ] || { echo "harness-acp-clients: no client $c (no $KIT_LIB/$c.sh)" >&2 && exit 2; }
 done
@@ -63,9 +70,9 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
 [ ${#dropped[@]} -eq 0 ] || echo "the run dropped these variables of the caller's environment: ${dropped[*]}" >>"$out/notes.txt"
 
-# One legion per output directory: LEGION_BIN, or a build of this checkout.
+# One legion per output directory: LEGION_BIN, or a build of this checkout. A rescore runs none.
 legion=${LEGION_BIN:-$out/bin/legion}
-if [ ! -x "$legion" ]; then
+if [ -z "$rescore" ] && [ ! -x "$legion" ]; then
   [ -z "${LEGION_BIN:-}" ] || { echo "harness-acp-clients: LEGION_BIN $LEGION_BIN is not executable" >&2 && exit 2; }
   echo "harness-acp-clients: building legion into $legion" >&2
   mkdir -p "$out/bin"
@@ -570,6 +577,13 @@ for c in "${clients[@]}"; do
     run_pair "$c" "$a" || failed+=("$c-$a")
   done
 done
+if [ -n "$rescore" ]; then
+  shopt -s nullglob
+  for evidence in "$out"/*/evidence.json; do
+    jq -f "$KIT_LIB/score.jq" "$evidence" >"${evidence%/*}/rows.json.new" && mv "${evidence%/*}/rows.json.new" "${evidence%/*}/rows.json"
+  done
+  shopt -u nullglob
+fi
 
 # The matrix holds the rows of every pair of this output directory, earlier invocations' among them.
 # Each file is written whole, then moved into place, so invocations that share an output directory
@@ -594,7 +608,8 @@ jq --slurpfile meta "$out/clients.json" '
      | {client: $c, client_version: $m[$c].version, licence: $m[$c].licence, released: $m[$c].released,
         agents: ($rs | map(.agent) | unique),
         pass: ($rs | map(select(.result == "PASS" and (.item | ltrimstr("C") | tonumber) <= 11)) | length),
-        # C10's PASS rule is the kit's own (score.jq), so the count without it is beside the rank.
+        # The PASS rule of C10 comes from the kit (score.jq), not the plan, so the count without
+        # it stands beside the rank. No apostrophe here: this program is a single-quoted string.
         pass_without_c10: ($rs | map(select(.result == "PASS" and .item != "C10" and (.item | ltrimstr("C") | tonumber) <= 11)) | length),
         c8_pass: ($rs | map(select(.item == "C8" and .result == "PASS")) | length),
         c5_steer: ($rs | map(select(.item == "C5" and .observed.class? == "steer")) | length),

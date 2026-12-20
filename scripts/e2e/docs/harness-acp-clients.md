@@ -12,6 +12,7 @@ LEGION_BIN=<a built legion> scripts/e2e/harness-acp-clients.sh --client acpx --a
 OUT=$(mktemp -d); for c in toad nori acp-tui martty acpx; do for a in sdk-example omp claude; do
   ACP_KIT_ANTHROPIC_BASE_URL=<gateway base URL> ACP_KIT_ANTHROPIC_KEY_FILE=<0600 key file> ACP_KIT_CLAUDE_MODEL=<model id> \
     scripts/e2e/harness-acp-clients.sh --client "$c" --agent "$a" --out "$OUT"; done; done   # → 180 rows in $OUT/matrix.json
+scripts/e2e/harness-acp-clients.sh --rescore --out "$OUT"   # → each pair scored again from its evidence.json, the matrix rebuilt
 ```
 
 **CI does not run this script.**
@@ -126,7 +127,7 @@ An item whose prerequisite did not happen reports UNKNOWN and names what it coul
 | C5 | S3's second submit reached the running turn: `steer` (`_session/steering`) or `concurrent` (a second `session/prompt` before the first was answered); `queued` and `dropped` fail | no prompt in S3; the first prompt had its answer when the second submit was pressed (`notes.first_answered`); or the agent answered the steering `promptRequired` |
 | C6 | `session/cancel` was sent and S4's prompt was answered `cancelled` | no prompt in S4, or the prompt had its answer when the cancel key was pressed (`notes.first_answered`) |
 | C7 | After the first injection the next submit sent a `session/prompt` | nothing was injected |
-| C8 | S6 sent `session/load` or `session/resume` for S2's session; `observed.path` says how (flag, picker through `session/list`, picker through its own store, own store) | S6 did not run |
+| C8 | S6 sent `session/load` or `session/resume` for S2's session; `observed.path` says how (flag, picker through `session/list`, picker through its own store, own store) | S6 did not run, or the agent answered no `initialize` in S6 (Nori drops an agent that has not answered within 15 s) |
 | C9 | The S6 pane shows S2's reply; `observed.injected` says whether S5's second pane showed the compaction summary, the child's message and the notice | C8 did not pass |
 | C10 | No c2a error answer with `id: null` in S5; the plan's row asks only for those errors in `observed`, so PASS when there are none is the kit's rule, and the row names what each error answered where the error's text says | nothing was injected |
 | C11 | On every quit that ended the client, the run's agent processes were gone within 5 s; `observed` holds each quit's seconds and whether the tap wrote the agent's exit, and names a quit whose keys did not end the client within 10 s, which is left out | no quit ended a running client that had an agent |
