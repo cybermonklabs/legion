@@ -96,6 +96,8 @@ type localPane struct {
 	locator runtime.Locator
 	pid     int
 	log     string
+	at      time.Time
+	endedAt time.Time
 	done    chan struct{}
 }
 
@@ -168,6 +170,8 @@ type localRuntime struct {
 	mu      sync.Mutex
 	panes   map[claim.Token]*localPane
 	started []*localPane
+	probes  []rigProbe
+	shims   []*rigShim
 	seq     int
 	obs     chan runtime.Observation
 	stopped bool
@@ -197,6 +201,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 		held: map[claim.Token]*localHold{},
 	}
 	t.Cleanup(r.killEverything)
+	t.Cleanup(r.killShims)
 	return r
 }
 
@@ -360,6 +365,100 @@ func (r *localRuntime) current(token claim.Token) *localPane {
 	return nil
 }
 
+// A detached pane stays in started so teardown still owns its process group.
+func (r *localRuntime) detach(token claim.Token) *localPane {
+	r.t.Helper()
+	r.mu.Lock()
+	pane := r.panes[token]
+	if pane == nil || !pane.running() {
+		r.mu.Unlock()
+		r.t.Fatalf("%s has no running current process to report gone", token)
+	}
+	delete(r.panes, token)
+	r.mu.Unlock()
+	r.report(runtime.Observation{Locator: pane.locator, Kind: runtime.Gone, At: time.Now(),
+		Detail: "the rig reports this process gone while it keeps running and connected"})
+	return pane
+}
+
+type rigProbe struct {
+	at  time.Time
+	loc runtime.Locator
+}
+
+func (r *localRuntime) probesOf(token claim.Token, from time.Time) []rigProbe {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var probes []rigProbe
+	for _, p := range r.probes {
+		if p.loc.Claim == token && !p.at.Before(from) {
+			probes = append(probes, p)
+		}
+	}
+	return probes
+}
+
+type rigShim struct {
+	pid  int
+	done chan struct{}
+}
+
+func (s *rigShim) running() bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *rigShim) kill() {
+	_ = syscall.Kill(-s.pid, syscall.SIGKILL)
+	<-s.done
+}
+
+// A refused shim has no wrapped process yet; it must survive to redial.
+func (r *localRuntime) startShim(name, bootToken string, argv ...string) *rigShim {
+	r.t.Helper()
+	dir := r.t.TempDir()
+	tokenFile := filepath.Join(dir, "boot-token")
+	writeProofFile(r.t, tokenFile, bootToken)
+	logPath := filepath.Join(r.paneLogs, "shim-"+name+".log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		r.t.Fatalf("open %s: %v", logPath, err)
+	}
+	args := append([]string{"worker-shim", "--connect", r.stream, "--boot-token-file", tokenFile, "--"}, argv...)
+	cmd := exec.Command(r.legion, args...)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8"}, r.environment...)
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		logFile.Close()
+		r.t.Fatalf("start the shim %s: %v", name, err)
+	}
+	shim := &rigShim{pid: cmd.Process.Pid, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		logFile.Close()
+		close(shim.done)
+	}()
+	r.mu.Lock()
+	r.shims = append(r.shims, shim)
+	r.mu.Unlock()
+	return shim
+}
+
+func (r *localRuntime) killShims() {
+	r.mu.Lock()
+	shims := slices.Clone(r.shims)
+	r.mu.Unlock()
+	for _, shim := range shims {
+		shim.kill()
+	}
+}
+
 // bootTokenOf is the claim and generation the launch that minted token was started for: what
 // the relay names a connection by, since a boot token is a secret and is never printed.
 func (r *localRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
@@ -494,6 +593,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	at := time.Now()
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -507,7 +607,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
 	}
 	pane := &localPane{
-		spec: spec, cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}),
+		spec: spec, cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}), at: at,
 		locator: runtime.Locator{
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       spec.Claim,
@@ -521,6 +621,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	r.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
+		pane.endedAt = time.Now()
 		if stateHome != "" {
 			if ended := endRoleProcesses(stateHome, spec.Generation); len(ended) > 0 {
 				fmt.Fprintf(logFile, "rig: the process group ended; ended the %d processes of generation %d left under its state home %s, as the generation's namespace ends them: %v\n",
@@ -728,6 +829,9 @@ func (r *localRuntime) forget(token claim.Token) {
 }
 
 func (r *localRuntime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	r.mu.Lock()
+	r.probes = append(r.probes, rigProbe{at: time.Now(), loc: loc})
+	r.mu.Unlock()
 	return r.observation(loc), nil
 }
 

@@ -438,17 +438,23 @@ func (s *shim) connect() (acked bool, err error) {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
+readAck:
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
-			break
+		switch frame, err := shimwire.Decode(line); {
+		case err != nil:
+		case frame.FrameType() == shimwire.TypeHelloAck:
+			break readAck
+		case frame.FrameType() == shimwire.TypeShutdown:
+			// Two generations must not write the session and branch they share.
+			s.stopBeforeAck()
+			return false, errors.New("the daemon told this shim to stop before acking its hello")
 		}
-		// Nothing the daemon sends before its ack is meant for a child that does not exist yet
-		// (cmdWorkerShimConnect's onLine before hello_ack, worker-shim.ts). The line is the far
-		// side's, so the URL rule reads it whole before it is cut (redact.Runes).
+		// A child must not consume frames from a connection the daemon has not accepted. The
+		// URL rule reads the far side's whole line before it is cut (redact.Runes).
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
 	}
 	// The ack ends the failures before it, and a shim that logged them says once that the stream
@@ -478,6 +484,14 @@ func (s *shim) connect() (acked bool, err error) {
 		}
 		s.fromDaemon(line)
 	}
+}
+
+func (s *shim) stopBeforeAck() {
+	if s.terminate("the daemon's stop frame before hello_ack") {
+		return
+	}
+	s.log.Print("[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting")
+	s.finish(128+int(syscall.SIGTERM), nil)
 }
 
 // fromDaemon routes one daemon frame: those the shim acts on or answers itself, a delivery the
