@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -103,8 +102,8 @@ func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 // Repair is one repair pass over the repositories, within windowPassTimeout: it reads the delivery
 // durable's state and records the gaps it shows (checkWindowEvents), then reads each repository,
 // in the order Pass reads them, as its cold start (repository) where one is owed
-// (windowColdStartOwed) and by repairRepository otherwise, then repairs stale mergeability with
-// the time left. Every call is counted under the window caller.
+// (windowColdStartOwed) and by a repair (readRepository) otherwise, then repairs stale
+// mergeability with the time left. Every call is counted under the window caller.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -146,7 +145,7 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("merge window %s: cold start: %w", full, err))
 			}
 		default:
-			if err := r.repairRepository(ctx, full, caughtUp, &cost); err != nil {
+			if err := r.readRepository(ctx, full, false, caughtUp, &cost); err != nil {
 				errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 			}
 		}
@@ -233,113 +232,32 @@ func (r *WindowReconcile) checkWindowEvents(ctx context.Context) (bool, error) {
 	return state.CaughtUp, tx.Commit(ctx)
 }
 
-// repairRepository is one repository's repair: its merge queue (readQueue), which also answers
-// its default branch, that branch's head and its name as GitHub spells it; its default branch's
-// rules (readRules, a conditional read); the reads issue links owe (readLinkedHeads); one direct
-// read of each pull request that owes a repair (windowRepairsDue), at most windowRepairReads; the
-// CODEOWNERS file where a push owes it a read and the changed files of each pull request with none
-// recorded at its head, base and counts (readCodeOwners); the prune of checks no open head can
-// still take; and the record of the repository. The record stamps read_at with the queue read's
-// start only where caughtUp (checkWindowEvents) said every message of the window's stream had been
-// delivered at the pass's start, and every read the repository owed was made: the window's state is
-// then current as of that start.
-func (r *WindowReconcile) repairRepository(ctx context.Context, full string, caughtUp bool, cost *windowPassCost) (err error) {
-	stage := "repository setup"
-	begin := r.clock.Now()
-	defer func() {
-		if err != nil {
-			err = fmt.Errorf("%s: %w", stage, err)
+// repairPullRequests is a repair's read of repo's pull requests (readRepository): one direct read
+// of each that owes a repair (windowRepairsDue), at most windowRepairReads, each debt it read
+// ended (endWindowRepairs). It answers whether every read owed was made: not where more were owed
+// than it reads, nor where a read failed, which leaves its pull request owed and is logged. A rate
+// limit or the end of ctx is its error, which ends the repository's read.
+func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) (bool, error) {
+	due, more, err := r.windowRepairsDue(ctx, repo, checkMode)
+	if err != nil || len(due) == 0 {
+		return !more, err
+	}
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return false, err
+	}
+	readErr := r.readDirect(ctx, repo, due, cost)
+	if err := r.endWindowRepairs(ctx, repo.full, due, started); err != nil {
+		return false, errors.Join(readErr, err)
+	}
+	if readErr != nil {
+		if _, limited := githubapp.AsRateLimit(readErr); limited || ctx.Err() != nil {
+			return false, readErr
 		}
-		r.logger.Info("dispatch: merge window repository repair", "repo", full, "complete", err == nil,
-			"stage", stage, "error", err, "wall", r.clock.Now().Sub(begin))
-	}()
-	repo, err := settingRepo(full)
-	if err != nil {
-		return err
+		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
+		return false, nil
 	}
-	ctx = cost.requests.Observe(ctx, repo.full)
-	var prior string
-	var codeOwnersOwed bool
-	if err := r.pool.QueryRow(ctx, `select base_sha, code_owners_owed from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed); err != nil {
-		return err
-	}
-	stage = "queue"
-	queue, err := r.readQueue(ctx, repo, cost)
-	if err != nil {
-		return err
-	}
-	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
-		return err
-	}
-	stage = "branch rules"
-	rules, err := r.readRules(ctx, repo, queue.branch)
-	if err != nil {
-		return err
-	}
-	stage = "linked heads"
-	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
-		return err
-	}
-	stage = "repairs"
-	due, more, err := r.windowRepairsDue(ctx, repo, r.approvalCheck.CheckMode(rules.required))
-	if err != nil {
-		return err
-	}
-	whole := !more
-	if len(due) > 0 {
-		started, err := r.windowClock(ctx)
-		if err != nil {
-			return err
-		}
-		readErr := r.readDirect(ctx, repo, due, cost)
-		if err := r.endWindowRepairs(ctx, repo.full, due, started); err != nil {
-			return errors.Join(readErr, err)
-		}
-		if readErr != nil {
-			if _, limited := githubapp.AsRateLimit(readErr); limited || ctx.Err() != nil {
-				return readErr
-			}
-			whole = false
-			r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
-		}
-	}
-	stage = "code owners and changed files"
-	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, codeOwnersOwed, cost)
-	if err != nil {
-		return err
-	}
-	whole = whole && (codeOwnersRead || !codeOwnersOwed)
-	stage = "prune checks"
-	if _, err := r.pool.Exec(ctx, `
-		delete from pull_request_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
-		full, queue.started, windowReplayHorizon); err != nil {
-		return err
-	}
-	var readAt *time.Time
-	if caughtUp && whole {
-		readAt = &queue.started
-	}
-	apps := rules.checkApps
-	if apps == nil {
-		apps = map[string][]int64{}
-	}
-	reviews := rules.reviews
-	stage = "record repository"
-	_, err = r.pool.Exec(ctx, `
-		update merge_window_repositories set default_branch = $2,
-			base_sha = case when base_sha = $5 or default_branch <> $2 then $3 else base_sha end,
-			required_checks = $4, read_at = coalesce($6, read_at), required_check_apps = $7::jsonb, merge_queue = $8,
-			required_approving_review_count = $9, require_code_owner_review = $10, require_last_push_approval = $11,
-			required_review_thread_resolution = $12, required_reviewers = $13, reviews_read = true,
-			code_owners_owed = case when $14 and base_sha = $5 then false else code_owners_owed end,
-			repair_passes = repair_passes + 1
-		where repo = $1`,
-		full, queue.branch, queue.base, rules.required, prior, readAt, apps, rules.mergeQueue,
-		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead)
-	return err
+	return !more, nil
 }
 
 // windowRepairsDue is the open pull requests of repo that owe the repair pass a read, at most
@@ -354,7 +272,7 @@ func (r *WindowReconcile) repairRepository(ctx context.Context, full string, cau
 //   - each facts row with its state, its reviews, its stack or its approval check unread: no event
 //     clears those, and the complete pass that read them is gone;
 //   - in check mode, each pull request whose head's checks name a run of the approval check that the
-//     window's last read of it does not hold (windowRetainedCheckArms).
+//     window's last read of it does not hold (windowCheckModeSelect).
 //
 // A pull request whose head row is not open is none of them.
 func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo, checkMode bool) ([]int, bool, error) {
@@ -373,12 +291,9 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	args := []any{repo.full, slices.Contains(r.every, repo.full),
 		windowNames(mergewindow.UnreadState, mergewindow.UnreadReviews, mergewindow.UnreadStack, mergewindow.UnreadApprovalCheck)}
 	if checkMode {
-		// windowRetainedCheckArms names the unread mark $3 and the check's name $4, which follow
-		// this statement's own three parameters here as $4 and $5.
-		arms := strings.NewReplacer("$3", "$4", "$4", "$5").Replace(strings.TrimPrefix(strings.TrimSpace(windowRetainedCheckArms), "union "))
 		statement += `
 			union all
-			select number, 1, null from (` + arms + `) arms`
+			select number, 1, null from (` + windowCheckModeSelect("$4", "$5") + `) arms`
 		args = append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
 	}
 	statement += `

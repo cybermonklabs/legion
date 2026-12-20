@@ -100,10 +100,16 @@ type windowSource struct {
 // subject's; a body of another repository than its subject's, a renamed repository's former-name
 // copy, is none of the window's, since the original carries the same event. A body of a kind the
 // window has no view of (a merge group's, an authority event's) is read from the payload, as is an
-// envelope with no body. A body that does not decode is malformed.
+// envelope with no body. A body that does not decode, whole or in its kind's view, is malformed,
+// and its source names the repository and pull request its subject names, so the park records the
+// gap of that repository (parkWindowSource).
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
+	}
+	malformed := func(err error) (windowSource, error) {
+		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
+		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	body, err := githubbody.Of(*envelope)
 	switch {
@@ -112,8 +118,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	case errors.Is(err, githubbody.ErrOtherObject):
 		return windowSource{}, nil
 	case err != nil:
-		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
-		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+		return malformed(err)
 	}
 	if marker := body.Omitted; marker != nil {
 		repo, ok := windowRepoOf(repos, marker.Repository)
@@ -135,19 +140,19 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
 		if err != nil {
-			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+			return malformed(err)
 		}
 		p = windowPullRequestFields(event)
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {
-			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+			return malformed(err)
 		}
 		p = windowReviewFields(event)
 	case "push":
 		event, err := githubbody.PushOf(body)
 		if err != nil {
-			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+			return malformed(err)
 		}
 		p = windowPushFields(event)
 	default:
