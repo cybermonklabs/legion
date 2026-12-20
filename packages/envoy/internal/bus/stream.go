@@ -1287,12 +1287,11 @@ const (
 	// atReconnect is the reconnect hook (ensureStreamOn), a background start's first ensure
 	// included: the hooks after it rewatch the program's state, and a stream a connection event
 	// finds with no leader may stay so past the hang guard, as one whose members are lost does, so
-	// it waits for no election it did not cause. A stream it must reconcile is still updated, and
-	// while the cluster has no quorum that update fails at once and so does the run, as at main,
-	// which recovery runs again once the quorum is back. A create or a raise it makes itself is
-	// still followed by a wait for the leader, as at a start; no publish waits for the run
-	// (WithConnectInBackground, onReconnect), so a run that wait ends at the guard holds no write,
-	// only the hooks after it, which recovery runs again after its backoff.
+	// it waits for no election it did not cause. A stream it must reconcile is still updated; an
+	// update answered that JetStream has no leader is read back and retried until the hang guard
+	// ends the run. A create or a raise it makes itself is followed by a wait for the leader, as
+	// at a start. No publish waits for the run (WithConnectInBackground, onReconnect); the wait
+	// holds only the hooks after it, which recovery runs again after its backoff if the run ends.
 	atReconnect
 )
 
@@ -1445,15 +1444,13 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		reconciliation.log(logger)
 		return info.Config.Subjects, nil
 	}
-	// The migrate and the purge below are requests a server can leave unanswered, and each is
-	// abandoned when ctx ends (Bounded), so the ensure ends at ctx or the start's hang guard like
-	// every other wait of it, naming the write that was in flight. The update bounds itself
-	// (updateStream).
+	// The migrate and the purge below are requests a server can leave unanswered or answer that
+	// JetStream has no leader (10008). Each is sent again within the hang guard (sentAgain), as
+	// the other start steps are. The update bounds itself (updateStream).
 	written := func(step string, write func() error) error {
-		_, answered, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, write() })
-		if !answered {
-			return fmt.Errorf("%s %s: no answer when the wait ended: %w", step, Stream, context.Cause(ctx))
-		}
+		_, err := sentAgain(ctx, logger, step, func() (struct{}, error) {
+			return struct{}{}, write()
+		})
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
