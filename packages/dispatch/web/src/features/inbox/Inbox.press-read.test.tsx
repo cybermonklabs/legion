@@ -333,6 +333,32 @@ for (const width of [1440, 1024, 390]) {
   }
 }
 
+for (const row of cases.filter(
+  (row) => row.method === "getComment" || row.method === "getMessage"
+)) {
+  test(`a pressed ${row.kind} draws without reading its owner's whole list`, async () => {
+    serve(row.row);
+    const read = threadRead(row);
+    const lists = [
+      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listArtifactComments").mockResolvedValue([]),
+      spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    ];
+    restores.push(...lists.map((list) => () => list.mockRestore()));
+    const { unmount, queryClient } = renderInbox("/");
+    try {
+      await waitFor(() => expect(rowIds()).toContain(`reply:${root}`));
+      press(shortRow(`reply:${root}`));
+      expect(lists.map((list) => list.mock.calls.length)).toEqual([0, 0, 0]);
+      await read.answer();
+      expect(lists.map((list) => list.mock.calls.length)).toEqual([0, 0, 0]);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+}
+
 // The thread draws once the registry has named the sessions its bylines name (`ThreadBody`), so a
 // Reply row's newest reply's author, a session here, is read at the press rather than after the
 // thread's own read has answered.
@@ -455,6 +481,33 @@ for (const row of cases.filter(
       await read.answer();
       expect(screen.queryByText(staleWords)).toBeNull();
       expect(read.sent).toHaveLength(1);
+    } finally {
+      unmount();
+      client.clear();
+    }
+  });
+
+  test(`a reopened ${row.kind} whose read a live event made stale draws none of that read`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    serve(row.row);
+    const read = threadRead(row);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
+    try {
+      await waitFor(() => expect(rowIds()).toContain(`reply:${root}`));
+      press(shortRow(`reply:${root}`));
+      await read.answer();
+      press(shortRow("reply:also-not-opened"));
+      await waitFor(() => expect(screen.queryByText(row.words)).toBeNull());
+      await client.invalidateQueries({ queryKey: row.key, refetchType: "none" });
+      // The read after the event stays out, so whatever the reopened thread draws is the read
+      // it held from before the event.
+      read.reads[row.method].mockReturnValue(Promise.withResolvers<never>().promise);
+      press(shortRow(`reply:${root}`));
+      await waitFor(() => expect(selectedIds()).toEqual([`reply:${root}`]));
+      expect(screen.queryByText(row.words)).toBeNull();
     } finally {
       unmount();
       client.clear();

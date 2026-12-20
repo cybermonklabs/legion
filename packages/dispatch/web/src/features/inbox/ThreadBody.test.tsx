@@ -2653,6 +2653,74 @@ test("a selected Agent root out of the list draws its turns again only for an an
   expect(screen.queryByText("Fresher focused words")).toBeNull();
 });
 
+// A list read sent while the read by root is already out answers after it began, so its answer
+// renders the thread even where it still leaves the root out; that answer changes nothing the
+// conversation draws, and a render of the unchanged turns would put the read by root's paint
+// behind it.
+test("a selected Agent root out of the list draws its turns for no list answer read after its read by root that still leaves it out", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "refresh" = "listed";
+  const list = Promise.withResolvers<MessageRead[]>();
+  const byRoot = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    switch (stage) {
+      case "listed":
+        return listedOnce("Listed words");
+      case "evicted":
+        return root === undefined ? [] : listedOnce("Focused words");
+      case "refresh":
+        return root === undefined ? list.promise : byRoot.promise;
+    }
+  });
+  restores.push(reads);
+  let commits = 0;
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }), undefined, () => {
+    commits += 1;
+  });
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "refresh";
+  act(() => {
+    void client.invalidateQueries({ exact: true, queryKey: focusedKey });
+  });
+  await waitFor(() => expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching"));
+  act(() => {
+    void client.refetchQueries({ exact: true, queryKey: listKey });
+  });
+  await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching"));
+  const layouts = spyOn(layout, "threadLayout");
+  restores.push(layouts);
+  commits = 0;
+  const listQuery = client.getQueryCache().find({ exact: true, queryKey: listKey });
+  const notified = Promise.withResolvers<void>();
+  // Queued behind the thread's observers in the notifications that carry the answer to them, so
+  // once it runs a render they started is in this act's queue.
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.query === listQuery && event.type === "updated" && event.action.type === "success") {
+      notifyManager.schedule(notified.resolve);
+    }
+  });
+  try {
+    await act(async () => {
+      list.resolve([{ message: message("message-2", "Another conversation"), replies: [] }]);
+      await settled("the list answer's notifications to the thread's observers", notified.promise);
+    });
+  } finally {
+    stop();
+  }
+  expect(client.getQueryState(focusedKey)?.fetchStatus).toBe("fetching");
+  expect(commits, "the list answer rendered the thread").toBeGreaterThan(0);
+  expect(layouts, "the turns drawn again for the list answer").toHaveBeenCalledTimes(0);
+  expect(screen.getByText("Focused words")).toBeInTheDocument();
+  await act(async () => byRoot.resolve(listedOnce("Fresher focused words")));
+  await screen.findByText("Fresher focused words");
+  expect(layouts).toHaveBeenCalledTimes(1);
+});
+
 // A refresh sends the list read, then the read by root. A list answer that lands first and still
 // leaves the root out renders nothing, so the read by root's answer is not drawn behind that render
 // and the reads its commit would start.
@@ -3261,6 +3329,30 @@ test("an Agent conversation of hundreds of replies draws its first 40, then the 
   expect(laterPlace(body)).not.toBeNull();
   drawTheRest(body, frames);
   expect(drawnTurns(body)).toBe(201);
+});
+
+test("an issue message conversation of hundreds of replies draws its first 40, then the rest in the frames after", async () => {
+  const frames = heldFrames();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const onIssue = { issue_key: "CORE-1", target: null };
+  spy("getMessage", {
+    message: message("message-1", "Have a look at the build", onIssue),
+    replies: longReplies(200, (id, body, created_at) =>
+      message(id, body, { ...onIssue, created_at, in_reply_to: "message-1" })
+    ),
+  } satisfies MessageRead);
+  renderCard(
+    commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: "message-1" })
+  );
+
+  const body = await screen.findByTestId("inbox-thread-message");
+  await waitFor(() => expect(drawnTurns(body)).toBeGreaterThan(0));
+  expect(drawnTurns(body)).toBe(41);
+  expect(laterPlace(body)).not.toBeNull();
+  const firstReply = body.querySelector('[data-inbox-thread-turn="reply-0"]');
+  drawTheRest(body, frames);
+  expect(drawnTurns(body)).toBe(201);
+  expect(body.querySelector('[data-inbox-thread-turn="reply-0"]')).toBe(firstReply);
 });
 
 // Text 14 px on 20 px lines, about 7 px a character, fills a screen of the widest layout (1440 ×
@@ -4291,6 +4383,50 @@ for (const own of OWN_READS) {
       }
     });
   }
+}
+
+for (const own of OWN_READS.filter(({ kind }) => kind === "issue message" || kind === "comment")) {
+  test(`an event's refresh reads an open ${own.kind} thread before its issue and the Inbox list`, async () => {
+    // An observer that reports nothing: the thread stands on screen, as it does on the page until
+    // the browser's first report.
+    const intersections = installIntersectionObserver();
+    spy("listMyReplies", {
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const inbox = new QueryObserver(client, inboxThreadsQuery()).subscribe(() => {});
+    renderCard(own.open(), client);
+    const begun = fetchesBegun(client);
+    const event = {
+      actor: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:06Z",
+      id: 1,
+      notify: false,
+      seq: 1,
+      ...own.event,
+    } as unknown as DispatchEvent;
+    try {
+      await screen.findByText("Words before the event");
+      await onFakeClock(async () => {
+        await jump(MIN_REFETCH_INTERVAL_MS);
+        begun.hashes.splice(0);
+        await act(async () => {
+          refreshQueries(client, eventRefreshTargets(event, "alice"));
+          await settle();
+        });
+      });
+      expect(begun.hashes[0]).toBe(hashKey(own.keys[0]));
+    } finally {
+      inbox();
+      begun.stop();
+      intersections.restore();
+    }
+  });
 }
 
 test("a focused thread draws before its issue read answers", async () => {
