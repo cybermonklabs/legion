@@ -117,7 +117,8 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 }
 
 // 20261105145243's trigger re-indexes an issue when its primary document gains a version, which
-// is the only write that changes the issue's vector without touching the issue's own row.
+// is the only write that changes the issue's vector without touching the issue's own row. At the
+// head (20261220105300) the trigger records the issue owed, and the owed write re-indexes it.
 func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,6 +136,7 @@ func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 	`, key); err != nil {
 		t.Fatalf("write a second version: %v", err)
 	}
+	writeAllOwedIssueSearch(t, ctx, store)
 
 	if !matchesIssue(t, ctx, store, key, "Tyrrhenian") {
 		t.Error("the version's words did not reach the issue's vector")
@@ -149,7 +151,9 @@ func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
 // time over the same latest version. The issue ends with the vector the schema before the change
 // wrote, byte for byte, so the change is the count alone. Each re-vector is an update of the
 // issue's search, which 20261101182522's trigger records in search_term_queue, so the queue
-// counts them. The second case's latest version holds no markdown (an image), which fires no
+// counts them. At the head (20261220105300) the trigger records the issue owed and the owed write
+// makes that update, so on the head's schema the test runs the owed writes before it counts and
+// after the insert. The second case's latest version holds no markdown (an image), which fires no
 // trigger; the version below it still re-vectors the issue, over that image version as before.
 // The third inserts a version below one the document already holds: it re-vectors nothing, where
 // the old body rewrote the vector the stored latest version already gave, so the vector is the
@@ -183,6 +187,12 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 						t.Fatalf("write the version the insert lands below: %v", err)
 					}
 				}
+				owed := func() {
+					if version == latestVersion {
+						writeAllOwedIssueSearch(t, ctx, store)
+					}
+				}
+				owed()
 				var queued int
 				count := `select count(*) from search_term_queue where kind = 'issue' and issue_key = $1`
 				if err := store.Pool.QueryRow(ctx, count, key).Scan(&queued); err != nil {
@@ -192,6 +202,7 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 					`insert into artifact_versions (artifact_id, number, markdown, mime, authors)`+test.versions, key); err != nil {
 					t.Fatalf("insert the versions in one statement: %v", err)
 				}
+				owed()
 				var after int
 				if err := store.Pool.QueryRow(ctx, count, key).Scan(&after); err != nil {
 					t.Fatalf("count the issue's queued re-vectors: %v", err)
