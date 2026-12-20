@@ -725,10 +725,14 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 // history kept, but for the completion's time and verdict, the report's two fields the settle's
 // rejoin of a waiting task reads (settleAttestations). The kept report so serves only as that rejoin's
 // trigger: no round reads it as a report on the new join, and no decision from before the rejoin
-// stays to decide that round. One decision stays: a person's approval on a row that holds only a
-// kept completion (unreported), which waited for a report on the join this rejoin replaces; it stays
-// held for the report of the new join.
+// held for the report of the new join. A row whose failure stood and was recorded as a defect
+// (MainFailureRecorded) keeps its report whole, with its mark: that failure holds no task, so this
+// rejoin is of a join that moved, not of the failure, and the fail stands in the step's report
+// (R7). The mark's own attempt is of the join before this one, so it drives no later rejoin.
 func rejoinedRow(row Row) Row {
+	if row.MainFailureRecorded {
+		return row
+	}
 	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
 	if unreported(row) && row.Decision.State == DecisionApproved {

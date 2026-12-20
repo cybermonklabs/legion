@@ -275,15 +275,22 @@ func mergedFailure(s State, t Task, row Row) bool {
 		row.MainFailureAttempt == t.JoinAttempt
 }
 
-// mayRejoinAttester leaves a recorded failure's report in place for its source entry and join
-// attempt, including after the task advances to another step.
+// mayRejoinAttester says whether the failure of t's own step, where it stood and was recorded as a
+// defect (mergedFailure), does not hold the rejoin the settle is about to make: that failure sends
+// no task back, so it is no reason to read t's inputs again, and its report stays (R7). It holds
+// only the rejoin its own row's failure would drive, at t's place: a join no longer current reads
+// the inputs again whatever the row says, and that rejoin's new attempt retires the mark.
 func mayRejoinAttester(s State, t Task) bool {
-	for _, row := range s.Rows {
-		if row.Task == t.ID && row.Place <= t.At && mergedFailure(s, t, row) {
-			return false
-		}
+	return !mergedFailure(s, t, rowAt(s.Rows, t.ID, t.At, stepRole(t)))
+}
+
+// stepRole is the role of the step t stands at, "" where t stands at no step.
+func stepRole(t Task) string {
+	step, ok := stepAt(t, t.At)
+	if !ok {
+		return ""
 	}
-	return true
+	return step.Role
 }
 
 // recordMergedDefects records each named task on main, and marks this run's failure only where all
@@ -1078,7 +1085,7 @@ func (st *stepping) settleAttestations() {
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
-		if !implements(t) && ready && t.At != 0 && mayRejoinAttester(st.s, t) &&
+		if !implements(t) && ready && t.At != 0 &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti)
@@ -1102,7 +1109,8 @@ func (st *stepping) settleAttestations() {
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
 		// report (rejoinedRow).
-		if !implements(t) && mayRejoinAttester(st.s, t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
+		if !implements(t) && (!joinedCurrent(settled.Tasks, t) ||
+			mayRejoinAttester(st.s, t) && (rejected || unreported(row))) {
 			st.rejoinAttester(ti)
 			continue
 		}
