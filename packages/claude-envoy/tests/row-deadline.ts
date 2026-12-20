@@ -30,19 +30,31 @@ export function rowStarted(): void {
   rowStartedAt = performance.now()
 }
 
-/** What a stream has carried so far, read as it arrives, so a wait that gives up can say it. */
-export function collected(stream: ReadableStream<Uint8Array>): {
+/** A stream read as it arrives (`collected`). */
+export interface Collected {
+  /** What the stream has carried so far. */
   readonly text: () => string
+  /** Settles with all it carried once the stream ends, or once `cancel` ends the read. */
   readonly ended: Promise<string>
-} {
+  /** Ends the read where it is, so `ended` settles though a writer still holds the stream. */
+  readonly cancel: () => void
+}
+
+/** What a stream has carried so far, read as it arrives, so a wait that gives up can say it. */
+export function collected(stream: ReadableStream<Uint8Array>): Collected {
   let text = ""
   const decoder = new TextDecoder()
+  const reader = stream.getReader()
   const ended = (async () => {
-    for await (const chunk of stream) text += decoder.decode(chunk, { stream: true })
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      text += decoder.decode(chunk.value, { stream: true })
+    }
     text += decoder.decode()
     return text
   })()
-  return { text: () => text, ended }
+  // A failed read is `ended`'s to report.
+  const cancel = () => void reader.cancel().catch(() => undefined)
+  return { text: () => text, ended, cancel }
 }
 
 /** The milliseconds left until a wait here gives up, `NAMED_BEFORE_GUARD_MS` before the row's

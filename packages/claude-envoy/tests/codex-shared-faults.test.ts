@@ -7,7 +7,6 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -22,6 +21,12 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import {
+  commandLine,
+  killProcess,
+  type Owned,
+  processesWhere,
+} from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
@@ -52,14 +57,7 @@ import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
-import {
-  killProcess,
-  type Owned,
-  ownedNow,
-  runStops,
-  type Stop,
-  throwFirst,
-} from "./cleanup-sequence"
+import { runStops, type Stop, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -78,18 +76,11 @@ const controlDirectory = temporaryDirectories(controlPrefix, {
  *  made here. */
 const readsAnything = process.getuid?.() === 0
 
-/** Each separate standby (`--codex-standby`) an owner whose bundle is `bundle` started, from
- *  /proc. */
+/** Each separate standby (`--codex-standby`) an owner whose bundle is `bundle` started. */
 function standbysOf(bundle: string): Owned[] {
-  return readdirSync("/proc").flatMap((name) => {
-    if (!/^\d+$/.test(name)) return []
-    let args: string[]
-    try {
-      args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
-    } catch {
-      return []
-    }
-    return args.includes(bundle) && args.includes("--codex-standby") ? ownedNow(Number(name)) : []
+  return processesWhere((pid) => {
+    const args = commandLine(pid)
+    return args.includes(bundle) && args.includes("--codex-standby")
   })
 }
 
@@ -498,7 +489,8 @@ describe("a shared owner's standby startup failures", () => {
   const stops: Stop[] = []
   afterEach(async () => {
     // The preload's mark at the row body's end forgets the row's guard, so a stop that waits
-    // through the shared wait (`waitFor`) ends by this hook's own 30 s, naming what it waited for.
+    // through the shared wait (`waitFor`, `settled`) ends by this hook's own 30 s, naming what it
+    // waited for.
     useRowGuard(30_000)
     await runStops(stops)
   }, 30_000)
@@ -798,7 +790,7 @@ describe("a shared owner's standby startup failures", () => {
     // Ends the row's thread and its owner, each wait by name. Once one of them fails, it kills the
     // owner and each separate standby its bundle started, then waits plainly only for the owner's
     // exit, which the kill makes certain, and stops the hub and the listener waiting on nothing a
-    // client does.
+    // client does. No killed standby is waited for: a SIGKILLed process writes nothing more.
     stops.push(async () => {
       const failures: unknown[] = []
       try {
@@ -824,6 +816,8 @@ describe("a shared owner's standby startup failures", () => {
         owner.kill("SIGKILL")
         for (const standby of standbysOf(bundle)) killProcess(standby)
         await owner.exited
+        // Again once the owner is gone, for a standby it was starting as it died.
+        for (const standby of standbysOf(bundle)) killProcess(standby)
       } catch (error) {
         failures.push(error)
       } finally {

@@ -25,6 +25,14 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import {
+  commandLine,
+  killProcess,
+  type Owned,
+  processesWhere,
+  procStat,
+  runs,
+} from "@legion/test-fixtures/process-end"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
@@ -57,28 +65,19 @@ import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import {
-  afterKill,
-  killProcess,
-  type Owned,
-  ownedNow,
-  procStat,
-  runStops,
-  runs,
-  type Stop,
-  throwFirst,
-} from "./cleanup-sequence"
+import { afterKill, runStops, type Stop, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
+import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
 /** Bun's timeout of the cleanup hook, and the row guard its stops' named waits end by: one value,
- *  so that a stop's named wait gives up by name before Bun ends the hook, and that stop's kill,
- *  with its plain waits for what the kill makes certain, still ends before it. */
+ *  so that a stop's named wait gives up by name before Bun ends the hook, and that stop's kill and
+ *  its plain waits for what the kill makes certain run in the margin the shared wait leaves before
+ *  the guard, max(1 s, guard / 20): 3 s here. */
 const CLEANUP_GUARD_MS = 60_000
 // Registered before the directory makers: Bun runs a file's `afterEach` hooks in the order they
 // were registered, and a server still running when its directory is removed writes its state back
@@ -120,69 +119,28 @@ interface Deregistration {
   readonly instance: string | null
 }
 
-/** Process `pid`'s children, from each `/proc/<pid>/task/<tid>/children`. */
-function childrenOf(pid: number): Owned[] {
-  let tasks: string[]
-  try {
-    tasks = readdirSync(`/proc/${pid}/task`)
-  } catch {
-    return []
-  }
-  return tasks.flatMap((task) => {
-    let children: string
-    try {
-      children = readFileSync(`/proc/${pid}/task/${task}/children`, "utf8")
-    } catch {
-      return []
-    }
-    return (children.match(/\d+/g) ?? []).map(Number).flatMap(ownedNow)
-  })
-}
-
-/** Kills `child` if it still runs, its own children first: they leave its tree once it is gone. */
-function killNow(child: Subprocess): void {
-  if (child.exitCode !== null || child.signalCode !== null) return
-  for (const each of childrenOf(child.pid)) killProcess(each)
-  child.kill("SIGKILL")
-}
-
-/** The processes of process group `group` but its zombies, from each `/proc/<pid>/stat`. */
+/** The processes of process group `group` but its zombies. */
 function groupOf(group: number): Owned[] {
-  return readdirSync("/proc").flatMap((name) => {
-    if (!/^\d+$/.test(name)) return []
-    const stat = procStat(Number(name))
+  return processesWhere((pid) => {
+    const stat = procStat(pid)
     return stat?.group === group && stat.state !== "Z"
-      ? [{ pid: Number(name), start: stat.start }]
-      : []
   })
 }
 
 /** Whether process `pid` is a separate standby (`--codex-standby`), from its command line. */
 function isSeparateStandby(pid: number): boolean {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes("--codex-standby")
-  } catch {
-    return false
-  }
+  return commandLine(pid).includes("--codex-standby")
 }
 
 /** The separate standbys of the app server that is process `pid`, started at `started`
- *  (`--codex-standby <pid> <started>`), from /proc: the start tells it from a later process that
- *  took the pid. One a plugin server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is
- *  no child of the app, and in no group of the app's. */
+ *  (`--codex-standby <pid> <started>`): the start tells it from a later process that took the pid.
+ *  One a plugin server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is no child of
+ *  the app, and in no group of the app's. */
 function standbysOf(pid: number, started: string): Owned[] {
-  return readdirSync("/proc").flatMap((name) => {
-    if (!/^\d+$/.test(name)) return []
-    let args: string[]
-    try {
-      args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
-    } catch {
-      return []
-    }
+  return processesWhere((each) => {
+    const args = commandLine(each)
     const at = args.indexOf("--codex-standby")
     return at >= 0 && args[at + 1] === String(pid) && args[at + 2] === started
-      ? ownedNow(Number(name))
-      : []
   })
 }
 
@@ -285,14 +243,14 @@ async function startSharedAppServer(
     TMUX_PANE: "%999",
     ...NO_TRANSPILER_CACHE,
   }
-  const readers: { readonly text: () => string; readonly ended: Promise<string> }[] = []
+  const readers: Collected[] = []
   /** Reads `stream` from the spawn on (`collected`). A read that fails fails the stop's wait for
    *  its end, as a hook's failed read fails `hookExit`; until then it is held, not unhandled. */
-  const read = (stream: ReadableStream<Uint8Array>): Promise<string> => {
+  const read = (stream: ReadableStream<Uint8Array>): Collected => {
     const reader = collected(stream)
     reader.ended.catch(() => undefined)
     readers.push(reader)
-    return reader.ended
+    return reader
   }
   /** Everything the stand-in app server's processes and the spawned standbys wrote to stderr. */
   const stderr = (): string => readers.map((reader) => reader.text()).join("")
@@ -320,7 +278,8 @@ async function startSharedAppServer(
       stdout: "ignore",
       stderr: "pipe",
       // A process group of its own, which each plugin server and its children stay in when the
-      // shell dies first and they are re-parented: the stop's kill of the group reaches them all.
+      // shell dies first and they are re-parented, so the stop's kill of the group reaches each one
+      // that has not called `setsid`.
       detached: true,
     },
   )
@@ -348,15 +307,15 @@ async function startSharedAppServer(
       "the standbys of the stand-in app server to end",
       () => standbysOf(app.pid, started).length === 0,
     )
-    await settled("the stand-in app server's stderr to end", appStderr)
+    await settled("the stand-in app server's stderr to end", appStderr.ended)
     listener.stop(true)
     await settled("the stand-in NATS hub to stop", hub.stop())
   }
   /**
    * Kills every process the stand-in owns, whether or not the shell still runs, and gives each
-   * back: its process group, which holds every plugin server and the children each started however
-   * they were re-parented; each registered server by the pid and start its entry names, since one
-   * that calls `setsid` leaves the group; and each standby, which runs in a group of its own.
+   * back: its process group; each registered server by the pid and start its entry names, a second
+   * net that finds a server even once it has left the group (`setsid`); and each standby, which
+   * runs in a group of its own.
    */
   const killEverything = (): Owned[] => {
     const members = groupOf(app.pid)
@@ -365,14 +324,9 @@ async function startSharedAppServer(
     for (const each of killed) killProcess(each)
     return killed
   }
-  /**
-   * Kills every process the stand-in owns (`killEverything`), then waits plainly only for what
-   * that kill makes certain: the shell's exit; the end of each killed process, and then a look
-   * that kills any standby a killed server started before it died, until a look finds none; and
-   * the end of the shell's stderr, every holder of which is then gone. The hub and the listener
-   * then stop, waiting on nothing a client does, whatever an earlier step threw. Each failure goes
-   * into `failures`, behind those already there.
-   */
+  /** The kill phase. It looks for standbys again only once every killed process has ended, so a
+   *  standby a killed server was starting as it died is found once it runs. Each failure goes into
+   *  `failures`, behind those already there. */
   const stopByKill = async (failures: unknown[]): Promise<void> => {
     try {
       const killed = killEverything()
@@ -384,7 +338,11 @@ async function startSharedAppServer(
         killed.push(...found)
         return found.length === 0
       })
-      await appStderr
+      // Cancelled, not read to its end: a holder the kill did not reach (in no group of the app's,
+      // registered nowhere and no standby) would keep the pipe open, and the failure's message
+      // already carries the state.
+      appStderr.cancel()
+      await appStderr.ended
     } catch (error) {
       failures.push(error)
     } finally {
@@ -601,7 +559,7 @@ async function startSharedAppServer(
     stops.push(async () => {
       killGroup(standby.pid)
       await standby.exited
-      await standbyStderr
+      await standbyStderr.ended
     })
     return standby
   }
@@ -1469,11 +1427,12 @@ interface HookExit {
 }
 
 /**
- * The exit of a hook process the row started, waited for until the row's deadline. Before the
- * wait, the hook joins the row's cleanup, which kills it and its children if it still runs
- * (`killNow`), and then awaits its exit and the end of its stderr, which that kill makes certain.
- * Its stderr is read from its spawn, so a wait that gives up says what it wrote, and a read that
- * fails fails the wait.
+ * The exit of a hook process the row started, waited for until the row's deadline. Each row spawns
+ * its hook `detached: true`, so the hook leads a process group of its own. Before the wait, the hook
+ * joins the row's cleanup, which kills that group, whether or not the hook has exited: the hook and
+ * every child that stayed in its group, the holders of its stderr. So the cleanup's plain waits for
+ * its exit and the end of its stderr end. Its stderr is read from its spawn, so a wait that gives
+ * up says what it wrote, and a read that fails fails the wait.
  */
 async function hookExit(
   hook: Subprocess & { readonly stderr: ReadableStream<Uint8Array> },
@@ -1482,7 +1441,7 @@ async function hookExit(
   const stderr = collected(hook.stderr)
   const exited = Promise.all([hook.exited, stderr.ended])
   stops.push(async () => {
-    killNow(hook)
+    killGroup(hook.pid)
     await hook.exited
     await stderr.ended
   })
@@ -1555,6 +1514,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
         },
         stdout: "ignore",
         stderr: "pipe",
+        detached: true,
       },
     )
     const hooksExit = await hookExit(
@@ -1672,6 +1632,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       ),
       stdout: "ignore",
       stderr: "pipe",
+      detached: true,
     })
     const { code: exitCode, stderr } = await hookExit(hook, "the blocked SessionStart")
     expect(exitCode).toBe(0)
@@ -1753,6 +1714,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       ),
       stdout: "ignore",
       stderr: "pipe",
+      detached: true,
     })
     const { code: exitCode, stderr } = await hookExit(
       hook,
@@ -1809,6 +1771,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       ),
       stdout: "ignore",
       stderr: "pipe",
+      detached: true,
     })
     const { code: exitCode, stderr } = await hookExit(
       hook,
