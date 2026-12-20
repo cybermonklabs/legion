@@ -2,7 +2,9 @@ name: CodeQL
 
 # CodeQL scans the published main branch on pushes and on the weekly schedule.
 # Pull requests and merge groups run no analysis. Findings arrive after merge.
-# why: .github/ci-notes/codeql.md#why-only-main-is-scanned
+# Main's ruleset has no code_scanning rule, which would hold a pull request until a CodeQL run that
+# none starts reports. GitHub's default setup for code scanning stays off: while it owns the
+# repository's code scanning, GitHub refuses every upload of this workflow.
 #
 # Shell and SQL have no analyzer here.
 on:
@@ -138,7 +140,6 @@ jobs:
               exit 1
             fi
           done
-      # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
       - name: Delete the module zips
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
         run: .github/scripts/go-cache-working-set.sh zips
@@ -200,7 +201,7 @@ jobs:
 
   # The codeql-gomod entries analyze's save superseded, deleted after that save step runs, also
   # when the analysis after the save failed.
-  # why: .github/ci-notes/codeql.md#what-gomod-superseded-deletes
+  # A job of its own, so the token that may delete caches stays out of the analysis job.
   gomod-superseded:
     needs: analyze
     if: ${{ !cancelled() && needs.analyze.outputs.gomod-saved == 'success' }}

@@ -142,15 +142,19 @@ function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | 
   };
 }
 
-/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations. */
+/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations.
+ *  Only the `code` element is copied and coloured. A code block's `pre` is the box that scrolls
+ *  sideways and keeps the block's Tab stop, so it stays in place: the reader's focus, scroll and
+ *  selection stay on it, and so does a key's scroll that is still animating as the colours arrive.
+ *  A copied box starts at 0 and would lose that scroll. */
 export function drawCodeHighlights(root: HTMLElement): () => void {
   const cancels: (() => void)[] = [];
   for (const code of root.querySelectorAll<HTMLElement>(
     "pre[data-language] > code, code[data-language]"
   )) {
-    const source = code.parentElement?.tagName === "PRE" ? code.parentElement : code;
-    if (drawnSources.has(source)) continue;
-    const language = code.dataset.language ?? source.dataset.language ?? "";
+    if (drawnSources.has(code)) continue;
+    const block = code.parentElement?.tagName === "PRE" ? code.parentElement : code;
+    const language = code.dataset.language ?? block.dataset.language ?? "";
     const text = code.textContent ?? "";
     cancels.push(
       requestCodeHighlighting(text, language, (tokens) => {
@@ -158,19 +162,18 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
           tokens === undefined ||
           tokens.length === 0 ||
           code.textContent !== text ||
-          !root.contains(source)
+          !root.contains(code)
         )
           return;
-        const colored = source.cloneNode(true) as HTMLElement;
-        // Proof's block serializer draws pre with one code child; previews draw code alone.
-        colorCode(source === code ? colored : (colored.firstElementChild as HTMLElement), tokens);
-        drawnSources.set(colored, source);
-        // The clone starts unscrolled and unselected; the reader's sideways scroll and selection carry over.
-        const { scrollLeft } = source;
-        const putSelectionOn = keepSelection(source);
-        // A wide block is a Tab stop: a reader on it stays there once its colours arrive.
-        const heldFocus = source.contains(source.ownerDocument.activeElement);
-        source.replaceWith(colored);
+        const colored = code.cloneNode(true) as HTMLElement;
+        colorCode(colored, tokens);
+        drawnSources.set(colored, code);
+        // A compact preview draws its code alone, so there the copy is the box the reader is on.
+        // It starts unscrolled, unselected and unfocused, so the scroll, selection and focus carry over.
+        const { scrollLeft } = code;
+        const putSelectionOn = keepSelection(code);
+        const heldFocus = code.contains(code.ownerDocument.activeElement);
+        code.replaceWith(colored);
         if (heldFocus) colored.focus({ preventScroll: true });
         putSelectionOn?.(colored);
         if (scrollLeft !== 0) colored.scrollLeft = scrollLeft;

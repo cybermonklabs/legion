@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+    A phase task no longer waits on the background work of a worker whose work on the issue is over.
+    Before, a worker's running job held every other role's phase task in the working copy they
+    share for as long as its session reported it, so a worker that kept a watcher running after
+    its step ended held the issue's later tasks with no end, and the roles that waited kept the
+    old run. Now only the architect and a worker that works an open step of the issue's current
+    run, other than its retro, hold another role's task with their background work. Every claim's
+    turns still hold it. A worker that handed off while a subagent or job of its own still writes
+    in the shared working copy no longer holds the next role's task, so what it writes after the
+    adoption lands in the next role's commit.
+time: 2026-12-20T03:58:57Z
+custom:
+    Issue: INFRA-3570

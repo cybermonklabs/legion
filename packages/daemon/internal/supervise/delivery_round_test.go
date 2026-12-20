@@ -8,14 +8,14 @@ import (
 )
 
 // The one place each prompt of a delivery is composed (Delivery.message) ends each task of the
-// reviewer with the daemon's two sentences of its review round. A task that says it holds them
+// reviewer with the daemon's sentence of its review round. A task that says it holds it
 // (RoundNamed), as each the workflow queues for the reviewer does, is sent as it stands; a task of
-// the reviewer that does not say so is given them naming no commit and no entry, though its own
-// text ends with words of the same shape: a task the release before queued, or an operator's. A
-// task of another role, and the relaunch's record, which is no task, are sent as they are.
-func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) {
+// the reviewer that does not say so is given it naming no commit, though its own text ends with
+// words of the same shape: a task the release before queued, or an operator's. A task of another
+// role, and the relaunch's record, which is no task, are sent as they are.
+func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	t.Parallel()
-	const task = "Continue. Phase: reviewing. Reason: as requested. Last reviewed commit: 5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c. Review entry: 2."
+	const task = "Continue. Phase: reviewing. Reason: as requested. Last reviewed commit: 5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c."
 	for _, tc := range []struct {
 		name     string
 		role     claim.Role
@@ -23,11 +23,11 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 		want     string
 	}{
 		{name: "a reviewer's task with no fact", role: claim.RoleReviewer, delivery: Delivery{ID: "outbox:1", Task: task},
-			want: task + reviewround.Sentences("", 0)},
+			want: task + reviewround.RoundSentence("")},
 		{name: "a reviewer's task that names its round", role: claim.RoleReviewer, delivery: Delivery{ID: "outbox:2", Task: task, RoundNamed: true},
 			want: task},
 		{name: "an operator's task to the reviewer", role: claim.RoleReviewer, delivery: Delivery{ID: "OPERATORID", Task: "look again"},
-			want: "look again" + reviewround.Sentences("", 0)},
+			want: "look again" + reviewround.RoundSentence("")},
 		{name: "another role's task", role: claim.RoleImplementer, delivery: Delivery{ID: "outbox:3", Task: task},
 			want: task},
 		{name: "the relaunch's record to the reviewer", role: claim.RoleReviewer, delivery: Delivery{ID: relaunchTaskID(), Task: "the record"},
