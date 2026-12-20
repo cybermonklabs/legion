@@ -83,11 +83,20 @@ func newRelayRigPatient(t *testing.T) *relayRig {
 // soon a route answers.
 func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 	t.Helper()
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	rig.relays.setOwned(true)
+	return rig, fake
+}
+
+// newRelayRigUnownedOnFakeClock is newRelayRigOnFakeClock for a task that does not hold its
+// machine's durable binding yet (newRelayRigUnowned): no relay starts until the test calls
+// rig.relays.setOwned(true).
+func newRelayRigUnownedOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
+	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
 	holdRouteBounds(rig.deps)
-	rig.relays.setOwned(true)
 	return rig, fake
 }
 
@@ -2210,17 +2219,32 @@ func openNextOwnerPull(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 // framesAtOneInstant is how many frames holdFramesAtOneInstant has the relay hold.
 const framesAtOneInstant = 16
 
-// holdFramesAtOneInstant registers sessionID through rig, whose relay runs on fake, stores
+// holdFramesAtOneInstant registers sessionID through rig, whose relay runs on fake and which holds
+// no durable binding yet (newRelayRigUnownedOnFakeClock), gives rig the binding, stores
 // framesAtOneInstant messages for the session, and returns its stand-in, which received every one
 // and answered none, with their stream sequences in the order stored. The relay holds every one as
 // a frame stamped at fake's one instant, which nothing moves, and the helper returns once the
 // relay's pull has armed its receipt deadline (relayReceiptWait) on fake, a deadline that then
 // never passes, so the relay neither pauses nor sends anything more on its own.
+//
+// The session registers before rig gains the binding, so no wake waits on the relay's run, and a
+// pull of the run that fails waits on fake for its retry backoff, which never passes
+// (relayRun.waitRetry). A wake would end that wait at once and restart the run at the ack floor.
+// Registered on a rig that relays already, the session's entry write starts the run, and the loop
+// can hear the registration after that run's restart started its pull and dropped the wakes
+// waiting then (relayRun.dropWake); the registration's wake then stays waiting on the run
+// (relayRun.wake). Registered first, the loop applies the registration's notice before the gain or
+// with it, while the session has no run, and whichever of that notice and the gain starts the run,
+// the run takes no wake (sessionRelays.apply).
 func holdFramesAtOneInstant(t *testing.T, rig *relayRig, fake *clocktest.Fake, sessionID string) (*sessionStandIn, []uint64) {
 	t.Helper()
+	if rig.relays.owned.Load() {
+		t.Fatalf("the rig holds its machine's durable binding before %s registers, want it unowned (newRelayRigUnownedOnFakeClock)", sessionID)
+	}
 	now := fake.Now()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.relays.setOwned(true)
 	items := make([]contracts.Envelope, 0, framesAtOneInstant)
 	stored := make([]uint64, 0, framesAtOneInstant)
 	for range framesAtOneInstant {
@@ -2235,6 +2259,9 @@ func holdFramesAtOneInstant(t *testing.T, rig *relayRig, fake *clocktest.Fake, s
 			if !frame.sentAt.Equal(now) {
 				t.Fatalf("seq %d was stamped %s, want the same fake time as every frame: %s", sent.seq, frame.sentAt, now)
 			}
+			if len(frame.run.resume) != 0 {
+				t.Fatalf("the run that sent seq %d holds a wake, which would restart it at the ack floor at its next failed pull whatever the clock reads", sent.seq)
+			}
 		})
 	}
 	fake.AwaitArmedAt(t, "the pull's receipt deadline", now.Add(relayReceiptWait))
@@ -2248,7 +2275,7 @@ func holdFramesAtOneInstant(t *testing.T, rig *relayRig, fake *clocktest.Fake, s
 // restore stream order itself.
 func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	sessionID := "ses_relay_tied_" + id.New()
 	_, stored := holdFramesAtOneInstant(t, rig, fake, sessionID)
 
