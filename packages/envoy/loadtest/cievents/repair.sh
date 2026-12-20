@@ -40,7 +40,17 @@ SECRET=ci-repair-test-secret
 PIDS=()
 RUNNER=
 
-unknown() { printf 'UNKNOWN: %s\n' "$*" >&2; exit 2; }
+# The pod's $OUT is gone when the Job ends, so a stop prints the tail of each log it names.
+unknown() {
+  local word
+  for word in $*; do
+    [ -f "$word" ] || continue
+    printf -- '--- %s, last 60 lines:\n' "$word" >&2
+    tail -60 "$word" >&2
+  done
+  printf 'UNKNOWN: %s\n' "$*" >&2
+  exit 2
+}
 failed() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 cleanup() {
   local p
