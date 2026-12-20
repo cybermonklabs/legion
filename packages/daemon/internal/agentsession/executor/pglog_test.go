@@ -87,6 +87,22 @@ func (p *pgLog) plan(t *testing.T, sid uuid.UUID, call string) {
 	}
 }
 
+// cancel writes the driver's cancel_applied for turn, after which the log refuses a tool_started of
+// the turn's calls.
+func (p *pgLog) cancel(t *testing.T, sid uuid.UUID, turn int) {
+	t.Helper()
+	ev, err := event.New(event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: turn, Killed: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	epoch := p.epochs[sid]
+	p.mu.Unlock()
+	if _, err := p.Write(testwait.Context(t), sid, epoch, ev); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // events is every event of the session's log of kind for call, in order.
 func events[T any](t *testing.T, p *pgLog, sid uuid.UUID, kind event.Kind, call func(T) string, want string) []T {
 	t.Helper()

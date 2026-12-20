@@ -1,0 +1,308 @@
+// Package driver is the lease holder of harness sessions. It hears each session's log through
+// sessionlog's Wake, takes the session's lease, rebuilds the pure core's State from the newest
+// checkpoint and the events after it, and carries out the core's effects: fenced writes to the
+// log, model calls, the executor's Run, Kill and Reconcile, and the driver-side tools. A session
+// stays in a driver's memory only while it has work; once its turn ended and nothing waits, the
+// driver releases its lease and forgets it.
+//
+// The core's rules are in internal/core/agentsession's package doc; this package keeps the
+// driver's side of them:
+//
+//   - It feeds the log's events to Step in seq order, its own included, as it reads them back:
+//     after each write it reads the log from the last seq it fed.
+//   - On acquire it writes nothing before the executor answered Reconcile, which also tells the
+//     executor the new epoch, so a Run of an older holder can start nothing afterwards.
+//   - A model call runs beside the session's loop, which meanwhile feeds nothing: the attempts the
+//     call records are judged once it returns, so a failed attempt that another model follows is
+//     no end of the turn. A cancel request read during the call cancels it.
+//   - A failed fenced write, a refused renewal, or Stop without a renewal loses the lease: Step
+//     gets LeaseLost and the driver writes and starts nothing more for the session.
+package driver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+)
+
+// The lease timing of the spec: a lease lasts 30 s by the database's clock (sessionlog.Config),
+// its holder renews it every 5 s and stops after 20 s without a renewal; the other 10 s cover
+// clock drift and slow writes.
+const (
+	DefaultRenew = 5 * time.Second
+	DefaultStop  = 20 * time.Second
+	// DefaultModelTime bounds one model attempt, its one retry included.
+	DefaultModelTime = 10 * time.Minute
+	// DefaultDepth is the recursion limit of a root session created with none.
+	DefaultDepth = 3
+)
+
+// Config is a driver's setting. Log, Executor, Owner and Agents are required.
+type Config struct {
+	Log sessionlog.Log
+	// Executor answers the executor protocol of the executor a workspace names by id: the one in
+	// this process, or a client of one apart. sessionlog.ErrNoExecutor says the id is unknown.
+	Executor func(ctx context.Context, id string) (executor.Commander, error)
+	// Model makes one model call; nil is agentloop.Call. Tracer takes each call's span; nil is
+	// the global tracer provider's.
+	Model  modelcall.Caller
+	Tracer trace.Tracer
+	// Clock times renewals and the stop; nil is clock.Real().
+	Clock clock.Clock
+	// Owner names this driver on each lease it takes.
+	Owner string
+	// Agents reads the agent definition file the driver's deployment holds under name, for a
+	// session whose row names no definition digest and for each task call.
+	Agents func(name string) ([]byte, error)
+	// Deployment resolves a definition's models; SkillDirs hold the skills a definition names;
+	// Rules are the rules every request carries after the role prompt.
+	Deployment agentdef.Deployment
+	SkillDirs  []string
+	Rules      []string
+	// ToolEnv is the environment of every tool process, under the session's own Env. The
+	// driver's own environment never reaches a tool.
+	ToolEnv map[string]string
+	// Depth is the recursion limit of a root session whose row holds none; DefaultDepth when 0.
+	Depth int
+	// Renew is how often a held lease is renewed, and Stop how long without a renewal the driver
+	// keeps a session before it gives the lease up as lost.
+	Renew, Stop time.Duration
+	// ModelTime bounds each model attempt; OutputTokens bounds each reply (0 is the provider's).
+	ModelTime    time.Duration
+	OutputTokens int
+	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
+	// before the model call; 0 compacts only on a client's request.
+	CompactAt int
+	// ShakeMinBytes is the smallest tool output a shake clears.
+	ShakeMinBytes int
+	// Stepped, when set, is called just before each Step the driver makes for a session, with the
+	// state Step is given and the event, in order: the simulation records what its drivers fed.
+	Stepped func(sid uuid.UUID, from core.State, e core.Event)
+	Logger  *slog.Logger
+}
+
+// LiveSink takes what a gateway in this process streams to its clients beside the log: each
+// reply's text as it streams, the failure of an attempt the next model follows (so a client can
+// mark the text it already showed), each event the driver commits, and each wait a model call
+// makes on a provider's limit.
+type LiveSink interface {
+	Delta(session uuid.UUID, turn, step int, thought bool, text string)
+	AttemptFailed(session uuid.UUID, turn, step int, reason string)
+	Committed(e event.Event)
+	Wait(session uuid.UUID, turn int, until time.Time, reason string)
+}
+
+// ChildEnd is a child's end on its way to its parent: the input the parent's log took, and the
+// child's session_ended.
+type ChildEnd struct {
+	Parent, Child uuid.UUID
+	DeliveryID    string
+	Ended         event.SessionEnded
+}
+
+// ChildEndPublisher publishes a child's end beyond the parent's log, as Envoy does in a later
+// slice. The driver calls it after the parent's log took the end and before it marks the end
+// published, again on each acquire until it succeeds, so a receiver drops a repeat by DeliveryID.
+type ChildEndPublisher interface {
+	PublishChildEnd(ctx context.Context, end ChildEnd) error
+}
+
+// Option adds to a driver what its deployment compiles in.
+type Option func(*Driver)
+
+// WithLiveSink streams to a gateway in this process.
+func WithLiveSink(sink LiveSink) Option { return func(d *Driver) { d.live = sink } }
+
+// WithChildEndPublisher publishes children's ends beyond their parents' logs.
+func WithChildEndPublisher(p ChildEndPublisher) Option { return func(d *Driver) { d.publisher = p } }
+
+type noLive struct{}
+
+func (noLive) Delta(uuid.UUID, int, int, bool, string)   {}
+func (noLive) AttemptFailed(uuid.UUID, int, int, string) {}
+func (noLive) Committed(event.Event)                     {}
+func (noLive) Wait(uuid.UUID, int, time.Time, string)    {}
+
+type noPublisher struct{}
+
+func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil }
+
+// compactOrder is the compaction methods this release runs, in the default order's sequence:
+// remote, snapcompact and handoff come with later slices.
+var compactOrder = []event.Method{event.MethodShake, event.MethodSoft}
+
+// Driver holds the leases of the sessions that have work and drives each one.
+type Driver struct {
+	cfg       Config
+	live      LiveSink
+	publisher ChildEndPublisher
+
+	mu       sync.Mutex
+	sessions map[uuid.UUID]*entry
+	wg       sync.WaitGroup
+}
+
+// entry is a session this driver serves now. kick tells its loop to read the log again; once its
+// loop decided to leave, a kick sets again, and the session is served afresh after it left.
+type entry struct {
+	kick    chan struct{}
+	leaving bool
+	again   bool
+}
+
+// New checks cfg and fills its defaults.
+func New(cfg Config, opts ...Option) (*Driver, error) {
+	switch {
+	case cfg.Log == nil, cfg.Executor == nil, cfg.Owner == "", cfg.Agents == nil:
+		return nil, errors.New("driver: the config needs Log, Executor, Owner and Agents")
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = clock.Real()
+	}
+	if cfg.Renew <= 0 {
+		cfg.Renew = DefaultRenew
+	}
+	if cfg.Stop <= 0 {
+		cfg.Stop = DefaultStop
+	}
+	if cfg.Stop <= cfg.Renew {
+		return nil, fmt.Errorf("driver: Stop (%s) must be longer than Renew (%s)", cfg.Stop, cfg.Renew)
+	}
+	if cfg.ModelTime <= 0 {
+		cfg.ModelTime = DefaultModelTime
+	}
+	if cfg.Depth <= 0 {
+		cfg.Depth = DefaultDepth
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	for _, opt := range opts {
+		opt(d)
+	}
+	return d, nil
+}
+
+// Run serves every session Wake yields until ctx ends, then waits for each session's loop to
+// release its lease. A uuid.Nil, which Wake yields after it dialled again, kicks every session
+// this driver holds: a notification sent while Wake was down is lost, and Wake's sweep yields
+// only sessions with no live lease.
+func (d *Driver) Run(ctx context.Context) error {
+	wakes, err := d.cfg.Log.Wake(ctx)
+	if err != nil {
+		return fmt.Errorf("driver: listen for wakes: %w", err)
+	}
+	defer d.wg.Wait()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case sid, ok := <-wakes:
+			if !ok {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return errors.New("driver: Wake's channel closed")
+			}
+			if sid == uuid.Nil {
+				d.kickAll()
+				continue
+			}
+			d.Kick(ctx, sid)
+		}
+	}
+}
+
+// Kick has sid served: its loop reads the log again, or a new loop takes its lease.
+func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if e := d.sessions[sid]; e != nil {
+		if e.leaving {
+			e.again = true
+			return
+		}
+		select {
+		case e.kick <- struct{}{}:
+		default:
+		}
+		return
+	}
+	e := &entry{kick: make(chan struct{}, 1)}
+	d.sessions[sid] = e
+	d.wg.Add(1)
+	go d.serve(ctx, sid, e)
+}
+
+func (d *Driver) kickAll() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, e := range d.sessions {
+		if e.leaving {
+			e.again = true
+			continue
+		}
+		select {
+		case e.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Wait returns once every session loop has ended: those of Run's, once its ctx ended, and those
+// a Kick started, once the ctx given to Kick ended or they left.
+func (d *Driver) Wait() { d.wg.Wait() }
+
+// Held is the number of sessions this driver serves now.
+func (d *Driver) Held() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.sessions)
+}
+
+func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
+	defer d.wg.Done()
+	for {
+		if err := d.runSession(ctx, sid, e); err != nil && ctx.Err() == nil {
+			d.cfg.Logger.Error("driver: session stopped; its lease runs out and Wake yields it again", "session", sid, "error", err)
+		}
+		d.mu.Lock()
+		if e.again && ctx.Err() == nil {
+			e.again, e.leaving = false, false
+			d.mu.Unlock()
+			continue
+		}
+		delete(d.sessions, sid)
+		d.mu.Unlock()
+		return
+	}
+}
+
+// leave decides, under the registry's lock, whether the session's loop may leave: not while a
+// kick waits, since that kick may name an event the loop has not read.
+func (d *Driver) leave(e *entry) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	select {
+	case <-e.kick:
+		return false
+	default:
+	}
+	e.leaving = true
+	return true
+}

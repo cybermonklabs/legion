@@ -38,6 +38,7 @@ go_library(
         "gitcredential.go",
         "gitcredential_fork.go",
         "harness.go",
+        "harness_tool.go",
         "harness_toolwrap.go",
         "intake.go",
         "jj.go",
@@ -77,6 +78,7 @@ go_library(
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

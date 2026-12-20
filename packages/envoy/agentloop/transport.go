@@ -140,15 +140,15 @@ func (t *modelTransport) contentFilterWords() string {
 	return ""
 }
 
-// newModelTransport is the transport one Run or one Decide makes its model calls through, over
-// the default transport, which Run and Decide replace with the request's base where it names one,
-// for the endpoint whose protocol, token, query parameters and base URL it carries, the run's
-// Final, which a decision has none of, and log, the run's Request.Log, which takes inFinalOrder's
-// warning and which a decision passes as nil: with no schema, inFinalOrder never warns for it.
-// rateLimited logs a 429 on the default logger, whatever log is. A nil log is slog.Default(),
-// resolved here once for both callers. c is the clock the waits of the run or the decision run on
-// and end its end on that clock. Run and Decide set the deployment a 429 is logged with
-// (deploymentOf).
+// newModelTransport is the transport one Run, one Call or one Decide makes its model calls
+// through, over the default transport, which each replaces with the request's base where it names
+// one, for the endpoint whose protocol, token, query parameters and base URL it carries, the
+// request's Final, which a decision has none of, and log, the request's Log, which takes
+// inFinalOrder's warning and which a decision passes as nil: with no schema, inFinalOrder never
+// warns for it. rateLimited logs a 429 on the default logger, whatever log is. A nil log is
+// slog.Default(), resolved here once for every caller. c is the clock the waits of the run, the
+// call or the decision run on and end its end on that clock. newCaller and Decide set the
+// deployment a 429 is logged with (deploymentOf).
 func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,

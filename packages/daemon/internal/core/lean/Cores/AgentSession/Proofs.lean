@@ -1,0 +1,769 @@
+import Cores.AgentSession.Props
+
+/-!
+# `AgentSession.Proofs`: the copy holds the six properties
+
+`noSecondRun`, `noEffectAfterLeaseLost`, `checkpointKeepsPairs` and `cancelKillsRunning` of `step`,
+`ackAfterCommit` of `admit` and `noStaleWrite` of `accept`. The lemmas say which branch of `step`
+can emit a `RunTool`, a `KillTool` or a `Compact`, and that a call's status, once settled, stays
+settled until a checkpoint covers it.
+-/
+
+namespace AgentSession
+
+/-! ## Runs -/
+
+private theorem runWith_append (st : State → Event → State × List Effect) (s : State) (a b : List Event) :
+    runWith st s (a ++ b) =
+      ((runWith st (runWith st s a).1 b).1,
+        (runWith st s a).2 ++ (runWith st (runWith st s a).1 b).2) := by
+  induction a generalizing s with
+  | nil => simp [runWith]
+  | cons e es ih => simp [runWith, ih, List.append_assoc]
+
+/-! ## noEffectAfterLeaseLost, ackAfterCommit, noStaleWrite -/
+
+private theorem step_of_lost (s : State) (e : Event) (h : s.lost = true) : step s e = (s, []) := by
+  simp [step, h]
+
+private theorem run_of_lost (s : State) (es : List Event) (h : s.lost = true) :
+    runWith step s es = (s, []) := by
+  induction es with
+  | nil => rfl
+  | cons e es ih => simp [runWith, step_of_lost s e h, ih]
+
+private theorem step_leaseLost (s : State) :
+    (step s .leaseLost).1.lost = true ∧ (step s .leaseLost).2 = [] := by
+  unfold step; split <;> simp_all
+
+theorem noEffectAfterLeaseLost : NoEffectAfterLeaseLost step := by
+  intro s pre post
+  rw [runWith_append]
+  obtain ⟨hl, he⟩ := step_leaseLost (runWith step s pre).1
+  simp only [runWith, he, run_of_lost _ _ hl, List.append_nil]
+
+theorem ackAfterCommit : AckAfterCommit admit := fun _ => ⟨rfl, rfl⟩
+
+theorem noStaleWrite : NoStaleWrite accept := by
+  intro h w now
+  simp [accept]
+
+/-! ## Which branch emits what -/
+
+/-- An effect that neither runs, kills nor compacts. -/
+def Effect.benign : Effect → Bool
+  | .runTool _ | .killTool _ | .compact _ _ => false
+  | _ => true
+
+private theorem startTurn_benign (s : State) (i : List Int64) : ∀ x ∈ (startTurn s i).2, x.benign = true := by
+  simp [startTurn, Effect.benign]
+
+private theorem callModel_benign (s : State) : ∀ x ∈ (callModel s).2, x.benign = true := by
+  simp [callModel, Effect.benign]
+
+private theorem endTurn_benign (s : State) (c : TurnCode) : ∀ x ∈ (endTurn s c).2, x.benign = true := by
+  simp [endTurn, Effect.benign]
+
+private theorem afterClose_benign (s : State) : ∀ x ∈ (afterClose s).2, x.benign = true := by
+  unfold afterClose
+  split
+  · split
+    · exact endTurn_benign _ _
+    · exact callModel_benign _
+  · simp
+
+private theorem input_benign (s : State) (q : Int64) (w : Bool) : ∀ x ∈ (input s q w).2, x.benign = true := by
+  unfold input
+  split
+  · simp
+  · split
+    · simp
+    · exact startTurn_benign _ _
+
+private theorem turnStarted_benign (s : State) (t : Int64) : ∀ x ∈ (turnStarted s t).2, x.benign = true := by
+  unfold turnStarted
+  split
+  · split
+    · exact endTurn_benign _ _
+    · exact callModel_benign _
+  · simp
+
+private theorem addCalls_mem {t q : Int64} {cs : List Call} {tcs : List ToolCall} {x : Effect}
+    (h : x ∈ (addCalls t q cs tcs).2) : ∃ id p, x = .planTool id p := by
+  induction tcs generalizing cs with
+  | nil => simp [addCalls] at h
+  | cons tc rest ih =>
+    unfold addCalls at h
+    split at h
+    · exact ih h
+    · simp only [List.mem_cons] at h
+      rcases h with h | h
+      · exact ⟨_, _, h⟩
+      · exact ih h
+
+private theorem reply_benign (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool)
+    (fault : Fault) : ∀ x ∈ (reply s q t k calls final fault).2, x.benign = true := by
+  intro x hx
+  unfold reply at hx
+  split at hx
+  · split at hx
+    · exact endTurn_benign _ _ x hx
+    · split at hx
+      · obtain ⟨id, p, rfl⟩ := addCalls_mem hx
+        rfl
+      · split at hx
+        · exact callModel_benign _ x hx
+        · exact endTurn_benign _ _ x hx
+  · simp at hx
+
+private theorem toolResult_benign (s : State) (id : String) (q : Int64) :
+    ∀ x ∈ (toolResult s id q).2, x.benign = true := by
+  intro x hx
+  unfold toolResult at hx
+  split at hx
+  · simp at hx
+  · split at hx
+    · simp at hx
+    · exact afterClose_benign _ x hx
+
+private theorem cancelApplied_benign (s : State) (q t : Int64) :
+    ∀ x ∈ (cancelApplied s q t).2, x.benign = true := by
+  unfold cancelApplied
+  split
+  · exact afterClose_benign _
+  · simp
+
+private theorem turnEnded_benign (s : State) (t : Int64) (c : TurnCode) :
+    ∀ x ∈ (turnEnded s t c).2, x.benign = true := by
+  unfold turnEnded
+  split
+  · split
+    · simp [Effect.benign]
+    · split
+      · exact startTurn_benign _ _
+      · simp
+  · simp
+
+private theorem sessionEnded_benign (s : State) : ∀ x ∈ (sessionEnded s).2, x.benign = true := by
+  unfold sessionEnded
+  split
+  · split <;> simp [Effect.benign]
+  · simp
+
+private theorem compactFailed_benign (s : State) : ∀ x ∈ (compactFailed s).2, x.benign = true := by
+  unfold compactFailed
+  split
+  · exact endTurn_benign _ _
+  · simp
+
+private theorem toolPlanned_mem (s : State) (id : String) :
+    ∀ x ∈ (toolPlanned s id).2, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true := by
+  unfold toolPlanned
+  repeat' split
+  all_goals simp_all
+
+private theorem cancelRequested_mem (s : State) :
+    ∀ x ∈ (cancelRequested s).2, x.benign = true ∨ ∃ k, x = .killTool k := by
+  unfold cancelRequested endTurn
+  repeat' split
+  all_goals simp [Effect.benign]
+  all_goals intro a ha; rcases ha with ⟨k, -, rfl⟩ | rfl <;> simp
+
+private theorem contextFull_mem (s : State) (m : String) :
+    ∀ x ∈ (contextFull s m).2,
+      x = .compact m (boundary s) ∧ s.floor < boundary s ∧ validBoundary s.calls (boundary s) = true := by
+  unfold contextFull
+  repeat' split
+  all_goals simp_all
+
+private theorem recoverCall_mem (s : State) (found : List String) (c : Call) :
+    ∀ x ∈ (recoverCall s found c).2, x.benign = true ∨ x = .killTool c.id ∨
+      (x = .runTool c.id ∧ s.cancel = .none ∧ mayRun s.calls c.id = true) := by
+  unfold recoverCall
+  repeat' split
+  all_goals simp_all [Effect.benign]
+
+private theorem recoverCalls_mem (s : State) (found : List String) (cs : List Call) :
+    ∀ x ∈ (recoverCalls s found cs).2, x.benign = true ∨ (∃ k, x = .killTool k) ∨
+      (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true) := by
+  induction cs with
+  | nil => simp [recoverCalls]
+  | cons c cs ih =>
+    intro x hx
+    simp only [recoverCalls, List.mem_append] at hx
+    rcases hx with h | h
+    · rcases recoverCall_mem s found c x h with h | h | h
+      · exact Or.inl h
+      · exact Or.inr (Or.inl ⟨_, h⟩)
+      · exact Or.inr (Or.inr ⟨_, h⟩)
+    · exact ih x h
+
+private theorem recovered_mem (s : State) (live exited : List String) :
+    ∀ x ∈ (recovered s live exited).2, x.benign = true ∨ (∃ k, x = .killTool k) ∨
+      (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true) ∨
+      (x = .compact s.method s.coversTo ∧ s.floor < s.coversTo ∧
+        validBoundary s.calls s.coversTo = true) := by
+  intro x hx
+  unfold recovered at hx
+  simp only [List.mem_append] at hx
+  rcases hx with ((((h | h) | h) | h) | h) | h
+  · split at h <;> simp_all [Effect.benign]
+  · split at h <;> simp_all [Effect.benign]
+  · rcases recoverCalls_mem s _ _ x h with h | h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+  · repeat' split at h
+    all_goals simp_all [Effect.benign]
+  · split at h
+    · rename_i hk
+      simp only [keepCompact, Bool.and_eq_true, decide_eq_true_eq] at hk
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.2, hk.2⟩))
+    · simp at h
+  · split at h <;> simp_all [Effect.benign]
+
+/-- What a step can emit: nothing once the lease is lost; else effects that neither run, kill nor
+compact, a `RunTool` only of a call the state knows and holds no sign of having started (and no
+cancel), a `KillTool`, or a `Compact` above the newest checkpoint that splits no call. -/
+private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step s e).2) :
+    s.lost = false ∧ (x.benign = true ∨
+      (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true ∧
+        ∀ i, e.reports i = false) ∨
+      (∃ k, x = .killTool k) ∨
+      (∃ m b, x = .compact m b ∧ s.floor < b ∧ validBoundary s.calls b = true)) := by
+  unfold step at hx
+  split at hx
+  · simp at hx
+  · rename_i hl
+    refine ⟨by simpa using hl, ?_⟩
+    cases e with
+    | opened p => simp at hx
+    | input q w =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · exact Or.inl (input_benign _ _ _ x hx)
+      · simp at hx
+    | turnStarted q t =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · exact Or.inl (turnStarted_benign _ _ x hx)
+      · simp at hx
+    | reply q t k calls final fault =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · exact Or.inl (reply_benign _ _ _ _ _ _ _ x hx)
+      · simp at hx
+    | toolPlanned q id =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · obtain ⟨h1, h2, h3⟩ := toolPlanned_mem _ _ x hx
+        exact Or.inr (Or.inl ⟨id, h1, h2, h3, fun _ => rfl⟩)
+      · simp at hx
+    | toolStarted q id => simp at hx
+    | toolResult q id st => exact Or.inl (toolResult_benign _ _ _ x hx)
+    | cancelRequested q =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · rcases cancelRequested_mem _ x hx with h | h
+        · exact Or.inl h
+        · exact Or.inr (Or.inr (Or.inl h))
+      · simp at hx
+    | cancelApplied q t =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · exact Or.inl (cancelApplied_benign _ _ _ x hx)
+      · simp at hx
+    | turnEnded q t c =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · exact Or.inl (turnEnded_benign _ _ _ x hx)
+      · simp at hx
+    | checkpoint q c =>
+      simp only [seqOfFresh] at hx
+      split at hx <;> simp at hx
+    | sessionEnded q c =>
+      simp only [seqOfFresh] at hx
+      split at hx
+      · exact Or.inl (sessionEnded_benign _ x hx)
+      · simp at hx
+    | childEndPublished q =>
+      simp only [seqOfFresh] at hx
+      split at hx <;> simp at hx
+    | leaseLost => simp at hx
+    | compactFailed => exact Or.inl (compactFailed_benign _ x hx)
+    | recovered live exited missing =>
+      rcases recovered_mem _ _ _ x hx with h | h | ⟨id, h1, h2, h3⟩ | ⟨h1, h2, h3⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inr (Or.inl h))
+      · exact Or.inr (Or.inl ⟨id, h1, h2, h3, fun _ => rfl⟩)
+      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3⟩))
+    | contextFull m =>
+      obtain ⟨h1, h2, h3⟩ := contextFull_mem _ _ x hx
+      exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3⟩))
+
+/-! ## checkpointKeepsPairs -/
+
+private theorem splits_iff (c : Call) (b : Int64) : splits c b = true ↔ Splits c b := by
+  simp [splits, Splits]
+
+private theorem validBoundary_iff (cs : List Call) (b : Int64) :
+    validBoundary cs b = true ↔ ∀ c ∈ cs, ¬ Splits c b := by
+  unfold validBoundary
+  rw [List.all_eq_true]
+  refine forall_congr' fun c => imp_congr_right fun _ => ?_
+  rw [← splits_iff]
+  cases splits c b <;> simp
+
+theorem checkpointKeepsPairs : CheckpointKeepsPairs step := by
+  intro s e m b hx
+  obtain ⟨-, h⟩ := step_mem s e _ hx
+  rcases h with h | ⟨_, h, -⟩ | ⟨_, h⟩ | ⟨m', b', h, h1, h2⟩
+  · simp [Effect.benign] at h
+  · simp at h
+  · simp at h
+  · simp only [Effect.compact.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    exact ⟨h1, (validBoundary_iff _ _).mp h2⟩
+
+/-! ## noSecondRun -/
+
+/-- Every call `a` knows as started, marked or done, `b` knows so too. -/
+def Keeps (a b : List Call) : Prop :=
+  ∀ id, startedOrDone a id = true → startedOrDone b id = true
+
+private theorem keeps_refl (a : List Call) : Keeps a a := fun _ h => h
+
+private theorem keeps_append (a d : List Call) : Keeps a (a ++ d) := by
+  intro id h
+  simp only [startedOrDone, List.any_append, Bool.or_eq_true] at h ⊢
+  exact Or.inl h
+
+private theorem keeps_map (a : List Call) (f : Call → Call)
+    (hf : ∀ c, c.status.settled = true → (f c).status.settled = true ∧ (f c).id = c.id) :
+    Keeps a (a.map f) := by
+  intro id h
+  simp only [startedOrDone, List.any_map, List.any_eq_true, Function.comp_apply, Bool.and_eq_true,
+    beq_iff_eq] at h ⊢
+  obtain ⟨c, hc, hid, hs⟩ := h
+  exact ⟨c, hc, by rw [(hf c hs).2]; exact hid, (hf c hs).1⟩
+
+private theorem addCalls_append (t q : Int64) (cs : List Call) (tcs : List ToolCall) :
+    ∃ d, (addCalls t q cs tcs).1 = cs ++ d := by
+  induction tcs generalizing cs with
+  | nil => exact ⟨[], by simp [addCalls]⟩
+  | cons tc rest ih =>
+    unfold addCalls
+    split
+    · exact ih cs
+    · obtain ⟨d, hd⟩ := ih (cs ++ [⟨tc.id, tc.placement, t, .planning, q, 0⟩])
+      exact ⟨⟨tc.id, tc.placement, t, .planning, q, 0⟩ :: d, by simp [hd]⟩
+
+private theorem recoverCalls_map (s : State) (found : List String) (cs : List Call) :
+    (recoverCalls s found cs).1 = cs.map fun c => (recoverCall s found c).1 := by
+  induction cs with
+  | nil => rfl
+  | cons c cs ih => simp [recoverCalls, ih]
+
+private theorem recoverCall_settled (s : State) (found : List String) (c : Call) (h : c.status.settled = true) :
+    (recoverCall s found c).1.status.settled = true ∧ (recoverCall s found c).1.id = c.id := by
+  unfold recoverCall
+  split <;> (try split) <;> (try split) <;> (try split) <;> simp_all [CallStatus.settled]
+
+private theorem afterClose_fields (s : State) :
+    (afterClose s).1.calls = s.calls ∧ (afterClose s).1.cancel = s.cancel := by
+  unfold afterClose
+  split
+  · split <;> simp [endTurn, callModel]
+  · simp
+
+/-- Only a checkpoint forgets a call; every other step keeps each call it knows as settled. -/
+private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false) :
+    Keeps s.calls (step s e).1.calls := by
+  unfold step
+  split
+  · exact keeps_refl _
+  · cases e with
+    | checkpoint q c => simp [Event.isCheckpoint] at hc
+    | opened p => exact keeps_refl _
+    | leaseLost => exact keeps_refl _
+    | compactFailed =>
+      simp only [compactFailed, endTurn]
+      split <;> exact keeps_refl _
+    | contextFull m =>
+      simp only [contextFull]
+      split
+      · exact keeps_refl _
+      · split <;> exact keeps_refl _
+    | recovered live exited missing =>
+      simp only [recovered, recoverCalls_map]
+      exact keeps_map _ _ (recoverCall_settled _ _)
+    | toolStarted q id =>
+      simp only [toolStarted, advance]
+      split <;> split
+      all_goals first
+        | exact keeps_append _ _
+        | (refine keeps_map _ _ ?_
+           intro c hs
+           split <;> simp_all [CallStatus.settled])
+    | toolResult q id st =>
+      simp only [toolResult, advance]
+      split
+      · split
+        · exact keeps_append _ _
+        · split
+          · exact keeps_refl _
+          · rw [(afterClose_fields _).1]
+            exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+      · split
+        · exact keeps_append _ _
+        · split
+          · exact keeps_refl _
+          · rw [(afterClose_fields _).1]
+            exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+    | input q w =>
+      simp only [seqOfFresh, input, startTurn]
+      split
+      · split
+        · exact keeps_refl _
+        · split <;> exact keeps_refl _
+      · exact keeps_refl _
+    | turnStarted q t =>
+      simp only [seqOfFresh, turnStarted, endTurn, callModel]
+      split
+      · split
+        · split <;> exact keeps_refl _
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | reply q t k calls final fault =>
+      simp only [seqOfFresh, reply, endTurn, callModel]
+      split
+      · split
+        · split
+          · exact keeps_refl _
+          · split
+            · obtain ⟨d, hd⟩ := addCalls_append (s.turn) q s.calls calls
+              simp only [hd]
+              exact keeps_append _ _
+            · split <;> exact keeps_refl _
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | toolPlanned q id =>
+      simp only [seqOfFresh, toolPlanned]
+      split
+      · split
+        · exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | cancelRequested q =>
+      simp only [seqOfFresh, cancelRequested, endTurn]
+      split
+      · split
+        · split <;> exact keeps_refl _
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | cancelApplied q t =>
+      simp only [seqOfFresh, cancelApplied]
+      split
+      · split
+        · rw [(afterClose_fields _).1]
+          exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | turnEnded q t c =>
+      simp only [seqOfFresh, turnEnded, startTurn]
+      split
+      · split
+        · split
+          · exact keeps_refl _
+          · split <;> exact keeps_refl _
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | sessionEnded q c =>
+      simp only [seqOfFresh, sessionEnded]
+      split
+      · split
+        · split <;> exact keeps_refl _
+        · exact keeps_refl _
+      · exact keeps_refl _
+    | childEndPublished q =>
+      simp only [seqOfFresh, childEndPublished]
+      split
+      · split <;> exact keeps_refl _
+      · exact keeps_refl _
+
+private theorem known_iff (cs : List Call) (id : String) : known cs id = true ↔ ∃ c ∈ cs, c.id = id := by
+  simp [known]
+
+/-- A map that leaves each call of `id` settled leaves `id` settled, where the list knows it. -/
+private theorem settles_map (cs : List Call) (id : String) (f : Call → Call) (hk : known cs id = true)
+    (hf : ∀ c ∈ cs, c.id = id → (f c).id = id ∧ (f c).status.settled = true) :
+    startedOrDone (cs.map f) id = true := by
+  obtain ⟨d, hd, hid⟩ := (known_iff _ _).mp hk
+  simp only [startedOrDone, List.any_map, List.any_eq_true, Function.comp_apply, Bool.and_eq_true,
+    beq_iff_eq]
+  exact ⟨d, hd, hf d hd hid⟩
+
+private theorem tombstone_settles (s : State) (cs : List Call) (id : String) (q : Int64) :
+    startedOrDone (cs ++ [tombstone s id q]) id = true := by
+  simp [startedOrDone, tombstone, CallStatus.settled]
+
+private theorem noOpen_settles (cs : List Call) (id : String) (hk : known cs id = true)
+    (ho : hasOpen cs id = false) : startedOrDone cs id = true := by
+  obtain ⟨d, hd, hid⟩ := (known_iff _ _).mp hk
+  simp only [hasOpen, List.any_eq_false, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, not_and,
+    Decidable.not_not] at ho
+  simp only [startedOrDone, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+  exact ⟨d, hd, hid, by simp [ho d hd hid, CallStatus.settled]⟩
+
+private theorem toolStarted_settles (s : State) (id : String) (q : Int64) :
+    startedOrDone (toolStarted s id q).calls id = true := by
+  unfold toolStarted
+  split
+  · rename_i hk
+    refine settles_map _ _ _ hk fun c _ hc => ⟨by split <;> simp [hc], ?_⟩
+    split
+    · rfl
+    · cases hs : c.status <;> simp_all [CallStatus.settled]
+  · exact tombstone_settles _ _ _ _
+
+private theorem toolResult_settles (s : State) (id : String) (q : Int64) :
+    startedOrDone (toolResult s id q).1.calls id = true := by
+  unfold toolResult
+  split
+  · exact tombstone_settles _ _ _ _
+  · rename_i hk
+    simp only [Bool.not_eq_true', Bool.not_eq_false] at hk
+    split
+    · rename_i ho
+      simp only [Bool.not_eq_true'] at ho
+      exact noOpen_settles _ _ hk ho
+    · rw [(afterClose_fields _).1]
+      refine settles_map _ _ _ hk fun c _ hc => ⟨by split <;> simp [hc], ?_⟩
+      split
+      · rfl
+      · simp_all [CallStatus.settled]
+
+/-- A fact that a call started or finished leaves it settled in the state, whatever the state knew. -/
+private theorem step_reports (s : State) (e : Event) (id : String) (h : e.reports id = true) :
+    startedOrDone (step s e).1.calls id = true ∨ (step s e).1.lost = true := by
+  unfold step
+  split
+  · rename_i hl
+    exact Or.inr hl
+  · left
+    cases e with
+    | toolStarted q c =>
+      simp only [Event.reports, beq_iff_eq] at h
+      subst h
+      exact toolStarted_settles _ _ _
+    | toolResult q c st =>
+      simp only [Event.reports, beq_iff_eq] at h
+      subst h
+      exact toolResult_settles _ _ _
+    | _ => simp [Event.reports] at h
+
+private theorem mayRun_unsettled (cs : List Call) (id : String) (h : mayRun cs id = true) :
+    startedOrDone cs id = false := by
+  simp only [mayRun, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq,
+    beq_iff_eq] at h
+  simp only [startedOrDone, List.any_eq_false, Bool.and_eq_true, beq_iff_eq, not_and]
+  intro c hc hid
+  rcases h.1 c hc with (h1 | h1) | h1
+  · exact absurd hid h1
+  · simp [h1, CallStatus.settled]
+  · simp [h1, CallStatus.settled]
+
+theorem noSecondRun : NoSecondRun step := by
+  intro s pre e id hpre hrun
+  have key : ∀ (pre : List Event) (s : State), (∀ x ∈ pre, x.isCheckpoint = false) →
+      (startedOrDone s.calls id = true ∨ s.lost = true ∨ ∃ x ∈ pre, x.reports id = true) →
+      (startedOrDone (runWith step s pre).1.calls id = true ∨ (runWith step s pre).1.lost = true) := by
+    intro pre
+    induction pre with
+    | nil =>
+      intro s _ h
+      simpa [runWith] using h
+    | cons x xs ih =>
+      intro s hc h
+      simp only [runWith]
+      apply ih _ (fun y hy => hc y (List.mem_cons_of_mem _ hy))
+      rcases h with h | h | ⟨y, hy, hr⟩
+      · exact Or.inl (step_keeps s x (hc x (List.mem_cons_self ..)) id h)
+      · exact Or.inr (Or.inl (by rw [step_of_lost s x h]; exact h))
+      · simp only [List.mem_cons] at hy
+        rcases hy with rfl | hy
+        · rcases step_reports s y id hr with h | h
+          · exact Or.inl h
+          · exact Or.inr (Or.inl h)
+        · exact Or.inr (Or.inr ⟨y, hy, hr⟩)
+  have blocked : ¬ (startedOrDone (runWith step s pre).1.calls id = true ∨
+      (runWith step s pre).1.lost = true) := by
+    obtain ⟨hl, h⟩ := step_mem _ e _ hrun
+    rcases h with h | ⟨id', h, -, hm, -⟩ | ⟨_, h⟩ | ⟨_, _, h, -⟩
+    · simp [Effect.benign] at h
+    · simp only [Effect.runTool.injEq] at h
+      subst h
+      rw [mayRun_unsettled _ _ hm, hl]
+      simp
+    · simp at h
+    · simp at h
+  refine ⟨?_, ?_, ?_⟩
+  · cases h : startedOrDone s.calls id
+    · rfl
+    · exact absurd (key pre s hpre (Or.inl h)) blocked
+  · intro x hx
+    cases h : x.reports id
+    · rfl
+    · exact absurd (key pre s hpre (Or.inr (Or.inr ⟨x, hx, h⟩))) blocked
+  · obtain ⟨-, h⟩ := step_mem _ e _ hrun
+    rcases h with h | ⟨id', h, -, -, hr⟩ | ⟨_, h⟩ | ⟨_, _, h, -⟩
+    · simp [Effect.benign] at h
+    · exact hr id
+    · simp at h
+    · simp at h
+
+/-! ## cancelKillsRunning -/
+
+theorem cancelKillsRunning : CancelKillsRunning step := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro s q hl hq hp hc
+    have hkill : ∀ c ∈ s.calls, mayHaveProcess c = true → c.id ∈ killList s.calls := by
+      intro c hc' hm
+      simp only [killList, List.mem_map, List.mem_filter]
+      exact ⟨c, ⟨hc', by simpa [mayHaveProcess] using hm⟩, rfl⟩
+    have hcond : ((s.phase == .starting || s.phase == .running) && s.cancel == .none) = true := by
+      rcases hp with hp | hp <;> simp [hp, hc]
+    simp only [step, hl, seqOfFresh, hq, ite_true, cancelRequested, hcond, Bool.false_eq_true,
+      ite_false]
+    split
+    · refine ⟨fun c hc' hm => ?_, by simp [endTurn]⟩
+      simp only [List.mem_append, List.mem_cons, List.mem_map]
+      exact Or.inl (Or.inr ⟨c.id, hkill c hc' hm, rfl⟩)
+    · refine ⟨fun c hc' hm => ?_, by simp⟩
+      simp only [List.mem_cons, List.mem_map]
+      exact Or.inr ⟨c.id, hkill c hc' hm, rfl⟩
+  · intro s e id hc hx
+    obtain ⟨-, h⟩ := step_mem s e _ hx
+    rcases h with h | ⟨_, h, h2, -⟩ | ⟨_, h⟩ | ⟨_, _, h, -⟩
+    · simp [Effect.benign] at h
+    · exact hc h2
+    · simp at h
+    · simp at h
+  · intro s e hc
+    unfold step
+    split
+    · exact Or.inl hc
+    · cases e with
+      | input q w =>
+        simp only [seqOfFresh, input, startTurn]
+        split
+        · split
+          · exact Or.inl hc
+          · split
+            · exact Or.inl hc
+            · exact Or.inr ⟨_, _, rfl⟩
+        · exact Or.inl hc
+      | turnStarted q t =>
+        simp only [seqOfFresh, turnStarted, endTurn, callModel]
+        split
+        · split
+          · split <;> exact Or.inl hc
+          · exact Or.inl hc
+        · exact Or.inl hc
+      | reply q t k calls final fault =>
+        simp only [seqOfFresh, reply, endTurn, callModel]
+        split
+        · split
+          · split
+            · exact Or.inl hc
+            · split
+              · exact Or.inl hc
+              · split <;> exact Or.inl hc
+          · exact Or.inl hc
+        · exact Or.inl hc
+      | toolPlanned q id =>
+        simp only [seqOfFresh, toolPlanned]
+        split
+        · split <;> exact Or.inl hc
+        · exact Or.inl hc
+      | toolStarted q id =>
+        simp only [toolStarted, advance]
+        split <;> split <;> exact Or.inl hc
+      | toolResult q id st =>
+        simp only [toolResult, advance]
+        split <;> split
+        all_goals first
+          | exact Or.inl hc
+          | (split
+             · exact Or.inl hc
+             · exact Or.inl (by rw [(afterClose_fields _).2]; exact hc))
+      | cancelRequested q =>
+        simp only [seqOfFresh, cancelRequested]
+        split
+        · split
+          · rename_i _ h
+            simp [hc] at h
+          · exact Or.inl hc
+        · exact Or.inl hc
+      | cancelApplied q t =>
+        simp only [seqOfFresh, cancelApplied]
+        split
+        · split
+          · exact Or.inl (by rw [(afterClose_fields _).2]; simp)
+          · exact Or.inl hc
+        · exact Or.inl hc
+      | turnEnded q t c =>
+        simp only [seqOfFresh, turnEnded, startTurn]
+        split
+        · split
+          · split
+            · exact Or.inl hc
+            · split
+              · exact Or.inr ⟨_, _, rfl⟩
+              · exact Or.inl hc
+          · exact Or.inl hc
+        · exact Or.inl hc
+      | checkpoint q c =>
+        simp only [seqOfFresh, checkpoint]
+        split <;> exact Or.inl hc
+      | sessionEnded q c =>
+        simp only [seqOfFresh, sessionEnded]
+        split
+        · split
+          · split <;> exact Or.inl hc
+          · exact Or.inl hc
+        · exact Or.inl hc
+      | childEndPublished q =>
+        simp only [seqOfFresh, childEndPublished]
+        split
+        · split <;> exact Or.inl hc
+        · exact Or.inl hc
+      | opened p => exact Or.inl hc
+      | leaseLost => exact Or.inl hc
+      | compactFailed =>
+        simp only [compactFailed, endTurn]
+        split <;> exact Or.inl hc
+      | recovered live exited missing => exact Or.inl hc
+      | contextFull m =>
+        simp only [contextFull]
+        split
+        · exact Or.inl hc
+        · split <;> exact Or.inl hc
+
+/-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
+
+/-- info: 'AgentSession.noSecondRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noSecondRun
+/-- info: 'AgentSession.noEffectAfterLeaseLost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noEffectAfterLeaseLost
+/-- info: 'AgentSession.checkpointKeepsPairs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms checkpointKeepsPairs
+/-- info: 'AgentSession.cancelKillsRunning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cancelKillsRunning
+/-- info: 'AgentSession.ackAfterCommit' does not depend on any axioms -/
+#guard_msgs in #print axioms ackAfterCommit
+/-- info: 'AgentSession.noStaleWrite' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noStaleWrite
+
+end AgentSession

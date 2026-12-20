@@ -1,0 +1,84 @@
+//go:build leancopy && cgo
+
+package leancopy_test
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
+)
+
+var proofs = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Proofs",
+	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
+	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite")
+
+func TestLean_noSecondRun(t *testing.T) { proofs.Check(t, "AgentSession.noSecondRun") }
+func TestLean_noEffectAfterLeaseLost(t *testing.T) {
+	proofs.Check(t, "AgentSession.noEffectAfterLeaseLost")
+}
+func TestLean_checkpointKeepsPairs(t *testing.T) {
+	proofs.Check(t, "AgentSession.checkpointKeepsPairs")
+}
+func TestLean_cancelKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.cancelKillsRunning") }
+func TestLean_ackAfterCommit(t *testing.T)     { proofs.Check(t, "AgentSession.ackAfterCommit") }
+func TestLean_noStaleWrite(t *testing.T)       { proofs.Check(t, "AgentSession.noStaleWrite") }
+
+var wire = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Wire",
+	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")
+
+func TestLean_state_get_put(t *testing.T)  { wire.Check(t, "AgentSession.state_get_put") }
+func TestLean_event_get_put(t *testing.T)  { wire.Check(t, "AgentSession.event_get_put") }
+func TestLean_effect_get_put(t *testing.T) { wire.Check(t, "AgentSession.effect_get_put") }
+
+// fault is a planted fault's module: a faulted function, the theorem that it breaks one of the
+// properties by a concrete run, and the control that the copy answers otherwise at the same point.
+func fault(module, broken string) *leanlink.Theorems {
+	prefix := "AgentSession.Faults." + module + "."
+	return leanlink.NewTheorems("../../lean", "Cores.AgentSession.Faults."+module, prefix+broken, prefix+"valid")
+}
+
+var (
+	noLeaseCheck        = fault("NoLeaseCheck", "breaks_noEffectAfterLeaseLost")
+	acceptIgnoresExpiry = fault("AcceptIgnoresExpiry", "breaks_noStaleWrite")
+	runInDoubt          = fault("RunInDoubt", "breaks_noSecondRun")
+	compactSplits       = fault("CompactSplits", "breaks_checkpointKeepsPairs")
+	cancelKillsNothing  = fault("CancelKillsNothing", "breaks_cancelKillsRunning")
+	ackNextSeq          = fault("AckNextSeq", "breaks_ackAfterCommit")
+)
+
+func TestLean_Faults_NoLeaseCheck_breaks(t *testing.T) {
+	noLeaseCheck.Check(t, "AgentSession.Faults.NoLeaseCheck.breaks_noEffectAfterLeaseLost")
+}
+func TestLean_Faults_NoLeaseCheck_valid(t *testing.T) {
+	noLeaseCheck.Check(t, "AgentSession.Faults.NoLeaseCheck.valid")
+}
+func TestLean_Faults_AcceptIgnoresExpiry_breaks(t *testing.T) {
+	acceptIgnoresExpiry.Check(t, "AgentSession.Faults.AcceptIgnoresExpiry.breaks_noStaleWrite")
+}
+func TestLean_Faults_AcceptIgnoresExpiry_valid(t *testing.T) {
+	acceptIgnoresExpiry.Check(t, "AgentSession.Faults.AcceptIgnoresExpiry.valid")
+}
+func TestLean_Faults_RunInDoubt_breaks(t *testing.T) {
+	runInDoubt.Check(t, "AgentSession.Faults.RunInDoubt.breaks_noSecondRun")
+}
+func TestLean_Faults_RunInDoubt_valid(t *testing.T) {
+	runInDoubt.Check(t, "AgentSession.Faults.RunInDoubt.valid")
+}
+func TestLean_Faults_CompactSplits_breaks(t *testing.T) {
+	compactSplits.Check(t, "AgentSession.Faults.CompactSplits.breaks_checkpointKeepsPairs")
+}
+func TestLean_Faults_CompactSplits_valid(t *testing.T) {
+	compactSplits.Check(t, "AgentSession.Faults.CompactSplits.valid")
+}
+func TestLean_Faults_CancelKillsNothing_breaks(t *testing.T) {
+	cancelKillsNothing.Check(t, "AgentSession.Faults.CancelKillsNothing.breaks_cancelKillsRunning")
+}
+func TestLean_Faults_CancelKillsNothing_valid(t *testing.T) {
+	cancelKillsNothing.Check(t, "AgentSession.Faults.CancelKillsNothing.valid")
+}
+func TestLean_Faults_AckNextSeq_breaks(t *testing.T) {
+	ackNextSeq.Check(t, "AgentSession.Faults.AckNextSeq.breaks_ackAfterCommit")
+}
+func TestLean_Faults_AckNextSeq_valid(t *testing.T) {
+	ackNextSeq.Check(t, "AgentSession.Faults.AckNextSeq.valid")
+}
