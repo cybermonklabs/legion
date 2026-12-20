@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
@@ -47,6 +49,10 @@ type fixture struct {
 	// store is the store the provider runs on, for a test that sets what a deployment sets on it
 	// before the broker serves (SetSessionPairs).
 	store *oauthstore.Store
+	// enrolled is the enrollment service over pool, as cmd/cipherd builds it: the reuse revoke the
+	// store runs (oauthstore.Store.Reused) and each end of a sign-in or a credential cancel pending
+	// requests through the requests package's PendingEnder (enrollments).
+	enrolled *enroll.Service
 
 	mu        sync.Mutex
 	userCodes []string
@@ -77,8 +83,12 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	store := oauthstore.New(pool)
-	store.Reused = enroll.RevokeReusedCredential
+	store.Reused = enrolled.RevokeReusedCredential
 	secret, err := store.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("Secret: %v", err)
@@ -97,7 +107,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
 	}
-	f := &fixture{dsn: dsn, pool: pool, provider: provider, store: store}
+	f := &fixture{dsn: dsn, pool: pool, provider: provider, store: store, enrolled: enrolled}
 	hooks := oauth.TokenHooks{
 		Before: func(_ context.Context, _ oauth2.GrantType, _ map[string]any) error {
 			f.mu.Lock()
