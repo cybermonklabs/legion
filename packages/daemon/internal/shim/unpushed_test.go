@@ -30,7 +30,7 @@ import (
 // Both fixture groups keep every head visible (git.abandon-unreachable-commits = false), and
 // check the relevant heads with requireVisibleHead before asking the shim.
 //
-// The first cases are in the layout a pod's provisioning makes (podWorkspace). The first is what
+// The first cases are in the layout a pod's provisioning makes (unpushedWorkspace). The first is what
 // every pod reads when its roles have pushed everything: the pod's shared clone holds a workspace
 // of its own whose working copy is an empty commit no remote holds, and a read that did not
 // subtract each commit with no change and no description would count it.
@@ -44,21 +44,21 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// work leaves the case's work in the pod's issue workspace, or in its shared clone.
-		work func(f *podWorkspace)
+		work func(f *unpushedWorkspace)
 		want shim.Unpushed
 	}{
 		{
 			name: "a working copy with no change on the pushed issue branch reads as nothing unpushed",
-			work: func(*podWorkspace) {},
+			work: func(*unpushedWorkspace) {},
 		},
 		{
 			name: "a working-copy change reads as one commit with the working copy marked changed",
-			work: func(f *podWorkspace) { f.write(filepath.Join(f.ws, "work.txt"), "work\n") },
+			work: func(f *unpushedWorkspace) { f.write(filepath.Join(f.ws, "work.txt"), "work\n") },
 			want: shim.Unpushed{Commits: 1, WorkingCopyChanged: true},
 		},
 		{
 			name: "an unpushed commit under a working copy with no change reads as one commit",
-			work: func(f *podWorkspace) {
+			work: func(f *unpushedWorkspace) {
 				f.write(filepath.Join(f.ws, "work.txt"), "work\n")
 				f.run(f.ws, "jj", "commit", "-R", f.ws, "-m", "unpushed work")
 			},
@@ -66,7 +66,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 		{
 			name: "a commit pushed to the issue's branch reads as nothing unpushed",
-			work: func(f *podWorkspace) {
+			work: func(f *unpushedWorkspace) {
 				f.write(filepath.Join(f.ws, "work.txt"), "work\n")
 				f.run(f.ws, "jj", "commit", "-R", f.ws, "-m", "pushed work")
 				f.run(f.ws, "jj", "bookmark", "set", "-R", f.ws, "legion/"+unpushedIssue, "-r", "@-")
@@ -75,7 +75,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 		{
 			name: "a commit pushed to another branch of the remote reads as nothing unpushed",
-			work: func(f *podWorkspace) {
+			work: func(f *unpushedWorkspace) {
 				f.write(filepath.Join(f.ws, "work.txt"), "work\n")
 				f.run(f.ws, "jj", "commit", "-R", f.ws, "-m", "work on another branch")
 				f.run(f.ws, "jj", "git", "push", "-R", f.ws, "--named", "side=@-")
@@ -86,7 +86,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 			// out of the count only when it has no change and no description, whichever
 			// workspace's working copy it is, and this one has a change.
 			name: "a change in the shared clone's own working copy reads as one commit",
-			work: func(f *podWorkspace) {
+			work: func(f *unpushedWorkspace) {
 				f.run(f.clone, "jj", "sparse", "set", "--add", "clone-only.txt", "-R", f.clone)
 				f.write(filepath.Join(f.clone, "clone-only.txt"), "written in the shared clone\n")
 				f.run(f.clone, "jj", "status", "-R", f.clone)
@@ -95,7 +95,7 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newPodWorkspace(t)
+			f := newUnpushedWorkspace(t)
 			f.run(f.clone, "jj", "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
 			tc.work(f)
 			for _, dir := range []string{f.ws, f.clone} {
@@ -232,7 +232,7 @@ func unpushedRequest(id string) shimwire.ReadUnpushed {
 	return shimwire.ReadUnpushed{ID: id, Issue: unpushedIssue, TimeoutMs: 120_000}
 }
 
-// podWorkspace is an issue pod's workspace in the layout provisioning makes, and the remote it was
+// unpushedWorkspace is an issue pod's workspace in the layout provisioning makes, and the remote it was
 // cloned from: a bare remote holding the default branch and the issue's branch; the pod's shared
 // clone, made as workspace's issuePodClone makes one (`jj git init --colocate`, its sparse
 // patterns cleared and its first snapshot abandoned), which leaves the
@@ -240,17 +240,17 @@ func unpushedRequest(id string) shimwire.ReadUnpushed {
 // workspace added to that clone on the issue's branch with no files and then checked out, as
 // Provision adds one. Every command is real git or jj under fixtureenv.Isolated of a home of the
 // fixture's own and names the directory it runs in (docs/testing.md).
-type podWorkspace struct {
+type unpushedWorkspace struct {
 	t                       *testing.T
 	home, remote, clone, ws string
 	env                     []string
 }
 
-func newPodWorkspace(t *testing.T) *podWorkspace {
+func newUnpushedWorkspace(t *testing.T) *unpushedWorkspace {
 	t.Helper()
 	requireJJAndGit(t)
 	root := t.TempDir()
-	f := &podWorkspace{
+	f := &unpushedWorkspace{
 		t: t, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
 		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, "ws"),
 	}
@@ -374,14 +374,14 @@ func fetchLeftHead(f *workFixture, message string) string {
 	return foreign
 }
 
-func (f *podWorkspace) write(path, content string) {
+func (f *unpushedWorkspace) write(path, content string) {
 	f.t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
-func (f *podWorkspace) run(dir string, args ...string) string {
+func (f *unpushedWorkspace) run(dir string, args ...string) string {
 	f.t.Helper()
 	return fixturegit.Runner{TB: f.t, Env: f.env}.Run(dir, args...)
 }
