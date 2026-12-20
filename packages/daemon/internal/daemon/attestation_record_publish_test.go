@@ -3,10 +3,13 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -147,7 +150,7 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	}
 
 	task := written.Task
-	want := request{http.MethodPut, "/api/v1/issues/LEGION-208/attestations/1/" + task + "/" + task + "/" + jsonNumber(written.Position),
+	want := request{http.MethodPut, "/api/v1/issues/LEGION-208/attestations/1/" + task + "/" + task + "/" + strconv.Itoa(written.Position),
 		map[string]any{"step": run.Kept.ID, "entry": float64(3), "attempt": float64(2), "source_head": written.SourceHead,
 			"read_head": written.ReadHead, "verdict": "pass", "report": written.Report,
 			"actor": map[string]any{"kind": "session", "id": "legion-daemon:LEGION"}}}
@@ -156,10 +159,26 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	}
 }
 
-// jsonNumber is n as the route's path writes it.
-func jsonNumber(n int) string {
-	encoded, _ := json.Marshal(n)
-	return string(encoded)
+// An attestation row that names no step record, drained on the record lane, ends with no write and
+// one Warn line that names its issue and its key and says Dispatch does not hold it, and the row is
+// gone: the finish of a row that ended with no refusal of Dispatch's names no status or code.
+func TestAnAttestationOfNoRunEndsWithOneWarning(t *testing.T) {
+	t.Parallel()
+	rig := newStepRecordRigOf(t, record.AttestationRecord{Generation: 1, Task: "default", Attester: "default", Place: 3, Entry: 41,
+		SourceHead: "1111111111111111111111111111111111111111", ReadHead: "2222222222222222222222222222222222222222", Verdict: "read"}, nil)
+	rig.run()
+	if left := rig.left(); left != 0 {
+		t.Fatalf("the row of an attestation of no run is still queued (%d rows), want it ended", left)
+	}
+	logs := rig.logs.String()
+	warned := loggedLines(t, logs, `"level":"WARN"`)
+	if len(warned) != 1 || warned[0]["attestation"] != "1/default/default/3" || warned[0]["issue"] != stepIssue ||
+		!strings.Contains(fmt.Sprint(warned[0]["msg"]), "Dispatch does not hold the attestation") {
+		t.Fatalf("warnings = %v, want the one line that names attestation 1/default/default/3 and says Dispatch does not hold it: %s", warned, logs)
+	}
+	if failed := loggedLines(t, logs, "outbox row failed"); len(failed) != 0 {
+		t.Fatalf("logged %d failed attempts, want none for a row no retry changes: %s", len(failed), logs)
+	}
 }
 
 // An attestation whose attester's step raised no run of its entry still lets its completion commit:
