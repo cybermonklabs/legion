@@ -224,7 +224,9 @@ theorem refusal_fires :
 /-- The controls: the copy takes each failure of merged work (no refusal, the defects of the named tasks on main, or of
 the step's own task on main where its inputs are not, nothing sent back), refuses the completion on a closed pull
 request, and, with the pull requests open, sends the failed task back (an owed start at its implementation place) or
-moves the implementation on. -/
+moves the implementation on. The own reviewer's request for changes on GitHub, its report naming no fail, records no
+defect of `a`, whose work is on main: since INFRA-3570 spec v135 ("A review round") no review on GitHub decides a round
+of work on main, and the reviewer is told once that the request decides nothing (`tellRequestOnMain`). -/
 theorem controls :
     (step testerMerged (NewReport 200 (tester VerdictFail))).2.all (fun f => f.kind != EffectRefuse) = true ∧
     ((step testerMerged (NewReport 200 (tester VerdictFail))).2.filter (fun f => f.kind == EffectRecordDefect)).map
@@ -232,7 +234,7 @@ theorem controls :
     NoneSentBack testerMerged (step testerMerged (NewReport 200 (tester VerdictFail))) ∧
     (step reviewerMerged (NewReport 200 reviewer)).2.all (fun f => f.kind != EffectRefuse) = true ∧
     ((step reviewerMerged (NewReport 200 reviewer)).2.filter (fun f => f.kind == EffectRecordDefect)).map
-      (fun f => f.defect.task) = ["a"] ∧
+      (fun f => f.defect.task) = [] ∧
     NoneSentBack reviewerMerged (step reviewerMerged (NewReport 200 reviewer)) ∧
     (step plainMerged (NewReport 200 (tester VerdictFail))).2.all (fun f => f.kind != EffectRefuse) = true ∧
     ((step plainMerged (NewReport 200 (tester VerdictFail))).2.filter (fun f => f.kind == EffectRecordDefect)).map
