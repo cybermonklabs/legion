@@ -9,7 +9,7 @@ This change runs no migration and changes no column, so no dump and no `alter ta
 Deploy Dispatch first, then the daemon.
 A Dispatch of the release before has no attestation route, and its router answers 404, which the outbox's row waits on (`execute` in `internal/daemon/outbox.go`) until Dispatch rolls.
 It ignores `attesters`, a member its plan write does not declare, so it stores each plan this release's daemon writes to it with every task's attesters not recorded.
-Dispatch's check of a Legion pull request will refuse a plan whose attesters are not recorded, once it reads them, so no repository may require that check for a project until that project's daemon is on this release and has written its plans.
+Dispatch's check of a Legion pull request will refuse a plan whose attesters are not recorded, once it reads them.
 No repository may require Dispatch's check of a pull request for a project until that project's daemon runs this release and has written the plan of each run that check gates: a run whose plan an earlier release wrote has no attesters in Dispatch until Legion takes a later version of its plan.
 A later write of a plan at the same version fills attesters the plan holds none of (`PutPlan` in `workflowstore/plans.go`), so the daemon's next write of that plan records them.
 
@@ -26,6 +26,7 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/attestation_record_way
   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
-The attestation rows are deleted, though the release before would leave them alone, because it still writes `task_attestations` and queues no record of them: a row left in place would send Dispatch, at the roll forward, a fact the daemon may since have replaced. The daemon's own `task_attestations` rows stay, so its completion rules read them as before.
+The attestation rows are deleted, though the release before would leave them alone, because it still writes `task_attestations` and queues no record of them: a row left in place would send Dispatch, at the roll forward, a fact the daemon may since have replaced.
+The daemon's own `task_attestations` rows stay, so its completion rules read them as before.
 What the rollback costs is each attestation whose write had not reached Dispatch, and each one the release before writes: nothing sends it until its attesting step runs again under this release (`PutAttestation` on a change of its row, and `CarryPlan`, are the only writers of the kind), so until then Dispatch's check of the pull request that carries its task finds it missing, or finds the fact Dispatch held at the rollback.
 The plan rows are stripped rather than deleted, as the needs' way back strips them ([Rolling back the release that records each task's needs](rolling-back-the-release-that-records-each-tasks-needs.md#rolling-back-the-release-that-records-each-tasks-needs)): a stripped row is the write the release before would have made.
