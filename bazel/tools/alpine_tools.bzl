@@ -80,14 +80,16 @@ def _pull_token(rctx, url):
     return decoded["token"]
 
 def _fetch_package(rctx, release, arch, name, entry, registry):
-    """Downloads one APK to downloads/<name>.apk, held to its sha256.
+    """Downloads one APK to downloads/<name>.tar.gz, held to its sha256.
 
     It reads Alpine's CDN, and where that serves nothing or other bytes, the APK's copy: the blob
     of the package registry: names whose digest is the APK's (.github/scripts/mirror-ci-tools.sh
     fills it). Bazel refuses a download whose sha256 is not the one asked for, so a copy of other
     bytes fails the fetch."""
     digest = entry[arch]
-    apk = "downloads/%s.apk" % name
+
+    # An APK is a tar.gz stream, and extract() tells an archive's kind by its name.
+    apk = "downloads/%s.tar.gz" % name
     cdn = rctx.getenv("LEGION_ALPINE_CDN", "https://dl-cdn.alpinelinux.org")
     primary = "%s/alpine/%s/main/%s/%s-%s.apk" % (cdn, release, arch, name, entry["version"])
     if rctx.download(url = primary, output = apk, sha256 = digest, allow_fail = True).success:
@@ -119,7 +121,7 @@ def _alpine_tools_impl(rctx):
     for name in sorted(packages.keys()):
         entry = packages[name]
         _fetch_package(rctx, release, arch, name, entry, registry)
-        rctx.extract(archive = "downloads/%s.apk" % name, output = "pkg/" + name, type = "tar.gz")
+        rctx.extract(archive = "downloads/%s.tar.gz" % name, output = "pkg/" + name)
 
         # The package's own metadata (.PKGINFO, its signature, install scripts): no program reads
         # it, and its names are no valid labels.
