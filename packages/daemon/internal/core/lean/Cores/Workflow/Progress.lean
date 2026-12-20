@@ -32,8 +32,9 @@ lemmas, `ProgressRelease.lean`):
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep). The task has
   started: a task waiting at no act stands at no step (`Retro.place_zero_no_step`), so an open run at its place 0 is
   no run of its step, and its report moves no step of it (Main, 2026-12-20, on RunStartCheck's 1f: the retro beside
-  the merge left open under a task restarted at its first step, a named gap pending t-retro-end, `plan_stop.go:484-499`;
-  `Faults/RetroAtNoAct.lean`). The proofs build M3 only for a task that has started (`Close.idle_direct`); a task
+  the merge left open under a stopped task that waits at no act for its needs, `plan_stop.go:484-491` at 1f57adef, a
+  named gap pending t-retro-end, `infra-6532/retro-end-main`, `Engine.endRetroAtReturn`; `Faults/RetroAtNoAct.lean`).
+  The proofs build M3 only for a task that has started (`Close.idle_direct`); a task
   waiting at no act moves by M9 or M6 (`Close.byRank_next`).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
