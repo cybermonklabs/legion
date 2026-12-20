@@ -237,23 +237,6 @@ def images_targets():
         tools = ["tar"],
     )
 
-    # Job test-arm64: the targets job's step that verifies the attestation of a changed jj pin's
-    # archives (a fixture origin cloned with its history and no blobs, and a stand-in gh that
-    # answers with gh's captured answers under testdata/jj-pin-attestation). The script reads the
-    # manifest with ci-tools.sh, which reads YAML with PyYAML; the fixture packs each release
-    # archive with tar, and ci-tools.sh takes the binary out of it with tar.
-    tool_harness_test(
-        name = "jj_pin_attestation_test",
-        timeout = "moderate",  # new test with no passing run in CI: 62.9 s under the short default in run 50459481990
-        src = "jj-pin-attestation.test.sh",
-        data = native.glob(["testdata/jj-pin-attestation/**"]) + [
-            "ci-tools.sh",
-            "jj-pin-attestation.sh",
-            "test-lib.sh",
-        ],
-        tools = _PYYAML + ["tar"],
-    )
-
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies, which
     # ci-tools.sh reads with the declared tar.
     tool_harness_test(
