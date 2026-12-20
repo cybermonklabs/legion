@@ -173,10 +173,16 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
   await test.step("row 8: the head menu sets the parent and copies the reference", async () => {
     await page.setViewportSize({ height: 900, width: 1440 });
     await head.getByRole("button", { name: "More" }).click();
-    await page.getByRole("button", { name: "Copy reference" }).click();
+    await page
+      .locator("[data-issue-more-menu]")
+      .getByRole("button", { name: /^Copy reference/ })
+      .click();
     await expect.poll(copied).toContain(`dispatch://${issue.key}`);
     await head.getByRole("button", { name: "More" }).click();
-    await page.getByRole("button", { name: "Set the parent" }).click();
+    await page
+      .locator("[data-issue-more-menu]")
+      .getByRole("button", { name: "Set the parent" })
+      .click();
     const parentBox = page.locator("#issue-parent");
     await expect(parentBox).toBeFocused();
     await parentBox.fill("");
