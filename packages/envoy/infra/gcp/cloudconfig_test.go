@@ -158,7 +158,7 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 		{Name: "example-host-a", NKey: keyA, Publish: &host.Publish, Subscribe: &host.Subscribe, HasSeed: true},
 		{
 			Name: "example-operator", NKey: keyB, HasSeed: true,
-			Publish:   &core.Rules{Allow: []string{">"}},
+			Publish:   &core.Rules{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: &core.Rules{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		},
 		{Name: "example-dispatch", NKey: keyC, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe, HasSeed: true},

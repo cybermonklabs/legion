@@ -614,8 +614,10 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		{"a seed percent-encoded in a subscribe deny entry", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Subscribe.Deny = []string{percentEncoded(seed)}
 		}, `users[1] "example-operator": subscribe.deny[0] holds an nkey seed (not echoed)`, "users"},
+		// The seed goes before the four denies, which stay, so the hub's protected-subject
+		// refusal passes the user and core's seed refusal is the one left.
 		{"a lowercase seed in a publish deny entry", func(a *gcp.NatsHubArgs) {
-			a.Users[1].Permissions.Publish.Deny = []string{"notifications." + lower}
+			a.Users[1].Permissions.Publish.Deny = append([]string{"notifications." + lower}, a.Users[1].Permissions.Publish.Deny...)
 		}, `users[1] "example-operator": publish.deny[0] holds an nkey seed (not echoed)`, "users"},
 		{"a subscribe allow entry split across subject tokens", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Subscribe.Allow = []string{"notifications." + splitSeed(seed, ".")}
