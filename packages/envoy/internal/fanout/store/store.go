@@ -126,19 +126,25 @@ const (
 	// crashes right after a renewal is seen within the bucket's ten seconds and one read, 11 s,
 	// which leaves a takeover room inside the 15 s in which each partition of a lost replica resumes.
 	LivenessReadEvery = time.Second
-	// DeleteTimeout is how long a fence delete waits for its answer before it is sent again.
-	DeleteTimeout = time.Second
+	// DeleteTimeout is how long a fence delete waits for its answer before it is sent again. An
+	// answer slower than it counts as lost (MaxLostDeleteAnswers), so it must stay above the
+	// latency of the stream's delete answers under peak load.
+	DeleteTimeout = 800 * time.Millisecond
 	// FenceRefreshEvery is how often an owner stores a new version of both fences, so the copy fence
 	// never ages out of ENVOY_NOTIFICATIONS, whose age limit is 72 hours.
 	FenceRefreshEvery = 24 * time.Hour
 )
 
-// MaxLostDeleteAnswers is how many fence deletes of one takeover, or of one refresh, are sent again
-// because no answer came. After an 11 s detection, the 15 s bound less three round trips of 0.05 s
-// holds three whole DeleteTimeouts: one for each install's delete of the version it replaced, whose
-// answer can come just under the timeout, and one lost answer. One more lost answer means NATS is
-// not answering (ErrUnavailable).
-const MaxLostDeleteAnswers = 1
+// MaxLostDeleteAnswers is how many fence deletes of one takeover attempt, or of one refresh, may
+// each cost it a DeleteTimeout beyond the deletes of the versions its installs replace: deletes
+// sent before a store, of a crashed owner's leftover, and deletes sent again because no answer
+// came, together. After an 11 s detection, the 15 s bound less 0.65 s for the takeover's other
+// round trips holds four whole DeleteTimeouts: one for each install's delete of the version it
+// replaced, whose answer can come just under the timeout, and two more, so a takeover that meets a
+// leftover and a lost answer, or two lost answers, still resumes within it. Past it NATS is not
+// answering (ErrUnavailable): a delete before a store that gets no answer twice is past it, and
+// the install stores nothing beside the version it could not delete.
+const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.
 var (
@@ -150,7 +156,8 @@ var (
 	// confirm before the write or record after it.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
 	// ErrUnavailable is NATS not answering a takeover's or a refresh's fence deletes: more than
-	// MaxLostDeleteAnswers of them went unanswered. The fence write it ends fails with it.
+	// MaxLostDeleteAnswers of them came before a store or went unanswered. The fence write it ends
+	// fails with it.
 	ErrUnavailable = errors.New("store: NATS is unavailable")
 	// ErrFenceRefused is the stop at a control record the stream refused because the owner's
 	// copy-fence sequence is no longer current: a retirement request, or an authority change or pass

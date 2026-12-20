@@ -7,17 +7,17 @@ TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -89,12 +89,12 @@ func install(ctx context.Context, h hand
+@@ -84,12 +84,12 @@ func install(ctx context.Context, h hand
  			return 0, err
  		}
  		if current != nil {
--			if err := deleteReplaced(ctx, h, f, current.seq, seq, lost); err != nil {
+-			if err := deleteReplaced(ctx, h, f, current.seq, seq, budget); err != nil {
 -				if errors.Is(err, ErrUnavailable) {
 -					return 0, err
 +			// Control delete-newest-fence: after its store, the write deletes the version it stored,
 +			// the fence's current one, in place of the version it replaced.
 +			if newest, err := h.client.LastBySubject(ctx, f.Stream, f.Subject); err == nil {
-+				if err := deleteVersion(ctx, h, f, newest, lost); err != nil {
++				if err := deleteVersion(ctx, h, f, newest, budget); err != nil {
 +					log.Warn("a fence's newest version stays", "fence", f.Subject, "error", err)
  				}
 -				log.Warn("a fence's replaced version stays until its next write deletes it",

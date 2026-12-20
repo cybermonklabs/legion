@@ -156,8 +156,8 @@ type Contender struct {
 	// copySeq and mailboxSeq are the sequences of this term's fence versions; 0 before each is
 	// installed.
 	copySeq, mailboxSeq uint64
-	// lost counts the fence deletes of both installs that no answer came back for.
-	lost lostAnswers
+	// deletes is the delete budget both installs share.
+	deletes deleteBudget
 }
 
 // NewContender is cfg's contender on conn, a connection as fan-out's storage user. A configuration
@@ -300,7 +300,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
 		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, err := install(ctx, c.h, f, version, c.cfg.admission(f.Stream), &c.lost, takeoverKeeps, logger(c.cfg))
+	seq, err := install(ctx, c.h, f, version, c.cfg.admission(f.Stream), &c.deletes, logger(c.cfg))
 	if err != nil {
 		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
 	}

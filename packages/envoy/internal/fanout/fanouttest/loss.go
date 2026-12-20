@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,9 +26,10 @@ import (
 // from the lost owner's last liveness renewal.
 const ReplicaLossBound = 15 * time.Second
 
-// ContenderCrashBound is the time within which a partition resumes copying, from its owner's last
-// liveness renewal, when a contender that took it over crashed too, mid-takeover.
-const ContenderCrashBound = 120 * time.Second
+// RetryBound is the time within which a partition resumes copying, from its lost owner's last
+// liveness renewal, when the takeover's first attempt reports NATS unavailable and a later attempt
+// takes the partition over.
+const RetryBound = 120 * time.Second
 
 // SurvivorStart is how long after a lost owner's last liveness renewal a replica-loss test starts
 // the surviving replica, so that its read finds the key past the bucket's ten-second age as late as
@@ -35,9 +37,9 @@ const ContenderCrashBound = 120 * time.Second
 // reading every five seconds, at its third, 14.9 s after it.
 const SurvivorStart = 4900 * time.Millisecond
 
-// AnsweredDeleteLate is how long a replica-loss test holds the answer to each fence delete it does
-// not drop: just under store.DeleteTimeout, the slowest an answered delete can be.
-const AnsweredDeleteLate = 900 * time.Millisecond
+// AnsweredDeleteLate is how long a replica-loss test holds each fence delete, or its answer, that
+// it does not drop: just under store.DeleteTimeout, the slowest an answered delete can be.
+const AnsweredDeleteLate = store.DeleteTimeout - 100*time.Millisecond
 
 // AwaitRenewal waits, reading through js, for partition's owner to renew its liveness key next,
 // and answers the time the bucket stored the renewal.
@@ -163,6 +165,30 @@ func FenceVersions(t testing.TB, leader *bus.Client, stream, subject string) []u
 		}
 		out = append(out, msg.Sequence)
 		next = msg.Sequence + 1
+	}
+}
+
+// AwaitLeftoverDelete waits for a takeover's delete of the leftover at leftover of the fence on
+// subject of stream, which held holds back (HoldDelete), requires the fence to hold the crashed
+// owner's two versions alone then, leftover and newest, none of the takeover's, and lets the delete
+// go on AnsweredDeleteLate after it was held.
+func AwaitLeftoverDelete(t testing.TB, leader *bus.Client, held *testnats.Withheld, stream, subject string, leftover, newest uint64) {
+	t.Helper()
+	testwait.Receive(t, "the takeover's delete of the crashed owner's leftover", held.Held())
+	heldAt := time.Now()
+	if got := FenceVersions(t, leader, stream, subject); !slices.Equal(got, []uint64{leftover, newest}) {
+		t.Fatalf("%s holds versions at %v while the takeover deletes the crashed owner's leftover, want the crashed owner's two alone, at %d and %d: a store before that delete makes three", subject, got, leftover, newest)
+	}
+	testwait.Pause(time.Until(heldAt.Add(AnsweredDeleteLate)))
+	held.Release()
+}
+
+// RequireNewVersionAlone fails t unless the fence on subject of stream holds one version alone,
+// stored after newest, the crashed owner's newest: the new owner's, which no delete took.
+func RequireNewVersionAlone(t testing.TB, leader *bus.Client, stream, subject string, newest uint64) {
+	t.Helper()
+	if got := FenceVersions(t, leader, stream, subject); len(got) != 1 || got[0] <= newest {
+		t.Fatalf("%s holds versions at %v once the takeover copied, want the new owner's alone, stored after the crashed owner's newest at %d", subject, got, newest)
 	}
 }
 

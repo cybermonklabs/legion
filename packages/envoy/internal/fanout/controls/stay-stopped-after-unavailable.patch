@@ -1,9 +1,9 @@
 Control stay-stopped-after-unavailable of fanout-v-engine: an arm whose takeover reported NATS
 unavailable contends no more until it stops, so once the deletes are answered again no takeover
 installs the fences and the partition never resumes.
-It must fail the "reads each second, two answers lost" row and
+It must fail the "reads each second, three answers lost" row and
 TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader, each in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 90s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_three_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/scan/scan.go

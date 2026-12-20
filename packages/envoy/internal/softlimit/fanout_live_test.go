@@ -485,11 +485,10 @@ func TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence(t *testing.T) {
 // Case 6 of the soft-limit check: with both streams past their soft limits, the owner of a
 // partition stops right after its refresh stores a new version of its copy fence, before it
 // deletes the one it replaced. A contender on another replica installs both fences from the
-// reserves, deleting the version each replaced and leaving A's first copy-fence version, and holds
-// the partition within 15 seconds of the stop, native delivery's takeover bound; it then removes
-// that leftover (store.Owner.RemoveLeftovers). It then stores a sender notice's settling copy in
-// both of its session's contexts while the partition's ordinary copy waits unsettled, and that copy
-// stores once capacity returns.
+// reserves, the copy fence's two leftover versions deleted, and holds the partition within 15
+// seconds of the stop, native delivery's takeover bound. It then stores a sender notice's settling
+// copy in both of its session's contexts while the partition's ordinary copy waits unsettled, and
+// that copy stores once capacity returns.
 func TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds(t *testing.T) {
 	w := startWorld(t)
 	const p, partitions = 0, 1
@@ -542,24 +541,13 @@ func TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds(t *test
 	if took := time.Since(stopped); took > 15*time.Second {
 		t.Fatalf("B held the partition %s after A stopped, past the 15-second takeover bound", took)
 	}
-	fences := []struct {
+	for _, fence := range []struct {
 		stream, subject string
 		of              func() store.Fence
-		leftovers       []uint64
 	}{
-		{bus.Stream, native.CopyFenceSubject(p), b.CopyFence, installed},
-		{native.MailboxStream, native.MailboxFenceSubject(p), b.MailboxFence, nil},
-	}
-	for _, fence := range fences {
-		seqs, _ := w.fenceVersions(t, fence.stream, fence.subject)
-		if want := append(slices.Clone(fence.leftovers), fence.of().Seq); !slices.Equal(seqs, want) {
-			t.Fatalf("%s holds versions at %v once B holds the partition, want %v: A's leftovers and B's", fence.subject, seqs, want)
-		}
-	}
-	if err := b.RemoveLeftovers(testnats.Context(t)); err != nil {
-		t.Fatalf("B's removal of its leftovers past the soft limits: %v", err)
-	}
-	for _, fence := range fences {
+		{bus.Stream, native.CopyFenceSubject(p), b.CopyFence},
+		{native.MailboxStream, native.MailboxFenceSubject(p), b.MailboxFence},
+	} {
 		seqs, terms := w.fenceVersions(t, fence.stream, fence.subject)
 		if len(seqs) != 1 || seqs[0] != fence.of().Seq || !slices.Equal(terms, []uint64{2}) {
 			t.Fatalf("%s holds versions at %v of terms %v, want B's alone at %d, of term 2", fence.subject, seqs, terms, fence.of().Seq)
