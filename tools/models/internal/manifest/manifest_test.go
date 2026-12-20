@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/internal/testcheckout"
 )
@@ -101,6 +102,22 @@ func TestMissingDirectoryNamesDir(t *testing.T) {
 
 func depth(m fields, name string) fields    { return m["depths"].(fields)[name].(fields) }
 func (f *fixture) depth(name string) fields { return depth(f.model, name) }
+
+func TestSimulateTimeoutMustBeAPositiveDuration(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["simulate"].(fields)["timeout"] = "30m"
+	depths := f.load().Models()[0].Depths
+	if got := depths["deep"].Simulate.SimulateTimeout; got != 30*time.Minute {
+		t.Fatalf("deep simulate timeout = %s, want 30m", got)
+	}
+	if got := depths["ci"].Simulate.SimulateTimeout; got != 0 {
+		t.Fatalf("ci simulate timeout = %s, want none", got)
+	}
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 1800, nil} {
+		f.depth("deep")["simulate"].(fields)["timeout"] = value
+		f.refused("depths.deep.simulate.timeout", "expected a positive Go duration")
+	}
+}
 
 func textSettings(t *testing.T, m Manifest) fields {
 	t.Helper()
