@@ -349,6 +349,20 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
+# The merge-bot proof takes the stamped server and the same server with its step-completion log.
+# Both are built from the declared server sources, once per input set (checkout-builds.sh).
+# keep
+dispatch_checkout_builds(
+    name = "merge_bot_runtime_builds",
+    testonly = True,
+    srcs = [
+        ":dispatch_go_srcs",
+        "//:go_work",
+    ],
+    runtime_instrumentation = True,
+    schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+)
+
 # dispatch_test's data, which event_store_containers_test takes too, beside the store image
 # helper: a part given data takes none of its base's (go_test_part).
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
@@ -663,13 +677,9 @@ go_test_part(
     tags = [],
 )
 
-# MERGE_BOT_RUNTIME: it builds the server and the merge window worker with the declared go and
-# module proxy, runs the tree's dispatch command (packages/envoy-client/bin/dispatch.ts) with the
-# declared bun over the install bun_checkout publishes into the tree, and stamps the server with
-# `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
-# (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
-# Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it.
+# MERGE_BOT_RUNTIME takes its server variants and the worker and checker from Bazel. A planted
+# control still builds the changed command with an overlay. The CLI runs from the declared Bun
+# install, and the checkout and source files remain available for those controls.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -680,14 +690,21 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
+        ":merge_bot_runtime_builds",
         "//:.github/workflows/ci.yaml",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
         "//packages/envoy-client:tree",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+        "//packages/envoy/cmd/merge-bot-check",
+        "//packages/envoy/cmd/merge-window",
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
-    env = {},
+    env = {
+        "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :merge_bot_runtime_builds)",
+        "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+        "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
+    },
     tags = [],
     tools = [
         "bun",

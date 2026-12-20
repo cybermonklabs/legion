@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The action of dispatch_checkout_builds (checkout_builds.bzl): builds the main package of this
-# tree's <package> twice, for dispatch_checkout_builds_test, into <output>:
+# tree's <package> twice into <output>. Both variants include:
 #   envoy-dispatch-observations  stamped as the image build stamps a server,
 #                                -ldflags "-X main.buildCommit=<COMMIT>"
 #                                (legion_observations_process_test.go)
@@ -8,6 +8,8 @@
 #                                commit with the fixed author, committer, date and message of the
 #                                source_tree_git tool's tree (bazel/tools/with-tools.sh), so it is a
 #                                function of the files the builds read alone
+#
+# The checkout variant also includes:
 #   envoy-dispatch-newer         unstamped, with a Go overlay that stands for <schema> a copy of it
 #                                raised one schema version and declaring the typed block newer from
 #                                that version, as the release introducing it would ship it
@@ -16,9 +18,11 @@
 #                                a go test run's overlay, which the test holds it to: jq -S -c -j
 #                                writes them only while <schema> holds no <, >, &, U+2028 or U+2029
 #                                (Go escapes those characters, jq does not) and only integer numbers
+# For the runtime variant, the second binary is envoy-dispatch-runtime-inactive: the same server
+# with the step-completion log the inactive merge-bot proof uses (overlayFlags).
 #
 # Usage (the rule writes it):
-#   checkout-builds.sh <go> <proxy> <jq> <files> <package> <schema> <output>
+#   checkout-builds.sh <go> <proxy> <jq> <files> <package> <schema> <output> <checkout|runtime>
 # <go> is the rules_go SDK's go; <proxy> the declared module tree (@go_module_proxy); <jq> the
 # pinned jq; <files> a file listing every declared input, one path from the execution root a line,
 # each copied under that path; <package> the directory of the main package from the root; <schema>
@@ -40,6 +44,7 @@ files=$4
 package=$5
 schema=$6
 output=$PWD/$7
+variant=$8
 
 work=$(mktemp -d "$PWD/checkout-builds.XXXXXX")
 # Go's module cache is read-only unless -modcacherw; rm needs the write bit throughout.
@@ -88,6 +93,20 @@ build() {
 
 build -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
 printf '%s\n' "$commit" >"$output/COMMIT"
+
+if [[ "$variant" == runtime ]]; then
+  source=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
+  "$jq" -R -s -j 'split("b.Step(ctx)") |
+    if length != 2 then error("expected one merge bot step") else
+      .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
+    end' "$source" >"$work/inactive.go"
+  "$jq" -n --arg source "$source" --arg replacement "$work/inactive.go" \
+    '{Replace: {($source): $replacement}}' >"$work/overlay.json"
+  build -overlay "$work/overlay.json" -ldflags "-X main.buildCommit=$commit" \
+    -o "$output/envoy-dispatch-runtime-inactive" .
+  exit
+fi
+[[ "$variant" == checkout ]] || { echo "unknown checkout build variant: $variant" >&2; exit 2; }
 
 # The overlay's manifest is encoded as raisedManifest's json.Marshal of a map encodes it: keys
 # sorted (-S), compact (-c), no final newline (-j). The key order of a type's attributes is the

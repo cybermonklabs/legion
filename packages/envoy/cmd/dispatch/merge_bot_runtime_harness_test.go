@@ -231,6 +231,29 @@ func runtimeFiles() string {
 	return filepath.Join("..", "..", "..", "..")
 }
 
+// runtimeDeclaredBinary resolves a Bazel-declared command, or leaves a go test run to build it.
+// A configured but missing command fails rather than falling back to a build.
+func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
+	t.Helper()
+	value, configured := os.LookupEnv(variable)
+	if !configured {
+		return "", false
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(value)) {
+		t.Fatalf("%s=%q must name a runfile under TEST_SRCDIR (%q)", variable, value, root)
+	}
+	path := filepath.Join(root, filepath.FromSlash(value), name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("read declared runtime binary %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		t.Fatalf("declared runtime binary %s is not executable", path)
+	}
+	return path, true
+}
+
 func runtimeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")
@@ -401,7 +424,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	// grant's placeholder for its profile's token.
 	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
 	h.broker.Upstream(strings.TrimPrefix(github.URL, "http://"), http.HandlerFunc(h.serveGitHub))
-	worker := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
+	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
+	if !declared || *mergeBotRuntimeControl != "" {
+		worker = cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
+	}
 	cmd := exec.Command(worker)
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
 	// The worker leads a process group of its own, so the test's end kills with it the git
@@ -455,9 +481,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		_, _ = w.Write(answer)
 	}})
 	h.workerURL = proxy.URL
-	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
-	flags = append(flags, h.overlayFlags("server")...)
-	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	server := "envoy-dispatch-observations"
+	if h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
+		server = "envoy-dispatch-runtime-inactive"
+	}
+	var declaredServer bool
+	h.binary, declaredServer = runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_BUILDS", server)
+	if !declaredServer || *mergeBotRuntimeControl != "" {
+		flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
+		flags = append(flags, h.overlayFlags("server")...)
+		h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	}
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the server starts: the
 	// cases run beside other tests, and the server's start waits for no slot.
 	dispatchSlots.reserve(t, 1)
@@ -468,6 +502,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	h.startServer()
+	if declaredServer && *mergeBotRuntimeControl == "" {
+		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_BUILDS")))
+		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+		if err != nil {
+			t.Fatalf("read declared runtime server's commit: %v", err)
+		}
+		want := strings.TrimSpace(string(stamp))
+		if got := defectsServerCommit(t, h.process); !fullCommit.MatchString(want) || got != want {
+			t.Fatalf("runtime server reports commit %q; its declared build names %q", got, want)
+		}
+	}
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}

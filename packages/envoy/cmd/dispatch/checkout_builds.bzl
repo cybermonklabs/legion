@@ -1,10 +1,9 @@
-"""dispatch_checkout_builds: the two builds of this tree's envoy-dispatch that
-dispatch_checkout_builds_test runs, made once by an action Bazel caches rather than in the test
-(checkout-builds.sh): one with a block schema manifest a version ahead, swapped in by a Go overlay
-(older_build_test.go), and one stamped with the commit of the files it is built from
-(legion_observations_process_test.go).
+"""dispatch_checkout_builds: builds this tree's envoy-dispatch once in a cacheable action.
 
-Neither is a go_binary: an overlay replaces a file a package embeds, and that commit is known only
+The checkout proof also takes a newer-schema build. The merge-bot runtime proof takes a build
+with its step-completion instrumentation instead. Both keep the stamped build and its commit.
+
+The variants are not go_binary rules: an overlay changes a dependency, and the commit is known only
 once the files are read, never at analysis. The action reaches no network: its modules come from
 @go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules require. It
 runs the host's tar and git, which its key does not hold: the commit git writes for the files, with
@@ -35,6 +34,7 @@ def _dispatch_checkout_builds_impl(ctx):
             ctx.label.package,
             schema.path,
             output.path,
+            "runtime" if ctx.attr.runtime_instrumentation else "checkout",
         ],
         inputs = depset(
             [listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
@@ -49,13 +49,17 @@ def _dispatch_checkout_builds_impl(ctx):
         # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = "DispatchCheckoutBuilds",
-        progress_message = "Building the newer-schema and the stamped envoy-dispatch of %{label}",
+        progress_message = "Building the stamped envoy-dispatch variants of %{label}",
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
 dispatch_checkout_builds = rule(
     implementation = _dispatch_checkout_builds_impl,
     attrs = {
+        "runtime_instrumentation": attr.bool(
+            default = False,
+            doc = "Build the merge bot's instrumented server instead of the newer-schema server.",
+        ),
         "schema": attr.label(
             allow_single_file = True,
             mandatory = True,
@@ -76,5 +80,5 @@ dispatch_checkout_builds = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "envoy-dispatch-newer, envoy-dispatch-observations and COMMIT, built once from the package's main in this tree (checkout-builds.sh).",
+    doc = "A stamped server, its commit, and a selected overlay build (checkout-builds.sh).",
 )
