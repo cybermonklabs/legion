@@ -1617,7 +1617,7 @@ structural_witness_skip_faults_of() {
 # structural_witness_rows_of <file>: the count of rows a `--list` report holds, or null where the
 # file is empty or no JSON. A JSON value of another shape, such as an array, holds no row: it counts
 # 0, which every check of the rows reads as a shortfall.
-rows_filter="$specs_filter"' try ([titles[].expected[]] | length) catch 0'
+rows_filter="$specs_filter"' try (rows | length) catch 0'
 structural_witness_rows_of() {
   if [ -s "$1" ]; then
     jq "$rows_filter" "$1" 2> /dev/null || echo null
@@ -1654,9 +1654,9 @@ off_share_filter="$specs_filter"'
 structural_witness_off_share_of() {
   jq -nr --arg part "$1" --slurpfile report "$2" --slurpfile listing "$3" "$off_share_filter"
 }
-# structural_witness_unlisted_of <listing>... <shard listing>...: why the rows of the listings the
-# Jobs made of their shards, each once among them, are not the rows of the listing of the file each
-# of those Jobs made, or nothing where they are; one listing of the file for each shard listing.
+# structural_witness_unlisted_of <Job dir>...: why the rows of the listings the Jobs made of their
+# shards (<Job dir>/shard-rows.json), each once among them, are not the rows of the listing of the
+# file each of those Jobs made (<Job dir>/rows.json), or nothing where they are.
 # shellcheck disable=SC2016 # $n, $file and $shards are jq's own variables
 unlisted_filter="$specs_filter"'
   (.[:$n] | map(rows | unique) | unique) as $file
@@ -1665,7 +1665,12 @@ unlisted_filter="$specs_filter"'
     elif $file[0] == $shards then empty
     else "the listings of the shards leave out \($file[0] - $shards | length) row(s) the file lists, and hold \($shards - $file[0] | length) it does not" end'
 structural_witness_unlisted_of() {
-  jq -sr --argjson n "$(($# / 2))" "$unlisted_filter" "$@"
+  local dir files=() shard_files=()
+  for dir in "$@"; do
+    files+=("$dir/rows.json")
+    shard_files+=("$dir/shard-rows.json")
+  done
+  jq -sr --argjson n "$#" "$unlisted_filter" "${files[@]}" "${shard_files[@]}"
 }
 # structural_witness_status_of <dir> <step>: the status the Job recorded for one step, or nothing.
 structural_witness_status_of() { if [ -f "$1/statuses" ]; then awk -v key="$2" 'index($0, key "=") == 1 { value = substr($0, length(key) + 2); found = 1 } END { if (found) print value }' "$1/statuses"; fi; }
@@ -1953,16 +1958,14 @@ for side in head base; do
     done
     [ "${#group[@]}" -gt 0 ] || continue
     listed_values=()
-    listings=()
-    shard_listings=()
+    listed_dirs=()
     ran_sum=0
     late_short=0
     other_short=0
     for part in "${group[@]}"; do
       [ -z "${listed_part[$part]:-}" ] || listed_values+=("${listed_part[$part]}")
       if [ -n "${listed_part[$part]:-}" ] && [ -n "${shard_listed_part[$part]:-}" ]; then
-        listings+=("$out/jobs/$part/rows.json")
-        shard_listings+=("$out/jobs/$part/shard-rows.json")
+        listed_dirs+=("$out/jobs/$part")
       fi
       if [ -n "${collected_part[$part]:-}" ]; then
         ran=${ran_part[$part]}
@@ -1994,33 +1997,27 @@ for side in head base; do
     # of one no shard lists. Every group where each shard left both listings is held to it, a late
     # shard's too, since it reads the listings alone, which a shard writes before its rows run.
     unlisted=""
-    if [ "${#listings[@]}" -eq "${#group[@]}" ]; then
-      unlisted=$(structural_witness_unlisted_of "${listings[@]}" "${shard_listings[@]}") ||
+    if [ "${#listed_dirs[@]}" -eq "${#group[@]}" ]; then
+      unlisted=$(structural_witness_unlisted_of "${listed_dirs[@]}") ||
         unlisted="the listings of the shards could not be read"
     fi
     # Every shard listed the same rows, every shard's report is read, each shard whose rows finished
     # ran the rows Playwright gave it, those rows are the file's, the file lists at least one row,
     # and the shards' rows add up to the rows it lists. A skipped row is in that sum: each Job's
     # verdict judges its skips. Where the only shards short of a listing or of collected records
-    # reached no verdict, and the listings hold no fault, the rows are unproved for want of time.
+    # reached no verdict, and no fault tested before them holds, the rows are unproved for want of
+    # time. The sum is compared as text, so that a count of null, where no listing was read, never
+    # matches it.
     exhaustive=false
     coverage_reason=""
-    if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$unlisted" ] &&
-      [ -z "$off_share" ] && [ "$listed" -gt 0 ] && [ "$ran_sum" -eq "$listed" ]; then
-      exhaustive=true
-    elif [ "$late_short" -eq 1 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$unlisted" ] &&
-      [ -z "$off_share" ] && { [ "$listed" = null ] || [ "$listed" -gt 0 ]; }; then
-      any_late=1
-      coverage_reason="a shard reached no verdict"
-    else
-      any_cannot=1
-      if [ "$other_short" -eq 1 ]; then coverage_reason="a shard left no listing or no collected records"
-      elif [ "$agree" -eq 0 ]; then coverage_reason="the shards listed different numbers of rows"
-      elif [ -n "$unlisted" ]; then coverage_reason=$unlisted
-      elif [ -n "$off_share" ]; then coverage_reason=$off_share
-      elif [ "$listed" = 0 ]; then coverage_reason="the file lists no row"
-      else coverage_reason="the shards ran $ran_sum rows, and the file lists $listed"
-      fi
+    if [ "$other_short" -eq 1 ]; then any_cannot=1; coverage_reason="a shard left no listing or no collected records"
+    elif [ "$agree" -eq 0 ]; then any_cannot=1; coverage_reason="the shards listed different numbers of rows"
+    elif [ -n "$unlisted" ]; then any_cannot=1; coverage_reason=$unlisted
+    elif [ -n "$off_share" ]; then any_cannot=1; coverage_reason=$off_share
+    elif [ "$listed" = 0 ]; then any_cannot=1; coverage_reason="the file lists no row"
+    elif [ "$late_short" -eq 1 ]; then any_late=1; coverage_reason="a shard reached no verdict"
+    elif [ "$ran_sum" != "$listed" ]; then any_cannot=1; coverage_reason="the shards ran $ran_sum rows, and the file lists $listed"
+    else exhaustive=true
     fi
     echo "  $side, $processes process(es): listed $listed (${listed_values[*]:-unread}), ran $ran_sum in ${#group[@]} shards, exhaustive $exhaustive${coverage_reason:+, since $coverage_reason}"
     coverage+=("$(jq -cn --arg side "$side" --argjson processes "$processes" --argjson listed "$listed" \
