@@ -1,0 +1,16 @@
+{
+  "id": "harness",
+  "protocol": "the harness every copy links: the byte codec internal/core/leancodec shares and its proof, the leaf's round trips and theorem checks (internal/core/leancopy), and the cgo link and theorem checks of internal/core/leanlink",
+  "owner": "INFRA-6532",
+  "lean": {
+    "modules": ["Cores.Codec", "Cores.Core.OutcomeTests"],
+    "archive": "Cores.Core.Link"
+  },
+  "go": {
+    "packages": [
+      "./internal/core/leancodec",
+      "./internal/core/leancopy",
+      "./internal/core/leanlink"
+    ]
+  }
+}

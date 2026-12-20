@@ -437,7 +437,7 @@ export function AskReplyComposer({
     subject: (press) => replySubject(press.ask.id),
     onPress: (press) => {
       if (!press.inboxSend) return;
-      inboxHost?.onAskSendStart(press);
+      inboxHost?.onAskSendStart(press, false);
     },
     onError: (_error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);

@@ -219,9 +219,9 @@ func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {
 }
 
 // A re-adopted claim whose issue pod lived through the restart but whose role launcher has not
-// yet reconnected (every real launcher redials every second, internal/launcher/launcher.go's
-// reconnectDelay; a fresh listener's first sweep can run before that) is Uncertain, never Gone or
-// NotRecordedProcess, at its unchanged recorded locator, exactly as evaluate() is written
+// yet reconnected is Uncertain, never Gone or NotRecordedProcess, at its unchanged recorded
+// locator. The launcher retries with backoff, so a fresh listener's first sweep can run before
+// the next hello, exactly as evaluate() is written
 // (observe.go: "!connected" is Uncertain) and as the supervisor's judge() is written
 // (supervise/machine.go: Uncertain only counts a streak and re-arms the same probe timer — it
 // starts no deadline, suspends nothing, and relaunches nothing). Once the launcher reports in,
