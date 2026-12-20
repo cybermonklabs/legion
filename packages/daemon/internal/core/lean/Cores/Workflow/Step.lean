@@ -495,7 +495,9 @@ theorem waitVerifying_cases (st : Stepping) (ti : Nat) :
     unfold waitVerifying
     rw [if_pos hc]
   · right
-    refine ⟨Classical.byContradiction fun hne => hc (by simp [hne]), ?_⟩
+    refine ⟨Classical.byContradiction fun hne => hc ?_, ?_⟩
+    · simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq]
+      exact Or.inl hne
     unfold waitVerifying
     rw [if_neg hc]
 
@@ -565,7 +567,8 @@ theorem waitVerifying_of_not_passed (st : Stepping) (ti : Nat)
     waitVerifying st ti = st := by
   have hc : ((st.s.tasks.getD ti default).state != TaskPassed ||
       (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
-    rcases h with h | h <;> simp [h]
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq]
+    exact h
   unfold waitVerifying
   rw [if_pos hc]
 
@@ -585,7 +588,8 @@ theorem waitVerifying_getD_self (st : Stepping) (ti : Nat) (hl : ti < st.s.tasks
       simp_all
     · have hc : ¬ ((st.s.tasks.getD ti default).state != TaskPassed ||
           (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
-        simp [hp, hw]
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, not_or, Decidable.not_not]
+        exact ⟨hp, hw⟩
       unfold waitVerifying
       rw [if_neg hc]
       show (putTask st.s.tasks ti _).getD ti default = _
