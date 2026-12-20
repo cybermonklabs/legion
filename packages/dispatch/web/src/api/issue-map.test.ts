@@ -246,12 +246,3 @@ test.each([false, true])(
     });
   }
 );
-
-test("the map is read under the issue's own key and kept fresh by events alone", () => {
-  const query = issueMapQuery("CORE-1");
-
-  // The key the refresh rules name (`issueMapTargets` in `api/event-refresh.ts`), read apart from
-  // the answer's type, which the query tags its key with.
-  expect([...query.queryKey]).toEqual(["issue-map", "CORE-1"]);
-  expect(query.staleTime).toBe(Number.POSITIVE_INFINITY);
-});

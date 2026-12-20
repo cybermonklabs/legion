@@ -18,12 +18,10 @@
 # (DispatchApiClient#answered). This script reads that request from the fixture beside it,
 # priority-page-request.json: its rows per page (`rows`), its path and query with `{priority}` and
 # `{rows}` where the priority's id and the rows go (`path`), and the headers sent with it
-# (`headers`, `Name: value` each). This directory imports nothing of the web package; the web
-# package's own test, packages/dispatch/web/src/api/issue-pages.test.ts, holds the fixture equal to
-# `ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. The page's session stands where
-# this script's bearer does, and its build header is only logged. BEFORE_DEPLOY=1 sends in place
-# of the fixture's path the one `main`'s page sends first, the unpaged
-# `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
+# (`headers`, `Name: value` each). This directory imports nothing of the web package. The page's
+# session stands where this script's bearer does, and its build header is only logged.
+# BEFORE_DEPLOY=1 sends in place of the fixture's path the one `main`'s page sends first, the
+# unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
 #
 # Inputs, as priority-list-production.sh takes them: DISPATCH_URL (the deployed Dispatch),
 # DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read here and never printed), MERGE_SHA

@@ -52,9 +52,7 @@ expect.extend(reportableJestDomMatchers());
 // `jest.useFakeTimers()` takes the real-clock path and polls timers the test is holding still:
 // a wait whose node is already there passes by its first synchronous check, and a wait that
 // needs the clock to move can never end. That is what dispatch://INFRA-983 measured on a 2-core
-// pod, where four of its files fail 16 tests without this line; on the pod this line was written
-// in, nothing discriminates it, so `testing-library-fake-timers.test.tsx` holds it in place by
-// asserting the global rather than by timing a wait, and says so.
+// pod, where four of its files fail 16 tests without this line.
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
 // Two budgets, because a 2-core pod with its cores busy is slower than either default and a suite
