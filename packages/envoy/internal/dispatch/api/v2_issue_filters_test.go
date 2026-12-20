@@ -2353,6 +2353,28 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		name: "route_status_continued", target: "/api/v2/issues?continuation=true&limit=1&route_status=live", continued: true,
 		expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
 	})
+	// The stored form, read once the fills read done: priority= and advances= of the plain list,
+	// unpinned and without route_status, on every project and on one.
+	for _, stored := range []struct {
+		name, query string
+		keep        func(storedIssueMeta) bool
+	}{
+		{"plain_stored_continued", "", func(storedIssueMeta) bool { return true }},
+		{"plain_project_stored_continued", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+	} {
+		target := withQuery("/api/v2/issues", "continuation=true&limit=1&priority="+strconv.Itoa(int(keptLevel))+"&advances=any")
+		if stored.query != "" {
+			target = withQuery(target, stored.query)
+		}
+		inventory = append(inventory, textRow{
+			name: stored.name, target: target, continued: true, stored: true,
+			expected: func(c accessCred) []storedIssueMeta {
+				return filterOracle(c, func(m storedIssueMeta) bool {
+					return stored.keep(m) && keptPriority(c, m) && keptAdvances(c, m, false)
+				})
+			},
+		})
+	}
 	// Each key statement is written in each order too (v2Order): its row read with sort= keeps that
 	// row's issues in that order, read by orderCreds. The statement that keeps a route_status read's
 	// kept keys keeps them in the order the roster chose, so it has one text.
@@ -2370,7 +2392,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{v2OrderRankReversed, "sort=-rank", func(a, b storedIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + o.order.name(), target: withQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true,
+				name: row.name + o.order.name(), target: withQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored,
 				expected: func(c accessCred) []storedIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)

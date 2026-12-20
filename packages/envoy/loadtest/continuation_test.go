@@ -554,6 +554,60 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 	}
 }
 
+// TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage holds addFilteredGroups to the
+// check's rule for the filtered groups: a group whose list holds more keys than a page passes
+// only within the read limits, with every first page answered and each answered one making a
+// continuation; a group that left a first page unanswered fails, however few keys it read; a group
+// whose list fits one page is shown and judged by nothing; and the groups' lines leave the count of
+// lines outside the groups.
+func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T) {
+	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
+	lines := func(form string, n int, ms func(int) int) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(withFields(template, map[string]string{"user_agent": continuationAgent + form, "elapsed_ms": strconv.Itoa(ms(i)), "status": "200"}) + "\n")
+		}
+		return b.String()
+	}
+	fast := func(i int) int { return 40 + i%30 }
+	slow := func(i int) int { return map[bool]int{true: 320, false: 60}[i >= 45] }
+	log := lines("filtered-issues-status-open", 50, fast) + lines("filtered-issues-status-label", 50, slow) +
+		lines("filtered-issues-status-advances", 50, fast) + lines("filtered-limited-priority-none", 1, fast) +
+		lines("filtered-project-status-route-no-holder", 50, slow)
+	groups := []continuationFilteredGroup{
+		{Form: "filtered-issues-status-open", Keys: 51_099, Sent: 50, Continuations: 50},
+		{Form: "filtered-issues-status-label", Keys: 7_661, Sent: 50, Continuations: 50},
+		{Form: "filtered-issues-status-advances", Keys: 39_405, Sent: 50, Continuations: 49},
+		{Form: "filtered-limited-priority-none", Sent: 2, Unanswered: 2},
+		{Form: "filtered-project-status-route-no-holder", Keys: 233, Sent: 50},
+	}
+	verdict, err := judgeContinuationLines(judgedLines(t, log), continuationByForm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict.Outside["filtered-issues-status-open"] != 50 {
+		t.Fatalf("before the filtered groups are added, %d of the open group's lines are outside the groups, want 50", verdict.Outside["filtered-issues-status-open"])
+	}
+	verdict.addFilteredGroups(judgedLines(t, log), groups)
+	for form, want := range map[string]string{
+		"filtered-issues-status-label":    "p95 320 ms",
+		"filtered-issues-status-advances": "49 of its 50 answered first pages made a continuation",
+		"filtered-limited-priority-none":  "2 of its first pages did not answer within 2m0s",
+	} {
+		if group := continuationGroupOf(t, verdict, form); !strings.Contains(strings.Join(group.Failures, "; "), want) {
+			t.Errorf("the group %s fails with %v, want a failure naming %q", form, group.Failures, want)
+		}
+	}
+	for _, form := range []string{"filtered-issues-status-open", "filtered-project-status-route-no-holder"} {
+		if group := continuationGroupOf(t, verdict, form); len(group.Failures) > 0 {
+			t.Errorf("the group %s fails with %v, want a pass", form, group.Failures)
+		}
+	}
+	if len(verdict.Outside) > 0 {
+		t.Errorf("the filtered groups' lines are still counted outside the groups: %v", verdict.Outside)
+	}
+}
+
 // scriptedQuietGate is a quiet gate over a fake reader and a fake clock that starts at start: each
 // read answers the next entry of reads, the statements it saw active (none for a quiet read), and
 // the last entry again once they run out; each sleep moves the clock on and returns at once. Its
@@ -865,6 +919,11 @@ func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
 	reading := f.autovacuums[min(f.autovacuumReads, len(f.autovacuums)-1)]
 	f.autovacuumReads++
 	return reading, nil
+}
+
+func (f *fakeWindowDB) filterValues(context.Context) (string, time.Time, []string, error) {
+	f.record("filter values")
+	return "api", time.Date(2026, 6, 9, 6, 49, 58, 0, time.UTC), []string{"priority-01", "priority-02"}, nil
 }
 
 // TestTheContinuationWindowVacuumsBeforeEachTryAndRefusesAVacuumInIt holds measureWindow over a
@@ -1442,6 +1501,10 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 	for _, call := range calls {
 		step, request := strings.CutPrefix(call, "request:")
 		switch {
+		case request && strings.HasPrefix(step, continuationFilteredPrefix):
+			step = "the filtered groups"
+		case request && strings.HasPrefix(step, "choose-"):
+			step = "the filters' values"
 		case request, call == "vacuum", call == "largest":
 		case call == callLogReset:
 			step = waited
@@ -1456,6 +1519,7 @@ func TestTheContinuationCostRunsEveryTimedPhaseAndDirtyGroupBeforeAnyMeasurement
 		"preflight-issues", "preflight-project",
 		"first-issues", "second-issues", "walk-issues", "last-issues", "first-issues-rank", "first-issues-dirty10", "largest",
 		"first-project", "second-project", "walk-project", "last-project", "first-project-dirty10", waited,
+		"the filters' values", "the filtered groups",
 		"measure-walk-issues", "vacuum", "measure-second-issues", "vacuum", "measure-last-issues",
 		"measure-walk-project", "vacuum", "measure-second-project", "vacuum", "measure-last-project",
 	}
