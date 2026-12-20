@@ -328,3 +328,31 @@ func TestAFetchThatFailsLeavesEachFileToTheRead(t *testing.T) {
 		t.Errorf("the clone lacks %d of the files the push is read from after the read, want none", n)
 	}
 }
+
+// Under GIT_NO_LAZY_FETCH git fetches no object a read lacks, and the guard fetches none either:
+// in a blobless clone it runs no git config and no git fetch, nothing reaches the promisor, and
+// the read refuses the push as a setup failure that names the file cat-file answers missing.
+func TestAPushUnderNoLazyFetchFetchesNothing(t *testing.T) {
+	t.Parallel()
+	p := newPrefetchPush(t)
+	repo, fetches := p.clone(t, true, "origin", "")
+	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	recordingGit(t, bin, realGit(t), calls)
+	guard := New(Options{
+		Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+		Visibility: answers(Public, nil),
+		RoleState:  t.TempDir(),
+		Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "GIT_NO_LAZY_FETCH=1")),
+		Stderr:     &bytes.Buffer{},
+	})
+	err := guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: p.destination,
+		Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: p.head, RemoteRef: "refs/heads/work", RemoteSHA: noSHA}}})
+	says(t, setupFailure(t, err), pushReadFailed, " missing")
+	run := gitCalls(t, calls)
+	if n := len(guardRuns(run, "config")) + len(guardRuns(run, "fetch")); n != 0 {
+		t.Errorf("the guard ran %d git config or git fetch under GIT_NO_LAZY_FETCH=1, want none", n)
+	}
+	if n := countLines(t, fetches); n != 0 {
+		t.Errorf("the push reached the promisor %d times under GIT_NO_LAZY_FETCH=1, want none", n)
+	}
+}
