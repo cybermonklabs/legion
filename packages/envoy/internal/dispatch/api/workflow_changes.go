@@ -1,14 +1,10 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // workflowChangesQuery is the query of GET /api/v2/workflow-changes.
@@ -51,30 +47,8 @@ var workflowChangesStatement = `
 // identity is refused before the query is read, and a missing day or one that is no date is 400
 // INVALID_QUERY. It writes nothing.
 func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	query := v2Query[workflowChangesQuery](r)
-	day, err := time.Parse(time.DateOnly, query.Day)
-	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
-		return
-	}
-	viewer, err := s.viewerOf(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), workflowChangesStatement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	changes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[workflowChangeV2])
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	changes, ok := readVisibleDay[workflowChangeV2](s, w, r, func() string { return v2Query[workflowChangesQuery](r).Day }, workflowChangesStatement)
+	if !ok {
 		return
 	}
 	for i := range changes {
