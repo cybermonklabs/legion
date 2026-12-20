@@ -34,6 +34,8 @@ def attestCodeOld (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
+  else if r.verdict = VerdictPass ∧ r.failedTasks ≠ [] ∧ attestedInputs s t t.«at» ≠ [] then
+    "FAILED_TASKS_NEED_FAILURE"
   else if namedCode s t (attestedInputs s t t.«at») row r ≠ "" then namedCode s t (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds s t (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved ∧ GitHubDecides s t (Names s t (attestedInputs s t t.«at») row r) then

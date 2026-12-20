@@ -196,7 +196,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
-  if row.completed == 0 && (onMain t || row.decision.state != DecisionApproved || row.decision.person) then
+  if row.completed == 0 && (!githubDecides st.s t (attestedInputs st.s t t.«at») ||
+      row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let merged := mergedFailure st.s t row
   let rejected := rowRejects st.s t row && !merged
@@ -242,11 +243,13 @@ def WorkStands (s : State) (t : Task) : Prop :=
 
 /-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's
 own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. A step
-of a task whose own work is on main stands only on its completed report: no approval on GitHub passes such work, since
-the report of its agent alone decides it (INFRA-3570 spec v135, "A review round"). -/
+GitHub does not decide (`githubDecides` false: its own work, or every input it attests, on main) stands only on its
+completed report: no approval on GitHub passes it, since the report of its agent alone decides it (INFRA-3570 spec v135,
+"A review round"). -/
 def WorkStandsDoc (s : State) (t : Task) : Prop :=
   (stepRow s t).completed ≠ 0 ∨
-    onMain t = false ∧ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
+    githubDecides s t (attestedInputs s t t.«at») = true ∧ (stepRow s t).decision.state = DecisionApproved ∧
+      (stepRow s t).decision.person = false
 
 /-- INFRA-3570 spec v129 R7: the step's current failure, recorded as defects of work on main, is held by the row's mark
 of its run and join (`mergedFailure`), read on the settle's stepping `x`. -/

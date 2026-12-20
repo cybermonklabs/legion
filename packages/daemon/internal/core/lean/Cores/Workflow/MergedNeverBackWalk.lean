@@ -1462,7 +1462,8 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
-  if row.completed == 0 && (onMain t || row.decision.state != DecisionApproved || row.decision.person) then
+  if row.completed == 0 && (!githubDecides st.s t (attestedInputs st.s t t.«at») ||
+      row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let merged := mergedFailure st.s t row
   let rejected := rowRejects st.s t row && !merged

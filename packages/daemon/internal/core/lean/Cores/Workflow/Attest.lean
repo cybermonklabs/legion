@@ -713,6 +713,10 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
     return ([], "", "")
   let inputs := attestedInputs s t t.«at»
+  -- A pass that names failed tasks contradicts itself, whatever GitHub holds: a request for changes beside it must not
+  -- turn the report's own pass into a fail (`reportFails`), so it is refused before the failure is read.
+  if r.verdict == VerdictPass && r.failedTasks.length > 0 && inputs.length > 0 then
+    return ([], "FAILED_TASKS_NEED_FAILURE", passNamesFailedWords)
   let fails := reportFails s t inputs r.role r.verdict r.failedTasks row.decision
   let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
   if code != "" then

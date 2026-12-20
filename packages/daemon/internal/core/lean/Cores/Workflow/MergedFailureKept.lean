@@ -648,6 +648,15 @@ theorem attestationOf_kept {s : State} {t : Task} {row : Row} {entry : Run} {r :
   rw [RoundRules.ite_f hcc]
   rw [RoundRules.ite_f (show ¬¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) from
     fun h => h h0)] at hcode
+  have hpn : (r.verdict == VerdictPass && decide (r.failedTasks.length > 0) &&
+        decide ((attestedInputs s t t.«at»).length > 0)) = true ↔
+      (r.verdict = VerdictPass ∧ r.failedTasks ≠ [] ∧ attestedInputs s t t.«at» ≠ []) := by
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, gt_iff_lt, List.length_pos_iff, and_assoc]
+  by_cases hPN : r.verdict = VerdictPass ∧ r.failedTasks ≠ [] ∧ attestedInputs s t t.«at» ≠ []
+  · rw [RoundRules.ite_t hPN] at hcode
+    exact absurd hcode (by decide)
+  rw [RoundRules.ite_f (fun h => hPN (hpn.mp h))]
+  rw [RoundRules.ite_f hPN] at hcode
   rcases heq : attestationReport t.id (attestedInputs s t t.«at») r.failedTasks
     (reportFails s t (attestedInputs s t t.«at») r.role r.verdict r.failedTasks row.decision)
     with ⟨failed, code, words⟩

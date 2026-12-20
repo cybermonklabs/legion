@@ -87,6 +87,8 @@ theorem needRejection_names (s : State) (t : Task) (row : Row) (entry : Run) (r 
   split at h
   · split at h <;> exact absurd h (by decide)
   split at h
+  · exact absurd h (by decide)
+  split at h
   · exact namedCode_ne_rejection _ _ _ _ _ h
   split at h
   · rename_i hR

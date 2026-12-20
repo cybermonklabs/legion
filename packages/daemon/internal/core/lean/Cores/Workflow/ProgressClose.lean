@@ -93,11 +93,13 @@ settle's pass). -/
 def rowHere (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
 /-- The work of the step the task waits at does not stand: its row is not completed, and it holds no reviewer's own
-approval, or its task's own work is on main (where only a completed report stands the step). The negation of the
-settle's `WorkStandsDoc` (the settle's pass, `Step.lean`, INFRA-3570 spec v135 "A review round"). -/
+approval, or GitHub does not decide the step (its own work, or every input it attests, on main; where only a completed
+report stands the step). The negation of the settle's `WorkStandsDoc` (the settle's pass, `Step.lean`, INFRA-3570 spec
+v135 "A review round"). -/
 def WorkUnstood (s : State) (t : Task) : Prop :=
   (rowHere s t).completed = 0 ∧
-    (onMain t = true ∨ (rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
+    (githubDecides s t (attestedInputs s t t.«at») = false ∨ (rowHere s t).decision.state ≠ DecisionApproved ∨
+      (rowHere s t).decision.person = true)
 
 /-- The inputs a task's own attestation reads (`attesterInputs`) are tasks that passed at a recorded head; the task's own
 id needs only its head (`attesterCovered`, `Attest.lean`). -/
