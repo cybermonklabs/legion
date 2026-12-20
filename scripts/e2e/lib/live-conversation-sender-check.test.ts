@@ -3568,16 +3568,16 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
 }, 90_000);
 
 // `reference` is a recording of main's view of the case Oh My Pi native inputs / hidden Envoy card,
-// as `main-view.json` holds a case: the d76cd4c7 reference run's, main's plugins on main's Dispatch
-// and web, in its Oh My Pi native inputs phase. The case's count, index and wire keys and the first
-// row's word digests are that run's report's. Each observation's rows, with each row's place,
-// frame time and drawn words, the second row's digests, and both pages, cut to their first 11 rows,
-// are read from that run's trace: the snapshot at trace.trace line 81 and its page's live frames.
-// The own check's result (`source`, `misses`) is this checker's `assess` on that snapshot's rows,
-// those frames and the envoy-message row of that run's Pi journal. `head` is old plugins' drawing
-// of the case on this branch's web, from the same run's step 1: the journal rows of the two
-// notices, their live and replayed frames and the snapshot's rows. Both sides leave out the bodies
-// of the rows no case takes, and read the page after each reload as the live one.
+// as `main-view.json` holds a case: a reference run's, main's plugins on main's Dispatch and web, in
+// its Oh My Pi native inputs phase. The case's count, index and wire keys and the first row's word
+// digests are that run's report's. Each observation's rows, with each row's place, frame time and
+// drawn words, the second row's digests, and both pages, cut to their first 11 rows, are read from a
+// snapshot of that run's trace and its page's live frames. The own check's result (`source`,
+// `misses`) is this checker's `assess` on that snapshot's rows, those frames and the envoy-message
+// row of that run's Pi journal. `head` is old plugins' drawing of the case on this branch's web, from
+// the same run's step 1: the journal rows of the two notices, their live and replayed frames and the
+// snapshot's rows. Both sides leave out the bodies of the rows no case takes, and read the page after
+// each reload as the live one.
 const oldClients = JSON.parse(
   readFileSync(join(import.meta.dir, "testdata", "old-clients", "hidden-envoy-card.json"), "utf8")
 ) as {
@@ -3585,7 +3585,7 @@ const oldClients = JSON.parse(
   head: { journal: Fields[]; frames: { live: Fields[]; replay: Fields[] }; rows: Row[] };
 };
 
-test("Against a recording of main's view, the d76cd4c7 reference run's, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
+test("Against a recorded reference run of main's view, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
   const { reference, head } = oldClients;
   const file = join(temporary(), "pi.jsonl");
   writeFileSync(file, `${head.journal.map((row) => JSON.stringify(row)).join("\n")}\n`);
