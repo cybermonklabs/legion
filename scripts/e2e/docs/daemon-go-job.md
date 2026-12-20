@@ -54,7 +54,7 @@ The Go module cache comes from the bucket too: a tar of a module download cache 
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
-Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the same object name.
+Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
 Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
