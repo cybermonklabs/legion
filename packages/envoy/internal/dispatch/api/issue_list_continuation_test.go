@@ -798,10 +798,10 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // form under route_status, on both routes, listed by name from v2IssueListBuiltByKey so a key
 // statement with no row fails, one row for ref=, the index form with status= on both routes (the
 // statuses that hold more than a page, short of all), in each other order of sort= the index form
-// on both routes and ancestor=, whose oracle is in that order, and the updated_at window, which the
-// key statements over the plain list read from issue_updated_at, on both routes in the status and
-// rank orders (updated_from and updated_to in the plain form, updated_to in its routes form and in
-// the stored form with priority=). Each row reads the list without
+// on both routes and ancestor=, whose oracle is in that order, and the time windows, which the key
+// statements over the plain list read from issue_list_times, on both routes in the status and rank
+// orders (updated_from, updated_to, closed_from and closed_to in the plain form, and updated_to and
+// closed_to in its routes form and in the stored form with priority=). Each row reads the list without
 // continuation=true whole by offset pages, then a first page with continuation=true over
 // continuationCorpus, more than 250 matches where its filters allow, so its key rows cross a
 // chunk, and holds: the list read whole,
@@ -986,11 +986,23 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 		}
 	}
-	// The updated_at window, which every key statement over the plain list reads from
-	// issue_updated_at (issueUpdatedWindowSide), on both routes and in the status and rank orders:
-	// updated_from of the corpus's newest tenth and updated_to of the nine tenths before it, in the
-	// plain form and its routes form; and updated_to with priority= in the stored form.
-	window := corpus.UpdatedWindow.From
+	// The time windows, which every key statement over the plain list reads from issue_list_times
+	// (issueListWindowsSide), on both routes and in the status and rank orders: updated_from of the
+	// corpus's newest tenth and updated_to of the nine tenths before it, and closed_from and
+	// closed_to of the halves of the closed issues, each in the plain form; and each older half in
+	// its routes form and in the stored form with priority=.
+	var closes []time.Time
+	for _, m := range corpus.issues {
+		if m.ClosedAt != nil {
+			closes = append(closes, *m.ClosedAt)
+		}
+	}
+	slices.SortFunc(closes, time.Time.Compare)
+	if len(closes) == 0 {
+		t.Fatal("the corpus closed no issue, so no row can read a closed_at window")
+	}
+	updatedAt := func(m storedIssueMeta) *time.Time { return &m.UpdatedAt }
+	closedAt := func(m storedIssueMeta) *time.Time { return m.ClosedAt }
 	for _, on := range []struct {
 		path, route, project, prefix string
 	}{
@@ -1003,12 +1015,21 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			compare func(a, b storedIssueMeta) int
 		}{{v2OrderStatus, "", nil}, {v2OrderRank, "rank", oracleCompareRank}} {
 			for _, w := range []struct {
-				param string
-				older bool
-			}{{"updated_from", false}, {"updated_to", true}} {
+				param      string
+				bound      time.Time
+				at         func(storedIssueMeta) *time.Time
+				older, big bool
+			}{
+				{"updated_from", corpus.UpdatedWindow.From, updatedAt, false, false},
+				{"updated_to", corpus.UpdatedWindow.From, updatedAt, true, true},
+				{"closed_from", closes[len(closes)/2], closedAt, false, false},
+				{"closed_to", closes[len(closes)/2], closedAt, true, false},
+			} {
 				inWindow := func(m storedIssueMeta) bool {
-					return (on.project == "" || m.Project == on.project) && m.UpdatedAt.Before(window) == w.older
+					at := w.at(m)
+					return (on.project == "" || m.Project == on.project) && at != nil && at.Before(w.bound) == w.older
 				}
+				window := w.bound
 				query := func(more url.Values) url.Values {
 					q := url.Values{"limit": {strconv.Itoa(limit)}, w.param: {window.Format(time.RFC3339Nano)}}
 					if o.sort != "" {
@@ -1020,7 +1041,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				label := " " + w.param
 				rows = append(rows, row{
 					name: on.prefix + "_continued" + o.order.name(), label: label,
-					path: on.path, route: on.route, query: query(nil), limit: limit, crossesChunk: w.older,
+					path: on.path, route: on.route, query: query(nil), limit: limit, crossesChunk: w.big,
 					compare: o.compare, keep: inWindow,
 				})
 				if !w.older {

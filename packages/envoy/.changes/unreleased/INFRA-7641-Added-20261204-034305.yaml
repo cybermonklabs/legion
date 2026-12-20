@@ -26,10 +26,11 @@ body: |-
   status)`, so a first page in `sort=rank` or `sort=-rank` reads its list by an index-only scan.
   Both lists read `advances=none&advances=any` (without `own=true`) and `priority=` of every level
   with `none` as no filter, since each keeps every issue its reader may read. Migration
-  `20261220171500_issue_updated_at` adds `issue_updated_at`, each issue's `updated_at` beside its
-  key, kept by two row triggers on `issues` and filled by the migration, and a first page with
-  `updated_from=` or `updated_to=` over the plain list tests each key against it while it walks the
-  list-order index, rather than reading every issue's row for `updated_at`.
+  `20261220171500_issue_list_times` adds `issue_list_times`, each issue's `updated_at` and
+  `closed_at` beside its key, kept by two row triggers on `issues` and filled by the migration, and
+  a first page with `updated_from=`, `updated_to=`, `closed_from=` or `closed_to=` over the plain
+  list tests each key against it while it walks the list-order index, rather than reading every
+  issue's row for the time.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641
