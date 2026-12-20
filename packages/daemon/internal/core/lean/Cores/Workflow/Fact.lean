@@ -878,7 +878,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   task's first step place, the join's start (`line.go:532-546`); the merge's take (`pullrequest.go:1556`) moves only a
   task at its merge, to verifying or done; the review handler (`review.go:1766, 1775`) is `reviewHandler`. Its Go test
   is `TestNoTransitionMovesAnUnjoinedTaskWaitingForAttestation` (`workflow/unjoined_attester_test.go`); the route
-  showing it matters is `JoinedHead.attestWaitMove_breaks` (`ProgressJoinedHead.lean`). -/
+  showing it matters is `JoinedHead.attestWaitMove_breaks` (`ProgressJoinedHead.lean`). **A move of a task at its merge
+  back into its steps leaves no retro of the issue's generation open** (copy fidelity, Main 2026-12-20, on
+  RunStartCheck's 1f): Go ends the open retro beside the merge in the move's own transaction (`endRetroAtReturn`,
+  `workflow/engine_transition.go:113-121` → `retro.go:803-817` at daemon-cutover 1f57adef; `engine_transition.go:118`
+  at #10082's head 73d2c816) where the move's place is a place of the line that ranks below the merge's
+  (`Walk.MovesBack`, `workflow/line.go:345-347`). The copy writes that end as its own write (`retroOpens` to false, of
+  the generation, whose `stopRetro` it cites) before the move. Before this premise the copy's move left the retro open
+  beside a task no longer at its merge. -/
   | engineMove (s : State) (i : Nat) (t : Task) (merger : Bool) (ra : List AgentOccupant) : i < s.tasks.length →
       t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                             passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →
@@ -904,6 +911,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (implements (taskAt s i) = false → t.joinedHead = (taskAt s i).joinedHead ∨ t.joinedHead ≠ "") →
       (taskAt s i).wait ≠ WaitJoin →
       ((taskAt s i).wait = WaitAttestation → implements (taskAt s i) = false → (taskAt s i).joinedHead ≠ "") →
+      (phaseAt (taskAt s i) = Merging → t.state = TaskRunning → t.«at» < (taskAt s i).«at» →
+        ∀ r ∈ s.openRuns, r.generation = s.generation → r.retroOpen = false) →
       EngineWrite s { moveWrite s i t merger with runningAgents := ra }
         (if t.state = TaskRunning ∧ ¬ (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
             s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at»)] else [])
@@ -1498,6 +1507,7 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
       rw [hU.1]; decide))
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl) (fun _ => Or.inl rfl)
     (by rw [hU.2.1]; decide) (fun hw => absurd (hU.2.1.symm.trans hw) (by decide))
+    (fun _ _ hlt => absurd hlt (by show ¬ ((1 : Int64) < (taskAt s i).«at»); rw [hU.2.2]; decide))
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
     show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)

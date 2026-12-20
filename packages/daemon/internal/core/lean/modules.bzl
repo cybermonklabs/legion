@@ -1127,6 +1127,9 @@ MODULES = {
     "Cores.Workflow.Faults.RestartMoots": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.RetroAtNoAct": [
+        "Cores.Workflow.RetroStart",
+    ],
     "Cores.Workflow.Faults.RetroBesideMerge": [
         "Cores.Workflow.Faults.ProgressPullCleared",
         "Cores.Workflow.Faults.ProgressReadmitOwes",
@@ -2147,6 +2150,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressVersionOverEnded",
             "Cores.Workflow.Faults.ProgressWaitingOnMain",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.RetroAtNoAct",
             "Cores.Workflow.Faults.RetroBesideMerge",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",

@@ -1435,3 +1435,37 @@ func TestLean_Faults_RetroBesideMerge_refutes(t *testing.T) {
 func TestLean_Faults_RetroBesideMerge_old_startRun_refuses(t *testing.T) {
 	faultsRetroBesideMerge.Check(t, "Workflow.Faults.RetroBesideMerge.old_startRun_refuses")
 }
+
+// M3 of a started task (Main, 2026-12-20, on RunStartCheck's 1f): the retro beside the merge left open under a task
+// waiting at no act (a named gap, pending t-retro-end) is no next move of that task.
+var faultsRetroAtNoAct = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RetroAtNoAct",
+	"Workflow.Faults.RetroAtNoAct.before_inv",
+	"Workflow.Faults.RetroAtNoAct.old_counts",
+	"Workflow.Faults.RetroAtNoAct.retro_no_step",
+	"Workflow.Faults.RetroAtNoAct.new_refuses",
+	"Workflow.Faults.RetroAtNoAct.control",
+	"Workflow.Faults.RetroAtNoAct.moves_by_need")
+
+func TestLean_Faults_RetroAtNoAct_before_inv(t *testing.T) {
+	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.before_inv")
+}
+
+func TestLean_Faults_RetroAtNoAct_old_counts(t *testing.T) {
+	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.old_counts")
+}
+
+func TestLean_Faults_RetroAtNoAct_retro_no_step(t *testing.T) {
+	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.retro_no_step")
+}
+
+func TestLean_Faults_RetroAtNoAct_new_refuses(t *testing.T) {
+	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.new_refuses")
+}
+
+func TestLean_Faults_RetroAtNoAct_control(t *testing.T) {
+	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.control")
+}
+
+func TestLean_Faults_RetroAtNoAct_moves_by_need(t *testing.T) {
+	faultsRetroAtNoAct.Check(t, "Workflow.Faults.RetroAtNoAct.moves_by_need")
+}

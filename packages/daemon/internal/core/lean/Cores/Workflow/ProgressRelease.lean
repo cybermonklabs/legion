@@ -614,6 +614,7 @@ theorem acceptance_move (s : State) (i : Nat) (ph : String) (hi : i < s.tasks.le
     (Or.inr (Or.inl ⟨hrun, hidle.2, hst⟩)) (fun h => absurd h (by decide)) (Or.inl rfl) (fun _ => Or.inl rfl)
     (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)
     (fun hw => absurd (hidle.2.symm.trans hw) (by decide))
+    (fun hm => absurd (hacc.symm.trans hm) (by decide))
   rw [ite_eq_right hnd] at hW
   have hW' : EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] := by
@@ -854,7 +855,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
     (Or.inl ⟨hd, hw⟩)
-    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj hwa
+    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj hwa (fun _ hr' => absurd hr' hr)
   rw [ite_eq_right (fun hc => hr hc.1), ite_eq_left hd] at h
   exact h
 
