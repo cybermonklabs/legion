@@ -221,8 +221,10 @@ func (st *stepping) clearReruns(ti int) {
 // rerunPassed records that the stale step at place passed again in place at the merge (LEGION,
 // 2026-12-17 23:31Z, point 2): its run ends passed, so the task no longer holds that step's agent
 // (CHECK's S3OnMain finding of 2026-12-20 10:58Z: kept, two tasks' crossed reruns each waited for
-// the other's finished agent), it leaves the task's reruns, and the next stale step runs, or with
-// none left the merger is told (A8).
+// the other's finished agent), it leaves the task's reruns, and the next stale step runs. With none
+// left the merge already made of the task's own pull request is taken here (takesMergeNow), since
+// the move that would have taken it ran before that merge (CHECK's stall of 2026-12-20 22:09Z);
+// else the merger is told (A8).
 func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if len(t.Reruns) == 0 || t.Reruns[0] != place {
@@ -236,6 +238,10 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	st.forgetRunningAgent(t.ID)
 	worked.Result = ResultPassed
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	if step, ok := stepAt(t, t.At); ok && takesMergeNow(st.s, t) {
+		st.takeMerge(t, step, claimOf(st.s, t, t.At), Notice{})
+		return
+	}
 	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
 	st.tellMerger(ti)
 }
