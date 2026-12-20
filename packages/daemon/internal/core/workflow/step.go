@@ -183,8 +183,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
-	row.ReportKey = r.Key
-	row.MainFailureRecorded, row.MainFailureNoRun, row.MainFailureEntry, row.MainFailureAttempt = false, false, 0, 0
+	row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = "", false, false
+	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
@@ -231,7 +231,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	for i := range st.s.Rows {
 		prior := &st.s.Rows[i]
 		if prior.Task == t.ID && prior.Place < t.At && prior.MainFailureRecorded {
-			prior.MainFailureRecorded, prior.MainFailureNoRun = false, false
+			prior.ReportKey, prior.MainFailureRecorded, prior.MainFailureNoRun = "", false, false
 			prior.MainFailureEntry, prior.MainFailureAttempt = 0, 0
 		}
 	}
@@ -368,7 +368,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	}
 	t := st.s.Tasks[ti]
 	if onMain(t) {
-		st.recordDefect(t, t.ID, worked.Role, carried.Head, carried.Summary, worked.Record, false)
+		st.recordDefect(t, t.ID, worked.Role, carried.Head, carried.Summary, worked.Record, "", false)
 		st.goesOnFailed(ti, carried, ended, worked)
 		return
 	}

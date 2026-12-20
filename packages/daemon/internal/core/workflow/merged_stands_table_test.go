@@ -272,17 +272,11 @@ func msRefusedUnchanged(words string) func(t *testing.T, start, got State, effec
 	}
 }
 
-// msDefects checks that the step recorded the defects want, in order: the task each names, the
-// failed step's role, the head its report names and the words that hold the report. The source
-// fields the runner links the marker by are checked by the runner's tests.
+// msDefects checks that the step recorded the defects want, in order (recordedDefects).
 func msDefects(want ...Defect) func(t *testing.T, start, got State, effects []Effect) {
 	return func(t *testing.T, _, _ State, effects []Effect) {
 		t.Helper()
-		var defects []Defect
-		for _, d := range recordedDefects(effects) {
-			defects = append(defects, Defect{Task: d.Task, Role: d.Role, Head: d.Head, Why: d.Why})
-		}
-		if !reflect.DeepEqual(defects, want) {
+		if defects := recordedDefects(effects); !reflect.DeepEqual(defects, want) {
 			t.Errorf("the step recorded the defects %+v, want %+v", defects, want)
 		}
 	}

@@ -287,20 +287,25 @@ func mayRejoinAttester(s State, t Task) bool {
 }
 
 // recordMergedDefects records each named task on main, and marks this run's failure only where all
-// named tasks are on main. The runner ties that marker to a recorded defect of this report.
+// named tasks are on main: the marked row keeps the report's key, by which the runner ties the mark
+// to the defect it recorded for that report. No other row keeps a key.
 func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 	named := namedFailed(st.s, t, row)
 	merged := onMainFailure(st.s, named)
+	key := ""
+	if merged {
+		key = r.Key
+	}
 	for _, id := range named {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
-			st.recordDefect(t, id, r.Role, r.Commit, row.Summary, row.Record, merged)
+			st.recordDefect(t, id, r.Role, r.Commit, row.Summary, row.Record, key, merged)
 		}
 	}
 	if merged {
 		// Mark the row as the report wrote it, its reviewed head included (reviewedHead).
 		row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
 		entry, ok := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
-		row.MainFailureRecorded, row.MainFailureNoRun = true, !ok
+		row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = key, true, !ok
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
@@ -308,14 +313,14 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 }
 
 // recordDefect records the failed task and report with the source run of the finding: entry 0 and
-// NoRun where the step has no run, which the defect's words say.
-func (st *stepping) recordDefect(t Task, failed, role, head, summary, record string, allOnMain bool) {
-	row := rowAt(st.s.Rows, t.ID, t.At, role)
+// NoRun where the step has no run, which the defect's words say. key is the report's key where the
+// failure names only work on main (allOnMain), else empty.
+func (st *stepping) recordDefect(t Task, failed, role, head, summary, record, key string, allOnMain bool) {
 	entry, ok := entryRun(st.s.Runs, t.ID, t.At, role)
 	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: role, Head: head,
 		Why: mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed, summary, record, !ok),
 		SourceTask: t.ID, SourcePlace: t.At, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
-		ReportKey: row.ReportKey, AllOnMain: allOnMain, NoRun: !ok}})
+		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok}})
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's

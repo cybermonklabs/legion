@@ -331,12 +331,14 @@ func effectKinds(effects []Effect) []EffectKind {
 	return kinds
 }
 
-// recordedDefects is the Defect of each record_defect among effects, in order.
+// recordedDefects is each record_defect among effects, in order, as R7 states it: the task it names,
+// the failed step's role, the head its report names and the words that hold the report. The source
+// fields the runner ties the mark by are checked by the runner's tests.
 func recordedDefects(effects []Effect) []Defect {
 	var defects []Defect
 	for _, f := range effects {
 		if f.Kind == EffectRecordDefect {
-			defects = append(defects, f.Defect)
+			defects = append(defects, Defect{Task: f.Defect.Task, Role: f.Defect.Role, Head: f.Defect.Head, Why: f.Defect.Why})
 		}
 	}
 	return defects

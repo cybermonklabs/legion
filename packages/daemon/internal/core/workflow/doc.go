@@ -644,7 +644,8 @@
 // named task whose work is on main, record_defect names that task and holds the step's report (its
 // role, r.Commit, and the row's Record and Summary in its text); where every named task is such a
 // task, the failure holds no task: the row is marked recorded (MainFailureRecorded, with the entry
-// of its run and T's JoinAttempt), T moves on as a pass would (To move on), its run ending failed,
+// of its run, T's JoinAttempt and r.Key as ReportKey, which no unmarked row holds), T moves on as a
+// pass would (To move on), its run ending failed,
 // returning nowhere. Otherwise the failure returns the rest (To return), at reviewing where T's work
 // is on main as at a test, since no round sends back work on main. Every taken report clears the
 // mark of the row it writes; a current report that is not late also clears it on T's rows at

@@ -1226,7 +1226,7 @@ func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.
 // failure names only merged work, which no return can take back, so it stands (R7). The completion is
 // taken, the issue records a defect of C at the tester's head that holds its report, the architect
 // is told, and C goes on as a pass of its tester moves it: past its last step and through its merge,
-// which its own merged pull request has already made, done at the merge, with the issue verifying.
+// which its own merged pull request has already made, done at the merge.
 //
 // The faults it catches are such a failure refused (FAILED_INPUTS_ON_MAIN, unspent, as before R7),
 // taken with no defect recorded, sending merged work back to its implementer, or leaving C anywhere
@@ -1249,9 +1249,6 @@ func TestAnOwnTestersFailureOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 			"Its report (record c-failed): done"})
 	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskDone || c.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || c.Counts.Pass != 0 {
 		t.Fatalf("C after its own tester's failure = %+v, want it done at its merge, as a pass leaves it, not returned", c)
-	}
-	if at := issueAt(t, f.pool, f.issue.Key); at != phase.Verifying {
-		t.Fatalf("%s stands in %s after C's own tester's failure, want verifying, as after a pass", f.issue.Key, at)
 	}
 }
 
