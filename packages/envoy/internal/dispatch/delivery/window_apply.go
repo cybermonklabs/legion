@@ -470,6 +470,7 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 		insert into merge_window_repairs (repo, number, reason, owed_at)
 		select f.repo, f.number, $3, clock_timestamp() from pull_request_window_facts f
 		where f.repo = $1 and f.number = $2
+			and false -- PLANTED FAULT: a head move owes no mergeable read
 			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
 			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
 		on conflict (repo, number) do nothing`,
