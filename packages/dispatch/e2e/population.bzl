@@ -78,10 +78,6 @@ _STEP_PROJECTS = {
         "projects": ["chromium", "iphone"],
         "runner": "package.json script e2e:ask-card:run",
     },
-    "e2e_cross_build_first_rollout": {
-        "projects": ["chromium"],
-        "runner": "package.json script e2e:multiprocess:run",
-    },
     "e2e_cross_build_previous": {
         "projects": ["chromium"],
         "runner": "package.json script e2e:multiprocess:run",
