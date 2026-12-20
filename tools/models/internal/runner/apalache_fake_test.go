@@ -179,7 +179,7 @@ func withFakeServers(t *testing.T, s *session) *fakeServers {
 // endpointOf is the port a transpile's --server-endpoint names, or "".
 func endpointOf(c checker.Command) string {
 	for _, arg := range c.Args {
-		if v, ok := strings.CutPrefix(arg, "--server-endpoint=localhost:"); ok {
+		if v, ok := strings.CutPrefix(arg, "--server-endpoint=127.0.0.1:"); ok {
 			return v
 		}
 	}

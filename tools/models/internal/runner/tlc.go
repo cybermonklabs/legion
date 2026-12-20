@@ -27,6 +27,10 @@ import (
 const (
 	tlcStackSize  = "-Xss515m"
 	tlaProperties = "INIT q_init\nNEXT q_step\n"
+	// serverHost is the address a transpile dials the run's Apalache server at: an IP literal,
+	// which quint's gRPC client connects to without a DNS lookup, where `localhost` sent TXT
+	// queries for it through each search domain of the resolver.
+	serverHost = "127.0.0.1"
 )
 
 type tlaKey struct{ dir, file, module string }
@@ -183,7 +187,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
-		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=0", file}
+		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, proc.Port()), "--verbosity=0", file}
 	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
@@ -245,13 +249,23 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	if err == nil {
 		err = os.WriteFile(config, []byte(cfg), 0o644)
 	}
+	// TLC asks DNS whether the site opted in to its execution statistics (util/
+	// ExecutionStatisticsCollector's getOptInDNSRecord) unless <user.home>/.tlaplus/esc.txt names
+	// a choice, so each run is given a home of its own that says NO_STATISTICS: the check reads no
+	// network, and nothing outside the run's directory.
+	if err == nil {
+		err = os.MkdirAll(filepath.Join(meta, ".tlaplus"), 0o755)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(meta, ".tlaplus", "esc.txt"), []byte("NO_STATISTICS\n"), 0o644)
+	}
 	if err != nil {
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 	}
 	// TLC reads <module>.cfg beside its main file, so the config is not an argument
 	// (quint/src/tlc.ts:139-152 runs the same command line).
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta, "-Duser.home=" + meta,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
