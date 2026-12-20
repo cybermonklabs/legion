@@ -49,6 +49,9 @@ export interface SeededEditor {
   readonly key: string;
   /** The fixture's name, which keys its steps in the snapshot. */
   readonly form: string;
+  /** The snapshot key of the next step read on this editor: `<form>/<row>/<step index>:<step
+   *  name>`, unique per row and step, since step names repeat across rows and within one. */
+  nextKey(name: string): string;
   close(): Promise<void>;
 }
 
@@ -139,7 +142,8 @@ async function readSeed(
 export async function seededEditor(
   browser: Browser,
   fixture: DrawingFixture,
-  evidence: RowEvidence
+  evidence: RowEvidence,
+  row: string
 ): Promise<SeededEditor> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const seeded = await seedDocument(fixture, PROJECT, "hook");
@@ -156,7 +160,18 @@ export async function seededEditor(
     ).toEqual(comparable(fixture.tree, ids));
     await openLiveDocument(head, seeded.issueKey);
     await expect(documentEditor(head)).toHaveAttribute("contenteditable", "true");
-    return { close: () => context.close(), form: fixture.name, head, ids, key: seeded.issueKey };
+    let steps = 0;
+    return {
+      close: () => context.close(),
+      form: fixture.name,
+      head,
+      ids,
+      key: seeded.issueKey,
+      nextKey: (name) => {
+        steps += 1;
+        return `${fixture.name}/${row}/${steps}:${name}`;
+      },
+    };
   } catch (error) {
     await context.close();
     throw error;
@@ -315,7 +330,7 @@ export async function takeStep(
   name: string
 ): Promise<StepReading> {
   await take(editor.head, step, `${name} on the head`);
-  return readStep(name, editor.head, editor.ids, `${editor.form}/${name}`);
+  return readStep(name, editor.head, editor.ids, editor.nextKey(name));
 }
 
 /** Records a read step, with what `beside` answers after the reading, including the complete
@@ -330,7 +345,7 @@ async function recordedStep(
   try {
     const reading =
       step === undefined
-        ? await readStep(name, editor.head, editor.ids, `${editor.form}/${name}`)
+        ? await readStep(name, editor.head, editor.ids, editor.nextKey(name))
         : await takeStep(editor, step, name);
     evidence.add({ step: reading, ...beside?.() });
     return reading;

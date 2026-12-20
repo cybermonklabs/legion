@@ -382,7 +382,7 @@ for (const fixture of formFixtures()) {
         testInfo,
         `task drawing/transition ${transition.name} ${fixture.name}`
       );
-      const editor = await seededEditor(browser, fixture, evidence);
+      const editor = await seededEditor(browser, fixture, evidence, transition.name);
       try {
         await runTransition(editor, transition, evidence);
       } finally {
@@ -403,7 +403,7 @@ for (const fixture of formFixtures()) {
         testInfo,
         `task drawing/transition ${row.name} ${fixture.name}`
       );
-      const editor = await seededEditor(browser, fixture, evidence);
+      const editor = await seededEditor(browser, fixture, evidence, row.name);
       try {
         await runSelection(editor, row, evidence);
       } finally {
@@ -423,7 +423,7 @@ for (const fixture of formFixtures()) {
       testInfo,
       `task drawing/transition remote-text ${fixture.name}`
     );
-    const editor = await seededEditor(browser, fixture, evidence);
+    const editor = await seededEditor(browser, fixture, evidence, "remote-text");
     try {
       await runRemoteText(browser, editor, evidence);
     } finally {
@@ -441,14 +441,14 @@ test("task drawing/transition move-or-untask: Backspace joins the form's paragra
   test.setTimeout(120_000);
   const fixture = secondItemFixture();
   const evidence = new RowEvidence(testInfo, "task drawing/transition move-or-untask");
-  const editor = await seededEditor(browser, fixture, evidence);
+  const editor = await seededEditor(browser, fixture, evidence, "move-or-untask");
   try {
     await placeCaretInTask(editor.head, 0);
     const start = await readStep(
       "move-or-untask: start",
       editor.head,
       editor.ids,
-      `${editor.form}/move-or-untask: start`
+      editor.nextKey("move-or-untask: start")
     );
     expect(holdsForm(start.head.doc), "the comment starts hidden as the form's").toBe(true);
     const moved = await takeStep(editor, { key: "Backspace" }, "move-or-untask: Backspace");

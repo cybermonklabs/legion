@@ -39,8 +39,8 @@ function snapshot(): Record<string, StepSnapshot> {
   return loaded;
 }
 
-/** The expected state after the step `key` names (`<fixture>/<step>`), or an error when the
- *  snapshot has no entry, so a new step cannot pass without a captured expectation. */
+/** The expected state after the step `key` names (`<form>/<row>/<step index>:<step name>`), or an
+ *  error when the snapshot has no entry, so a new step cannot pass without a captured expectation. */
 export function expectationFor(key: string): StepSnapshot {
   const entry = snapshot()[key];
   if (entry === undefined) {
@@ -49,8 +49,12 @@ export function expectationFor(key: string): StepSnapshot {
   return entry;
 }
 
-/** Records the state after the step `key` names, for the capture to write. */
+/** Records the state after the step `key` names, for the capture to write. A key recorded twice
+ *  fails the capture: two steps sharing one entry would hold one of them to the other's state. */
 export function recordStep(key: string, value: StepSnapshot): void {
+  if (Object.hasOwn(captured, key)) {
+    throw new Error(`the capture recorded ${key} twice; every step's key must be unique`);
+  }
   captured[key] = value;
 }
 
