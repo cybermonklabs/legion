@@ -1603,13 +1603,17 @@ function envoyCheckout(dir: string, pin: NatsPin) {
 
 /**
  * Lines for a `go` stand-in that answer the runner's nats-server build of `pin` and keep what the
- * build received in `dir`/nats-build. `go -C <module> build -modfile=<file> -o <path> <package>`
- * writes its arguments to args, its GOWORK and GOFLAGS to env, the path -modfile names to modfile,
- * and that file and the go.sum beside it, as the build found them, to go.mod and go.sum. It then
- * adds a line to each, as -mod=mod adds a requirement and its sum, and writes at <path> a stand-in
- * server. The server answers --version with `pin`'s version; started, it writes its own path to
- * started and prints the lines the runner reads its readiness and ports from. `go version -m
- * <path>` prints the build information Go records in a server built from `pin`.
+ * build received in `dir`/nats-build. `go mod edit -json <file>` prints the module, requires and
+ * replaces of <file> as Go's JSON names them, and `go mod edit -require=<module>@<version> <file>`
+ * sets <module>'s require in <file> to <version>; each writes its arguments as a line of edits.
+ * `go -C <module> build -modfile=<file> -o <path> <package>` writes its arguments to args, its
+ * GOWORK and GOFLAGS to env, the path -modfile names to modfile, that file and the go.sum beside
+ * it, as the build found them, to go.mod and go.sum, and the version that file requires
+ * nats-server at to version. It then adds a line to each file, as -mod=mod adds a requirement and
+ * its sum, and writes at <path> a stand-in server. The server answers --version with the version
+ * the build read; started, it writes its own path to started and prints the lines the runner reads
+ * its readiness and ports from. `go version -m <path>` prints the build information Go records in a
+ * server built from that version, replaced as `pin` says.
  */
 function natsBuild(dir: string, pin: NatsPin): string {
   const record = join(dir, "nats-build");
@@ -1618,7 +1622,7 @@ function natsBuild(dir: string, pin: NatsPin): string {
   writeFileSync(
     join(record, "server"),
     `#!/bin/sh
-if [ "$1" = --version ]; then echo 'nats-server: ${pin.version}'; exit 0; fi
+if [ "$1" = --version ]; then echo "nats-server: $(cat ${at("version")})"; exit 0; fi
 printf '%s\\n' "$0" > ${at("started")}
 echo 'Starting http monitor on 127.0.0.1:8222'
 echo 'Listening for client connections on 127.0.0.1:4222'
@@ -1632,14 +1636,30 @@ exec sleep 30
     [
       "\tpath\tgithub.com/nats-io/nats-server/v2",
       pin.replacement
-        ? `\tmod\tgithub.com/nats-io/nats-server/v2\t${pin.version}\t\n\t=>\t${pin.replacement.replace(" ", "\t")}\th1:fork=`
-        : `\tmod\tgithub.com/nats-io/nats-server/v2\t${pin.version}\th1:release=`,
+        ? `\tmod\tgithub.com/nats-io/nats-server/v2\t@VERSION@\t\n\t=>\t${pin.replacement.replace(" ", "\t")}\th1:fork=`
+        : "\tmod\tgithub.com/nats-io/nats-server/v2\t@VERSION@\th1:release=",
       "\tdep\tgithub.com/klauspost/compress\tv1.21.0\th1:compress=",
       "\tbuild\tCGO_ENABLED=1",
       "",
     ].join("\n")
   );
-  return `if [ "\${1-}" = version ] && [ "\${2-}" = -m ]; then printf '%s: go1.27.3\\n' "$3"; cat ${at("build-info")}; exit 0; fi
+  return `if [ "\${1-}" = version ] && [ "\${2-}" = -m ]; then printf '%s: go1.27.3\\n' "$3"; sed "s/@VERSION@/$(cat ${at("version")})/" ${at("build-info")}; exit 0; fi
+if [ "\${1-}" = mod ] && [ "\${2-}" = edit ] && [ "$#" -eq 4 ]; then
+  printf '%s\\n' "$*" >> ${at("edits")}
+  case $3 in
+    -json)
+      jq -nR '[inputs | [splits(" +")]] as $lines | def rows($kind): [$lines[] | select(.[0] == $kind)];
+        def list: if . == [] then null else . end;
+        {Module: {Path: rows("module")[0][1]},
+         Require: (rows("require") | map({Path: .[1], Version: .[2]}) | list),
+         Replace: (rows("replace") | map({Old: {Path: .[1]}, New: {Path: .[3], Version: .[4]}}) | list)}' "$4" ;;
+    -require=*@*)
+      wanted=\${3#-require=}
+      sed -i "s|^require \${wanted%@*} .*|require \${wanted%@*} \${wanted#*@}|" "$4" ;;
+    *) echo "the stand-in answers no go $*" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
 if [ "\${1-}" = -C ] && [ "\${3-}" = build ]; then
   printf '%s\\n' "$*" > ${at("args")}
   printf 'GOWORK=%s GOFLAGS=%s\\n' "\${GOWORK-unset}" "\${GOFLAGS-unset}" > ${at("env")}
@@ -1651,6 +1671,7 @@ if [ "\${1-}" = -C ] && [ "\${3-}" = build ]; then
   printf '%s\\n' "$modfile" > ${at("modfile")}
   cp "$modfile" ${at("go.mod")}
   cp "\${modfile%.mod}.sum" ${at("go.sum")}
+  awk '$1 == "require" && $2 == "github.com/nats-io/nats-server/v2" { print $3 }' "$modfile" > ${at("version")}
   echo 'require example.test/added v1.0.0' >> "$modfile"
   echo 'example.test/added v1.0.0 h1:added=' >> "\${modfile%.mod}.sum"
   cp ${at("server")} "$out"
@@ -1924,6 +1945,8 @@ test("the runner builds the nats-server packages/envoy/go.mod names from a copy 
   expect(modfile.startsWith(`${ref}/`)).toBe(false);
   expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(goMod);
   expect(readFileSync(join(record, "go.sum"), "utf8")).toBe(goSum);
+  // The runner read the copy's require and replace, and raised nothing: the replace keeps the fork.
+  expect(readFileSync(join(record, "edits"), "utf8")).toBe(`mod edit -json ${modfile}\n`);
   expect(existsSync(dirname(modfile))).toBe(false);
   // The stand-in added a line to each file it read, and the checkout's files are as they were.
   expect(readFileSync(join(ref, "packages/envoy/go.mod"), "utf8")).toBe(goMod);
@@ -1939,9 +1962,9 @@ test("the runner builds the nats-server packages/envoy/go.mod names from a copy 
 
 // The Job checks out REF and runs the runner from tools.tar, so the runner reads nothing of REF
 // but packages/envoy's module files, and a REF whose go.mod replaces nothing gets the release it
-// requires.
+// requires where that release is not older than the stock v2.15.4.
 test("the runner needs nothing of the checkout but packages/envoy's go.mod and go.sum", () => {
-  const { result, ref, record, remote, work } = runFromEnvoyCheckout({ version: "v2.15.1" });
+  const { result, ref, goMod, record, remote, work } = runFromEnvoyCheckout({ version: "v2.15.4" });
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
     stderr: "",
@@ -1952,8 +1975,11 @@ test("the runner needs nothing of the checkout but packages/envoy's go.mod and g
     "packages/envoy/go.mod",
     "packages/envoy/go.sum",
   ]);
+  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
+  expect(readFileSync(join(record, "edits"), "utf8")).toBe(`mod edit -json ${modfile}\n`);
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(goMod);
   expect(result.stdout.toString()).toContain(
-    "nats-server: v2.15.1, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.1\n"
+    "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4\n"
   );
   expect(readFileSync(join(record, "started"), "utf8")).toBe(
     `${join(work, "bin", "nats-server")}\n`
@@ -1961,6 +1987,89 @@ test("the runner needs nothing of the checkout but packages/envoy's go.mod and g
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFake\tPASS\t./internal/intake\n"
   );
+});
+
+// A REF from before the replace can require a release the daemon's NATS test pool refuses, which
+// takes nothing older than its oldestServer, 2.15.3: 8cfff6ebb9c^ requires v2.15.1. The runner
+// builds v2.15.4 there, the release the removed nats-server row of .github/ci-tools.yaml gave every
+// REF, and raises the require only in its copy.
+test("the runner raises a require older than the stock v2.15.4 in its copy, and the checkout keeps its own", () => {
+  const { result, ref, goMod, goSum, record, remote } = runFromEnvoyCheckout({
+    version: "v2.15.1",
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
+  expect(readFileSync(join(record, "edits"), "utf8")).toBe(
+    `mod edit -json ${modfile}\nmod edit -require=github.com/nats-io/nats-server/v2@v2.15.4 ${modfile}\n`
+  );
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(
+    "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n"
+  );
+  expect(readFileSync(join(ref, "packages/envoy/go.mod"), "utf8")).toBe(goMod);
+  expect(goMod).toContain("require github.com/nats-io/nats-server/v2 v2.15.1\n");
+  expect(readFileSync(join(ref, "packages/envoy/go.sum"), "utf8")).toBe(goSum);
+  expect(result.stdout.toString()).toContain(
+    "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4, raised from v2.15.1 to the stock v2.15.4 the daemon pool accepts\n"
+  );
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/intake\n"
+  );
+});
+
+// The order is semantic versioning's: a lexical one puts v2.9.29 after v2.15.4, and one that drops
+// the prerelease puts v2.15.4-RC.1 level with it. A replace keeps the fork whatever the require.
+test("the runner raises only a require older than v2.15.4, and only where go.mod replaces nothing", () => {
+  const cases: [NatsPin, string][] = [
+    [{ version: "v2.9.29" }, "v2.15.4"],
+    [{ version: "v2.15.3" }, "v2.15.4"],
+    [{ version: "v2.15.4-RC.1" }, "v2.15.4"],
+    [{ version: "v2.15.4" }, "v2.15.4"],
+    [{ version: "v2.15.5" }, "v2.15.5"],
+    [{ version: "v2.16.0" }, "v2.16.0"],
+    [{ ...forkPin, version: "v2.15.1" }, "v2.15.1"],
+  ];
+  for (const [pin, built] of cases) {
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    mkdirSync(join(dir, "server"));
+    writeFileSync(join(bin, "go"), `#!/bin/bash\n${natsBuild(dir, pin)}\nexit 2\n`, {
+      mode: 0o755,
+    });
+    const { ref, goMod } = envoyCheckout(dir, pin);
+    const result = Bun.spawnSync(
+      ["bash", "-c", 'source "$1" && daemon_go_nats_server "$2"', "_", runner, join(dir, "server")],
+      {
+        cwd: ref,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const replaced = pin.replacement ? ` => ${pin.replacement}` : "";
+    const raised =
+      built === pin.version
+        ? ""
+        : `, raised from ${pin.version} to the stock v2.15.4 the daemon pool accepts`;
+    expect({
+      pin,
+      code: result.exitCode,
+      stderr: result.stderr.toString(),
+      stdout: result.stdout.toString(),
+      read: readFileSync(join(dir, "nats-build", "version"), "utf8"),
+      checkout: readFileSync(join(ref, "packages/envoy/go.mod"), "utf8"),
+    }).toEqual({
+      pin,
+      code: 0,
+      stderr: "",
+      stdout: `nats-server: ${built}, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 ${built}${replaced}${raised}\n`,
+      read: `${built}\n`,
+      checkout: goMod,
+    });
+  }
 });
 
 test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {

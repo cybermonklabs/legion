@@ -55,10 +55,11 @@ A test that asks about the history beneath the checkout fetches that history fir
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
-The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the version its `require` gives, or the module and version its `replace` gives where it has one.
-Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork that the `nats-hub` image of `.github/ci-images.yaml` is built from; a commit without it gets the release its `require` names.
-The runner builds the server before the first step with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `GOWORK=off` and `GOFLAGS=-mod=mod`, so the build may add sums the commit's `go.sum` lacks and the checkout's files do not change.
-The runner prints the server's version and the module it was built from.
+The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
+Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork that the `nats-hub` image of `.github/ci-images.yaml` is built from.
+A commit without it gets the release its `require` names, or the stock release v2.15.4 where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4): the daemon's NATS test pool refuses a server older than 2.15.3, and commits from before the `replace` can require v2.15.1.
+The runner builds the server before the first step with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
+The runner prints the server's version, the module it was built from, and the `require` it raised where it raised one.
 A server that does not build stops the Job before the first step.
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.

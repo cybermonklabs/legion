@@ -3,15 +3,14 @@ body: |-
   The single-node Compose file (`deploy/compose/single-node.compose.yml`) runs the nats-hub image,
   `ghcr.io/cybermonklabs/legion/ci@sha256:b334974e…`, in place of stock nats-server 2.15.4. The
   image is nats-server 2.15.4 built from release `release/v2.15/2026-12-20.2` of the fork
-  sjawhar/nats-server (151face5), laid out as the official `nats:2.15.4-alpine` image. Envoy's
-  real-server tests and in-process servers run the same commit: the module replaces nats-server with
-  the fork at `v2.0.0-20261220173909-151face59cee`. The release fixes four stalls of
-  interest-retention streams with many consumers: a consumer delete, the interest checks at start,
-  on a leader change and on a switch to interest retention, and a file-store removal of a block not
-  in memory. It does not yet fix two more, so the notification stream stays on limits retention: a
-  consumer that drains a large backlog still makes publishes fail, and a restarted server still
-  takes longer to become healthy than under limits retention. Under limits retention the server
-  behaves as stock 2.15.4.
+  sjawhar/nats-server (151face5), laid out as the official `nats:2.15.4-alpine` image. The
+  hub-image cases of Envoy's real-server tests and its in-process servers run the same commit: the
+  module replaces nats-server with the fork at `v2.0.0-20261220173909-151face59cee`. The release
+  fixes four stalls of interest-retention streams with many consumers: a consumer delete, the
+  interest checks at start, on a leader change and on a switch to interest retention, and a
+  file-store removal of a block not in memory. It does not yet fix two more, so the notification
+  stream stays on limits retention: a consumer that drains a large backlog still makes publishes
+  fail, and a restarted server still takes longer to become healthy than under limits retention.
 time: 2026-12-20T18:50:12Z
 custom:
   Issue: INFRA-3663

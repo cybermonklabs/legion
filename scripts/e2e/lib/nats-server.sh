@@ -4,7 +4,7 @@
 # build_nats_server <envoy module dir> <version> <out>: builds into <out> the nats-server that
 # module's go.mod links, refused where the version it requires is not <version>. It is `go build`
 # of github.com/nats-io/nats-server/v2 in that module with no workspace, at the version its require
-# names, or at the module version its replace names where it has one (from #11122 on, the
+# names, or, where its go.mod replaces nats-server, at the module version the replace names (the
 # nats-server fork's release, the server the clustered hub is to run, whose VERSION is still the
 # required one), and from the checksums its go.sum holds, so it reads no list of versions from the
 # module proxy, where `go install <package>@<version>` loads the newest release's go.mod and fails

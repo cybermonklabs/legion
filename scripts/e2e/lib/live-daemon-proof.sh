@@ -150,12 +150,12 @@ key_leaks() {
 }
 
 # The nats-server the run builds when the caller names none: v2.15.4, the version
-# packages/envoy/go.mod requires, built from the module its go.mod links for it (from #11122 on,
-# the nats-server fork's release that it replaces nats-server with, whose VERSION is 2.15.4; the
-# server the clustered hub is to run). The daemon refuses a nats-server below v2.11.12, v2.12.4 or
-# v2.14.0 (packages/envoy/natsversion). It is the module of this checkout's packages/envoy, named
-# here while root is this checkout: a caller may set root to a base tree, whose go.mod can pin
-# another version.
+# packages/envoy/go.mod requires, built from the module its go.mod links for it: where go.mod
+# replaces nats-server, the module version the replace names, the nats-server fork's release whose
+# VERSION is 2.15.4 and which the clustered hub is to run. The daemon refuses a nats-server below
+# v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the module of this checkout's
+# packages/envoy, named here while root is this checkout: a caller may set root to a base tree,
+# whose go.mod can pin another version.
 nats_version=v2.15.4
 nats_envoy=$root/packages/envoy
 

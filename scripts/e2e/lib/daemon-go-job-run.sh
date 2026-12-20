@@ -32,25 +32,42 @@ daemon_go_results() {
 
 # daemon_go_nats_server <dir>: builds at <dir>/nats-server the nats-server that
 # packages/envoy/go.mod of the checkout in the current directory names:
-# github.com/nats-io/nats-server/v2 at the version its require gives, or at the module and version
-# its replace gives where it has one. So the Job runs the server REF's own module pins: the
-# nats-server fork that the nats-hub image of .github/ci-images.yaml is built from, where REF's
-# go.mod replaces nats-server with it, and in a REF without that replace the release its require
-# names. The build reads a copy of go.mod and go.sum (-modfile) and may add sums to the copy
-# (GOFLAGS=-mod=mod), because the go.sum of a REF whose go.mod does not name nats-server as a tool
-# need not hold the sum of every module the server's command imports; the checkout's own files stay
-# as they are. GOWORK=off, which -modfile needs, also keeps go.work's other modules out of the
-# build. Where the build succeeds, it prints one line: the binary's --version and the module and
-# version `go version -m` reads in it. Where it fails, the build's output and a line saying so go
-# to standard error.
+# github.com/nats-io/nats-server/v2 at the module and version its replace gives where it has one,
+# else at the version its require gives, raised to the stock release v2.15.4 where that require is
+# older. So the Job runs the server REF's own module pins: the nats-server fork that the nats-hub
+# image of .github/ci-images.yaml is built from, where REF's go.mod replaces nats-server with it,
+# and in a REF without that replace the release its require names, or, where that release is
+# older, v2.15.4, the release the removed nats-server row of .github/ci-tools.yaml gave every REF.
+# The daemon's testnats pool refuses a server older than its oldestServer, 2.15.3, and REFs from
+# before that replace can require an older release (8cfff6ebb9c^ requires v2.15.1). The comparison
+# is semantic versioning's (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), and `go mod edit` reads
+# and raises the require with no network. The build reads a copy of go.mod and go.sum (-modfile),
+# the raise edits only that copy, and the build may add sums to the copy (GOFLAGS=-mod=mod),
+# because the go.sum of a REF whose go.mod does not name nats-server as a tool need not hold the sum
+# of every module the server's command imports; the checkout's own files stay as they are.
+# GOWORK=off, which -modfile needs, also keeps go.work's other modules out of the build. Where the
+# build succeeds, it prints one line: the binary's --version, the module and version `go version
+# -m` reads in it, and the require it raised where it raised one. Where it fails, the build's
+# output and a line saying so go to standard error.
 daemon_go_nats_server() {
-  local dir=$1 copy said='' status=0 version built
+  local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   copy=$(mktemp -d) || return 1
+  # older: the version go.mod requires nats-server at where no replace names nats-server and that
+  # version comes before $stock; otherwise empty. release reads a version as its major, minor and
+  # patch, then 0 for a prerelease and 1 for a release, which jq's array order compares as
+  # semantic versioning orders them; a build suffix (+...) does not count.
   cp packages/envoy/go.mod "$copy/go.mod" &&
     { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
+    older=$(go mod edit -json "$copy/go.mod" | jq -r --arg module "$module" --arg stock "$stock" '
+      def release: capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)(?<pre>-[^+]+)?")
+        | [(.major, .minor, .patch | tonumber), (if .pre == null then 1 else 0 end)];
+      select(any(.Replace[]?; .Old.Path == $module) | not)
+      | .Require[]? | select(.Path == $module) | .Version
+      | select(release < ($stock | release))') &&
+    { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
     said=$(GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
-      -o "$dir/nats-server" github.com/nats-io/nats-server/v2 2>&1) ||
+      -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
   if [ "$status" -ne 0 ]; then
@@ -61,7 +78,7 @@ daemon_go_nats_server() {
   # The build information's mod line, the module the server's main package is in, and the
   # replacement on the line after it where there is one.
   if ! version=$("$dir/nats-server" --version) ||
-    ! built=$(go version -m "$dir/nats-server" | awk -v module=github.com/nats-io/nats-server/v2 '
+    ! built=$(go version -m "$dir/nats-server" | awk -v module="$module" '
       held && $1 == "=>" { line = line " => " $2 " " $3 }
       { held = 0 }
       $1 == "mod" && $2 == module { line = $2 " " $3; held = 1 }
@@ -69,6 +86,7 @@ daemon_go_nats_server() {
     echo "the nats-server built at $dir/nats-server names no version or module" >&2
     return 1
   fi
+  [ -z "$older" ] || built="$built, raised from $older to the stock $stock the daemon pool accepts"
   printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
 }
 
