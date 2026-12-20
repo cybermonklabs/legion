@@ -404,7 +404,7 @@ func dismissedScaleOver(ratio, bound float64) bool {
 //     roots to answer 200 (3,815 and 2,605 accesses), where at one page dismissed it reads the 180
 //     and the 20 there are (2,528 and 365): per row read, 19 and 13 accesses against 14 and 18.
 //     The nearest defect measured above the bound is the Agent half's lookup of each root by id
-//     left unfenced (myAgentRootIsOneOff), which walks messages_direct_roots to each root: 2.62x at
+//     left unfenced (myAgentRootIsDirect), which walks messages_direct_roots to each root: 2.62x at
 //     the first page and 23.09x at the page 50,000 deep. A Reply count of the whole Dismissed view
 //     beside each page, the shape replies.go's listMyReplies says it does not take (110,000 rows,
 //     8 s of a 9.4 s read at a14's seed), is a statement no test names and is counted all the same.

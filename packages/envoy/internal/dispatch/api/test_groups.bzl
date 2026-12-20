@@ -3225,7 +3225,7 @@ GROUPS = [
         "TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor",
         "TestInboxRowsCountEveryUnreadMessageInAThread",
         "TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers",
-        "TestInboxRowsListOneOffAgentThreadsAndNotAnAcceptedSend",
+        "TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend",
         "TestInboxRowsMergeReplyAndAgentRowsNewestFirst",
         "TestInboxRowsRefuseAKindStateOrPageTheyCannotRead",
         "TestInboxRowsUnderStateInboxListReadThreads",

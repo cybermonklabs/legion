@@ -29,10 +29,10 @@ export interface MyReplyThreadRow extends MyReplyRow {
   readonly version: number;
 }
 
-/** An Agent row of the Inbox, narrowed the same way: one of the caller's one-off messages to an
- *  agent session, with a reply from that session. It is on no issue and in no document, so it
- *  carries no owner, no priority, no project, no anchor and no read mark - its replies are read
- *  by id, which is why `session`, the session the thread was sent to, and `unread_reply_ids`,
+/** An Agent row of the Inbox, narrowed the same way: one of the caller's direct messages to an
+ *  agent session, including one it took as a turn, with a reply from that session. It is on no issue
+ *  or document, so it carries no owner, no priority, no project, no anchor and no read mark. Its
+ *  replies are read by id, which is why `session`, the session the thread was sent to, and `unread_reply_ids`,
  *  the ids the row drew as unread, are the two a row of this kind always carries. */
 export interface MyReplyAgentRow extends MyReplyRow {
   readonly kind: "agent";
