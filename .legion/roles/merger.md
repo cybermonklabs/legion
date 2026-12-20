@@ -1,9 +1,5 @@
 ## In cybermonklabs/legion
 
-| Kind of issue | Invoke |
-| --- | --- |
-| Any pull request | `skill://legion-pr-state` |
-
 - **`main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
 

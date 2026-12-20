@@ -592,7 +592,16 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 // text_length and then the text_sha256 its form row records, so Postgres hashes text only for a
 // delta row of text's length and reconstructs no delta chain. File rows never match.
 func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
-	err = q.QueryRow(ctx, `
+	err = q.QueryRow(ctx, MatchStatement, artifactID, text).Scan(&matched, &newest)
+	if err != nil {
+		return nil, nil, wrapReadError(err)
+	}
+	return matched, newest, nil
+}
+
+// MatchStatement is Match's statement, of document $1 and text $2, for a caller that sends it in a
+// batch: it answers matched and then newest, as Match does.
+const MatchStatement = `
 		select (select v.number
 		          from artifact_versions v
 		          left join public.artifact_version_forms f on f.version_id = v.id
@@ -603,12 +612,7 @@ func Match(ctx context.Context, q Querier, artifactID, text string) (matched, ne
 		         order by v.number desc
 		         limit 1),
 		       (select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, text).Scan(&matched, &newest)
-	if err != nil {
-		return nil, nil, wrapReadError(err)
-	}
-	return matched, newest, nil
-}
+	`
 
 // InsertParams describes the insert of one document version stored whole. The caller names the
 // columns it writes and the SQL of each one's value, which reads the caller's own arguments as $1

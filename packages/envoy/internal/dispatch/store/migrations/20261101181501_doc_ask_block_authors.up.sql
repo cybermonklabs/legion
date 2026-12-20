@@ -21,10 +21,11 @@
 -- it. Two ids under one key would be a SHA-256 collision.
 --
 -- The migration adds this table and its index and nothing else, so the release before this one
--- runs over the new schema unchanged and the census answers 0. It takes ACCESS EXCLUSIVE on the
+-- runs over the new schema unchanged. It takes ACCESS EXCLUSIVE on the
 -- new table, which nothing else reads yet, and SHARE ROW EXCLUSIVE on artifacts for the foreign
 -- key to it (on delete cascade): a write to artifacts waits behind the migration's short
 -- transaction, and a read does not.
+-- replaces: 20261101181501_doc_ask_block_authors.up.sql sha256:dd58e1dc4e7995d05022034bfc6b80de7d2b6045a1276524c0a421c954e59ea6
 create table doc_ask_block_authors (
   artifact_id uuid not null references artifacts(id) on delete cascade,
   block_id text not null,

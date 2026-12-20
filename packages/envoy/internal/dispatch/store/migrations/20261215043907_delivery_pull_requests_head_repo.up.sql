@@ -1,3 +1,4 @@
+-- replaces: 20261215043907_delivery_pull_requests_head_repo.up.sql sha256:156e58b8637a2e048bc0462e70814e9a0fa9aefa91042ce8c8d7c86f4faa9102
 -- 20261215043907_delivery_pull_requests_head_repo.up.sql
 --
 -- The repository a merged pull request's head branch lives in, stored beside its attribution
@@ -29,8 +30,8 @@
 --
 -- delivery_pull_requests_attribution_unread (20261128154633) follows the backfill's condition, so
 -- its read stays an index scan. Replacing it leaves the release before this one working, which is
--- what the expand-then-contract rule asks of a drop (cmd/dispatch/README.md, "Database
--- migrations"): that release's condition is `(attribution_title_keys is null or
+-- what the expand-then-contract rule asks of a drop (internal/dispatch/store/README.md, "Rolling
+-- releases"): that release's condition is `(attribution_title_keys is null or
 -- attribution_body_trailer_keys is null or attribution_inputs_stale) and not partial and
 -- unfetchable_at is null`, which implies the new predicate, so every row it wants is in the new
 -- index, with the narrower test left to the recheck; and an index decides a plan, never an answer.
@@ -42,8 +43,9 @@
 -- built before the ALTER. The build reads the delivery population's merged pull requests,
 -- thousands of rows, not millions. The release before this one neither reads nor writes the
 -- column, and its writes name their columns, so it serves beside this one unchanged. Rolling back
--- past this migration is an image rollback alone, with no down step (cmd/dispatch/README.md,
--- "Database migrations"). This migration refuses and rewrites no row.
+-- past this migration is an image rollback alone, with no down step
+-- (internal/dispatch/store/README.md, "Rolling releases"). This migration refuses and rewrites no
+-- row.
 -- attribution_gone_since and attribution_retry_after back off a row whose stored inputs are stale
 -- (an edit's forget, or a head write's copy) when GitHub answers its pull request gone: the row
 -- keeps its inputs and its mark (delivery.StoreGoneAttributionInputs), and without a back-off it

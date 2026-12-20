@@ -20,14 +20,21 @@ import (
 // boot's, sweeps until the context it runs on ends, then returns no error, as the Sandbox runtime's
 // does on a boot that finds every repository cache's pod on another image: its pass over the
 // caches (sweepCaches) replaces the pods one after another, waiting for each to go, and drops the
-// replacement its context cuts short with no line and no error (ReconcileOrphans). It sends why its
-// context ended on ended. Every later reconciliation is the fake's own and waits for nothing: the
+// replacement its context cuts short with no line and no error (ReconcileOrphans). It tells on
+// ended when that call began and returned, the deadline of the context it was given and why that
+// context ended. Every later reconciliation is the fake's own and waits for nothing: the
 // periodic sweep's (a grace above zero), and the retries with grace zero that relaunchUnfinished
 // makes, on a context with no deadline, after a boot whose reconciliation failed.
 type bootSweepToItsBudget struct {
 	*fake.Runtime
 	once  sync.Once
-	ended chan error
+	ended chan bootSweepEnded
+}
+
+// bootSweepEnded is how the boot's orphan reconciliation of a bootSweepToItsBudget ended.
+type bootSweepEnded struct {
+	began, returned, deadline time.Time
+	err                       error
 }
 
 func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
@@ -35,23 +42,32 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 		return err
 	}
 	r.once.Do(func() {
+		began := time.Now()
+		deadline, _ := ctx.Deadline()
 		<-ctx.Done()
-		r.ended <- ctx.Err()
+		r.ended <- bootSweepEnded{began: began, returned: time.Now(), deadline: deadline, err: ctx.Err()}
 	})
 	return nil
 }
 
-// A boot whose orphan reconciliation spends the whole of the budget supervision's start runs on
-// still restores the catch-ups the previous daemon left held, and serves. Here one held catch-up
-// waits in the outbox, the pacing is off, so the restore makes the row due at once
-// (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered and
-// stays to be read.
+// A boot whose orphan reconciliation spends the whole of its own bound (bootOrphanReconcileBound)
+// still restores the catch-ups the previous daemon left held, and serves: the reconciliation ends
+// without failing the boot, and the restore runs on a bound of its own (plan.heldCatchUpsRestore).
+// Here one held catch-up waits in the outbox, the pacing is off, so the restore makes the row due
+// at once (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered
+// and stays to be read.
 //
-// The reconciliation waits out the real boot budget (bootTimeout), as
+// The reconciliation waits out its real bound, bootTimeout, as
 // TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow waits out the replay's, so
-// the test takes a little longer than that.
+// the test takes a little longer than that. The test reads the deadline the call was given against
+// the moment it began, and that the call returned no earlier than that deadline: starting, the
+// context supervision's start runs on, has no deadline, so the call's is its own bound. It never
+// reads how long the call took, so the seconds a loaded machine spends on the boot's steps before
+// the call move nothing it reads.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the reconciliation to be given its whole bound less at most 3 s, the
+	// real time its boot spends on the steps before the call, which the load of the package's
+	// parallel tests could stretch.
 	cfg := workflowConfig(t, workflowNATS(t))
 	ctx := context.Background()
 	st, err := store.Open(ctx, cfg.PostgresDSN)
@@ -74,16 +90,22 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 		t.Fatalf("hold a catch-up in the outbox: %v", err)
 	}
 
-	rt := &bootSweepToItsBudget{Runtime: fake.NewRuntime(), ended: make(chan error, 1)}
+	rt := &bootSweepToItsBudget{Runtime: fake.NewRuntime(), ended: make(chan bootSweepEnded, 1)}
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.holdOutbox = func(row record.OutboxRow) bool { return row.Kind == record.OutboxKindNotice }
 	startDaemonLogging(t, cfg, o, quietLogger())
 
 	select {
-	case err := <-rt.ended:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the boot's orphan reconciliation ended on %v; want its budget run out, which is the boot under test", err)
+	case ended := <-rt.ended:
+		// The call is given its whole bound, less the moment between the bound's start and the
+		// call, and never more, and its context cut it no earlier than the deadline it was given.
+		bound := bootOrphanReconcileBound()
+		given := ended.deadline.Sub(ended.began)
+		if !errors.Is(ended.err, context.DeadlineExceeded) || given > bound || given < bound-3*time.Second ||
+			ended.returned.Before(ended.deadline) {
+			t.Fatalf("the boot's orphan reconciliation was given %s and returned at %s with %v; want it to wait out its whole bound of %s, until its deadline %s, which is the boot under test",
+				given, ended.returned.UTC().Format(time.RFC3339Nano), ended.err, bound, ended.deadline.UTC().Format(time.RFC3339Nano))
 		}
 	default:
 		t.Fatal("the daemon served before its boot's orphan reconciliation ended")

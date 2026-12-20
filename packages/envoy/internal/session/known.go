@@ -168,6 +168,9 @@ type knownSessionsOpts struct {
 	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
 	// it.
 	bucketWrap func(bus.KeyValue) bus.KeyValue
+	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
+	// deployment sets it.
+	repairs func(error)
 }
 
 // WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
@@ -249,6 +252,16 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 // listener passes none.
 func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
+}
+
+// WithKnownSessionRepairs has report called at the end of each attempt of the store's background
+// repair (repairUntilStopped), with that attempt's error, nil for one that succeeded. A failed
+// attempt logs nothing: its next attempt waits on the store's clock, so a test that moves that
+// clock itself learns here that the attempt it waits on ended without the bucket, and fails at
+// once naming the error rather than waiting for a retry its clock will never reach. report runs on
+// the repair's goroutine and must not block. No deployment sets it.
+func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repairs = report }
 }
 
 // WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
@@ -339,6 +352,7 @@ type KnownSessions struct {
 	// listener or a test passed it.
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
+	repairs    func(error)
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
@@ -415,6 +429,23 @@ type KnownSessions struct {
 	// whichever of StopWatch and EndWatch comes first.
 	stopped  chan struct{}
 	stopOnce sync.Once
+	// registrationWriteFault, when set, runs before each registration's compare-and-swap write of
+	// its record is sent (writeWithin), with the context that write is sent under, and an error it
+	// returns fails that write unsent. It is unset outside tests (SetRegistrationWriteFault).
+	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string) error]
+}
+
+// SetRegistrationWriteFault makes each registration's write of its record
+// (RecordRegistrationWithin, RecordRegistrationAgainWithin) call fault first, with the context the
+// write is sent under and the session's id, and fail, unsent, with the error it returns; nil
+// removes it. It is a seam for tests, which stall a write past its bound or fail it as the bucket
+// would; nothing else sets it.
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string) error) {
+	if fault == nil {
+		s.registrationWriteFault.Store(nil)
+		return
+	}
+	s.registrationWriteFault.Store(&fault)
 }
 
 // newKnownSessions is a store with no bucket open yet: no watcher, an empty copy and index, and
@@ -433,6 +464,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		repairs:      opts.repairs,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -558,6 +590,9 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 		}
 		timer.Stop()
 		result, err := s.retryRepair()
+		if s.repairs != nil {
+			s.repairs(err)
+		}
 		switch {
 		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff), errors.Is(err, nats.ErrPermissionViolation):
 			s.openMu.RLock()
@@ -1013,6 +1048,11 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	kv, epoch := watcher.Handle()
 	if admission != nil {
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, value []byte) (uint64, error) {
+			if fault := s.registrationWriteFault.Load(); fault != nil {
+				if err := (*fault)(ctx, record.SessionID); err != nil {
+					return 0, err
+				}
+			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, admission.revision)
 		}, nil)
 		if err != nil {

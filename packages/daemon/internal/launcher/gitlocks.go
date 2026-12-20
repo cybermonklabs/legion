@@ -165,6 +165,11 @@ type gitLockSweep struct {
 	// bound at a fact of a stand-in pack's run, which no load can move
 	// (testwait.StandInDeadline), as pluginGate.expire does in internal/daemon.
 	expire func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+	// graceNow is the clock a pack's stop reads its grace from (procgroup.ConfigureOn): nil is the
+	// wall clock. Only a test sets it, to hold the grace so that only a stand-in's leaving on its
+	// SIGTERM ends it, however long a loaded machine takes to run the stand-in's TERM trap, as
+	// execRunner.graceNow does in internal/workspace.
+	graceNow func() time.Time
 	// beforeLeftovers runs in the cleanup after a pack a signal ended, right before that cleanup
 	// reads which files the pack left (gitLockSweep.cleanUpAfter, workspace.PackLeftoversOf): nil
 	// runs nothing. Only a test sets it, to hold that read until a fact of the test's own run, such
