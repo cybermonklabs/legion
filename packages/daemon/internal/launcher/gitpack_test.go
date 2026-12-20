@@ -336,9 +336,10 @@ func stoppedLine(s *gitLockSweep, bound time.Duration, ending string) string {
 		s.ws.Clone, bound, procgroup.StopGrace, ending)
 }
 
-// termLatency is how long after the group's SIGTERM a row allows the stand-in's TERM trap to run
-// and read the clock: the trap runs once the shell has been scheduled after its foreground sleep
-// died of the same signal, and $EPOCHREALTIME is a builtin, so no fork stands between.
+// termLatency is how long after the stop's SIGTERM a row allows the stand-in's TERM trap to run
+// and read the clock: the init passes the SIGTERM to the stand-in alone, so the trap runs once its
+// foreground sleep has ended and the shell has been scheduled, and $EPOCHREALTIME is a builtin, so
+// no fork stands between.
 const termLatency = 250 * time.Millisecond
 
 // readEpoch is the time a stand-in wrote to path from $EPOCHREALTIME: seconds, a point, and
@@ -804,6 +805,12 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackDiedByTerm(t *testi
 		": > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
+	// The stop's grace stands still (graceNow), so only the stand-in's leaving on its SIGTERM ends
+	// it, however long a loaded machine takes to run the trap. On the wall clock the grace's SIGKILL
+	// could come first and end the pack as a death no handler ran for, the case of the rows whose
+	// stand-in ignores SIGTERM, not this one.
+	held := time.Now()
+	s.graceNow = func() time.Time { return held }
 	// The cleanup after the stop reads which files the pack left only once the role's prepare has
 	// answered, the moment the role's git holds the lock the pack's handler let go, however long
 	// the machine takes to get there (beforeLeftovers).
