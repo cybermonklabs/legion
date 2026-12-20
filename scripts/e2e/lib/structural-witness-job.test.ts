@@ -733,6 +733,19 @@ test("shards that ran the rows Playwright's listing of each gave it pass, though
   expect(result.summary.rows.every((row) => row.exhaustive)).toBe(true);
 });
 
+test("shards that ran the rows Playwright's listing of each gave them reach no verdict beside a late shard", () => {
+  const shards = groupedRun(grouped).map((shard) =>
+    shard.processes === 1 && shard.shard === 3 ? { ...shard, late: true } : shard
+  );
+  const result = judge(scratch("shares-grouped-late"), shards, {});
+  expect(result.out).toContain("head-1-3 (structural-witness-head-1-3): no verdict:");
+  expect(result.code).toBe(3);
+  expect(result.summary.verdict).toBe("no verdict");
+  expect(result.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
+    "a shard reached no verdict"
+  );
+});
+
 test("a shard that ran other rows than Playwright's listing of it could not run, though the rows add up", () => {
   // An even split of the ten rows, 4, 3 and 3: the second shard ran one row fewer than its listing
   // gives it, and the third one more.
