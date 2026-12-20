@@ -582,6 +582,7 @@ go_test_part(
     ],
     data = [
         ":api_export_data",
+        "//packages/daemon/internal/corerun/workflowcore:all_files",
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/workflow:all_files",
     ],
@@ -641,6 +642,7 @@ go_export_data(
     testonly = True,
     deps = [
         ":api",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/workflow",
     ],

@@ -96,6 +96,7 @@ go_export_data(
     deps = [
         "//packages/daemon/cmd/legion",
         "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/core/daemon/leancopy",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/registrywrite",

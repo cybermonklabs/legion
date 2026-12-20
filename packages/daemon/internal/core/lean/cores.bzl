@@ -428,6 +428,7 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline,
         tools = [
             "go",
             "lean",
+            "tar",
         ],
         args = args,
         data = data + [

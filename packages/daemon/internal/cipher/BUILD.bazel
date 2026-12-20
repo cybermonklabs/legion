@@ -24,6 +24,7 @@ go_library(
 
 go_test(
     name = "cipher_test",
+    timeout = "moderate",  # each contract row builds a broker rig with its own store; under short's 60 s the rows past 30 s gave up (run 50564052058)
     srcs = [
         "client_test.go",
         "contract_test.go",

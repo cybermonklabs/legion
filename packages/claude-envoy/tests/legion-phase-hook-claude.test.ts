@@ -936,13 +936,15 @@ for (const [kind, launch] of [
       const run = await runWorker({
         binary: claude,
         prompts: ["Seed the session.", `Implement ${ISSUE}.`],
-        // The seed's run, the assignment's run, and the run the task's result starts.
+        // The seed's run, the assignment's run, and the run the task's result starts; the woken
+        // turn's reminder buys its continuation inside that run.
         runs: 3,
         replies: [
-          [{ type: "text", text: "WAITING on the daemon's assignment." }],
+          [{ type: "text", text: "Seeded." }],
           [launch],
           [{ type: "text", text: "WAITING for the task's result." }],
-          [{ type: "text", text: "WAITING on nothing more." }],
+          [{ type: "text", text: "The task is done." }],
+          [{ type: "text", text: "I will complete the step." }],
         ],
         holdReply: { reply: 2, until: resultQueued },
         subagent: {
@@ -951,17 +953,21 @@ for (const [kind, launch] of [
         },
       })
 
-      // 1. The task's result started the next turn, after the assignment's turn had ended.
-      expect(run.turns).toHaveLength(4)
+      // 1. The task's result started the next turn, after the assignment's turn had ended. No
+      // words of a reply make a wait, so that turn ends with the phase still owed and its `Stop`
+      // carries the reminder, whose continuation is the fifth request.
+      expect(run.turns).toHaveLength(5)
       expect(userText(run.turns[3] as Request)).toContain("task-notification")
+      expect(userText(run.turns[4] as Request)).toContain(REMINDER)
       expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
       // 2. The assignment's turn end read background work, though the task had ended, and the
-      // woken turn's read none. Only the last two are read: the seed's `Stop` races the claim
-      // boot and records nothing when it wins.
-      expect(run.backgroundWork.slice(-2)).toEqual([true, false])
+      // woken turn and its continuation read none. Only the last three are read: the seed's
+      // `Stop` races the claim boot and records nothing when it wins.
+      expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
       // 3. The daemon was told so at each turn end.
-      expect(run.activity.slice(-2)).toEqual([
+      expect(run.activity.slice(-3)).toEqual([
         { running: true, kinds: ["claude-background-task"] },
+        { running: false, kinds: [] },
         { running: false, kinds: [] },
       ])
     },

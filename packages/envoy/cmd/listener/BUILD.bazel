@@ -937,6 +937,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    timeout = "moderate",  # five routes through ClickHouse, NATS and the reader; the first took 17 s on arm64 and short's 60 s cut the second (run 50564052058)
     of = "listener_test",
     args = [
         "-test.run",

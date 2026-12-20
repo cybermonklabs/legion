@@ -12,8 +12,14 @@ go_library(
         "workflow_link.go",
         "workflow_stub.go",
     ],
-    cdeps = ["//packages/daemon/internal/core/lean:link"],
-    cgo = True,
+    cdeps = select({
+        "@rules_go//go/platform:darwin": [],
+        "//conditions:default": ["//packages/daemon/internal/core/lean:link"],
+    }),  # keep
+    cgo = select({
+        "@rules_go//go/platform:darwin": False,
+        "//conditions:default": True,
+    }),  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/core/daemon/leancopy",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
