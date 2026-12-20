@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,7 +27,7 @@ func (s *Store) WithClickHouseMigrationKey(ctx context.Context, fn func(context.
 	if s == nil || s.Pool == nil {
 		return errors.New("take " + clickHouseKeyName + ": store pool required")
 	}
-	return s.withSessionKey(ctx, clickHouseMigrationLockKey, clickHouseKeyName, func(ctx context.Context, _ *pgxpool.Conn) error {
-		return fn(ctx)
+	return s.withSessionKey(ctx, clickHouseMigrationLockKey, clickHouseKeyName, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(pgx.Tx) error { return fn(ctx) })
 	})
 }
