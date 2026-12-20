@@ -3,7 +3,7 @@
 // a private project's documents by id to what its person reads and its every other write to its
 // list alone (withinProjectScope), and a request to one read of what its caller reads
 // (withRequestViewer). The rig, the callers and the route helpers are
-// private_project_documents_test.go's and private_project_writes_test.go's.
+// private_project_documents_test.go's and private_project_rig_test.go's.
 package api
 
 import (
