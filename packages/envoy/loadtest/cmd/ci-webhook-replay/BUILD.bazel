@@ -6,6 +6,7 @@ go_library(
         "main.go",
         "observe.go",
         "replay.go",
+        "report.go",
         "verify.go",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest/cmd/ci-webhook-replay",
@@ -28,6 +29,7 @@ go_test(
     name = "ci-webhook-replay_test",
     srcs = [
         "replay_test.go",
+        "report_test.go",
         "verify_test.go",
     ],
     data = [

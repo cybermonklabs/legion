@@ -40,6 +40,29 @@ func TestCIGapWatchKeepsOldestWhenPendingMessagesAreMissing(t *testing.T) {
 	}
 }
 
+// A watch whose oldest uncommitted message is younger than MaxAge records no gap, however close it
+// is: within one fetch wait of MaxAge the message is still in the stream, so a row from its publish
+// time to the expiry boundary would run backwards and count a loss of nothing. The next watch,
+// within a fetch wait, records the gap if the message is then lost. Mutant: the fetch wait's early
+// trigger kept (a row whose from is later than its to; fails).
+func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now,
+		maxAge: time.Hour, fetchWait: 5 * time.Second, oldest: now.Add(-time.Hour + 2*time.Second), oldestFound: true}
+	young := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
+		lastAppliedPublishedAt: now.Add(-time.Hour), behindSince: now.Add(-time.Hour + 2*time.Second)}
+	if got := findCIGaps(young, reading, now); len(got.gaps) != 0 {
+		t.Fatalf("a message 2 s short of MaxAge records gaps %+v, want none", got.gaps)
+	}
+	old := young
+	old.behindSince = now.Add(-time.Hour - time.Second)
+	got := findCIGaps(old, reading, now)
+	if len(got.gaps) != 1 || got.gaps[0].from.After(got.gaps[0].to) {
+		t.Fatalf("a message 1 s past MaxAge records gaps %+v, want one whose from is not after its to", got.gaps)
+	}
+}
+
 // A changed created time records one unknown-size gap from the next sequence, starting at the
 // oldest uncommitted message where that is older than the last applied one: a delete removed every
 // message above the floor. Mutant: the gap starts at the last applied publish time.

@@ -98,7 +98,9 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	finding := ciGapFinding{position: stored}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
-	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && now.Sub(stored.behindSince) >= reading.maxAge-reading.fetchWait
+	// The oldest uncommitted message is lost once it is MaxAge old: a row for one younger would run
+	// from its publish time to an expiry boundary before it, and count a loss of nothing.
+	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && now.Sub(stored.behindSince) >= reading.maxAge
 	if createdChanged || tooOld {
 		seq := stored.fetchedSeq + 1
 		from, to := stored.behindSince, now.Add(-reading.maxAge)

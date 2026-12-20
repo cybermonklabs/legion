@@ -240,6 +240,11 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
 		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
 	}
+	if hook := c.tuning.beforeCreate.Load(); hook != nil {
+		if err := (*hook)(); err != nil {
+			return err
+		}
+	}
 	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
 		if !errors.Is(err, bus.ErrDurableExists) {
 			return err

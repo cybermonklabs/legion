@@ -1,7 +1,9 @@
 // Command ci-webhook-replay drives the CI webhook rig (loadtest/cievents/README.md): replay sends
 // signed GitHub deliveries to a listener at a rates file's per-kind rates, observe records the CI
-// copies the listener stores on ENVOY_NOTIFICATIONS, and verify checks each sent CI delivery
-// against those copies and Dispatch's record.
+// copies the listener stores on ENVOY_NOTIFICATIONS, verify checks each sent CI delivery against
+// those copies and Dispatch's record, and report reduces the run's samples into its report and
+// verdicts, exiting 0 where every verdict passes, 1 where one fails and 2 where the samples cannot
+// judge the run (UNKNOWN).
 package main
 
 import (
@@ -14,6 +16,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "report" {
+		os.Exit(report(os.Args[2:], os.Stdout))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:])
 	stop()
@@ -25,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ci-webhook-replay replay|observe|verify [flags]")
+		return errors.New("usage: ci-webhook-replay replay|observe|verify|report [flags]")
 	}
 	switch args[0] {
 	case "replay":
@@ -35,5 +40,5 @@ func run(ctx context.Context, args []string) error {
 	case "verify":
 		return verifyCmd(ctx, args[1:])
 	}
-	return fmt.Errorf("unknown command %q: want replay, observe or verify", args[0])
+	return fmt.Errorf("unknown command %q: want replay, observe, verify or report", args[0])
 }
