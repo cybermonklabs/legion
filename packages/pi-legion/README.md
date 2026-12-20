@@ -39,7 +39,7 @@ controller, installs both the same way as the daemon's profile.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and
+`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-retro` and
 `legion-stalled-work`), the pinned community packages under `node_modules/`, and
 the task agents in one canonical `agents/` directory.
 Agents declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles").

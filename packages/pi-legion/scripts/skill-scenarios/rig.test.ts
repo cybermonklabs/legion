@@ -4396,6 +4396,29 @@ esac
     expect(scored.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
   });
 
+  // A loaded CI runner stalled the writer of the world list (#10293's merge group, run
+  // 50323650154): grep -q took the first world and left, and the writer's next line met a pipe with
+  // no reader, so under pipefail the check refused a world it had just listed. The planted printf,
+  // a bash function the script inherits, writes the list's first line and stalls before the rest.
+  test("--world takes a world of its label however slowly the label's worlds are written", () => {
+    const stalledList = String.raw`() {
+  if [ "$1" = '%s\n' ] && [ "$2" = retro-defect ] && [ "$#" -gt 2 ]; then
+    builtin printf '%s\n' "$2" || return
+    sleep 0.3
+    shift 2
+    builtin printf '%s\n' "$@"
+  else
+    builtin printf "$@"
+  fi
+}`;
+    const scored = plantedJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      { SKILL_SCENARIOS_MODEL: "standin-report", "BASH_FUNC_printf%%": stalledList }
+    );
+    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(scored.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
+  });
+
   test("a rig error's diagnostics follow its opaque run id to the external service log", () => {
     const { work, run } = plantedJob();
     const job = run(headCase("root-B-claude"), { ...pod, SKILL_SCENARIOS_MODEL: "standin" });

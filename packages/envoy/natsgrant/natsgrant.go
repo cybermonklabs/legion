@@ -1118,6 +1118,87 @@ func OSSVFindConsumers() Permissions {
 	}
 }
 
+// ClickHouseCIDurable is the name ClickHouse's durable pull consumer of the CI stream
+// (topology.CIEventsStream) will have. No code of this module creates that durable yet. The name
+// stays here until the change that declares the durable as a consumer on the stream's row of
+// topology's table, which cannot import this package: that change moves it into topology, and this
+// package builds its grants from it there. ClickHouse's grant names the durable already: a grant
+// may name a durable that does not exist, and a pull of one draws no message.
+const ClickHouseCIDurable = "clickhouse-ci"
+
+// clickHouseDurable is one of ClickHouse's durable pull consumers and the stream it reads.
+type clickHouseDurable struct{ stream, durable string }
+
+// clickHouseDurables are ClickHouse's two durable pull consumers: the notification stream's
+// (bus.ClickHouseDurable) and the CI stream's (ClickHouseCIDurable).
+func clickHouseDurables() []clickHouseDurable {
+	return []clickHouseDurable{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, ClickHouseCIDurable}}
+}
+
+// ClickHouse is the grant of the event store's NATS reader, Redpanda Connect, admitted by
+// ClickHouse's own credential (BROKER_NATS_CLICKHOUSE_ISSUER) into the hub account every other
+// client sits in (BROKER_NATS_ACCOUNT): each of its nats_jetstream inputs binds an existing durable
+// pull consumer by its name (bind: true) and reads it. Publish, for each of its two durables
+// (clickHouseDurables), in order: the durable's info (CONSUMER.INFO), which the input reads when it
+// binds, its pull (CONSUMER.MSG.NEXT) and its acknowledgements ($JS.ACK.<stream>.<durable>.>). It
+// names each durable whole, so it reads no other consumer of either stream, and holds no consumer
+// create: a create carries any filter subject in its body, so a holder could read every message of
+// the stream. The listener whose user holds the session consumers' calls creates the notification
+// stream's durable at its start (bus.Client.EnsureClickHouseDurable); nothing creates the CI
+// stream's yet (ClickHouseCIDurable). It holds no stream info, no stored-message get
+// (STREAM.MSG.GET), no direct get (DIRECT.GET), no consumer delete, and publishes nothing outside
+// the JetStream API.
+//
+// Subscribe: every reply inbox (_INBOX.>), since the reader takes no inbox prefix of its own
+// (Redpanda Connect's nats_jetstream input sets none on nats.go). In an account other clients
+// share, that subscription receives every reply any client gets on nats.go's default prefix, as the
+// listener's, Dispatch's and the daemon's already do (ReplyRoot's comment): each message the stream
+// keeps, the bucket values those clients read, and an agent's transcript Dispatch replays; none of
+// them carries a credential, and the reader stores most of the notifications anyway. A client that
+// may publish under _INBOX. (a session's host user, SessionPattern) can put a message on the
+// reader's reply subject, which the reader would store as one its durable delivered. As every grant
+// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. It has no deny list.
+func ClickHouse() Permissions {
+	var publish []string
+	for _, d := range clickHouseDurables() {
+		durable := d.stream + "." + d.durable
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+durable,
+			jsAPI+"CONSUMER.MSG.NEXT."+durable,
+			jsAck+durable+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{inboxes}}
+}
+
+// ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of
+// the oldest message each of ClickHouse's durables has not acknowledged, the one subscribe of its
+// grant (ConsumerAge). It sits under ReplyRoot.
+const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
+
+// ConsumerAge is the grant of that job, a BROKER_NATS_SERVICES entry of kind consumer-age, which
+// reads each of ClickHouse's durables' info for its acknowledgement floor and the stored message
+// just past it for its time. Publish, for the notification stream and then the CI stream: the
+// info of ClickHouse's durable of it (CONSUMER.INFO) and the stream's stored-message get
+// (STREAM.MSG.GET), the two requests the job sends. A stored-message get reads any one message of
+// the stream, body included, so a holder can read what the stream keeps one message at a time; it
+// can create, change, acknowledge or delete nothing, and pulls from no consumer. As every grant
+// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
+// inbox prefix alone (ConsumerAgeInbox), never _INBOX.>, where other clients' replies arrive. It
+// has no deny list.
+func ConsumerAge() Permissions {
+	var publish []string
+	for _, d := range clickHouseDurables() {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+d.stream+"."+d.durable,
+			jsAPI+"STREAM.MSG.GET."+d.stream,
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
+}
+
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
 // sits under ReplyRoot.
@@ -1279,7 +1360,9 @@ func otherDeclaredStreams() []string {
 // can copy a listener lease message, with its headers, onto any captured subject, and Daemon can
 // have a notification it may pull stored, under the notification's own subject, in any stream that
 // captures the pull's reply subject. OSSVFind can the same with a notification its durable admits
-// (OSSVFind's comment). OSSVFindConsumers, while its durable is absent, can create it as a push
+// (OSSVFind's comment), and ClickHouse with a notification or CI event either of its durables
+// admits, its grant having OSSVFind's shape (ClickHouse's comment). OSSVFindConsumers, while its
+// durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
 // which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
