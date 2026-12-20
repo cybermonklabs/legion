@@ -320,12 +320,15 @@ type caller struct {
 	// options every one of them carries. messages are the request's history and input converted
 	// for the protocol, the history's cache marks placed, and history is how many of them the
 	// history converted to; afterHistory finds where they end in a step's messages, and the
-	// marks a step moves are the ones after them. clock is what every wait runs on.
+	// marks a step moves are the ones after them. at is the index in messages of each message of
+	// the history followed by the input, -1 for one that converted to no part, which is where a
+	// Call places its tool changes. clock is what every wait runs on.
 	transport *modelTransport
 	model     provider.LanguageModel
 	opts      []aisdk.StreamOption
 	messages  []provider.Message
 	history   int
+	at        []int
 	clock     Clock
 	// price, replyLimit and the callbacks are the spec's.
 	price      Price
@@ -372,15 +375,20 @@ type caller struct {
 // model call is made.
 func newCaller(spec callSpec) (*caller, error) {
 	kind := spec.model.Endpoint.Kind
-	history, err := toProvider(spec.history, kind)
+	history, historyAt, err := toProvider(spec.history, kind)
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
 	}
-	input, err := toProvider(spec.input, kind)
+	input, inputAt, err := toProvider(spec.input, kind)
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
 	}
 	messages := append(history, input...)
+	for i, at := range inputAt {
+		if at >= 0 {
+			inputAt[i] = at + len(history)
+		}
+	}
 
 	// Every wait is on one clock: the time bound, which the caller arms, and the transport's one
 	// retry, whose pause runs on it and which reads the time left from end on it.
@@ -407,6 +415,7 @@ func newCaller(spec callSpec) (*caller, error) {
 	c := &caller{
 		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
 		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
+		at:    append(historyAt, inputAt...),
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
 	}
