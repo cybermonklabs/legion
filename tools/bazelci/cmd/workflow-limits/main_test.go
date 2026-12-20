@@ -10,13 +10,11 @@ import (
 	"testing"
 )
 
-// sized is a valid workflow of exactly n bytes, padded by a comment.
 func sized(n int) string {
 	head := "on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n#"
 	return head + strings.Repeat("x", n-len(head)-1) + "\n"
 }
 
-// workflow is a reusable workflow with one job for each call, or one plain job when it calls none.
 func workflow(calls ...string) string {
 	if len(calls) == 0 {
 		return "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"
@@ -31,10 +29,7 @@ func workflow(calls ...string) string {
 
 func local(name string) string { return "./.github/workflows/" + name + ".yaml" }
 
-// calls is caller.yaml with own local workflows w0… of its own and nested more that only w0 and
-// n0 call (w0 calls n0, and n0 calls the rest), plus the other repositories' workflows in remote.
-// caller.yaml calls w0 twice and n0 calls w1 again, so a count of calls that are not unique is
-// more than the count of workflows.
+// Duplicate direct and nested calls must not inflate the unique-workflow count.
 func calls(own, nested int, remote ...string) map[string]string {
 	files := map[string]string{}
 	var direct []string
@@ -134,8 +129,6 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("output closed") }
 
-// TestOutputFailure gives run a standard output that refuses each write, for a file within the
-// limits (exit 0 with a working output) and a refused one (exit 1).
 func TestOutputFailure(t *testing.T) {
 	for name, contents := range map[string]string{"within": sized(64_000), "refused": sized(64_001)} {
 		t.Run(name, func(t *testing.T) {

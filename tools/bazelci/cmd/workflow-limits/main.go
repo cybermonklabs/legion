@@ -40,8 +40,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// printer writes to w until a write fails; err holds that first failure, which run turns into exit
-// status 2.
 type printer struct {
 	w   io.Writer
 	err error
@@ -114,7 +112,6 @@ type checker struct {
 	files map[string]*file
 }
 
-// load reads and parses a file once, whether it is checked, called, or both.
 func (c *checker) load(path string) *file {
 	if f, ok := c.files[path]; ok {
 		return f
@@ -225,7 +222,6 @@ func jobCalls(doc *yaml.Node) []string {
 	return calls
 }
 
-// value returns the value of key in a mapping, or in the mapping a document holds, or nil.
 func value(node *yaml.Node, key string) *yaml.Node {
 	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
