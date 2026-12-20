@@ -9,8 +9,10 @@
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
 #                          dispatch_build_cache, docker, env_inherit: [...], daily: [...],
-#                          daily_withheld: {...}}; env_inherit is every variable a test of the
-#                          part, or a rule its data reaches, declares in its env_inherit;
+#                          daily_withheld: {...}, step_minutes}; env_inherit is every variable a
+#                          test of the part, or a rule its data reaches, declares in its
+#                          env_inherit, and step_minutes the test step's limit, which the ordinary
+#                          run's deadline reads;
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -170,8 +172,19 @@
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
-#             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
-#             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
+#             Bazel's exit status in leg/ordinary/status, and succeeds unless the run was cut: the
+#             verdict judges the run. It cuts the run itself at the leg's deadline, 60 s
+#             (CI_LEG_DEADLINE_MARGIN_SECONDS) before the step's limit, the entry's step_minutes,
+#             counted from this shell's start: the step runs this script with `exec`, so this shell
+#             is the step's. The runner's signals at the step's limit (SIGINT, then SIGTERM 7.5 s
+#             later) and on the run's cancel reach this shell on a host leg, and none reaches it in
+#             a job container, where they stop only the host's docker exec client. It runs Bazel in
+#             the background and sends the client a SIGINT for each of the first two of those
+#             events, the deadline and the signals together (each only cancels; a third makes the
+#             client kill its server hard), then waits for the client to exit. A cut run writes its
+#             status as `<Bazel's exit> cut: <why>, and Bazel was interrupted` and fails the step,
+#             so the evidence, upload and verdict steps after it run, except on a cancelled run.
+#             An entry with no step_minutes of at least 2 fails the step by name. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
 #             Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
@@ -359,12 +372,11 @@ validate_selection() {
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
-  # merge bot's group route (a staging or a merge group's final tree, which merge members as a
-  # group does).
+  # merge bot's staging push on the group route, which merges members as a group does.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
      { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(field route)" = group ] &&
-       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+     { [ "$GITHUB_EVENT_NAME" = push ] && [ "$(field route)" = group ] &&
+       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
@@ -823,6 +835,20 @@ cmd_evidence() {
   exit "$status"
 }
 
+# forward_cut <event>: the ordinary step's trap, for the leg's own deadline (`deadline`, the
+# SIGUSR1 its timer sends this shell) and for SIGINT and SIGTERM, which the runner sends the step's
+# shell at the step's limit on a host leg and on the run's cancel. It notes the event in
+# cmd_ordinary's `cut` and sends the Bazel client, `pid`, a SIGINT for each of the first two events
+# only: each of those only cancels the build, and a third would make the client kill its server
+# hard, which would leave the verdict step no server to run its reader.
+forward_cut() {
+  cut="${cut:+$cut, then }$1"
+  if [ "$signals" -lt 2 ]; then
+    signals=$((signals + 1))
+    kill -INT "$pid" 2> /dev/null || true
+  fi
+}
+
 cmd_ordinary() {
   frozen_rc
   local fresh=()
@@ -832,26 +858,104 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
+  # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
+  # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
+  # container (test-browser) the runner's signal at the step's limit reaches only the host's
+  # docker exec client, which passes no signal in, so this deadline is what stops Bazel there.
+  local step_minutes margin=${CI_LEG_DEADLINE_MARGIN_SECONDS:-60} remaining
+  step_minutes=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].step_minutes // "missing"' "$manifest")
+  [[ $step_minutes =~ ^[0-9]+$ ]] && [ "$step_minutes" -ge 2 ] ||
+    fail "the selection manifest gives $job leg $leg the test step limit $step_minutes; want whole minutes, at least 2 (targets.py's step_minutes)"
+  [[ $margin =~ ^[0-9]+$ ]] || fail "CI_LEG_DEADLINE_MARGIN_SECONDS is $margin; want whole seconds"
   go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
-  # its end is not held until the sleep after the kill ends.
-  (while sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1; do machine_line || true; done) &
-  local watch=$! status=0 started=$SECONDS
+  # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
+  # cut step leaves no process of its own behind.
+  (
+    nap=''
+    trap '[ -z "$nap" ] || { kill "$nap"; wait "$nap"; } 2> /dev/null; exit 0' TERM
+    while :; do
+      sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1 &
+      nap=$!
+      wait "$nap" || exit 0
+      machine_line || true
+    done
+  ) &
+  local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
-  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+  # A subshell's exec starts the client with this shell's own dispositions, where a background
+  # simple command would start it with SIGINT ignored.
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
-  kill "$watch" 2> /dev/null || true
+    --nozip_undeclared_test_outputs --target_pattern_file="$part") &
+  pid=$!
+  trap 'forward_cut SIGINT' INT
+  trap 'forward_cut SIGTERM' TERM
+  trap 'forward_cut deadline' USR1
+  # The timer: its sleep holds none of the step's output, and it ends with its sleep when stopped.
+  remaining=$((step_minutes * 60 - margin - SECONDS))
+  (
+    nap=''
+    trap '[ -z "$nap" ] || { kill "$nap"; wait "$nap"; } 2> /dev/null; exit 0' TERM
+    if [ "$remaining" -gt 0 ]; then
+      sleep "$remaining" &
+      nap=$!
+      wait "$nap" || exit 0
+    fi
+    kill -USR1 "$$" 2> /dev/null || true
+  ) < /dev/null > /dev/null 2>&1 &
+  timer=$!
+  # A wait a trap interrupts returns 128 and the signal's number; wait again while the client runs,
+  # then once more for the client's own exit, which bash keeps for a reaped child.
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    kill -0 "$pid" 2> /dev/null || break
+  done
+  last=0
+  wait "$pid" || last=$?
+  status=$last
+  # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
+  # timer and the watch are ended and reaped. A kill of this shell ends them with it.
+  trap '' USR1
+  kill "$timer" "$watch" 2> /dev/null || true
+  wait "$timer" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
-  printf '%s\n' "$status" > "$legdir/ordinary/status"
+  local why='' named="the leg's deadline"
+  case "$cut" in
+    '') ;;
+    deadline*) why="$named, $margin s before the step's limit${cut#deadline}" ;;
+    *) why="the step was signalled (${cut//deadline/$named}) at the step's limit or the run's cancel" ;;
+  esac
+  # 130 and 143 are written only beside the word cut: a client that ended on a signal, forwarded
+  # by this shell or not, left an incomplete run.
+  if [ -n "$cut" ]; then
+    printf '%s cut: %s, and Bazel was interrupted\n' "$status" "$why" > "$legdir/ordinary/status"
+  elif [ "$status" -eq 130 ] || [ "$status" -eq 143 ]; then
+    printf '%s cut: the Bazel client ended on a signal this step did not forward\n' "$status" \
+      > "$legdir/ordinary/status"
+  else
+    printf '%s\n' "$status" > "$legdir/ordinary/status"
+  fi
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
+  case "$cut" in
+    '') ;;
+    deadline*)
+      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut at $why; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own" >&2
+      exit 1
+      ;;
+    *)
+      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut: $why; after the step's limit its evidence, upload and verdict steps run, and on a cancelled run they skip" >&2
+      exit 1
+      ;;
+  esac
 }
 
 cmd_daily() {

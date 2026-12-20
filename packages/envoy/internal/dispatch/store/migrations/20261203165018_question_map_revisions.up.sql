@@ -1,4 +1,5 @@
 -- replaces: 20261203165018_question_map_revisions.up.sql sha256:e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63
+-- replaces: 20261203165018_question_map_revisions.up.sql sha256:9cd32f9ab126753aadae7ab10dc3938d17d174a1ed950ec4823321b1abd0b783
 -- 20261203165018_question_map_revisions.up.sql
 --
 -- The kept revisions a question-map poll (GET /api/v1/references/questions) answers 304 from. A
@@ -24,6 +25,8 @@
 -- number, its document or its markdown, so that the parsed-blocks cache of a question map reads
 -- another stamp for a number written again after its version's delete and for a markdown rewritten
 -- in place, while every other version of the document keeps its own.
+-- Each row holds its key, weight bigint and the writing transaction's xid, indexed on key and xid.
+-- refs.QuestionBlocksCache reads the version stamp.
 --
 -- A key's revision is the sum of the weight of its rows, and 0 where it has none, so this
 -- migration writes no row: every key starts at 0, a write made before its table's triggers exist
@@ -47,6 +50,11 @@
 -- concurrent bumps leaves on one key shrink at each later bump. Each statement is one SQL
 -- statement, so the ctids it collects are read under the one snapshot that keeps vacuum from
 -- reusing them.
+-- Each bump disables sequential and bitmap scans for that function call alone, so its ordered
+-- index scan stops at the limit.
+-- The storage parameters are autovacuum_vacuum_scale_factor = 0,
+-- autovacuum_vacuum_threshold = 1000, autovacuum_vacuum_insert_threshold = 1000 and
+-- autovacuum_vacuum_cost_delay = 0.
 --
 -- Each bump can delete up to 16 rows, so a busy key makes dead tuples fast. The tables are created
 -- with storage parameters that make autovacuum follow each thousand dead rows of the table,
@@ -80,6 +88,8 @@
 -- the function of 20261201082432's trigger on messages, whose body this migration replaces: that
 -- one function now queues the message's search item and moves the owner revisions of the question
 -- map (its comment below says how, and why it is not a trigger of its own).
+-- That existing trigger fires on every insert and delete and on every update of issue_key;
+-- replacing its function takes no lock on messages.
 --
 -- The first text of this migration, which the replaces line above names, created two triggers on
 -- messages for those bumps instead (messages_question_revisions_changed and
@@ -97,8 +107,7 @@
 -- The migration creates four tables, their indexes and thirteen functions (the four bumps and nine
 -- trigger functions), creates no trigger, and replaces the body of one function,
 -- messages_search_items_queue(). Its statements are a set, creates of new tables, indexes on them
--- and creates of functions in plpgsql (the replace among them), which the pre-deploy census exempts
--- from its table-size limit (pgmigrate tableSizeExemption): no statement reads a stored row, and
+-- and creates of functions in plpgsql (the replace among them). No statement reads a stored row, and
 -- none locks an existing table (`create or replace function` writes the catalog alone), so the
 -- migration waits on no writer.
 --
@@ -118,6 +127,25 @@
 -- The `lock_timeout` below bounds a lock wait at half a second, as in the nine migrations after
 -- this one. The migration locks no existing table, so no writer of one queues behind it. A wait it
 -- meets all the same ends its attempt, applying nothing, and the runner applies it again.
+--
+-- Every statement of the nine trigger migrations is a set or create or replace trigger;
+-- none reads, alters or refuses a stored row.
+-- replaces: 20261203165018_question_map_revisions.up.sql sha256:c600c2bf636e95edec0df170cdbe25db8365dad8d8ae0262b908b70589d12222
+-- The release before it neither reads nor writes the new tables, and the triggers and
+-- `messages_search_items_queue()` are the database's, so its writes move the revisions too.
+-- Each of the nine has a .down.sql that drops its own triggers.
+-- 20261203165018_question_map_revisions.down.sql drops what this migration made, on a database
+-- that ran either text, the nine tables' triggers included, and gives
+-- `messages_search_items_queue()` back the body `20261201082432` created;
+-- its drops of those triggers use `if exists`, so after the nine down files it finds none of them
+-- and holds no lock on the nine tables.
+-- An operator runs them by hand once no build that reads the revisions serves, the nine from
+-- `20261203165027` down, then `20261203165018`'s.
+-- Run before the nine while a Dispatch process serves, each of `20261203165018`'s drops takes
+-- `ACCESS EXCLUSIVE` on its table, and run as one transaction it holds those locks together and
+-- could deadlock with a writer, so it runs only after the nine, or while no Dispatch process
+-- serves.
+
 set local lock_timeout = '500ms';
 
 create table question_document_revisions (

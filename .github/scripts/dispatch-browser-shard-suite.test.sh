@@ -106,6 +106,9 @@ case "$1" in
       case "$MODE" in
         store-delayed*) while :; do sleep 0.01; done ;;
         store-stubborn*) trap '' TERM INT HUP; exec sleep 300 ;;
+        # As SeaweedFS 3.97 stops on a signal: its master drops the volume server at once, and
+        # the volume server waits 10 s before the process ends (here, until it is killed).
+        group-signal*) : > "$CONTROL/store.deregistered"; trap '' TERM INT HUP; while :; do sleep 0.01; done ;;
       esac
       kill "$child" 2>/dev/null || true
       wait "$child" 2>/dev/null || true
@@ -151,7 +154,12 @@ STANDIN
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$CONTROL/master.calls"
-echo '{"Url":"127.0.0.1:8080"}'
+# A master whose volume server has gone lists no data node, and so no "Url".
+if [ -e "$CONTROL/store.deregistered" ]; then
+  echo '{"Topology":{"DataCenters":[{"Id":"DefaultDataCenter","Racks":[{"Id":"DefaultRack","DataNodes":null}]}]}}'
+else
+  echo '{"Url":"127.0.0.1:8080"}'
+fi
 STANDIN
   cat > "$dir/bin/curl" <<'STANDIN'
 #!/usr/bin/env bash
@@ -218,9 +226,11 @@ echo trace > "$RUNNER_TEMP/test-results/trace.zip"
 echo 'worker diagnostic' > "$RUNNER_TEMP/dispatch-e2e-run-fixture/worker-0/log/dispatch.log"
 [ "$MODE" = no-tests ] || echo 'Running 4 tests using 4 workers'
 case "$MODE" in
-  growth | failed-growth) echo 'volume grow &{unexpected}' >> "$RUNNER_TEMP/weed.log" ;;
+  growth | failed-growth | group-signal-growth) echo 'volume grow &{unexpected}' >> "$RUNNER_TEMP/weed.log" ;;
   store-dies) kill -TERM "$(cat "$CONTROL/store.pid")"; while kill -0 "$(cat "$CONTROL/store.pid")" 2>/dev/null; do sleep 0.1; done ;;
-  signal-browser | launch-sampler | store-delayed-signal | store-stubborn-signal)
+esac
+case "$MODE" in
+  signal-browser | launch-sampler | store-delayed-signal | store-stubborn-signal | group-signal*)
     sleep 300 & child=$!
     echo "$child" > "$CONTROL/browser-child.pid"
     trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; echo browser-interrupted; exit 130' INT
@@ -453,7 +463,7 @@ for lane in full pull-request; do
   check 'keeps its real preparation receipt' \
     "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-prepared.txt")" "$(printf 'collection=dispatch-e2e-objects\nbucket=%s' "$bucket")")"
   check 'keeps the actual final check status' \
-    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstatus=0')")"
+    "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstep=check\nstatus=0')")"
   check 'uses the exact lane bucket' "$(is "$(cat "$dir/control/bucket")" "$bucket")"
   check 'probes that same bucket on its own S3 port' "$(contains "$(cat "$dir/control/s3.calls")" "PUT http://127.0.0.1:21007/$bucket/readiness")"
   check 'bounds the final check' "$(contains "$(cat "$dir/control/timeouts")" '--kill-after=5s 120s')"
@@ -762,6 +772,38 @@ check 'stops its sampler after the second TERM' "$(stopped "$dir/control/sampler
 check 'stops its readiness bound' "$(stopped "$dir/control/bound.pid")"
 check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
 check 'keeps its record after the second TERM' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+
+for mode in group-signal group-signal-growth; do
+  echo "case: $mode: a TERM to the whole group as rows run, as at Bazel's timeout, reads the store's log alone"
+  dir=$(fixture "$mode")
+  start_suite "$dir" "$mode" full
+  await_file "$dir/control/browser.ready"
+  await_file "$dir/control/body.pid"
+  master_calls=$(wc -l < "$dir/control/master.calls")
+  # As a TERM to the wrapper's process group would (see the group TERM case above): the top level,
+  # the body and the store get it at once. The browser runs in a session of its own, which the
+  # group's signal does not reach; the body's cleanup stops it.
+  kill -TERM "$(cat "$dir/control/wrapper.pid")" "$(cat "$dir/control/body.pid")" \
+    "$(cat "$dir/control/store.pid")"
+  finish_suite "$dir"
+  check 'keeps the signal status' "$(is "$status" 143)"
+  check 'the store took the signal and left its master with no volume server' \
+    "$([ -e "$dir/control/store.deregistered" ] && echo true || echo false)"
+  check 'asks the signalled store nothing' "$(is "$(wc -l < "$dir/control/master.calls")" "$master_calls")"
+  check 'says the check reads the log alone' "$(contains "$out" "reads the store's log alone")"
+  check 'names no stopped store and no missing volume server' \
+    "$([[ $out != *'the master lists no volume server'* && $out != *'file store stopped during'* ]] && echo true || echo false)"
+  if [ "$mode" = group-signal ]; then
+    check 'records the log check that passed' \
+      "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstep=check-log\nstatus=0')")"
+  else
+    check 'still refuses a growth the log holds' "$(contains "$out" 'a write grew the store')"
+    check 'records the log check that failed' \
+      "$(is "$(cat "$dir/outputs/dispatch-e2e-record/file-store-check.txt")" "$(printf 'collection=dispatch-e2e-objects\nstep=check-log\nstatus=1')")"
+  fi
+  check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'keeps store diagnostics' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+done
 
 echo 'case: TERM to the body as its cleanup starts leaves that cleanup to run to its end'
 dir=$(fixture finish-TERM)

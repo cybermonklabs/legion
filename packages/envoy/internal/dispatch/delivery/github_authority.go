@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,26 +19,20 @@ import (
 // its own bound (24 hours for a visibility decision, one hour for a private-reader proof).
 var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends was not stored")
 
+// gitHubAuthorityActor writes every github_repository.invalidated: a system actor, since GitHub
+// and no person or session caused the change. Broker.Notify is false for a system actor.
+var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
+
 // applyGitHubAuthority applies envelope, a verified GitHub authority event that the listener
 // published (contracts.DecodeGitHubAuthorityEvent). repo is the payload's repo, the current full
 // name of a repository event's repository, and empty for every other kind.
 //
 // One transaction holds the whole application: the delivery's record (claimEffect, effect
-// github_authority), the end of what the event names (store.EndGitHubAuthority), and the
-// notification that tells each Dispatch process to remove its hot copies
-// (store.GitHubAuthorityChannel). A delivery that the record holds already writes nothing, so a
-// duplicate moves no generation twice. A transaction that fails is errGitHubAuthorityNotApplied,
-// and deliver hands the envelope back.
-//
-// It appends no github_repository.invalidated, the event that would tell each open page to drop
-// its snippet copies of the repositories the event names: this release withholds it, as it
-// withholds the marked document delete and restore, because its rollback target,
-// legion-envoy-v37.0.0, knows no such type. A page of that build answered such an event live
-// offers its reload banner, and one stored before a rollback stays in the log its pages read. A
-// page of this build keeps its snippet copy of such a repository until it reloads; each process
-// still removes its hot copies on the channel's notification, and every snippet request still
-// reads the durable generation. A release may append the event again once its rollback target
-// knows the type, as this release's pages do.
+// github_authority), the end of what the event names (store.EndGitHubAuthority), the
+// github_repository.invalidated event that tells each open page, and the notification that tells
+// each Dispatch process to remove its hot copies (store.GitHubAuthorityChannel). A delivery that
+// the record holds already writes nothing, so a duplicate moves no generation twice. A
+// transaction that fails is errGitHubAuthorityNotApplied, and deliver hands the envelope back.
 //
 // What each kind ends:
 //
@@ -106,6 +102,18 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	}
 	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
 		return false, ended, err
+	}
+	if len(change.RepositoryIDs) > 0 || change.EveryRepository {
+		payload := model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
+		if !change.EveryRepository {
+			payload.RepositoryIDs = make([]string, 0, len(change.RepositoryIDs))
+			for _, id := range change.RepositoryIDs {
+				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
+			}
+		}
+		if _, err := in.events.Append(ctx, tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload}); err != nil {
+			return false, ended, fmt.Errorf("append %s: %w", model.GitHubRepositoryInvalidatedEvent, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err

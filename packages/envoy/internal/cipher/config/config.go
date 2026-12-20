@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -150,8 +151,9 @@ type Config struct {
 	EdgeMachineLoginURL string
 	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
 	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
-	// reads one of the broker's access tokens back through, and the grant-log route a quarterly access
-	// review reads the broker's audit trail through — whitespace-separated <caller>=<account> entries.
+	// reads one of the broker's access tokens back through, the grant-log route a quarterly access
+	// review reads the broker's audit trail through, and the GitHub App operations route —
+	// whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
 	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
 	// name>…] after it (dispatch=system:serviceaccount:example-ns:example-dispatch=first), or a
@@ -176,20 +178,24 @@ type Config struct {
 	// Either token is refused if it lives longer than an hour from its issue, as a service's login
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
-	// asking. The caller's name decides what the account may do, and the broker knows three: dispatch
-	// reaches every one of those routes, the ten Dispatch's server relays a person's decisions and
-	// reads through as well as introspection; listener reaches introspection alone, since the Envoy
-	// listener reads a token back and relays no decision; and access-review reaches GET /v1/grant-log
-	// alone, which answers every audit row of a closed period, so whoever runs the quarterly review
-	// reads the whole trail and can decide nothing, release no secret value and write no row.
-	// Dispatch's server is deliberately not given that last one: it already holds approval authority
-	// over every person's secrets, and the review is a reader, so the two stay separate names and
-	// separate accounts. A name the broker does not know refuses the boot naming it and the names it
-	// knows, so a typo never quietly produces a caller that reaches nothing, and a new caller is a
-	// deliberate edit to the broker's own table (api.AccountFor). A listed caller reaching a route its
-	// name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact from an account that
-	// is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default account is refused, as is
-	// an account given twice, since each account names one caller. APIAccounts is keyed by
+	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
+	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
+	// person's decisions and reads through as well as introspection and every App operation;
+	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
+	// no decision; access-review reaches GET /v1/grant-log alone, which answers every audit row of a
+	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
+	// nothing, release no secret value and write no row; and legion-daemond, the Legion daemons'
+	// service, reaches the App operations that read the App and its installations alone
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
+	// given the grant log: it already holds approval authority over every person's secrets, and the
+	// review is a reader, so the two stay
+	// separate names and separate accounts. A name the broker does not know refuses the boot naming
+	// it and the names it knows, so a typo never quietly produces a caller that reaches nothing, and
+	// a new caller is a deliberate edit to the broker's own table (api.AccountFor). A listed caller
+	// reaching a route its name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact
+	// from an account that is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default
+	// account is refused, as is an account given twice, since each account names one caller; one
+	// caller may be named for several accounts, as each project's daemon is. APIAccounts is keyed by
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
@@ -711,6 +717,41 @@ type Config struct {
 	// dev-<name> account is one person's own, so it may list no registered service among its
 	// requesters.
 	ServiceAccountSecrets map[string]string
+	// BROKER_KMS_APP_SECRETS: the one Cloud KMS key version each github-app-kms agent secret may
+	// have the broker sign the App's JSON Web Token with, whitespace-separated
+	// <SECRET NAME>=<key version> entries, such as
+	// github.legion=projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1,
+	// keyed by the stored secret's name (secrets.GitHubApp.KMSKeyVersions, which the broker fills
+	// from it). Neither field of such a secret's value is secret, so a stored value alone choosing
+	// the key version would let whoever may create an agent secret copy the App's value into a
+	// secret of their own and have the broker sign as the App for it. A release signs only where
+	// this binding and the stored value name the same version; either missing or the two
+	// disagreeing is refused with secrets.ErrMintNotBound, logged class=binding, before anything
+	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
+	// github-app-kms secret is bound and none is served.
+	KMSAppSecrets map[string]string
+	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES: the App each caller of POST
+	// /v1/github/app-operations makes its operations as, and the repositories each account's
+	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
+	// <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456. The caller is
+	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch or
+	// legion-daemond, each named once. The secret is the stored github-app or github-app-kms
+	// secret the operations are signed as, by its agent-secret name, never a profile's; the App id
+	// is the App that secret's value must name, a run of digits, so a value rewritten to name
+	// another App makes no operation (503 APP_BINDING_MISMATCH). These are the
+	// deployment's own, never a request's: the body of an operation names no App, secret or
+	// credential. Unset, no caller is bound and every operation is refused 503
+	// APP_OPERATIONS_UNBOUND; the rest of the broker serves as before. Which operations a caller
+	// may make is the broker's own table, not this setting's. BROKER_GITHUB_APP_REPOSITORIES is
+	// whitespace-separated <account>=<pattern>[,<pattern>…] entries, the account written as
+	// BROKER_API_ACCOUNTS writes it and each pattern owner/name or owner/*, such as
+	// system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*. It is the account's and
+	// not the caller name's, since every project's daemon calls as legion-daemond and each may name
+	// only its own project's repositories: an operation naming a repository outside its account's
+	// list, getRepositoryInstallation's, is 403 APP_REPOSITORY_NOT_PERMITTED before anything is
+	// signed. An account no entry names keeps its operations unscoped. Each account's list is kept
+	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
+	AppOperations map[string]appops.Binding
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
@@ -902,6 +943,21 @@ type Config struct {
 	// principal, its from, because a handover lets the person's account's session names cross
 	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
+	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
+	// (BROKER_PERSON_CONTAINERS), a lowercase domain name such as example.com. A person signed in
+	// as <local>@<this domain> stores a credential in <kind>.<local>; a person of any other domain
+	// stores none, since two domains can hold one local part and a container's name holds only
+	// that part. Required with BROKER_PERSON_CONTAINERS, and refused without it.
+	PersonDomain string
+	// BROKER_PERSON_CONTAINERS: the kinds of a person's container the broker writes for a person
+	// signed in on their own machine (api's PUT /v1/operator/containers/{name}), a JSON list
+	// policy.ParseContainerKinds reads, such as
+	// [{"kind":"github","type":"github-app","tiers":["agent"],"github_owners":"example-org"}].
+	// The broker writes those containers with its own store credential, so it refuses to start
+	// with this set on a store it does not write (secretstore.Opened.Writer), and on a profiles
+	// file that declares no kind of an entry's name, since each container goes behind its kind.
+	// Unset, the broker writes no container.
+	PersonContainers []policy.ContainerKind
 	// BROKER_SESSION_ACCOUNT_PAIRS: pairs of Kubernetes service accounts that take each other's
 	// session names, whitespace-separated <account>=<account> entries, each account
 	// system:serviceaccount:<namespace>:<name> as BROKER_SERVICES writes one, such as
@@ -1004,8 +1060,9 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
-	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_HOLD_READ,
-	// BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS auth service the broker
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
+	// auth service the broker
 	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1048,6 +1105,10 @@ type Config struct {
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
 	// id and refuses -;
+	// consumer-age, the job that measures the age of the oldest message each of ClickHouse's
+	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
+	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
+	// takes no machine id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1086,7 +1147,22 @@ type Config struct {
 	// broker names it, since a hub refuses every client placed in an account it does not have. Any
 	// value but $G or one subject token of at most 64 letters, digits, '_' and '-' that holds no
 	// nkey seed in any spelling refuses the start, naming the setting and never the value
-	// (ParseNATSAccount). All unset, or
+	// (ParseNATSAccount). BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that
+	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
+	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
+	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
+	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// already admitted, and from then every JWT the old key signed is refused, the reader's
+	// included: once the reader connects again or restarts, it is refused until a JWT the new key
+	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
+	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
+	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
+	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
+	// ended either way connects again and is refused unless it presents a JWT the new key signed.
+	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
+	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
+	// natscallout Start); unset, no JWT is admitted. All unset, or
 	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
 	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
@@ -1338,6 +1414,9 @@ type NATSCallout struct {
 	HoldPoolSize int
 	// Account is BROKER_NATS_ACCOUNT as ParseNATSAccount reads it, GlobalNATSAccount when unset.
 	Account string
+	// ClickHouseIssuer is BROKER_NATS_CLICKHOUSE_ISSUER as ParseNATSClickHouseIssuer reads it, ""
+	// when unset.
+	ClickHouseIssuer string
 }
 
 // Enabled reports whether the broker runs the auth service.
@@ -1705,6 +1784,120 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 	return bindings, nil
 }
 
+// parseKMSAppSecrets reads setting's whitespace-separated <SECRET NAME>=<key version> entries, the
+// deployment's binding of each github-app-kms agent secret to the one Cloud KMS key version the
+// broker may sign with for it, and answers them keyed by secret name, as
+// parseServiceAccountSecrets does its own. The name is held to policy.NameToSlug and the version
+// to secrets.ValidKMSKeyVersion, the rule the value's decoder applies, so a binding never names a
+// version no value can hold. It refuses, naming setting and the whole entry text: an entry not of
+// that form, a name that is no agent-secret name, a version that is no key version's full name,
+// and one secret named twice. No entries answer nil, as an unset setting does.
+func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
+	var bindings map[string]string
+	for _, text := range strings.Fields(value) {
+		name, version, ok := strings.Cut(text, "=")
+		if !ok {
+			return nil, fmt.Errorf("%s must be <SECRET NAME>=<Cloud KMS key version> entries, such as github.legion=projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>, got %q", setting, text)
+		}
+		if _, err := policy.NameToSlug(name); err != nil {
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as github.legion, not the secret's store id or its slug", setting, name, err, text)
+		}
+		if !secrets.ValidKMSKeyVersion(version) {
+			return nil, fmt.Errorf("%s must bind each secret to a Cloud KMS key version's full name, projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>, got %q", setting, text)
+		}
+		if bound, twice := bindings[name]; twice {
+			return nil, fmt.Errorf("%s names the secret %s twice, bound already to %s, got %q; each secret is bound to one key version, so name it once", setting, name, bound, text)
+		}
+		if bindings == nil {
+			bindings = map[string]string{}
+		}
+		bindings[name] = version
+	}
+	return bindings, nil
+}
+
+// scopeAppRepositories reads setting's whitespace-separated <account>=<pattern>[,<pattern>…]
+// entries and gives each account of accounts, written as BROKER_API_ACCOUNTS writes it, the
+// repositories its App operations may name (api.Account.Repositories), each pattern owner/name or
+// owner/* (appops.ValidRepositoryPattern). It is keyed by account and not by caller name because
+// one name, legion-daemond, is every project's daemon, and each may name only its own project's
+// repositories. It refuses, naming setting and the whole entry: an entry not of that form, an
+// account no provider reads (ParseAccount), one BROKER_API_ACCOUNTS does not list, one whose
+// caller makes no App operation, an account named twice, and a pattern of another form, an empty
+// list among them. An account no entry names keeps its operations unscoped.
+func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
+	scoped := map[identity.Account]bool{}
+	for _, text := range strings.Fields(value) {
+		named, list, ok := strings.Cut(text, "=")
+		if !ok {
+			return fmt.Errorf("%s must be <account>=<owner>/<repository>[,…] entries, each repository owner/name or owner/*, such as system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*, got %q", setting, text)
+		}
+		account, err := ParseAccount(setting, text, named)
+		if err != nil {
+			return err
+		}
+		entry, listed := accounts[account]
+		if !listed {
+			return fmt.Errorf("%s names the account %s, which BROKER_API_ACCOUNTS does not list, got %q", setting, named, text)
+		}
+		if len(api.AppOperationsOf(entry.Name)) == 0 {
+			return fmt.Errorf("%s names the account %s, whose caller %s makes no App operation, got %q", setting, named, entry.Name, text)
+		}
+		if scoped[account] {
+			return fmt.Errorf("%s names the account %s twice, got %q; give each account one list", setting, named, text)
+		}
+		patterns := strings.Split(list, ",")
+		for _, pattern := range patterns {
+			if !appops.ValidRepositoryPattern(pattern) {
+				return fmt.Errorf("%s must give each repository as owner/name or owner/*, a GitHub login and a repository's name, got %q in %q", setting, pattern, text)
+			}
+		}
+		scoped[account] = true
+		entry.Repositories = patterns
+		accounts[account] = entry
+	}
+	return nil
+}
+
+// parseAppOperations reads setting's whitespace-separated <caller>=<SECRET NAME>:<App id> entries,
+// the deployment's binding of each caller of the App operations to the stored secret its
+// operations are signed as and the App id that secret must name, keyed by caller. It refuses,
+// naming setting and the whole entry: an entry not of that form; a caller the broker does not know
+// (api.AccountFor) or one that makes no App operation (api.AppOperationsOf), since its binding
+// would be read by nothing; a name that is no agent secret's, quoting policy.NameToSlug's refusal;
+// an App id that is not a run of ASCII digits; and a caller named twice, since each caller makes
+// its operations as one App. No entries answer nil, as an unset setting does.
+func parseAppOperations(setting, value string) (map[string]appops.Binding, error) {
+	var bindings map[string]appops.Binding
+	for _, text := range strings.Fields(value) {
+		caller, bound, ok := strings.Cut(text, "=")
+		source, appID, named := strings.Cut(bound, ":")
+		if !ok || !named {
+			return nil, fmt.Errorf("%s must be <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456, got %q", setting, text)
+		}
+		if _, known := api.AccountFor(caller); !known {
+			return nil, fmt.Errorf("%s names the caller %q, which this broker does not know, got %q: its callers are %s", setting, caller, text, strings.Join(api.KnownCallers(), ", "))
+		}
+		if len(api.AppOperationsOf(caller)) == 0 {
+			return nil, fmt.Errorf("%s names the caller %q, which makes no App operation, got %q", setting, caller, text)
+		}
+		if _, err := policy.NameToSlug(source); err != nil {
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the agent-secret name of the github-app or github-app-kms secret, such as WIDGETS_APP", setting, source, err, text)
+		}
+		if appID == "" || strings.ContainsFunc(appID, func(r rune) bool { return r < '0' || r > '9' }) {
+			return nil, fmt.Errorf("%s must give each caller's App id as a run of digits, got %q", setting, text)
+		}
+		if earlier, twice := bindings[caller]; twice {
+			return nil, fmt.Errorf("%s names the caller %s twice, bound already to %s:%s, got %q; each caller makes its operations as one App, so name it once", setting, caller, earlier.Source, earlier.AppID, text)
+		}
+		if bindings == nil {
+			bindings = map[string]appops.Binding{}
+		}
+		bindings[caller] = appops.Binding{Source: source, AppID: appID}
+	}
+	return bindings, nil
+}
+
 // apiAccountEntry is one entry of BROKER_API_ACCOUNTS: the caller's name, the account, the names
 // of the issuers its token is taken from (boot.Settings.EntryIssuers), and the entry's text as the
 // setting gave it.
@@ -1818,6 +2011,32 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 		people[account] = person
 	}
 	return people, nil
+}
+
+// personDomainPattern is a lowercase domain name of two or more labels, each of letters, digits
+// and inner hyphens: the part of a person's email after its @ as record.CanonicalLogin leaves it.
+var personDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// parsePersonContainers reads BROKER_PERSON_CONTAINERS (policy.ParseContainerKinds) and
+// BROKER_PERSON_DOMAIN beside it. A domain is required with kinds, since without it any person
+// whose local part is a container's namespace would own it, and refused without them, since it
+// would then say the broker writes containers it does not; one that is no lowercase domain name is
+// refused, since no person's canonical login would end in it.
+func parsePersonContainers(containers, domain string) ([]policy.ContainerKind, string, error) {
+	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containers)
+	if err != nil {
+		return nil, "", err
+	}
+	domain = strings.TrimSpace(domain)
+	switch {
+	case len(kinds) > 0 && domain == "":
+		return nil, "", errors.New("BROKER_PERSON_CONTAINERS needs BROKER_PERSON_DOMAIN: the domain whose people own the containers, since a container's name holds only the part of a person's email before its @")
+	case len(kinds) == 0 && domain != "":
+		return nil, "", errors.New("BROKER_PERSON_DOMAIN is set and BROKER_PERSON_CONTAINERS declares no kind: the broker writes no person's container without one, so set both or neither")
+	case domain != "" && !personDomainPattern.MatchString(domain):
+		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN must be one lowercase domain name, such as example.com, got %q", domain)
+	}
+	return kinds, domain, nil
 }
 
 // mappedAccountRefusal refuses an account that BROKER_POD_OPERATORS maps (cfg.PodOperators) when
@@ -3160,6 +3379,12 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return Config{}, err
 	}
+	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
+		return Config{}, err
+	}
 	// Optional, and held to its form when given: a value no call could be made to would boot and
 	// then leave every group unread, and a group read sends the reader account's token to it, so it
 	// is held to the sign-in issuer's rule (signInIssuerOK): https, or http to a loopback host for
@@ -3235,6 +3460,9 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.APIAccounts[entry.account] = account
 		callerKinds[entry.account.Kind] = true
 	}
+	if err := scopeAppRepositories(cfg.APIAccounts, "BROKER_GITHUB_APP_REPOSITORIES", getenv("BROKER_GITHUB_APP_REPOSITORIES")); err != nil {
+		return Config{}, err
+	}
 	// Each kind of entry needs the issuer whose tokens its callers present, and only that one: a
 	// deployment whose callers are all Google accounts is told about no cluster, and one whose
 	// callers are all Kubernetes accounts needs no Google audience. Each provider answers for
@@ -3303,6 +3531,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := mappedAccountRefusal(&cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN")); err != nil {
 		return Config{}, err
 	}
 	var sessionSeconds int

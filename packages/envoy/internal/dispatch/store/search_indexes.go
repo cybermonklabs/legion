@@ -68,9 +68,11 @@ type SearchIndex struct {
 // words, reading 100 asks through it read and dropped 72,400 other rows and took 440 ms, where the
 // asks' own index answers them in its first 100. Each index is partial on its kind, so a query
 // names it by name, as a partial bm25 index needs (to_bm25query's second argument), and repeats
-// its predicate. Its scores are on its own kind's corpus statistics, so the read orders the five
-// lists' hits together by their scores on search_items_bm25, the index over every kind
-// (searchBM25ReadSQL), which no list scans.
+// its predicate. Its scores are on its own kind's corpus statistics, so a read of these indexes
+// (api's narrow path, searchBM25Narrow) orders the five lists' hits together by the scores of
+// their texts on search_items_bm25, the index over every kind (searchBM25ReadSQL). A search whose
+// narrowing passes most of what a scan hands back reads each kind through search_items_bm25
+// instead (api's wide path, searchBM25Wide, chosen by searchBM25PathFor).
 //
 // The two over the names of issues and of documents (search_items_name_bm25_<kind>), which the
 // title list reads for those kinds, as the body list reads one index a kind. An issue's title and
@@ -84,17 +86,19 @@ type SearchIndex struct {
 //
 // search_items_bm25, over every item's text, and search_items_name_bm25, over every non-empty
 // name, are what the read scores every candidate on, so the scores of an issue, a document and a
-// comment compare; no list scans either in score order. Each indexes its column concatenated with
-// the empty string, not the column: a list's scan orders by `s.text <@>` and names its kind's
-// partial index, and pg_textsearch refuses a statement whose planner chose another bm25 index of
-// the same column (SQLSTATE 42809, "query specifies index ... but planner chose index ...").
-// No scan orders by the expression, so no planner chooses these for a list's ordered scan, and
-// scoring a text on one reads its statistics all the same: 300 items scored on it and on an index
-// of the column answered the same scores. The title list reads search_items_name_bm25 only by a
-// Boolean scan (`@@`) of that concatenated name, which finds the names that hold every word of a
-// query where they are few (api's searchBM25EveryWordNames). The configuration of every bm25
-// index is 'english', the one every search column is built with; k1 and b are pg_textsearch's
-// defaults, 1.2 and 0.75.
+// comment compare. Each indexes its column concatenated with the empty string, not the column: a
+// kind's ordered scan of its own index orders by `s.text <@>` and names its kind's partial index,
+// and pg_textsearch refuses a statement whose planner chose another bm25 index of the same column
+// (SQLSTATE 42809, "query specifies index ... but planner chose index ..."). So no ordered scan of
+// `s.text` can choose these, and scoring a text on one reads its statistics all the same: 300 items
+// scored on it and on an index of the column answered the same scores. The wide read's ordered scan
+// of each kind orders by the text concatenated with the empty string, and so reads search_items_bm25
+// and takes each candidate's score from it, scoring the scan's first candidates again from their
+// text on it (api's searchBM25RescoreDepth); no scan orders by the name's, and the title list reads
+// search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name, which finds the
+// names that hold every word of a query where they are few (api's searchBM25EveryWordNames).
+// The configuration of every bm25 index is 'english', the one every search column is built with;
+// k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -215,6 +219,25 @@ const searchIndexOutlivedBuildEndedLine = "dispatch: the index build that ran on
 // state of its index could not be read, with that read's error beside the build's.
 const searchIndexOutlivedBuildUnreadLine = "dispatch: the index build that ran on past this process's stop ended with an error, and the index's state could not be read"
 
+// searchIndexBM25RepackLine is the ERROR line buildSearchIndexes writes after it builds a bm25
+// index over a search_items that held a row when the call's first bm25 build began, or as it
+// leaves such a build to run on past ctx's end (no later call logs it, since the next finds the
+// index valid), with the index, the defect (searchBM25HOTRootDefect) and the repack's README
+// section (searchBM25RepackProcedure). Such a build records each HOT-updated row under its chain's
+// root, so where a root's line pointer comes after the row's live version on its page, the
+// index's documents are out of CTID order; pg_textsearch 1.5.1 merges segments as if they were in
+// that order, and its multi-word scoring then leaves a query word out of some rows' scores. A
+// repack rebuilds every index over a heap with no HOT chains; a REINDEX reads the same heap and
+// does not.
+const searchIndexBM25RepackLine = "dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores"
+
+// searchBM25HOTRootDefect is the pg_textsearch defect searchIndexBM25RepackLine names: the
+// project's name, then the title of its report for the project.
+const searchBM25HOTRootDefect = "pg_textsearch: Multi-term scores leave out a term after a merge when the index was built over HOT-updated rows"
+
+// searchBM25RepackProcedure is the README section that gives the repack's command and its rules.
+const searchBM25RepackProcedure = "packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build"
+
 // BuildSearchIndexes builds each of searchIndexes that is not yet valid, in order, and answers the
 // names of those it built (buildSearchIndexes).
 func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
@@ -281,9 +304,11 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
 // on search_items with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
-// start, and its end with how long it took. A build that fails releases the key and connection,
-// diagnoses any timed-out wait, then returns its error with the names built before it; the next call
-// drops the INVALID index it left and builds it again.
+// start, and its end with how long it took, and after a bm25 build over a search_items that held a
+// row when its first bm25 build began (or as it leaves such a build to run on past ctx's end),
+// searchIndexBM25RepackLine at ERROR. A build that fails releases the key and connection,
+// diagnoses any timed-out wait, then returns its error with the names built before it; the next
+// call drops the INVALID index it left and builds it again.
 //
 // It frees the key before it closes the connection, so the key is free when it returns; a try
 // another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
@@ -317,6 +342,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	var configLiteral string
+	// heldRows is whether search_items held a row when the first bm25 build of this call began,
+	// read once, before that build (searchIndexBM25RepackLine).
+	var heldRows, readRows bool
 	for _, index := range indexes {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
@@ -325,13 +353,20 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
-		if strings.Contains(index.Statement, searchBM25ConfigMarker) {
+		bm25 := strings.Contains(index.Statement, searchBM25ConfigMarker)
+		if bm25 {
 			if configLiteral == "" {
 				if err := conn.QueryRow(ctx, searchBM25ConfigLiteralSQL).Scan(&configLiteral); err != nil {
 					return built, fmt.Errorf("resolve search index text configuration: %w", err)
 				}
 			}
 			index.Statement = strings.ReplaceAll(index.Statement, searchBM25ConfigMarker, configLiteral)
+			if !readRows {
+				if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&heldRows); err != nil {
+					return built, fmt.Errorf("read whether search_items holds rows: %w", err)
+				}
+				readRows = true
+			}
 		}
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
@@ -342,6 +377,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		})
 		if buildErr != nil {
 			if outlived {
+				if bm25 && heldRows {
+					slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
 			failedIndex = index.Name
@@ -349,6 +387,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
+		if bm25 && heldRows {
+			slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+		}
 	}
 	return built, nil
 }

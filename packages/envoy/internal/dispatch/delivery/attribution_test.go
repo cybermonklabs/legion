@@ -49,7 +49,7 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
-	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributor.attributionInputsFrom(facts))
+	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
 	if err != nil {
 		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
 	}

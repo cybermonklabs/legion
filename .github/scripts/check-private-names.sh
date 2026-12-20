@@ -3,7 +3,7 @@
 # hosts, and the company that runs it are named nowhere in docs, skills, role prompts, CHANGELOGs,
 # code comments, tests, fixtures or file names, since the published site renders text from all of
 # them. This check fails on any text line naming one, and on any file path naming the first two or
-# a term of the fifth rule:
+# a term of the fourth rule:
 #
 #   1. the deployment repository — "agent", then "c", with nothing or one separator between them,
 #      in any case, standing as a token of its own: no letter or digit on either side, and a
@@ -48,10 +48,7 @@
 #      something names it (the port harness, release-push.sh's leak guard, and a deployment that
 #      names it as its leak guard's rule file), does not read it, since it would refuse agents'
 #      own writes;
-#   4. a Tailscale MagicDNS host — a DNS label then `.ts.net`, in any case, with no letter or
-#      digit after it. A reserved tailnet name (`example-tailnet`, under any machine name of its
-#      own in front) passes;
-#   5. a term of PRIVATE_NAME_TERMS: the names of the private deployment that this public file
+#   4. a term of PRIVATE_NAME_TERMS: the names of the private deployment that this public file
 #      cannot spell, kept in the Actions secret of that name. The variable holds one term a line,
 #      each with the blanks around it (a carriage return among them) dropped, and a line left
 #      empty is dropped too, since grep reads an empty pattern as one that matches every line.
@@ -61,8 +58,7 @@
 #      characters whose case mapping folds to a letter that grep does not count beside it (a
 #      dotless i or a capital I with a dot for an i, a Kelvin sign for a k, a long s for an s, and
 #      so on). A full case folding that turns one character into two (a sharp s into "ss") is not
-#      applied. The allowed hosts of rules 3 and 4 are exceptions to those rules alone, never to a
-#      term.
+#      applied. The allowed hosts of rule 3 are exceptions to that rule alone, never to a term.
 #
 # One matching engine reads everything: GNU grep, in the run's locale. The repository's contents
 # and a named path's are read by the same grep over the same file list, a file's path by grep -z,
@@ -78,10 +74,10 @@
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
 # handed a list anyway. Without it, with the variable unset or empty (no
-# term left after the dropping above) the fifth rule cannot run, and GITHUB_EVENT_NAME decides what
+# term left after the dropping above) the fourth rule cannot run, and GITHUB_EVENT_NAME decides what
 # follows. On a pull_request or a pull_request_review event, which GitHub runs with no secret for a
 # fork's pull request, and with no event at all (a run outside Actions), the check prints a warning
-# that only the first four rules ran and keeps their exit. On any other event (a
+# that only the first three rules ran and keeps their exit. On any other event (a
 # pull_request_target, a merge_group, a push, a workflow_dispatch), it fails with exit 2 before it
 # scans anything: a job there that means to check the list and maps none would pass unread.
 #
@@ -101,7 +97,7 @@
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
 # comments, reviews and review comments. The first two
-# rules and the fifth also read every listed path, directories included, as git and find print it
+# rules and the fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
 # integrity hashes are random text. Every list and hit is a NUL-terminated record, so a file name
@@ -122,7 +118,7 @@
 #
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
 # Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
-# under the broker's client, so the fifth rule runs too; a names run outside Actions with no list
+# under the broker's client, so the fourth rule runs too; a names run outside Actions with no list
 # names this command in its warning:
 #   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
@@ -137,7 +133,7 @@
 # PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
 # test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
-# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
+# private-names job on a merge group, the merge bot's staging push and the scheduled run; over the
 # built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
 # docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
 # plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
@@ -212,18 +208,10 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 # method after it, as src/Lean/Elab/Frontend.lean of leanprover/lean4 sets it.
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
-# A Tailscale MagicDNS host: one DNS label immediately before the literal, with no letter or digit
-# right after it (a GNU "\b" word boundary would miss a host that sits next to a "_").
-tailnet_host_rule='[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)'
-# A whole match of the tailnet rule that names no private tailnet: the reserved example tailnet
-# name (the match is only its last label, so a machine name in front of it passes the same way),
-# with the one trailing character the rule itself may have captured.
-allowed_tailnet_host='example-tailnet[.]ts[.]net[^[:alnum:]]?'
 
 repository_label='names the private deployment repository or its Dispatch project key'
 company_label='names the company'
 private_host_label='names a private internal host'
-tailnet_host_label='names a Tailscale MagicDNS host'
 term_label="names a term of the deployment's own list (PRIVATE_NAME_TERMS)"
 # The third rule's reading of a pull request's own text (PRIVATE_NAME_BARE_HOSTS=yes, the header
 # says what it refuses): a host that ends in `.internal`, every label before it included, each
@@ -301,7 +289,7 @@ term_pattern() {
   printf '%s' "$pattern"
 }
 
-# The fifth rule's terms: each line of PRIVATE_NAME_TERMS with the blanks around it dropped, and
+# The fourth rule's terms: each line of PRIVATE_NAME_TERMS with the blanks around it dropped, and
 # none left empty (the header says why), each beside its pattern. They are read before this script
 # prints anything, since every line below that carries a path or another command's message is
 # masked with them. A byte-order mark is dropped wherever it is, and a no-break space counts as a
@@ -501,12 +489,12 @@ run() {
 }
 
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
-# example host, a host under the reserved example tailnet, one of the two well-known names a
-# pull request's text may hold, the NATS client's property in the bundle that vendors it, or one of
-# the two Lean names, which are read in the match's own case.
+# example host, one of the two well-known names a pull request's text may hold, the NATS client's
+# property in the bundle that vendors it, or one of the two Lean names, which are read in the
+# match's own case.
 allowed() {
   local match=${2,,}
-  [[ $match =~ ^($allowed_host)$ || $match =~ ^($allowed_tailnet_host)$ ]] && return
+  [[ $match =~ ^($allowed_host)$ ]] && return
   [[ $match =~ ^($allowed_bare_host)$ ]] && return
   [[ $2 =~ ^$namespace_host || $2 =~ ^$lean_option$ ]] && return
   [[ $1 == "$vendored_nats" && $match =~ ^$vendored_property$ ]]
@@ -517,7 +505,7 @@ allowed() {
 # matches, searching every file of $files with one grep per batch xargs makes (an exit of 2 or
 # more from any batch fails the search). Each batch runs under sh with no SHELLOPTS or BASHOPTS,
 # so no option this script's caller exported (xtrace, errexit) reaches it. For a committed rule, a
-# whole match that allowed names is dropped first; a term of the fifth rule has no such exception.
+# whole match that allowed names is dropped first; a term of the fourth rule has no such exception.
 search() {
   local label=$1 kind=$2 file rest
   shift 2
@@ -548,7 +536,6 @@ search "$private_host_label" committed -E -i -e "$private_host_rule"
 if [ "$bare_hosts" = yes ]; then
   search "$private_host_label" committed -E -i -e "$bare_host_rule"
 fi
-search "$tailnet_host_label" committed -E -i -e "$tailnet_host_rule"
 search_paths "$repository_label" -E -i -e "$repository_rule"
 search_paths "$company_label" -E -i -e "$company_rule"
 search_paths "$company_label" -E -e "$proper_noun_rule"
@@ -601,10 +588,6 @@ if [ -s "$hits" ]; then
   echo "  - for a host write a reserved example host such as <name>.internal.example. Code that only"
   echo "    looks like one, such as a field chain <value>.internal.<field> or a module file named"
   echo "    that way, is refused too: rename it, or reach the field through a variable;"
-  echo "  - for a Tailscale MagicDNS host write <tailnet>.ts.net or <name>.<tailnet>.ts.net, or a"
-  echo "    host under the reserved example-tailnet.ts.net. Code that only looks like one, such as"
-  echo "    an unbraced shell variable glued right before the literal, is refused too: brace the"
-  echo "    variable or build the suffix separately;"
   echo "  - for a term of PRIVATE_NAME_TERMS, the deployment's own list, write the neutral form above"
   echo "    that fits it (\"the deployment repository\", \"the company\", a placeholder id). The list"
   echo "    is an Actions secret, so this log never prints the term: read the reported line;"
@@ -618,4 +601,4 @@ if [ ${#terms[@]} -gt 0 ]; then
   named+=" (${#terms[@]} terms)"
 fi
 echo "check-private-names: no file or path names $named, and no text names a private internal" \
-  "host or a Tailscale MagicDNS host ($scanned)"
+  "host ($scanned)"

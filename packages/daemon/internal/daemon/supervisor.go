@@ -56,6 +56,11 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// claimCall makes the context of one dependency call of the boot's claim steps that the
+	// supervisor makes, named call, and its cancel: each write restore makes. newSupervisor gives it
+	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
+	// openSupervision sets the plan's (plan.claimCall).
+	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals
@@ -97,7 +102,8 @@ type member struct {
 func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
 		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
-		restored: make(chan struct{}),
+		restored:  make(chan struct{}),
+		claimCall: plan{}.claimCall,
 	}
 }
 
@@ -361,9 +367,16 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
 // no process.
+//
+// Each write of a repaired claim runs on a bound of its own (claimCall), made just before it and
+// cancelled as soon as it returns, so no one budget covers the loop; ctx, which a stop of the
+// daemon ends, is read at the head of each claim, so a stop ends the loop between two claims.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	for i, c := range claims {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
@@ -376,7 +389,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
-			if err := s.deps.Store.PutClaim(ctx, supervise.StoredClaim(c)); err != nil {
+			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
+			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			endWriting()
+			if err != nil {
 				return nil, err
 			}
 			claims[i] = c
@@ -454,8 +470,9 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
-// a project's resume letting out a launch its pause held). It reports whether the failure is a
-// fault.
+// a project's resume letting out a launch its pause held), or unless an operator's or the
+// controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It
+// reports whether the failure is a fault.
 func (s *supervisor) decisionFailed(token claim.Token, what string, err error, failed string) bool {
 	if s.ctx.Err() != nil {
 		s.log.Info("supervise: the daemon's stop ended a decision; the next boot takes the claim up",
@@ -464,6 +481,11 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 	}
 	if supervise.StartLeftAlone(err) {
 		s.log.Info("supervise: the launch this decision ran was of a start whose work its issue has left; it started no process",
+			"claim", token, "event", what, "error", err)
+		return false
+	}
+	if errors.Is(err, supervise.ErrStartStopped) {
+		s.log.Info("supervise: an operator's or the controller's stop cut the launch this decision ran short; it started no process",
 			"claim", token, "event", what, "error", err)
 		return false
 	}
@@ -907,10 +929,10 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID,
 			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
 			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome,
-			TurnSequence: ev.TurnSequence}, nil
+			TurnSequence: ev.TurnSequence, Generation: ev.Generation}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,
-			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence}, nil
+			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence, Request: ev.Request}, nil
 	case stream.Answered:
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:

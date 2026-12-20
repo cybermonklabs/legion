@@ -9,7 +9,7 @@ import (
 // issuer may still use it: the issuer's refresh token for them and how long ago their membership
 // was last confirmed. A person recorded any other way (the local/test identity header, the local
 // dev sign-in, the people migration), whose sign-in has ended, or whose stored refresh token does
-// not open (store.PgPeopleStore keeps it sealed under the signing key), holds neither: an empty
+// not open (peoplestore.PgPeopleStore keeps it sealed under the signing key), holds neither: an empty
 // RefreshToken and Confirmed false. ConfirmedAge is the confirmation's age as the store's clock
 // measures it (the database's now() minus the time it recorded), never a server process's clock,
 // so every process judges a confirmation's age alike; it is zero when Confirmed is false. Subject

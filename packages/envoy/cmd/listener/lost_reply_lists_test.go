@@ -58,7 +58,7 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 	}
 	t.Cleanup(client.Close)
 	now := &stateClock{}
-	rig := sweepOver(newSessionConsumerRigOn(t, client, hold.URL(), sweepSessionOptions(sweepRecordTTL, now)...), now)
+	rig := sweepOver(newSessionConsumerRigAt(t, client, hold.URL(), now.Now, sweepSessionOptions(sweepRecordTTL)...), now)
 	const sessionID = "ses_sweep_lost_list"
 	rig.register(t, sessionID)
 	rig.now.advance(sweepLapse)

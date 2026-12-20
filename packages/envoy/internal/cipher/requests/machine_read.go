@@ -851,8 +851,8 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 //
 // project is what the release read of the session's projects' repositories
 // (grantRelease.repositories). airlock says the airlock holds this name back, its value going to
-// the proxy or to nobody. Such a release of a github-app secret's value-token profile
-// (scopeKeyOf) is served the token of its scope that an earlier release minted, while at least
+// the proxy or to nobody. Such a release of a github-app or github-app-kms secret's value-token
+// profile (scopeKeyOf) is served the token of its scope that an earlier release minted, while at least
 // MintAgainBefore of it is left, and else mints the token later releases of the scope are served
 // (scopeTokens.serve), counted by ScopeTokenReleases: the release's own checks have all run by
 // now, and only its mint is shared. Its mintedFrom says whether other releases hold its token
@@ -899,7 +899,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	request := mintRequest(g.name, secretType, served, spend, scope)
 	var token secrets.Minted
 	outcome := ""
-	if key, keyed := scopeKeyOf(secretType, spend, scope); airlock && keyed {
+	if key, keyed := scopeKeyOf(secretType, mintSource(g.name, served), spend, scope); airlock && keyed {
 		var taken, shared bool
 		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
 			return mint(minting, request)
@@ -1060,10 +1060,11 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET) and which release's Azure gate
 // compares too, the type tag its minters count their attempts under, the stored value as the
 // line-ending rule spends it, the scope in effect of the GitHub profile the name is served as
-// (gitHubScope), and, from the policy snapshot the release was checked against, the tier and the
-// Google OAuth scopes (the profile's google block, else its source's scopes tag). Create's check
-// builds its request here too and sets Check on it (checkMint), which is the whole worth of the
-// check: it asks GitHub about the same profile, with the same scope, as the release it stands for.
+// (gitHubScope), and, from the policy snapshot the release was checked against, the tier, the
+// owner and the Google OAuth scopes (the profile's google block, else its source's scopes tag).
+// Create's check builds its request here too and sets Check on it (checkMint), which is the whole
+// worth of the check: it asks GitHub about the same profile, with the same scope, as the release
+// it stands for.
 func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope) secrets.MintRequest {
 	return secrets.MintRequest{
 		Name:         name,
@@ -1071,6 +1072,7 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 		Type:         secretType,
 		HumanTier:    served.Tier == policy.TierHuman,
 		Value:        value,
+		Owner:        served.Owner,
 		GoogleScopes: served.ScopeURLs(),
 		GitHub:       scope,
 	}
