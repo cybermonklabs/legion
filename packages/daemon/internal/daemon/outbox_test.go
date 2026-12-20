@@ -2605,12 +2605,18 @@ func TestAStartOnAClosedTreeResumesNothing(t *testing.T) {
 // tree of its own while its old root stood parked (admission's orphan carry) — keeps that root as
 // its Dispatch parent, which stands in another tree, so its start resumes its worker. A member
 // whose parent in its own tree stands parked in the backlog is stopped: its start finishes without
-// resuming the worker, naming that parent.
+// resuming the worker, naming that parent. The Legion label is read on the tree's root alone: a
+// grandchild under a child that carries none starts, and a member of a root that carries none
+// does not.
 func TestOnlyAnAncestorInTheIssuesOwnTreeStopsItsStart(t *testing.T) {
 	t.Parallel()
 	issue := func(key, tree string, parent *string, at phase.Phase, status string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: tree,
 			Parent: parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: key, HandedOver: true}
+	}
+	unlabelled := func(issue record.Issue) record.Issue {
+		issue.HandedOver = false
+		return issue
 	}
 	for _, tc := range []struct {
 		name string
@@ -2629,6 +2635,15 @@ func TestOnlyAnAncestorInTheIssuesOwnTreeStopsItsStart(t *testing.T) {
 			issue("LEGION-210", "LEGION-208", new("LEGION-208"), phase.Done, "backlog"),
 			issue("LEGION-209", "LEGION-208", new("LEGION-210"), phase.Testing, "testing"),
 		}, says: "ancestor LEGION-210 is out of the workflow at status backlog in done"},
+		{name: "a grandchild under an unlabelled child of a labelled root", above: []record.Issue{
+			issue("LEGION-208", "LEGION-208", nil, phase.Implementing, "in_progress"),
+			unlabelled(issue("LEGION-210", "LEGION-208", new("LEGION-208"), phase.Implementing, "in_progress")),
+			unlabelled(issue("LEGION-209", "LEGION-208", new("LEGION-210"), phase.Testing, "testing")),
+		}, resumes: true},
+		{name: "a member under an unlabelled root of its own tree", above: []record.Issue{
+			unlabelled(issue("LEGION-208", "LEGION-208", nil, phase.Implementing, "in_progress")),
+			unlabelled(issue("LEGION-209", "LEGION-208", new("LEGION-208"), phase.Testing, "testing")),
+		}, says: "ancestor LEGION-208 no longer carries the Legion label"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
