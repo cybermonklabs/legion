@@ -632,9 +632,10 @@ from the operation descriptions and response schemas:
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
-  terminal updates. It returns an empty list when none started. Departure test details and issue
-  comment links require visibility of the linked project; this is not a blanket redaction of
-  retry target/key fields. The operator's
+  terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
+  day they started. It returns an empty list when none started (or ended). Departure test details
+  and issue comment links require visibility of the linked project; this is not a blanket
+  redaction of retry target/key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
   including later phase updates. The bot creates no tree check; the route returns an empty list
@@ -667,11 +668,14 @@ and the time it decided, and every Dispatch process deletes the rows older than 
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
-UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
+acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
+write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
+it with, for the issues the caller may see, oldest first. These routes write nothing.
 
 ## Operator checks
 
-`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -690,6 +694,8 @@ retains the collected evidence, including an unsuccessful check.
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
+- `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
+  seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.
