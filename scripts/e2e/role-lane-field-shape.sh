@@ -46,12 +46,13 @@ else
 fi
 
 # The judge reads the entire process output, including TestMain and cleanup output.
+# cmdtest.Run (packages/envoy/internal/cmdtest) reports a failed cleanup unindented, in the text matched below.
 # A forced loss is causal only when both preceding witnesses identify every missing event.
 # Extra assertion diagnostics are not on that allowlist and make the result inconclusive.
 # --from-log may read concatenated process logs, but its supplied status applies to all of them.
 judge() {
   local log=$1 go_status=$2 want=$3 first_slot=${4:-1}
-  jq -Rn --arg name "$test_name" --arg mode "${ROLE_LANE_FORCED_MODE:-}" \
+  jq -Rn --arg name "$test_name" --arg mode "${ROLE_LANE_FORCED_MODE:-}" --arg cleanup "cmdtest: remove the tests' binaries: " \
     --argjson status "$go_status" --argjson want "$want" --argjson first "$first_slot" '
     def records($prefix):
       to_entries | map(.key as $line | .value |
@@ -74,6 +75,7 @@ judge() {
       ($lines | to_entries | map(select(.value | test("^ +[^ ]+[.]go:[0-9]+: testwait: .*gave up waiting for forward [0-9]+ of the 400 the holder is sent, after [0-9]+")))) as $gather |
       ([$parsed.prelude[] | select(test("^FAIL"))] +
        [($parsed.prelude + $lines)[] | select(test("WARNING: DATA RACE|race detected|^--- SKIP: |^panic: |^fatal error: |no tests to run|^# |\\[build failed\\]") or
+        startswith($cleanup) or
         (test("^testwait:") and (test("gave up waiting for forward [0-9]+ of the 400 the holder is sent, after [0-9]+") | not)))]) as $fatal |
       ([$lines[] | diagnostic | select(test("^(role lane: |role lane receipts: |role lane forcing: |[0-9]+ messages: forward latency |p99 verdict \\(reported only\\): |testwait: .*gave up waiting for forward [0-9]+ of the 400 the holder is sent, after [0-9]+|listener [^:]+:$)") | not)]) as $other |
       ($receipts[0].value // {}) as $r |
