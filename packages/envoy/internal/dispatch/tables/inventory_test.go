@@ -55,6 +55,7 @@ var sharedFiles = []string{
 	"internal/cistore/verify_held.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/callers_loss_recovery_test.go",
+	"internal/cistore/ci_ok_end_test.go",
 	"internal/cistore/cistore_test.go", "internal/cistore/claim_takeover_test.go",
 	"internal/cistore/e2e_test.go",
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
@@ -76,7 +77,7 @@ var sharedFiles = []string{
 	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/write_close_test.go",
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
-	"internal/contracts/ci_lane.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
+	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
@@ -86,6 +87,7 @@ var sharedFiles = []string{
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
 	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
+	"internal/contracts/normalize_pushed_at_test.go",
 	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
@@ -95,11 +97,10 @@ var sharedFiles = []string{
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	t.Run("repository", func(t *testing.T) {
 		root := repositoryRoot(t)
-		data, err := os.ReadFile(filepath.Join(root, PackageDir, LintPackagesFile))
+		committed, err := ReadLintPackages(os.DirFS(root))
 		if err != nil {
 			t.Fatal(err)
 		}
-		committed := strings.Fields(string(data))
 		generated, err := LintPackages(root)
 		if err != nil {
 			t.Fatal(err)
@@ -111,7 +112,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		for _, list := range []struct {
 			name     string
 			patterns []string
-		}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
+		}{{LintPackagesDir, committed}, {"LintPackages", generated}} {
 			if problems := lint.problems(list.patterns); len(problems) > 0 {
 				t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
 			}
@@ -127,7 +128,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
 		} {
 			if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
-				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
+				t.Errorf("%s without %s gives %v, want %s named", LintPackagesDir, dropped.pattern, problems, dropped.dir)
 			}
 		}
 		differences, err := SameCoverage(root, without(committed, "./going/..."), generated)
@@ -135,12 +136,12 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
-			t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, EnvoyTree)
+			t.Errorf("SameCoverage(%s without ./going/..., LintPackages()) = %v, want %s/going named", LintPackagesDir, differences, EnvoyTree)
 		}
 		swapped := slices.Clone(committed)
 		swapped[0], swapped[1] = swapped[1], swapped[0]
 		if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
-			t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
+			t.Errorf("SameCoverage(%s, the same with two patterns swapped) = %v, %v, want none", LintPackagesDir, differences, err)
 		}
 		eachPatternLoads()
 	})
