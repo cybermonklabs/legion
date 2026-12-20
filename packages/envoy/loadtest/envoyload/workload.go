@@ -46,18 +46,30 @@ import (
 //go:embed testdata/introspection-active.json
 var workloadIdentityTemplate []byte
 
-// WorkloadServer identifies a node's loopback listeners. ControlDir belongs to
-// envoy-node in that node's container; cgroup files must be read through it.
-// LogFile is the server's log, which envoy-node has the server write (its -log),
-// empty for a server whose log the run cannot read (DriverView.ServerLogs).
+// WorkloadServer identifies a node's listeners: on Host, loopbackHost where empty, as where the
+// servers share the driver's pod. ControlDir belongs to envoy-node in that node's container, and
+// ControlURL, where set, is the HTTP control of envoy-node in a NATS pod of its own, which
+// replaces it; cgroup files must be read through one of them. LogFile is the server's log, which
+// envoy-node has the server write (its -log), empty for a server whose log the run cannot read
+// (DriverView.ServerLogs), as one in a pod of its own, which uploads its log itself.
 type WorkloadServer struct {
 	Name        string
+	Host        string
 	ClientPort  int
 	MonitorPort int
 	ProfPort    int
 	ClusterPort int
 	ControlDir  string
+	ControlURL  string
 	LogFile     string
+}
+
+// host is the address the server listens on.
+func (s WorkloadServer) host() string { return cmp.Or(s.Host, loopbackHost) }
+
+// hostPort is the server's host with port.
+func (s WorkloadServer) hostPort(port int) string {
+	return net.JoinHostPort(s.host(), strconv.Itoa(port))
 }
 
 // WorkloadRuntimeOptions replaces process and network boundaries, not the load
@@ -113,6 +125,9 @@ type WorkloadRuntimeOptions struct {
 	// ConnzPageLimit, above 0, is how many connections each page of a driver view's /connz read
 	// asks for (DriverView.Connz); 0 asks for connzPageLimit, the monitor's own default.
 	ConnzPageLimit int
+	// NATSPods is where a native run's driver finds its NATS servers, each in a Job of its own
+	// (awaitNATSPods); nil where the servers share the driver's pod.
+	NATSPods *NativeNATSPods
 }
 
 type workloadRuntimeKey struct{}
@@ -231,6 +246,11 @@ type loadWorkload struct {
 	// lastConsumers, sessions, abandoned and roleSends. Each write holds it for that write alone.
 	recordMu      sync.Mutex
 	lastConsumers json.RawMessage // the last consumer read, as its consumers line holds it
+	// natsPods is each NATS pod of a native run as the driver found it (awaitNATSPods), and
+	// cluster the record's cluster section once a server answered, which the end of the run fills
+	// with each pod's log and the launcher's admission record (stopNATSPods).
+	natsPods []NativeNATSPod
+	cluster  map[string]any
 	// abandoned is the sessions the run abandoned at its cut, in a run whose driver is observed,
 	// whose records the record so far keeps (recordedSessions); roleSends is each role send such a
 	// run made (DriverRecord.RoleSends).
@@ -320,15 +340,23 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	opts, _ := ctx.Value(workloadRuntimeKey{}).(WorkloadRuntimeOptions)
 	if len(opts.Servers) == 0 {
 		// The Job's servers: job.yaml.tmpl starts each one's envoy-node with its control directory
-		// and its log under the work volume, the attempt's work directory.
+		// and its log under the work volume, the attempt's work directory, or on a native run in a
+		// Job of its own, which the driver finds through the run's cluster folder.
 		for i := range 3 {
 			name := fmt.Sprintf("nats-%d", i)
-			opts.Servers = append(opts.Servers, WorkloadServer{
-				Name: name, ClientPort: 14220 + i,
-				MonitorPort: 18220 + i, ProfPort: 16060 + i, ClusterPort: 16220 + i,
-				ControlDir: filepath.Join(oc.WorkDir, "control", name),
-				LogFile:    filepath.Join(oc.WorkDir, "out", name+".log"),
-			})
+			server := WorkloadServer{Name: name, ClientPort: 14220 + i, MonitorPort: 18220 + i, ProfPort: 16060 + i, ClusterPort: 16220 + i}
+			if oc.Run.Native == nil {
+				server.ControlDir, server.LogFile = filepath.Join(oc.WorkDir, "control", name), filepath.Join(oc.WorkDir, "out", name+".log")
+			}
+			opts.Servers = append(opts.Servers, server)
+		}
+		if oc.Run.Native != nil && opts.NATSPods == nil {
+			store, ok := oc.Recorder.Store.(GCSAttemptStore)
+			if !ok || !strings.HasSuffix(store.Prefix, oc.Recorder.PodUID+"/") {
+				return nil, errors.New("load workload: a native run's NATS pods write to the bucket of the attempt's own store, which this attempt has none of")
+			}
+			store.Prefix = strings.TrimSuffix(store.Prefix, oc.Recorder.PodUID+"/") + clusterFolder + "/"
+			opts.NATSPods = &NativeNATSPods{Store: store, Run: oc.Recorder.RunID, WaitFrom: oc.Recorder.StartedAt, Bound: NativeNATSWaitBound}
 		}
 	}
 	if opts.ReadyTimeout == 0 {
@@ -641,6 +669,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 		w.auth.Users = append(w.auth.Users, user)
 	}
+	if w.opts.NATSPods != nil {
+		if err := w.awaitNATSPods(ctx); err != nil {
+			return nil, err
+		}
+	}
 	authDir := filepath.Join(w.oc.WorkDir, "nats", "auth")
 	if err := WriteAuthDir(authDir, w.auth); err != nil {
 		return nil, err
@@ -651,16 +684,16 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		var routes []string
 		for _, peer := range w.opts.Servers {
 			if peer.Name != server.Name {
-				routes = append(routes, fmt.Sprintf("nats://127.0.0.1:%d", peer.ClusterPort))
+				routes = append(routes, "nats://"+peer.hostPort(peer.ClusterPort))
 			}
 		}
 		// The chart describes a cluster. A single-node test keeps its chart
 		// render, but never depends on a second node becoming available.
 		if len(routes) == 0 {
-			routes = []string{fmt.Sprintf("nats://127.0.0.1:%d", server.ClusterPort)}
+			routes = []string{"nats://" + server.hostPort(server.ClusterPort)}
 		}
 		opts := w.auth.ServerOptions(ServerConfigOptions{
-			ServerName: server.Name, ClusterName: "envoy-load",
+			ServerName: server.Name, ClusterName: "envoy-load", Host: server.Host,
 			ClientPort: server.ClientPort, MonitorPort: server.MonitorPort,
 			ProfPort: server.ProfPort, ClusterPort: server.ClusterPort,
 			StoreDir: filepath.Join(w.oc.WorkDir, "nats", server.Name), Routes: routes,
@@ -681,6 +714,11 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	if w.native != nil {
 		if err := w.checkNATSVersion(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if w.opts.NATSPods != nil {
+		if err := w.startNATSPods(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -720,7 +758,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		var connection *nats.Conn
 		var err error
 		for {
-			connection, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", server.ClientPort),
+			connection, err = nats.Connect("nats://"+server.hostPort(server.ClientPort),
 				nats.UserInfo(HarnessAdminUser, w.secret), nats.Name(HarnessAdminUser),
 				nats.CustomInboxPrefix(harnessAdminInboxPrefix), nats.Timeout(time.Second), nats.NoReconnect())
 			if err == nil {
@@ -742,6 +780,15 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			cluster = map[string]any{
 				"chart_archive": map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
 				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
+			}
+			if w.native != nil {
+				cluster["production_nats_server_version"] = productionNATSVersion
+			}
+			if w.opts.NATSPods != nil {
+				w.recordMu.Lock()
+				cluster["native_jobs"] = w.opts.NATSPods.record(w.natsPods, nil)
+				w.cluster = cluster
+				w.recordMu.Unlock()
 			}
 		}
 		cluster["nats_server_version"], cluster["servers"] = connection.ConnectedServerVersion(), servers
@@ -819,7 +866,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 
 // natsURL is the client URL of server with user's credentials.
 func (w *loadWorkload) natsURL(server WorkloadServer, user string) string {
-	address := url.URL{Scheme: "nats", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(server.ClientPort)), User: url.UserPassword(user, w.secret)}
+	address := url.URL{Scheme: "nats", Host: server.hostPort(server.ClientPort), User: url.UserPassword(user, w.secret)}
 	return address.String()
 }
 
@@ -853,6 +900,11 @@ func (w *loadWorkload) applyAuth(ctx context.Context, next AuthClusterSpec) erro
 	w.auth = next
 	if w.opts.ReloadAuth != nil {
 		return w.opts.ReloadAuth(ctx, next)
+	}
+	if w.opts.NATSPods != nil {
+		if err := w.sendAuthFiles(ctx); err != nil {
+			return err
+		}
 	}
 	for _, server := range w.opts.Servers {
 		before, err := w.serverConfigLoadTime(ctx, server)
@@ -1554,6 +1606,9 @@ func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnsw
 	if index < 0 {
 		return nodeAnswer{}, fmt.Errorf("load cluster: no server %s", name)
 	}
+	if server := w.opts.Servers[index]; server.ControlURL != "" {
+		return w.controlRequest(ctx, server.ControlURL, command, nil)
+	}
 	return w.request(ctx, w.opts.Servers[index].ControlDir, command)
 }
 
@@ -1651,11 +1706,12 @@ func (w *loadWorkload) stepRead(ctx context.Context, client *http.Client, server
 	if index < 0 {
 		return nil, fmt.Errorf("load cluster: no server %s", server.Name)
 	}
-	port := w.opts.Servers[index].MonitorPort
+	node := w.opts.Servers[index]
+	port := node.MonitorPort
 	if strings.HasPrefix(path, "/debug/pprof/") {
-		port = w.opts.Servers[index].ProfPort
+		port = node.ProfPort
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+node.hostPort(port)+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -3397,7 +3453,9 @@ func (w *loadWorkload) storeServerLogs(ctx context.Context, _ []ProcessOutput, e
 // shutdownEvidence stores the programs-stopped hook record through the execution's artifacts,
 // since the recorder refuses ordinary event parts once finalization has claimed the end. On a
 // native run it first ends each replica still running, which no child sweep of the recorder
-// reaches, since each runs in a container of its own.
+// reaches, since each runs in a container of its own, and last, once the observers' hooks have
+// run, each NATS pod's supervisor, whose log and the launcher's admission record go into the
+// cluster section (stopNATSPods).
 func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
 	if w.native != nil {
@@ -3420,6 +3478,9 @@ func (w *loadWorkload) shutdownEvidence(ctx context.Context, outputs []ProcessOu
 		}
 	}
 	failures = append(failures, w.storeServerLogs(ctx, outputs, execution)...)
+	if w.opts.NATSPods != nil {
+		failures = append(failures, w.stopNATSPods(ctx, load)...)
+	}
 	if load != nil {
 		w.recordMu.Lock()
 		load.Programs = workloadRaw(w.programs)
@@ -5915,8 +5976,8 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		urls := make([]string, 0, len(w.opts.Servers))
 		monitors := make(map[string]string, len(w.opts.Servers))
 		for _, server := range w.opts.Servers {
-			urls = append(urls, fmt.Sprintf("nats://127.0.0.1:%d", server.ClientPort))
-			monitors[server.Name] = fmt.Sprintf("http://127.0.0.1:%d", server.MonitorPort)
+			urls = append(urls, "nats://"+server.hostPort(server.ClientPort))
+			monitors[server.Name] = "http://" + server.hostPort(server.MonitorPort)
 		}
 		system, err := nats.Connect(strings.Join(urls, ","), nats.UserInfo(HarnessSysUser, w.secret), nats.Name(HarnessSysUser), nats.Timeout(5*time.Second))
 		if err != nil {
@@ -5997,7 +6058,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 	}
 	for _, server := range w.opts.Servers {
 		cfg := pending
-		cfg.Server, cfg.URL = server.Name, fmt.Sprintf("nats://127.0.0.1:%d", server.ClientPort)
+		cfg.Server, cfg.URL = server.Name, "nats://"+server.hostPort(server.ClientPort)
 		conn, err := connect(cfg, engine)
 		if err != nil {
 			return err
@@ -6758,7 +6819,7 @@ func driveAsync(request func() DriveAnswer) <-chan DriveAnswer {
 
 // monitorRead reads path of server's monitor.
 func (w *loadWorkload) monitorRead(ctx context.Context, server WorkloadServer, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(server.MonitorPort))+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+server.hostPort(server.MonitorPort)+path, nil)
 	if err != nil {
 		return nil, err
 	}

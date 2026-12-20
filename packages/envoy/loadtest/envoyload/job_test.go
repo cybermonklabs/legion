@@ -184,6 +184,16 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	if want := []string{"driver", "nats-0", "nats-1", "nats-2", "source"}; !slices.Equal(sized, want) {
 		t.Errorf("the listener run's size annotations name %v, want %v alone", sized, want)
 	}
+	if jobs := renderJobsForTest(t, jobTestOptions(jobTestLoadRun)); len(jobs) != 1 {
+		t.Errorf("the listener run renders %d Jobs, want its one", len(jobs))
+	}
+	for _, meta := range []any{at("metadata"), at("spec", "template", "metadata")} {
+		for key := range yamlAt(t, meta, "annotations").(map[string]any) {
+			if strings.HasPrefix(key, "kueue.x-k8s.io/") || key == "example.com/cluster" {
+				t.Errorf("the listener run's Job carries %s, which only a native run's four Jobs carry", key)
+			}
+		}
+	}
 	if at("spec", "backoffLimit") != 1 || at("spec", "podReplacementPolicy") != "Failed" || at("spec", "ttlSecondsAfterFinished") != 86400 {
 		t.Errorf("backoffLimit %v podReplacementPolicy %v ttlSecondsAfterFinished %v", at("spec", "backoffLimit"), at("spec", "podReplacementPolicy"), at("spec", "ttlSecondsAfterFinished"))
 	}

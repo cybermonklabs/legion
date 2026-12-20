@@ -8,6 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,7 +37,11 @@ var errNodeNotRunning = errors.New("the server is not running")
 // cgroup and its /proc files. Args is the process's command line; EnvFile, where set, is a JSON
 // object of the settings each start adds to the supervisor's own environment; Grace is how long
 // Shutdown waits after SIGTERM before SIGKILL (DefaultNodeGrace where 0); CgroupDir and ProcRoot are
-// /sys/fs/cgroup and /proc where empty.
+// /sys/fs/cgroup and /proc where empty. FilesDir, where set, is the directory a files request
+// writes the driver's files under: a NATS server's config and auth files, in a pod of its own.
+// ProxyFile, where set, names the delay proxies a replica's program dials its NATS servers through
+// (replicaProxyConfig), which its first start starts. Finish, where set, runs on stop-supervisor
+// after the server's shutdown, and its object is the answer's Log.
 type NodeSupervisor struct {
 	Args      []string
 	EnvFile   string
@@ -43,10 +50,35 @@ type NodeSupervisor struct {
 	Grace     time.Duration
 	CgroupDir string
 	ProcRoot  string
+	FilesDir  string
+	ProxyFile string
+	Finish    func(context.Context) (*ObjectRef, error)
 
 	mu          sync.Mutex
 	proc        *nodeProcess
 	plannedDown bool
+	proxies     []replicaProxy
+	// serveMu orders the requests of an HTTP control, as the control directory's tag order does.
+	serveMu sync.Mutex
+}
+
+// replicaProxyConfig is a replica's proxy file: the round trip each proxy adds, and its routes.
+type replicaProxyConfig struct {
+	RoundTripMS float64             `json:"round_trip_ms"`
+	Routes      []replicaProxyRoute `json:"routes"`
+}
+
+// replicaProxyRoute is one NATS server's proxy: the address the program dials and the server's.
+type replicaProxyRoute struct {
+	Server string `json:"server"`
+	Listen string `json:"listen"`
+	Target string `json:"target"`
+}
+
+// replicaProxy is one running delay proxy of a replica and the server it relays to.
+type replicaProxy struct {
+	server string
+	proxy  *DelayProxy
 }
 
 // nodeProcess is one start of the server. state and endedAt are set before done closes.
@@ -57,7 +89,8 @@ type nodeProcess struct {
 	endedAt time.Time
 }
 
-// Start starts the server; it refuses while one runs, and where it cannot read EnvFile.
+// Start starts the server; it refuses while one runs, and where it cannot read EnvFile or start
+// the proxies of ProxyFile.
 func (s *NodeSupervisor) Start() error {
 	if len(s.Args) == 0 {
 		return errors.New("node: no server command")
@@ -75,6 +108,13 @@ func (s *NodeSupervisor) Start() error {
 			return err
 		}
 		cmd.Env = workloadEnv(os.Environ(), env)
+	}
+	if s.ProxyFile != "" && s.proxies == nil {
+		proxies, err := startReplicaProxies(s.ProxyFile)
+		if err != nil {
+			return err
+		}
+		s.proxies = proxies
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("node: starting %s: %w", s.Args[0], err)
@@ -101,6 +141,107 @@ func nodeEnv(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("node: the environment file %s is no JSON object of strings", path)
 	}
 	return env, nil
+}
+
+// startReplicaProxies starts each delay proxy of the proxy file path.
+func startReplicaProxies(path string) ([]replicaProxy, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("node: the proxy file: %w", err)
+	}
+	var config replicaProxyConfig
+	if err := json.Unmarshal(data, &config); err != nil || config.RoundTripMS < 0 || len(config.Routes) == 0 {
+		return nil, fmt.Errorf("node: the proxy file %s names no route or no round trip (%v)", path, err)
+	}
+	roundTrip := time.Duration(config.RoundTripMS * float64(time.Millisecond))
+	proxies := make([]replicaProxy, 0, len(config.Routes))
+	for _, route := range config.Routes {
+		proxy, err := StartDelayProxy(route.Listen, route.Target, roundTrip)
+		if err != nil {
+			for _, started := range proxies {
+				_ = started.proxy.Close()
+			}
+			return nil, fmt.Errorf("node: the delay proxy to %s: %w", route.Server, err)
+		}
+		proxies = append(proxies, replicaProxy{server: route.Server, proxy: proxy})
+	}
+	return proxies, nil
+}
+
+// recordRequests starts keeping the requests through each proxy (DelayProxy.Record).
+func (s *NodeSupervisor) recordRequests() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proxies == nil {
+		return errors.New("node: no delay proxy runs")
+	}
+	for _, p := range s.proxies {
+		p.proxy.Record()
+	}
+	return nil
+}
+
+// takeRequests is the requests each proxy kept since recordRequests, each naming its server, in
+// the order they were read.
+func (s *NodeSupervisor) takeRequests() ([]ProxyRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proxies == nil {
+		return nil, errors.New("node: no delay proxy runs")
+	}
+	requests := []ProxyRequest{}
+	for _, p := range s.proxies {
+		for _, r := range p.proxy.Take() {
+			r.Server = p.server
+			requests = append(requests, r)
+		}
+	}
+	slices.SortStableFunc(requests, func(a, b ProxyRequest) int { return a.ReadAt.Compare(b.ReadAt) })
+	return requests, nil
+}
+
+// closeProxies closes each delay proxy.
+func (s *NodeSupervisor) closeProxies() {
+	s.mu.Lock()
+	proxies := s.proxies
+	s.proxies = nil
+	s.mu.Unlock()
+	for _, p := range proxies {
+		_ = p.proxy.Close()
+	}
+}
+
+// writeFiles writes each file of body, a JSON object {"files": {path: content}} whose paths are
+// relative to FilesDir, mode 0600, each whole before a server can read it. A path that leaves the
+// directory is refused before any file is written.
+func (s *NodeSupervisor) writeFiles(body []byte) error {
+	if s.FilesDir == "" {
+		return errors.New("node: this supervisor writes no files")
+	}
+	var request struct {
+		Files map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return fmt.Errorf("node: the files request is no JSON object of files: %w", err)
+	}
+	for name := range request.Files {
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("node: the file %q leaves the files directory", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(request.Files)) {
+		path := filepath.Join(s.FilesDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path+".next", []byte(request.Files[name]), 0o600); err != nil {
+			return err
+		}
+		if err := os.Rename(path+".next", path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PID is the running server's pid, or 0.
@@ -279,8 +420,10 @@ func (p *nodeProcess) exit() *WaitResult {
 	return &r
 }
 
-// nodeAnswer is the <tag>.done file of one control request. Exit is how the current process
-// ended, where it has.
+// nodeAnswer is the answer to one control request: the <tag>.done file, or the body of an HTTP
+// control's answer. Exit is how the current process ended, where it has; Requests is what a
+// replica's delay proxies kept (take-requests); Log is the server log a NATS pod uploaded on
+// stop-supervisor (NodeSupervisor.Finish).
 type nodeAnswer struct {
 	Command     string          `json:"command"`
 	At          time.Time       `json:"at"`
@@ -292,30 +435,45 @@ type nodeAnswer struct {
 	Error       string          `json:"error,omitempty"`
 	Cgroup      *CgroupSnapshot `json:"cgroup,omitempty"`
 	Proc        *ProcSnapshot   `json:"proc,omitempty"`
+	Requests    []ProxyRequest  `json:"requests,omitempty"`
+	Log         *ObjectRef      `json:"log,omitempty"`
 }
 
-// RunNodeCommand is `loadgen envoy-node`: it starts one server of the cluster and serves the
-// driver's requests until a stop-supervisor request, the stop file, or SIGTERM. The driver
-// writes a request as <control-dir>/<tag>.req holding one command (kill, term, stop, continue,
-// restart, reload, read-cgroup or stop-supervisor); the node renames it <tag>.taken and answers
-// in <tag>.done.
+// RunNodeCommand is `loadgen envoy-node`: it supervises one server of the cluster and serves the
+// driver's requests until a stop-supervisor request, the stop file, or SIGTERM. With -control-dir,
+// where the server shares the driver's pod, it starts the server at once, and the driver writes a
+// request as <control-dir>/<tag>.req holding one command (kill, term, stop, continue, restart,
+// reload, read-cgroup or stop-supervisor), which the node renames <tag>.taken and answers in
+// <tag>.done. With -control-addr, where the server runs in a pod of its own (runRemoteNode), it
+// serves the same commands over HTTP, and files and status besides, and starts the server only on
+// the driver's restart, once the driver sent its files.
 func RunNodeCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-node", flag.ContinueOnError)
 	name := fs.String("name", "", "the server's name, as nats-0")
 	config := fs.String("config", "", "the server's rendered nats.conf")
 	natsBin := fs.String("nats-bin", "nats-server", "the nats-server binary")
 	controlDir := fs.String("control-dir", "", "the directory of this node's <tag>.req requests and <tag>.done answers")
+	controlAddr := fs.String("control-addr", "", "the address of this node's HTTP control, in a pod of its own")
 	stopFile := fs.String("stop-file", "", "a file whose existence ends the node")
 	logFile := fs.String("log", "", "the server's log file; empty logs to standard error")
 	cgroupDir := fs.String("cgroup-dir", defaultCgroupDir, "the container's cgroup v2 directory")
 	procRoot := fs.String("proc-root", defaultProcRoot, "the proc file system")
 	grace := fs.Duration("grace", DefaultNodeGrace, "how long a shutdown waits after SIGTERM before SIGKILL")
 	poll := fs.Duration("poll", 200*time.Millisecond, "how often the control directory is read")
+	var remote remoteNodeOptions
+	fs.StringVar(&remote.Image, "nats-image", "", "with -control-addr: the NATS image, by digest, whose nats-server the node fetches to -nats-bin")
+	fs.StringVar(&remote.Version, "nats-version", "", "with -control-addr: the version the fetched nats-server must report")
+	fs.StringVar(&remote.Bucket, "bucket", os.Getenv("BUCKET"), "with -control-addr: the bucket the node writes its address and its log to")
+	fs.StringVar(&remote.Prefix, "cluster-prefix", "", "with -control-addr: the run's cluster folder in the bucket (ClusterPrefix)")
+	fs.StringVar(&remote.PodIP, "pod-ip", os.Getenv("POD_IP"), "with -control-addr: the pod's IP, which the server listens on")
+	fs.StringVar(&remote.PodUID, "pod-uid", os.Getenv("POD_UID"), "with -control-addr: the pod's UID")
+	fs.StringVar(&remote.PodName, "pod-name", os.Getenv("POD_NAME"), "with -control-addr: the pod's name")
+	fs.StringVar(&remote.Job, "job-name", os.Getenv("JOB_NAME"), "with -control-addr: the name of the pod's Job")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *name == "" || *config == "" || *controlDir == "" || fs.NArg() > 0 {
-		return errors.New("envoy-node: usage: -name <server> -config <nats.conf> -control-dir <dir> [flags]")
+	if *name == "" || *config == "" || (*controlDir == "") == (*controlAddr == "") || fs.NArg() > 0 {
+		return errors.New("envoy-node: usage: -name <server> -config <nats.conf> (-control-dir <dir> | -control-addr <addr> [remote flags]) [flags]")
 	}
 	serverArgs := []string{*natsBin, "-c", *config}
 	if *logFile != "" {
@@ -324,6 +482,14 @@ func RunNodeCommand(args []string) error {
 	s := &NodeSupervisor{Args: serverArgs, Stdout: os.Stdout, Stderr: os.Stderr, Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	if *controlAddr != "" {
+		remote.Server, remote.ControlAddr, remote.Bin, remote.Log = *name, *controlAddr, *natsBin, *logFile
+		s.FilesDir = filepath.Dir(*config)
+		if err := runRemoteNode(ctx, s, remote); err != nil {
+			return fmt.Errorf("envoy-node %s: %w", *name, err)
+		}
+		return nil
+	}
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("envoy-node %s: %w", *name, err)
 	}
@@ -339,13 +505,15 @@ func RunNodeCommand(args []string) error {
 // container of its own, and serves the driver's requests as RunNodeCommand does until a
 // stop-supervisor request, the stop file, or SIGTERM. It starts the program, -program with no
 // argument, only on a start request, with the settings of <control-dir>/env, which the driver
-// writes, over its own environment; the program's standard output and error go to the -log file.
-// A term request ends the program with SIGTERM, and SIGKILL after -grace, and answers how it ended.
+// writes, over its own environment, behind the delay proxies of <control-dir>/proxy.json, which
+// the driver writes too; the program's standard output and error go to the -log file. A term
+// request ends the program with SIGTERM, and SIGKILL after -grace, and answers how it ended;
+// record-requests and take-requests read what the proxies relay.
 func RunReplicaCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-replica", flag.ContinueOnError)
 	name := fs.String("name", "", "the replica's instance id, as fanoutproto-0")
 	program := fs.String("program", "", "the program's binary")
-	controlDir := fs.String("control-dir", "", "the directory of this replica's env file, <tag>.req requests and <tag>.done answers")
+	controlDir := fs.String("control-dir", "", "the directory of this replica's env and proxy files, <tag>.req requests and <tag>.done answers")
 	stopFile := fs.String("stop-file", "", "a file whose existence ends the supervisor")
 	logFile := fs.String("log", "", "the program's log file")
 	cgroupDir := fs.String("cgroup-dir", defaultCgroupDir, "the container's cgroup v2 directory")
@@ -366,8 +534,9 @@ func RunReplicaCommand(args []string) error {
 	// A writer that is no *os.File gives the program pipes, so its Wait, and so a term's or a kill's
 	// answer, comes only once both of its streams reached their end in the log.
 	out := struct{ io.Writer }{log}
-	s := &NodeSupervisor{Args: []string{*program}, EnvFile: filepath.Join(*controlDir, "env"), Stdout: out, Stderr: out,
-		Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot}
+	s := &NodeSupervisor{Args: []string{*program}, EnvFile: filepath.Join(*controlDir, "env"), ProxyFile: filepath.Join(*controlDir, "proxy.json"),
+		Stdout: out, Stderr: out, Grace: *grace, CgroupDir: *cgroupDir, ProcRoot: *procRoot}
+	defer s.closeProxies()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	serveErr := s.serveControl(ctx, *controlDir, *stopFile, *poll)
@@ -417,10 +586,65 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 	if err != nil {
 		return false, err
 	}
-	a := nodeAnswer{Command: strings.TrimSpace(string(body))}
+	a, end := s.do(ctx, strings.TrimSpace(string(body)), nil)
+	data, err := json.Marshal(a)
+	if err != nil {
+		return false, err
+	}
+	// The driver sees <tag>.done only whole.
+	if err := os.WriteFile(base+".done.next", append(data, '\n'), 0o644); err != nil {
+		return false, err
+	}
+	return end, os.Rename(base+".done.next", base+".done")
+}
+
+// serveHTTP answers each request of the HTTP control on listener, POST /<command> with the
+// command's body, one at a time, until stop-supervisor or ctx ends.
+func (s *NodeSupervisor) serveHTTP(ctx context.Context, listener net.Listener) error {
+	ended := make(chan struct{})
+	var once sync.Once
+	server := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(rw, "node: the control takes POST /<command>", http.StatusMethodNotAllowed)
+				return
+			}
+			body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+			if err != nil {
+				http.Error(rw, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.serveMu.Lock()
+			a, end := s.do(r.Context(), strings.TrimPrefix(r.URL.Path, "/"), body)
+			s.serveMu.Unlock()
+			rw.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(rw).Encode(a)
+			if end {
+				once.Do(func() { close(ended) })
+			}
+		}),
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+	case <-ended:
+	case err := <-served:
+		return err
+	}
+	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return server.Shutdown(shutdown)
+}
+
+// do runs command, with body where it takes one, and answers it; end says the command was
+// stop-supervisor.
+func (s *NodeSupervisor) do(ctx context.Context, command string, body []byte) (a nodeAnswer, end bool) {
+	a.Command = command
 	var state *os.ProcessState
 	var cmdErr error
-	switch a.Command {
+	switch command {
 	case "start":
 		cmdErr = s.Start()
 	case "kill":
@@ -435,6 +659,13 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 		cmdErr = s.Reload()
 	case "restart":
 		cmdErr = s.Restart(ctx)
+	case "status":
+	case "files":
+		cmdErr = s.writeFiles(body)
+	case "record-requests":
+		cmdErr = s.recordRequests()
+	case "take-requests":
+		a.Requests, cmdErr = s.takeRequests()
 	case "read-cgroup":
 		cgroup, cgroupErr := s.ReadCgroup()
 		proc, procErr := s.ReadProc()
@@ -454,8 +685,14 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 		cmdErr = errors.Join(cgroupErr, procErr)
 	case "stop-supervisor":
 		end = true
+		if s.Finish != nil {
+			_, shutdownErr := s.Shutdown(ctx)
+			var finishErr error
+			a.Log, finishErr = s.Finish(ctx)
+			cmdErr = errors.Join(shutdownErr, finishErr)
+		}
 	default:
-		cmdErr = fmt.Errorf("unknown command %q", a.Command)
+		cmdErr = fmt.Errorf("unknown command %q", command)
 	}
 	p := s.current()
 	a.At, a.Exit = time.Now().UTC(), p.exit()
@@ -469,13 +706,5 @@ func (s *NodeSupervisor) answer(ctx context.Context, base string) (end bool, err
 	if cmdErr != nil {
 		a.Error = cmdErr.Error()
 	}
-	data, err := json.Marshal(a)
-	if err != nil {
-		return false, err
-	}
-	// The driver sees <tag>.done only whole.
-	if err := os.WriteFile(base+".done.next", append(data, '\n'), 0o644); err != nil {
-		return false, err
-	}
-	return end, os.Rename(base+".done.next", base+".done")
+	return a, end
 }

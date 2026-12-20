@@ -234,7 +234,7 @@ func (n *nativeWorkload) durables() []string {
 func (w *loadWorkload) nativeURLs() []string {
 	urls := make([]string, 0, len(w.opts.Servers))
 	for _, server := range w.opts.Servers {
-		urls = append(urls, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(server.ClientPort)))
+		urls = append(urls, "nats://"+server.hostPort(server.ClientPort))
 	}
 	return urls
 }
@@ -248,24 +248,12 @@ func (w *loadWorkload) connectNative(u nkeyUser, name string, opts ...nats.Optio
 	return nats.Connect(strings.Join(w.nativeURLs(), ","), append([]nats.Option{sign, nats.Name(name), nats.Timeout(5 * time.Second)}, opts...)...)
 }
 
-// checkNATSVersion refuses to start the cluster when the nats-server the run fetched from the
-// production image reports a version other than the run's -nats-version.
+// checkNATSVersion refuses to start the cluster when the nats-server the run fetched from the NATS
+// image reports a version other than the run's -nats-version.
 func (w *loadWorkload) checkNATSVersion(ctx context.Context) error {
 	bin := filepath.Join(w.oc.WorkDir, "builds", programNATSServer)
-	cmd := w.opts.Command(ctx, bin, "--version")
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("load cluster: %s --version: %w: %s", bin, err, bytes.TrimSpace(out.Bytes()))
-	}
-	reported := strings.TrimSpace(out.String())
-	fields := strings.Fields(reported)
-	if len(fields) == 0 {
-		return fmt.Errorf("load cluster: %s --version reported nothing", bin)
-	}
-	got, want := strings.TrimPrefix(fields[len(fields)-1], "v"), strings.TrimPrefix(w.native.run.NATSVersion, "v")
-	if got != want {
-		return fmt.Errorf("load cluster: the production image's nats-server reports %q, not the run's -nats-version %s: the run does not start", reported, w.native.run.NATSVersion)
+	if _, err := checkServerVersion(w.opts.Command(ctx, bin, "--version"), bin, w.native.run.NATSVersion); err != nil {
+		return fmt.Errorf("load cluster: %w", err)
 	}
 	return nil
 }
@@ -337,9 +325,9 @@ func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, er
 }
 
 // startNativeReplicas starts native_inputs.replicas of fanoutproto, fanoutproto-0 to N-1, each in
-// a container of its own through that container's supervisor (startReplica), then stops
-// native.stopped_replicas of them, the last started first, with SIGTERM and their exits awaited,
-// so the phases run on the rest.
+// a container of its own through that container's supervisor (startReplica), behind its delay
+// proxies (replicaProxies), then stops native.stopped_replicas of them, the last started first,
+// with SIGTERM and their exits awaited, so the phases run on the rest.
 func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 	for i := range w.native.run.Settings.Replicas {
 		generation := RunGeneration{InstanceID: fanoutInstanceID(i), InboxPrefix: nativeaccounts.FanoutInboxPrefix, NATSUser: w.native.fanout.public}
@@ -352,8 +340,10 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 				maps.Copy(env, build.Settings)
 			}
 		}
+		proxies, urls := w.replicaProxies(i)
+		env["ENVOY_FANOUT_NATS_URLS"] = strings.Join(urls, ",")
 		env["HOME"] = w.home(generation)
-		if err := w.startReplica(ctx, generation, env); err != nil {
+		if err := w.startReplica(ctx, generation, env, proxies); err != nil {
 			return err
 		}
 	}
@@ -375,12 +365,31 @@ func (w *loadWorkload) startNativeReplicas(ctx context.Context) error {
 	return nil
 }
 
+// replicaProxyBasePort is the first loopback port of the replicas' delay proxies: replica i's
+// proxy to server j listens on replicaProxyBasePort + 10i + j, since every replica's container
+// shares the driver's pod's network.
+const replicaProxyBasePort = 24220
+
+// replicaProxies is replica i's proxy file, a delay proxy of nativeFanoutNATSRoundTrip to each
+// server, and the URLs its program dials, one for each proxy.
+func (w *loadWorkload) replicaProxies(i int) (replicaProxyConfig, []string) {
+	config := replicaProxyConfig{RoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond)}
+	urls := make([]string, 0, len(w.opts.Servers))
+	for j, server := range w.opts.Servers {
+		listen := net.JoinHostPort(loopbackHost, strconv.Itoa(replicaProxyBasePort+10*i+j))
+		config.Routes = append(config.Routes, replicaProxyRoute{Server: server.Name, Listen: listen, Target: server.hostPort(server.ClientPort)})
+		urls = append(urls, "nats://"+listen)
+	}
+	return config, urls
+}
+
 // startReplica starts generation, a fanoutproto replica, through the supervisor of its own
 // container (`loadgen envoy-replica`): it writes env, which holds paths and settings and no
-// credential, to the supervisor's environment file, 0600, and asks for the start. It records the
-// generation in programs as launch records a child, with its program's pid in that container, and
-// once the program logs its start (waitFanout) writes that entry as a process_start line.
-func (w *loadWorkload) startReplica(ctx context.Context, generation RunGeneration, env map[string]string) error {
+// credential, to the supervisor's environment file, and proxies to its proxy file, each 0600, and
+// asks for the start. It records the generation in programs as launch records a child, with its
+// program's pid in that container, and once the program logs its start (waitFanout) writes that
+// entry as a process_start line.
+func (w *loadWorkload) startReplica(ctx context.Context, generation RunGeneration, env map[string]string, proxies replicaProxyConfig) error {
 	id := generation.InstanceID
 	if err := os.MkdirAll(env["HOME"], 0o700); err != nil {
 		return err
@@ -390,6 +399,9 @@ func (w *loadWorkload) startReplica(ctx context.Context, generation RunGeneratio
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "env"), workloadRaw(env), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "proxy.json"), workloadRaw(proxies), 0o600); err != nil {
 		return err
 	}
 	started := time.Now().UTC()
@@ -1006,61 +1018,97 @@ func (w *loadWorkload) inFlightRecipients(sessions *workloadSessions) map[string
 }
 
 // The owners a native kill_delivering_replica takes its target by (its parameter owner): the
-// owner of the partitions of the recipients of the messages in flight, the default, or on the
-// read-once arm the holder of owner.router.
+// partitions, the default, or on the read-once arm the holder of owner.router.
 const (
 	killOwnerPartitions = "partitions"
 	killOwnerRouter     = "router"
 )
 
-// killTarget is a native kill_delivering_replica's target, by the owner records read now: the
-// holder of owner.router where owner is router; otherwise the running replica that owns the
-// partitions of the most recipients of the messages in flight, or of the step's sessions where
-// none is in flight. It answers the partitions the kill affects: every partition the target owns,
-// and every partition where it holds owner.router, since a router's loss stops every partition's
-// copying.
-func (w *loadWorkload) killTarget(ctx context.Context, sessions *workloadSessions, owner string) (ReplicaProcess, []uint32, map[string]string, error) {
-	owners, err := w.fanoutOwners(ctx)
-	if err != nil {
-		return ReplicaProcess{}, nil, nil, err
+// nativeKill is the target of a native kill_delivering_replica: the replica, the role it was taken
+// for (killOwnerPartitions or killOwnerRouter), whether it held the other role too, so the kill
+// takes both, and the partitions it affects.
+type nativeKill struct {
+	target        string
+	role          string
+	heldOtherRole bool
+	affected      []uint32
+}
+
+// killTargetOf is a native kill_delivering_replica's target among running, by owners, the owner
+// records read just before it. With owner router, it is the holder of owner.router. With owner
+// partitions, it is on the read-once arm the holder of the larger partition share, the most
+// owner.<p> keys, which on a tie is a replica that holds no owner.router, so the run of each named
+// kill takes another role where two replicas hold them; on the scanning arm, where no replica
+// holds owner.router, it is the replica that owns the partitions of the most of weight, the
+// recipients of the messages in flight with the deliveries each awaits. The partitions the kill
+// affects are every partition the target owns, and every partition where it holds owner.router,
+// since a router's loss stops every partition's copying.
+func killTargetOf(layout, owner string, partitions uint32, owners map[string]string, running []ReplicaProcess, weight map[string]int) (nativeKill, error) {
+	router := owners[store.OwnerKey(store.RouterSlot)]
+	shares := map[string]int{}
+	for p := range partitions {
+		shares[owners[store.OwnerKey(p)]]++
 	}
-	running := w.nativeReplicas()
-	var target string
-	if owner == killOwnerRouter {
-		target = owners[store.OwnerKey(store.RouterSlot)]
-	} else {
-		weight := w.inFlightRecipients(sessions)
-		if len(weight) == 0 {
-			sessions.mu.Lock()
-			for id := range sessions.specs {
-				weight[id] = 1
-			}
-			sessions.mu.Unlock()
+	var shareHolder string
+	for _, replica := range running {
+		id := replica.InstanceID
+		if shareHolder == "" || shares[id] > shares[shareHolder] || (shares[id] == shares[shareHolder] && shareHolder == router) {
+			shareHolder = id
 		}
+	}
+	if shares[shareHolder] == 0 {
+		shareHolder = ""
+	}
+	kill := nativeKill{role: owner}
+	switch {
+	case owner == killOwnerRouter:
+		kill.target, kill.heldOtherRole = router, router == shareHolder
+	case layout == NativeLayoutRouter:
+		kill.target, kill.heldOtherRole = shareHolder, router == shareHolder
+	default:
 		byHolder := map[string]int{}
 		for sid, n := range weight {
-			byHolder[w.partitionOwner(owners, sid)] += n
+			byHolder[owners[store.OwnerKey(native.FanoutPartition(sid, partitions))]] += n
 		}
 		for _, replica := range running {
-			if target == "" || byHolder[replica.InstanceID] > byHolder[target] {
-				target = replica.InstanceID
+			if kill.target == "" || byHolder[replica.InstanceID] > byHolder[kill.target] {
+				kill.target = replica.InstanceID
 			}
 		}
-		if byHolder[target] == 0 {
-			target = ""
+		if byHolder[kill.target] == 0 {
+			kill.target = ""
 		}
 	}
-	if !slices.ContainsFunc(running, func(r ReplicaProcess) bool { return r.InstanceID == target }) {
-		return ReplicaProcess{}, nil, owners, fmt.Errorf("kill_delivering_replica (owner %s): no running fanoutproto replica holds it (owners %v)", owner, owners)
+	if !slices.ContainsFunc(running, func(r ReplicaProcess) bool { return r.InstanceID == kill.target }) {
+		return nativeKill{}, fmt.Errorf("kill_delivering_replica (owner %s): no running fanoutproto replica holds it (owners %v)", owner, owners)
 	}
-	var affected []uint32
-	routes := owners[store.OwnerKey(store.RouterSlot)] == target
-	for p := range w.native.run.Setup.Partitions {
-		if routes || owners[store.OwnerKey(p)] == target {
-			affected = append(affected, p)
+	routes := router == kill.target
+	for p := range partitions {
+		if routes || owners[store.OwnerKey(p)] == kill.target {
+			kill.affected = append(kill.affected, p)
 		}
 	}
-	return ReplicaProcess{InstanceID: target}, affected, owners, nil
+	return kill, nil
+}
+
+// killTarget is a native kill_delivering_replica's target (killTargetOf) by the owner records read
+// now, with them, weighing the partitions by the recipients of the messages in flight, or by the
+// step's sessions where none is in flight.
+func (w *loadWorkload) killTarget(ctx context.Context, sessions *workloadSessions, owner string) (nativeKill, map[string]string, error) {
+	owners, err := w.fanoutOwners(ctx)
+	if err != nil {
+		return nativeKill{}, nil, err
+	}
+	weight := w.inFlightRecipients(sessions)
+	if len(weight) == 0 {
+		sessions.mu.Lock()
+		for id := range sessions.specs {
+			weight[id] = 1
+		}
+		sessions.mu.Unlock()
+	}
+	kill, err := killTargetOf(w.native.run.Setup.Layout, owner, w.native.run.Setup.Partitions, owners, w.nativeReplicas(), weight)
+	return kill, owners, err
 }
 
 // nativeEventContext is what a native run's makers read beyond EventContext's common fields.
@@ -1070,21 +1118,25 @@ type nativeEventContext struct {
 }
 
 // killDeliveringReplica is kill_delivering_replica on a native run, one of two named kills on the
-// read-once arm by its parameter owner (killTarget). It reads the owner records just before the
-// kill, sends the target SIGKILL and awaits its exit, then stores messages_after_move direct
+// read-once arm by its parameter owner (killTargetOf). It reads the owner records just before the
+// kill, has every other running replica's delay proxies keep each request fan-out sends through
+// them, sends the target SIGKILL and awaits its exit, then stores messages_after_move direct
 // messages to the running sessions of the partitions it affects, in turn over the partitions, and
 // records for each such session the time from the kill to its first frame of them (next_delivery),
 // for each affected partition the earliest of its sessions' (partitions_resumed_ms, null for none),
-// and the owners after.
+// the owners after, the role the target was taken for and whether it held the other, and each
+// survivor's requests from the kill to the end of that wait (takeover_requests), the takeover's.
 func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *EventContext, event ScheduledEvent, record *EventRecord) error {
 	w := n.work
 	owner := cmp.Or(eventString(event.Params, "owner"), killOwnerPartitions)
 	record.Fields["owner"] = owner
-	target, partitions, before, err := w.killTarget(ctx, n.sessions, owner)
+	kill, before, err := w.killTarget(ctx, n.sessions, owner)
 	record.Fields["owners_before"] = before
 	if err != nil {
 		return err
 	}
+	target, partitions := ReplicaProcess{InstanceID: kill.target}, kill.affected
+	record.Fields["target_role"], record.Fields["held_other_role"] = kill.role, kill.heldOtherRole
 	count, err := eventCount(event.Params, "messages_after_move", 1)
 	if err != nil {
 		return err
@@ -1109,6 +1161,10 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	}
 	slices.Sort(affected)
 	record.Fields["instance_id"], record.Fields["partitions"], record.Fields["sessions"] = target.InstanceID, partitions, affected
+	survivors, err := w.recordTakeover(ctx, target.InstanceID)
+	if err != nil {
+		return err
+	}
 	if err := e.runTerminationHooks(ctx, target, true); err != nil {
 		return err
 	}
@@ -1180,9 +1236,51 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 	record.Observations = timings
 	missing, samples := timingSamples(timings)
 	record.Fields["no_delivery"], record.Fields["next_delivery"], record.Fields["partitions_resumed_ms"] = missing, latencySummary(samples), resumed
+	takeover, err := w.takeTakeover(ctx, survivors)
+	if err != nil {
+		return err
+	}
+	record.Fields["takeover_requests"] = takeover
 	after, err := w.fanoutOwners(ctx)
 	record.Fields["owners_after"] = after
 	return err
+}
+
+// takeoverRequests is what each survivor of a kill relayed through its delay proxies in the
+// takeover's window (killDeliveringReplica's takeover_requests).
+type takeoverRequests struct {
+	Replica  string         `json:"replica"`
+	Requests []ProxyRequest `json:"requests"`
+}
+
+// recordTakeover has each running replica but target, the kill's, keep the requests through its
+// delay proxies, and answers those survivors.
+func (w *loadWorkload) recordTakeover(ctx context.Context, target string) ([]string, error) {
+	var survivors []string
+	for _, replica := range w.nativeReplicas() {
+		if replica.InstanceID != target {
+			survivors = append(survivors, replica.InstanceID)
+		}
+	}
+	for _, id := range survivors {
+		if _, err := w.replicaRequest(ctx, id, "record-requests"); err != nil {
+			return nil, fmt.Errorf("load workload: fanoutproto %s: record-requests: %w", id, err)
+		}
+	}
+	return survivors, nil
+}
+
+// takeTakeover takes each survivor's requests since recordTakeover.
+func (w *loadWorkload) takeTakeover(ctx context.Context, survivors []string) ([]takeoverRequests, error) {
+	takeover := make([]takeoverRequests, 0, len(survivors))
+	for _, id := range survivors {
+		answer, err := w.replicaRequest(ctx, id, "take-requests")
+		if err != nil {
+			return nil, fmt.Errorf("load workload: fanoutproto %s: take-requests: %w", id, err)
+		}
+		takeover = append(takeover, takeoverRequests{Replica: id, Requests: nonNilSlice(answer.Requests)})
+	}
+	return takeover, nil
 }
 
 // reconnectAll is reconnect_all on a native run: every session's live subjects close at once, then

@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -34,8 +35,8 @@ const (
 	// noJetStreamAccount is the control runs' account without JetStream, which RenderServerConfig
 	// adds on IncludeNOJS.
 	noJetStreamAccount = "NOJS"
-	// loopbackHost is the address each server of the harness's cluster listens on: the three
-	// servers share one machine.
+	// loopbackHost is the address each server of the harness's cluster listens on where the three
+	// servers share the driver's pod, as on the listener.
 	loopbackHost = "127.0.0.1"
 	// includeKey marks an include in the config RenderServerConfig encodes, as the chart's
 	// $include key does in its render: the key and its path become `include "PATH";`.
@@ -109,12 +110,15 @@ func ParseRenderedAccounts(text string) ([]AccountInventory, string, error) {
 }
 
 // ServerConfigOptions is what one server of the harness's NATS cluster changes in the chart's
-// render. Each server listens on loopback.
+// render.
 type ServerConfigOptions struct {
 	// ServerName is the server's server_name, unique in the cluster.
 	ServerName string
 	// ClusterName is the cluster's name, the same on each server; empty keeps the render's.
 	ClusterName string
+	// Host is the address the server's client, monitor, profiling and cluster listeners bind: its
+	// pod's IP where it runs in a pod of its own, loopbackHost where empty.
+	Host string
 	// ClientPort is the server's client port.
 	ClientPort int
 	// ClusterPort is the port of the server's cluster listener, which the other servers' routes
@@ -129,8 +133,8 @@ type ServerConfigOptions struct {
 	// PIDFile is the server's pid_file; empty gives the server none, since the render's is the
 	// path in the chart's pod.
 	PIDFile string
-	// Routes are the cluster URLs the server dials, at least one: nats://127.0.0.1:PORT of the
-	// other servers' cluster ports.
+	// Routes are the cluster URLs the server dials, at least one: nats://HOST:PORT of the other
+	// servers' cluster listeners.
 	Routes []string
 	// IncludeNOJS adds the control runs' account NOJS, without JetStream, which exports the
 	// advisory stream to AUDIT, and AUDIT's import of that stream under prefix NOJS.
@@ -179,7 +183,7 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 	}
 
 	cfg["server_name"] = opts.ServerName
-	cfg["host"] = loopbackHost
+	cfg["host"] = cmp.Or(opts.Host, loopbackHost)
 	cfg["port"] = opts.ClientPort
 	cfg["http_port"] = opts.MonitorPort
 	cfg["prof_port"] = opts.ProfPort
@@ -191,7 +195,7 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 	if opts.ClusterName != "" {
 		cluster["name"] = opts.ClusterName
 	}
-	cluster["host"] = loopbackHost
+	cluster["host"] = cmp.Or(opts.Host, loopbackHost)
 	cluster["port"] = opts.ClusterPort
 	cluster["routes"] = opts.Routes
 	jetstream["store_dir"] = opts.StoreDir

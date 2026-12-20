@@ -49,15 +49,25 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 
 ## Where a run runs
 
-Each run is one Job on the build farm's MultiKueue manager, in namespace `builds`.
+Each run is one Job on the build farm's MultiKueue manager, in namespace `builds`, and a native run is four.
 The build farm's heavy-work procedure, which the deployment repository documents, is the authority on its fields, its admission and its sizing; the steps below follow it.
 
 - **One pod, no Kubernetes API.**
   The pod holds no service-account token and makes no `exec`, as `internal/dispatch/legion/legionbench/r8.yaml` runs one.
   Its main container `driver` builds every program, then writes `/work/bin/ready` on the pod's shared `emptyDir`; the containers `nats-0`, `nats-1` and `nats-2` each start `loadgen envoy-node` once that file exists.
-  A native run ("The native driver") adds one container `fanoutproto-<i>` for each replica of its measured `native_inputs.replicas`, after the NATS containers, which starts `loadgen envoy-replica` once that file exists; the supervisor starts the replica's program only on the driver's request.
   No init container runs, so the pod is Ready when its containers start.
-  No two harness pods share a node: the Job's required pod anti-affinity keys on `<label domain>/kind: envoy-harness` and the node's host name, since two runs on one node slowed each other's session registrations about fourfold.
+  No two harness pods share a node: each Job's required pod anti-affinity keys on `<label domain>/kind: envoy-harness` and the node's host name, since two runs on one node slowed each other's session registrations about fourfold.
+
+- **A native run is four Jobs on one worker.**
+  The driver's Job holds `driver` and one container `fanoutproto-<i>` for each replica of the measured `native_inputs.replicas`, which starts `loadgen envoy-replica` once `/work/bin/ready` exists; the supervisor starts the replica's program only on the driver's request.
+  Each NATS server runs in a Job of its own, `envoy-harness-<run id>-nats-<n>`, whose one container builds loadgen from the harness commit as the driver does, fetches the NATS image's `nats-server` and checks its version, and runs `loadgen envoy-node -control-addr :7400`: the supervisor serves its commands over HTTP, and a `files` command writes the config and auth files the driver sends.
+  The manager serves `batch/v1` Jobs alone, so Kueue admits each of the four by itself; each pod template pins its Job to the run's worker with the annotation `<label domain>/cluster: <worker>` (`-worker`, never a label), each Job carries Kueue's `kueue.x-k8s.io/wait-for-pods-ready` at 1800 seconds, and none carries a queue label.
+  No pod can make a Service, so each NATS pod writes its IP, from the downward API's `status.podIP`, with its control port and its `nats-server`'s SHA-256 and version, to `cluster/<server>/<pod uid>/address.json` under the run's folder in the bucket (`ClusterPrefix`), where `ReadAttemptState` reads no attempt.
+  The driver starts no phase until every NATS pod has written its address, waiting `NativeNATSWaitBound`, 30 minutes from its attempt's start; past it the run fails, naming each NATS Job whose pod wrote none, as not admitted or not Ready.
+  It refuses a pod whose `nats-server` is not the build it fetched for the record; then each server listens on its pod's IP, its routes name the other pods' addresses, and the driver's clients, monitor reads and node commands go to those addresses.
+  `ReadClientSendQueueBytes` reads the driver pod's own sockets, which hold the drives' connections; a NATS server's `/proc/net/tcp` is read, as before, by its own supervisor (`read-cgroup`).
+  At its end the driver stops each NATS pod's supervisor, which stops its server and uploads its log to `cluster/<server>/<pod uid>/server.log` before it answers, since Kueue deletes the worker's pods seconds after a Job ends; a NATS pod lives as long as the driver Job's two attempts, so a second attempt finds the servers and restarts them with its own files.
+  `loadgen envoy-job launch -manifest <file>` submits the four Jobs together, reads each Job's admission from its Workload on the manager and its first pod's Ready time on the worker until every pod is Ready or the bound has passed, and writes them to `cluster/admission.json`; the driver puts that record into the run's `cluster.native_jobs` at its end ("R3: counts, times and reads").
 
 - **The image.**
   Every container runs the Legion worker image by its index digest, which carries Go, Bun, `nats-server`, PostgreSQL with pgvector and pg_textsearch, `jq` and `yq`; Dispatch's search migration needs pg_textsearch, which the harness's Postgres preloads.
@@ -70,7 +80,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **Default allocations.**
   `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's memory (below) and a native run's NATS and replica containers (below).
-  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`; the sizing JSON of a native run's NATS and replica containers names them as the deciding run's recorded limits.
+  `size.<label-domain>/source` and each container's sizing JSON identify these as `default-allocations`; the sizing JSON of a native run's NATS and replica containers, each on its own Job's pod, names them as the deciding run's recorded limits.
   The render does not read the build farm's live kind measurements.
   The annotations record allocation provenance, not a measurement or capacity result.
   Use the run's measured resource and workload results to assess whether its allocations suffice.
@@ -83,9 +93,13 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **A native run's limits.**
   The deciding fan-out benchmark records its NATS and replica limits as inputs, so a native run's containers run at those alone, each request equal to its limit (`nativeNATSCPU` and `jobReplicaCPU` with their memories in `job.go`).
-  Each NATS container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`; a native run file that sets another `nats.memory` is refused.
+  Each NATS server's container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`, with `16Gi` of ephemeral storage for its build of loadgen beside its JetStream store; a native run file that sets another `nats.memory` is refused.
   Each replica's container runs at 2 CPU and `8Gi`, with no ephemeral storage and no `GOMEMLIMIT`, which the inputs do not name; the run measures each layout against 60% of these limits, and a layout above that mark is the run's result, never a reason to raise them.
-  The pod then requests 23 CPU and 118 GiB with two replicas (the driver's 4 and `6Gi`, three NATS containers' 15 and `96Gi`, two replicas' 4 and `16Gi`); the manager's server dry run decides whether the build class admits it.
+  The driver's pod requests 8 CPU and 22 GiB with two replicas (the driver's 4 and `6Gi`, two replicas' 4 and `16Gi`), and each NATS pod 5 CPU and 32 GiB: 23 CPU and 118 GiB on four nodes of the worker, which the manager's server dry run and the launcher's admission record show the build class admits or not.
+
+- **A native run's NATS image and delay.**
+  A native run's servers run `testnats.HubImage` by default, the clustered hub's next image, `nats:2.15.4-alpine`, on which the fence proof runs too (`-nats-image` and `-nats-version` override it); the record names production's served version, 2.15.3, beside it (`cluster.production_nats_server_version`).
+  Each replica's supervisor puts a delay proxy between fan-out and each NATS server, on a loopback port of the driver's pod, which adds the deciding run's 45 ms round trip, half to each direction of each chunk as it is read, the chunks written on in the order they were read (`DelayProxy`); the record holds that round trip (`cluster.native_jobs.fanout_nats_round_trip_ms`).
 
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
@@ -196,17 +210,18 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
 
    The render prints the run id it gives this run, and refuses a run file that breaks a rule of "The run file".
 
-   A run file with `driver: native` ("The native run files") renders only from three more inputs, and the render refuses each one that is missing, naming its flag, and writes no Job:
+   A run file with `driver: native` ("The native run files") renders four Jobs ("Where a run runs") only from three more inputs, and the render refuses each one that is missing, naming its flag, and writes no Job:
 
    ```sh
-     -profiles <measured profiles file> -benchmark-commit <commit> \
-     -nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>
+     -profiles <measured profiles file> -benchmark-commit <commit> -worker <cluster> \
+     [-nats-image '<registry>/nats@sha256:<digest>' -nats-version <version>]
    ```
 
    `-profiles` is the measured profiles file, which the render stages whole into the run file with its name and SHA-256 (`measured_profiles`), so the record keeps the inputs the run read.
    `-benchmark-commit` is the commit whose `cmd/fanoutproto` the run builds; the run file writes `commit: benchmark` for it, and the render refuses any other commit there.
-   `-nats-image` is the production NATS image, by its digest, whose `usr/local/bin/nats-server` each node of the cluster runs; `-nats-version` is the version production runs, and the cluster does not start when that binary reports another.
-   A committed run file that writes any of the three itself is refused.
+   `-worker` is the cluster the four Jobs are pinned to, a run input since the build farm's buckets and machines differ by worker.
+   `-nats-image` is the NATS image, by its digest, whose `usr/local/bin/nats-server` each NATS pod runs, `testnats.HubImage` where unset; `-nats-version` is the version it runs, `2.15.4` where unset, and the cluster does not start when that binary reports another.
+   A committed run file that writes the profiles, the image or the version itself is refused.
 
    Before the manager dry run, follow the heavy-work procedure: read the live kind measurements and justify the run's resource requests and limits.
    Put any per-run resource changes in the rendered file, not in `job.yaml.tmpl`.
@@ -221,6 +236,13 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    The server dry run on the manager is the final word on the Job's fields.
+   Submit a native run's four Jobs together with the launcher in place of the create, so that the record holds each Job's admission and Ready times:
+
+   ```sh
+   KUBECONFIG=<manager kubeconfig> go run ./loadtest envoy-job launch -manifest "$TMPDIR/<run>.yaml"
+   ```
+
+   It writes `cluster/admission.json` under the run's folder with the identity of the metadata server, prints each Job's times, and fails, naming each Job that was not admitted or not Ready within 30 minutes of the submission.
 
 3. Find the worker cluster that admitted the Job, as the heavy-work procedure's `job-where` step does.
    While the pod runs, watch its pods and follow the `driver` container's log there, and read the node's machine type.
@@ -637,7 +659,7 @@ A native session holds one or more contexts, each a registration of the person s
 A session registers with no listener: a move changes only its connection, and it holds no role.
 
 Before any program starts, the run provisions `internal/nativeaccounts`' shared layout: four JetStream store accounts (`MAILBOXES`, `NOTIFICATIONS`, `PRESENCE`, `STORE`) and the JetStream-disabled serving accounts (`FANOUT`, `ROLE`, `SERVING`, `SESSION`), with each user identified by its nkey.
-The driver checks that the production image's `nats-server` reports the render's `-nats-version`.
+The driver checks that the NATS image's `nats-server` reports the render's `-nats-version`, and each NATS pod checks its own before it writes its address.
 `ApplyNativeSetup` applies each fixed native store through its owning account's operator connection and provisions the context-head source into ENVOY_NOTIFICATIONS.
 It creates the arm's notification durables from `scan.ConsumerConfig` or `router.ConsumerConfig` and the presence and position reader durable for every partition from `scan.ReaderConsumerConfig`, before any fan-out process starts.
 `NATSNativeOps` uses the owning-account connection for each stream's head, mailbox, position and presence operations; only live subscriptions use session credentials.
@@ -645,6 +667,7 @@ The record keeps the setup and its changes in `cluster.native_setup`.
 The driver then starts `native_inputs.replicas` replicas of `fanoutproto`, `fanoutproto-0` to `fanoutproto-<N-1>`, all as fan-out's one user in the isolated `FANOUT` account, each ready once it logs its start, with the broker stand-in as its Cipher (`ENVOY_FANOUT_CIPHER_URL`), and stops `native.stopped_replicas` of them with SIGTERM, the last started first, so that every phase runs with that many replicas stopped (`replica_stopped`).
 Each replica runs in its own container `fanoutproto-<i>` ("Where a run runs"), whose `loadgen envoy-replica` the driver reaches as it reaches each `envoy-node`, by request files in the replica's control directory `/work/control/fanoutproto-<i>`.
 For a start, the driver writes the replica's settings to `<control directory>/env`, 0600: a JSON object of paths and settings, never a credential, since the replica reads its seed and the broker's bearer from the 0600 files whose paths it names.
+It writes the replica's delay proxies to `<control directory>/proxy.json`, 0600: for each NATS server, a loopback address of the driver's pod that the replica dials (`ENVOY_FANOUT_NATS_URLS`) and the server's address, with the 45 ms round trip; the supervisor starts the proxies with the program's first start and keeps them for its life.
 The supervisor runs `/work/builds/fanoutproto` with them over its own environment, its standard output and error to `/work/out/fanoutproto-<i>.log`, and the driver reads that log for the start line.
 A SIGTERM of a replica is the supervisor's `term` (SIGTERM, then SIGKILL after 20 seconds), a SIGKILL its `kill`, a pause and a resume its `stop` and `continue`; each `term` and `kill` answers how the program ended, which is the replica's Wait result, and its program's output streams reached their ends by then, since the supervisor reads them through pipes to their ends before it answers.
 A replica whose program still runs when the run ends, as on a run that ended before its end stop, is ended by its supervisor's `term` in the shutdown evidence, before its log is stored.
@@ -656,8 +679,9 @@ A draw that no context set can meet, or that is above the context cap, fails the
 The absent contexts are sessions of their own that read nothing, so each copy to them is retained, never received.
 `nativeLedger` (`recipients_native.go`) is the run's record of who may receive each stored message, from the registrations in force when it was stored, and the counts read it in place of the listener's ledger.
 
-On a native run `kill_delivering_replica` reads `envoy_fanout`'s owner records just before the kill and SIGKILLs the replica that owns the partitions of the recipients of the messages in flight; on the read-once arm, `owner: router` kills the holder of `owner.router`.
-Its record gives the owners before and after and, for every partition the kill affected, the time until it copies again.
+On a native run `kill_delivering_replica` reads `envoy_fanout`'s owner records just before the kill and SIGKILLs one replica, which its `owner` names the role of: on the scanning arm, the replica that owns the partitions of the recipients of the messages in flight; on the read-once arm, the replica that holds the larger partition share, the most `owner.<p>` keys, a replica that holds no `owner.router` on a tie, or with `owner: router` the holder of `owner.router`, each in a run of its own.
+Its record gives the owners before and after, the role it took its target for (`target_role`) and whether that replica held the other role too (`held_other_role`), as where one replica holds both and the partition run's kill takes both, and, for every partition the kill affected, the time until it copies again.
+Just before the kill, the driver has each other running replica's proxies keep every request fan-out sends: each PUB or HPUB's subject and the time the proxy read it, with the time the server's first message to its reply subject came; once the affected sessions' frames came or the bound passed, the record holds them by replica (`takeover_requests`), so the run shows which requests precede each `$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES` and each state read of the takeover.
 `reconnect_all` closes every session's live subjects at once; each reconnects and reads its mailbox from its position.
 `paused_former_holder` pauses (SIGSTOP) a replica that owns partitions until another replica takes them, publishes to its recipients while it is paused, and then resumes it, so the copy and mailbox fences must refuse its writes.
 The moment of a kill or a pause opens a window of each replica's container to the end of its step, beside the step's steady window, so the record holds the survivor's CPU and memory after the fault ("R3: counts, times and reads").
@@ -1161,7 +1185,7 @@ Each object is written once: it is created on the condition that no object of it
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
 | `metrics/<instance id>-<n>.prom` | at each scrape the record cites | a program's raw `/metrics` answer |
-| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log`, and on a native run each replica's log as `artifacts/fanoutproto-<i>.log` |
+| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log`, and on a native run each replica's log as `artifacts/fanoutproto-<i>.log`; a native run's NATS pods upload their own logs to `cluster/<server>/<pod uid>/server.log` under the run's folder, which `cluster.native_jobs.pods[].log` names |
 | `results.json` or `failed.json` | once, last | the end record, `testdata/results-v1.schema.json` |
 
 ### Attempt states
@@ -1205,7 +1229,7 @@ A timeout, a missing Wait result, EOF or flush, or a capture error makes the rec
 After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
 A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
-Load shutdown evidence stores each existing NATS server log, and each native replica's log, byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`; it first ends each native replica whose program still runs, through its supervisor's `term`.
+Load shutdown evidence stores each existing NATS server log, and each native replica's log, byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`; it first ends each native replica whose program still runs, through its supervisor's `term`, and last, on a native run, stops each NATS pod's supervisor, which uploads its server's log to the run's cluster folder before it answers, and reads the launcher's admission record into `cluster.native_jobs`.
 The shutdown hook artifact `artifacts/driver-programs-stopped.json` records the moment, phase, start and end, and each hook's observer, start, end and error, for audit and non-audit runs.
 This collection runs under the same finalization bound after child output is final, including when workload preparation or a sample failed; it does not depend on observer-finalizer admission.
 It snapshots the file while the NATS server still runs, so it does not claim to include later server output.

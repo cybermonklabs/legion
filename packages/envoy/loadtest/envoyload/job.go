@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -45,7 +47,8 @@ const (
 	baselineMainRef = "origin/main"
 )
 
-// jobServers are the NATS containers of the pod, one server each.
+// jobServers are the NATS servers of a run, one server each: containers of the driver's pod on the
+// listener, and a Job each on a native run.
 var jobServers = []string{"nats-0", "nats-1", "nats-2"}
 
 // DefaultNATSMemory is each NATS container's memory request and limit where the run file sets
@@ -55,16 +58,19 @@ const DefaultNATSMemory = "10Gi"
 // jobNATSCPU is each NATS container's CPU request and limit on the listener.
 const jobNATSCPU = "2"
 
-// The CPU and memory, requests equal to limits, of each NATS container and each fan-out replica's
-// container of a native run: the limits the deciding fan-out benchmark records as its inputs for a
-// NATS server and for a replica. The run measures each layout against 60% of a replica's, and a
-// layout above that mark is the run's result, never a reason to raise them. The inputs name no
-// ephemeral storage and no GOMEMLIMIT for a replica, so its container sets neither.
+// The CPU and memory, requests equal to limits, of each NATS server's container and each fan-out
+// replica's container of a native run: the limits the deciding fan-out benchmark records as its
+// inputs for a NATS server and for a replica. The run measures each layout against 60% of a
+// replica's, and a layout above that mark is the run's result, never a reason to raise them. The
+// inputs name no ephemeral storage and no GOMEMLIMIT for a replica, so its container sets neither.
+// A NATS server's pod builds loadgen for its supervisor beside its JetStream store, so its
+// container's ephemeral storage is the driver's.
 const (
-	nativeNATSCPU    = "5"
-	nativeNATSMemory = "32Gi"
-	jobReplicaCPU    = "2"
-	jobReplicaMemory = "8Gi"
+	nativeNATSCPU       = "5"
+	nativeNATSMemory    = "32Gi"
+	nativeNATSEphemeral = "16Gi"
+	jobReplicaCPU       = "2"
+	jobReplicaMemory    = "8Gi"
 )
 
 // natsMemoryPattern is a NATS container's memory as a run file writes it: a whole number of Mi or
@@ -97,8 +103,10 @@ const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folde
   -label-domain <label domain> -harness-commit <commit> -session <session> -title <title>
   -owner <owner> -project <project> -image <image>@sha256:<digest>
   (-repo <git url> | -bundle-object <object> -bundle-generation <n> -bundle-sha256 <sha256>)
-  [-profiles <measured profiles file> -benchmark-commit <commit> -nats-image <image>@sha256:<digest> -nats-version <version>]
-  [-observers <a,b>] [-run-id <id>] -out <file>`
+  [-profiles <measured profiles file> -benchmark-commit <commit> -worker <cluster>
+   [-nats-image <image>@sha256:<digest> -nats-version <version>]]
+  [-observers <a,b>] [-run-id <id>] -out <file>
+       loadgen envoy-job launch -manifest <rendered Jobs> [-bound 30m]`
 
 var (
 	runIDPattern       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
@@ -110,9 +118,9 @@ var (
 	runIDCutPattern    = regexp.MustCompile(`[^a-z0-9]+`)
 	// templateHostPattern finds a host name written in the committed template.
 	templateHostPattern = regexp.MustCompile(`\b[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(com|net|org|io|dev|app|cloud|internal|goog)\b`)
-	// publicTemplateHosts are the hosts and key domains of Google Cloud and Kubernetes that the
-	// template may name.
-	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io"}
+	// publicTemplateHosts are the hosts and key domains of Google Cloud, Kubernetes and Kueue that
+	// the template may name.
+	publicTemplateHosts = []string{"cloud.google.com", "storage.googleapis.com", "batch.kubernetes.io", "kubernetes.io", "kueue.x-k8s.io"}
 )
 
 // JobRenderOptions are the render's inputs. Every private value is one of them, never a default.
@@ -121,8 +129,10 @@ var (
 // run file's list. BaselineResolver resolves a build's `commit: baseline` for its program;
 // RunJobCommand sets it to ResolveBaselineCommit, and a run file that names baseline is refused
 // where it is nil. A native run's external inputs are Profiles, the measured profiles file
-// (ProfilesFile its name), BenchmarkCommit, the commit whose cmd/fanoutproto it builds, and
-// NATSImage and NATSVersion, the production NATS image and the version it runs (stageNativeInputs).
+// (ProfilesFile its name), BenchmarkCommit, the commit whose cmd/fanoutproto it builds, NATSImage
+// and NATSVersion, the NATS image and the version it runs (benchmarkNATSImage and
+// benchmarkNATSVersion where empty; stageNativeInputs), and Worker, the cluster its four Jobs are
+// pinned to.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -147,6 +157,7 @@ type JobRenderOptions struct {
 	BenchmarkCommit  string
 	NATSImage        string
 	NATSVersion      string
+	Worker           string
 }
 
 // planJob reads and checks the run file as the driver will apply it, with the render's
@@ -378,27 +389,50 @@ type jobTemplateData struct {
 	ReadyWaitSeconds    int64
 	ReserveSeconds      int64
 	FinalizationSeconds int64
-	Servers             []string
-	NATSCPU             string
-	NATSMemory          string
-	NATSGoMemLimit      string
+	// Servers are the NATS containers of the driver's pod: the listener's three, none on a native
+	// run, whose servers run in NATSJobs.
+	Servers        []string
+	NATSCPU        string
+	NATSMemory     string
+	NATSGoMemLimit string
 	// NATSSizePurpose is where each NATS container's size annotation says its size comes from.
 	NATSSizePurpose string
-	// NATSBin is the nats-server each node runs: a native run's, fetched from the production
-	// image, or "" for the worker image's own.
+	// NATSBin is the nats-server each node runs: a native run's, fetched from the NATS image, or ""
+	// for the worker image's own.
 	NATSBin string
 	// Replicas are a native run's fan-out replicas, one container each, none on the listener.
 	Replicas      []string
 	ReplicaCPU    string
 	ReplicaMemory string
+	// Native says the run is four Jobs: the driver's, and NATSJobs, each pinned to Worker by its
+	// pod template's annotation, and each held by Kueue to PodsReadyTimeoutSeconds.
+	Native                  bool
+	Worker                  string
+	PodsReadyTimeoutSeconds int64
+	NATSJobs                []nativeNATSJobData
+	NATSEphemeral           string
+	NATSImage               string
+	NATSVersion             string
+	ClusterPrefix           string
+	NATSControlPort         int
 }
 
-// RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
-// that breaks a rule the Job depends on, and a committed template that names a private value. The
-// Job stages the run file with each build's head and baseline commit resolved.
+// nativeNATSJobData is one NATS server's Job of a native run.
+type nativeNATSJobData struct {
+	Job    string
+	Server string
+}
+
+// RenderJobManifest fills the Jobs of one run: the listener's one Job, or a native run's four. It
+// refuses an unset or malformed input, a run file that breaks a rule the Jobs depend on, and a
+// committed template that names a private value. The driver's Job stages the run file with each
+// build's head and baseline commit resolved.
 func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := checkTemplateLiterals(jobTemplate); err != nil {
 		return "", err
+	}
+	if runFileDriver(opts.RunFileData) == DriverNative {
+		opts.NATSImage, opts.NATSVersion = cmp.Or(opts.NATSImage, benchmarkNATSImage), cmp.Or(opts.NATSVersion, benchmarkNATSVersion)
 	}
 	if err := opts.validate(); err != nil {
 		return "", err
@@ -467,6 +501,13 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		for i := range plan.Native.Settings.Replicas {
 			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
 		}
+		data.Native, data.Worker, data.Servers = true, opts.Worker, nil
+		data.PodsReadyTimeoutSeconds = int64(NativeNATSWaitBound.Seconds())
+		data.NATSEphemeral, data.NATSImage, data.NATSVersion = nativeNATSEphemeral, opts.NATSImage, opts.NATSVersion
+		data.ClusterPrefix, data.NATSControlPort = ClusterPrefix(opts.ResultsFolder, opts.RunID), natsControlPort
+		for _, server := range jobServers {
+			data.NATSJobs = append(data.NATSJobs, nativeNATSJobData{Job: nativeNATSJobName(opts.RunID, server), Server: server})
+		}
 	}
 	var out bytes.Buffer
 	if err := tmpl.Execute(&out, data); err != nil {
@@ -502,31 +543,41 @@ func checkTemplateLiterals(text string) error {
 	return nil
 }
 
-// checkRenderedKeys checks that every label and annotation key with a domain uses the render's
-// label domain, so no key of the template carries another.
+// podsReadyAnnotation is Kueue's annotation on a Job that holds its Workload's wait for its pods'
+// Ready past the worker's own timeout; a native run's Jobs carry it (job.yaml.tmpl).
+const podsReadyAnnotation = "kueue.x-k8s.io/wait-for-pods-ready"
+
+// checkRenderedKeys checks that every label and annotation key with a domain, of every rendered
+// Job, uses the render's label domain, so no key of the template carries another, but Kueue's
+// wait-for-pods-ready annotation on a Job's own metadata.
 func checkRenderedKeys(manifest []byte, domain string) error {
-	var doc struct {
-		Metadata jobMeta `yaml:"metadata"`
-		Spec     struct {
-			Template struct {
-				Metadata jobMeta `yaml:"metadata"`
-			} `yaml:"template"`
-		} `yaml:"spec"`
-	}
-	if err := yaml.Unmarshal(manifest, &doc); err != nil {
-		return fmt.Errorf("envoy-job render: the rendered Job is not YAML: %w", err)
-	}
-	for _, m := range []jobMeta{doc.Metadata, doc.Spec.Template.Metadata} {
-		for _, keys := range []map[string]string{m.Labels, m.Annotations} {
-			for key := range keys {
-				prefix, _, ok := strings.Cut(key, "/")
-				if ok && prefix != domain && prefix != "size."+domain {
-					return fmt.Errorf("envoy-job render: key %q is not under the label domain", key)
+	dec := yaml.NewDecoder(bytes.NewReader(manifest))
+	for {
+		var doc struct {
+			Metadata jobMeta `yaml:"metadata"`
+			Spec     struct {
+				Template struct {
+					Metadata jobMeta `yaml:"metadata"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("envoy-job render: the rendered Job is not YAML: %w", err)
+		}
+		for i, m := range []jobMeta{doc.Metadata, doc.Spec.Template.Metadata} {
+			for j, keys := range []map[string]string{m.Labels, m.Annotations} {
+				for key := range keys {
+					prefix, _, ok := strings.Cut(key, "/")
+					kueue := i == 0 && j == 1 && key == podsReadyAnnotation
+					if ok && prefix != domain && prefix != "size."+domain && !kueue {
+						return fmt.Errorf("envoy-job render: key %q is not under the label domain", key)
+					}
 				}
 			}
 		}
 	}
-	return nil
 }
 
 type jobMeta struct {
@@ -552,8 +603,12 @@ func newRunID(runFile string, now time.Time) (string, error) {
 }
 
 // RunJobCommand is `loadgen envoy-job render`: it renders a run file into the Job file -out and
-// prints the run id it gives the run.
+// prints the run id it gives the run; `loadgen envoy-job launch` submits a native run's rendered
+// Jobs together and records their admission (runLaunchCommand).
 func RunJobCommand(args []string) error {
+	if len(args) > 0 && args[0] == "launch" {
+		return runLaunchCommand(args[1:])
+	}
 	if len(args) == 0 || args[0] != "render" {
 		return errors.New(jobUsage)
 	}
@@ -575,8 +630,9 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.Image, "image", "", "the worker image by its index digest (required)")
 	fs.StringVar(&opts.ProfilesFile, "profiles", "", "a native run's measured profiles file (required for driver native)")
 	fs.StringVar(&opts.BenchmarkCommit, "benchmark-commit", "", "the commit whose cmd/fanoutproto a native run builds (required for driver native)")
-	fs.StringVar(&opts.NATSImage, "nats-image", "", "a native run's production NATS image by its digest (required for driver native)")
-	fs.StringVar(&opts.NATSVersion, "nats-version", "", "the nats-server version production runs (required for driver native)")
+	fs.StringVar(&opts.NATSImage, "nats-image", "", "a native run's NATS image by its digest (testnats.HubImage's where empty)")
+	fs.StringVar(&opts.NATSVersion, "nats-version", "", "the nats-server version of -nats-image ("+benchmarkNATSVersion+" where empty)")
+	fs.StringVar(&opts.Worker, "worker", "", "the cluster a native run's four Jobs are pinned to (required for driver native)")
 	fs.StringVar(&opts.RunID, "run-id", "", "the run id; generated from the run file's name and the time where empty")
 	observers := fs.String("observers", "", "a comma-separated list that overrides the run file's observers")
 	out := fs.String("out", "", "the Job file to write (required)")

@@ -807,6 +807,12 @@
       ],
       "properties": {
         "nats_server_version": { "type": "string", "minLength": 1 },
+        "production_nats_server_version": {
+          "$comment": "A native run's: the nats-server version production's hub served when the deciding run's inputs were recorded, beside the version the run ran (nats_server_version), testnats.HubImage's.",
+          "type": "string",
+          "minLength": 1
+        },
+        "native_jobs": { "$ref": "#/$defs/native_jobs" },
         "chart_archive": {
           "type": "object",
           "required": ["path", "sha256"],
@@ -852,6 +858,80 @@
               "read": { "$ref": "#/$defs/read" }
             }
           }
+        }
+      }
+    },
+    "native_jobs": {
+      "$comment": "A native run's four Jobs: the bound the driver waited for every NATS pod's address from wait_from, the round trip each fan-out replica's delay proxy added between fan-out and each NATS server, each NATS pod's address as the driver read it with the log it uploaded at its supervisor's stop (null before it or where it uploaded none), and the launcher's record of each Job's admission and its first pod's Ready time (null where the run's cluster folder holds none).",
+      "type": "object",
+      "required": ["wait_bound_s", "wait_from", "fanout_nats_round_trip_ms", "pods", "admission"],
+      "properties": {
+        "wait_bound_s": { "type": "number", "minimum": 0 },
+        "wait_from": { "$ref": "#/$defs/time" },
+        "fanout_nats_round_trip_ms": { "type": "number", "minimum": 0 },
+        "pods": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "job",
+              "pod_name",
+              "pod_uid",
+              "pod_ip",
+              "control_port",
+              "nats_server_sha256",
+              "nats_server_version",
+              "container_started_at",
+              "written_at",
+              "address_read_at",
+              "log"
+            ],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "job": { "type": "string", "minLength": 1 },
+              "pod_name": { "type": "string" },
+              "pod_uid": { "type": "string", "minLength": 1 },
+              "pod_ip": { "type": "string", "minLength": 1 },
+              "control_port": { "type": "integer", "minimum": 1 },
+              "nats_server_sha256": { "type": "string", "minLength": 1 },
+              "nats_server_version": { "type": "string", "minLength": 1 },
+              "container_started_at": { "$ref": "#/$defs/time" },
+              "written_at": { "$ref": "#/$defs/time" },
+              "address_read_at": { "$ref": "#/$defs/time" },
+              "log": { "oneOf": [{ "type": "null" }, { "type": "object", "required": ["object"], "properties": { "object": { "type": "string", "minLength": 1 } } }] }
+            }
+          }
+        },
+        "admission": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["submitted_at", "bound_s", "read_at", "within_bound", "jobs"],
+              "properties": {
+                "submitted_at": { "$ref": "#/$defs/time" },
+                "bound_s": { "type": "number", "minimum": 0 },
+                "read_at": { "$ref": "#/$defs/time" },
+                "within_bound": { "type": "boolean" },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "role", "created_at", "admitted_at", "ready_at", "pod"],
+                    "properties": {
+                      "name": { "type": "string", "minLength": 1 },
+                      "role": { "type": "string", "minLength": 1 },
+                      "created_at": { "$ref": "#/$defs/nullable_time" },
+                      "admitted_at": { "$ref": "#/$defs/nullable_time" },
+                      "ready_at": { "$ref": "#/$defs/nullable_time" },
+                      "pod": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -1721,7 +1801,39 @@
         "moved_sessions": { "$ref": "#/$defs/count" },
         "messages_after_move": { "$ref": "#/$defs/count" },
         "next_delivery": { "$ref": "#/$defs/latency_summary" },
-        "no_delivery": { "$ref": "#/$defs/count" }
+        "no_delivery": { "$ref": "#/$defs/count" },
+        "target_role": {
+          "$comment": "A native run's: the role its target was taken for, the partitions (on the read-once arm, the larger partition share) or the router.",
+          "enum": ["partitions", "router"]
+        },
+        "held_other_role": {
+          "$comment": "A native run's: whether the target held the other role of the read-once arm too, so that this kill took both; false on the scanning arm.",
+          "type": "boolean"
+        },
+        "takeover_requests": {
+          "$comment": "A native run's: for each replica that survived the kill, every request fan-out sent through its delay proxies from just before the kill to the end of the wait for the affected sessions' frames, in the order the proxy read them: the NATS server, the subject of each PUB or HPUB, when the proxy read it, and when it read the server's first message to its reply subject (null for none).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["replica", "requests"],
+            "properties": {
+              "replica": { "type": "string", "minLength": 1 },
+              "requests": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["subject", "read_at", "reply_at"],
+                  "properties": {
+                    "server": { "type": "string", "minLength": 1 },
+                    "subject": { "type": "string", "minLength": 1 },
+                    "read_at": { "$ref": "#/$defs/time" },
+                    "reply_at": { "$ref": "#/$defs/nullable_time" }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "rolling_restart_event": {

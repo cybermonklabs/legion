@@ -1219,6 +1219,10 @@ func ReadAttemptState(ctx context.Context, store ObjectReader, runPrefix string,
 	pods := map[string]*pod{}
 	for _, info := range infos {
 		uid, name, ok := strings.Cut(strings.TrimPrefix(info.Object, runPrefix), "/")
+		if uid == clusterFolder {
+			// A native run's NATS pods and launcher write here (ClusterPrefix), never an attempt.
+			continue
+		}
 		if !ok || uid == "" || name == "" {
 			return RunState{}, fmt.Errorf("object %s is not in an attempt's folder", info.Object)
 		}

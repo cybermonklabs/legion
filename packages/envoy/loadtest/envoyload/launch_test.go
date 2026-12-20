@@ -1,0 +1,153 @@
+package envoyload
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"gopkg.in/yaml.v3"
+)
+
+// launchTestKubectl stands in for kubectl on the manager and the worker: it creates each Job it is
+// given, with a uid, and answers each Job's Workload and pods with the admission and Ready times
+// admitted and ready hold for its name, read under mu, none where a time is zero.
+type launchTestKubectl struct {
+	t       *testing.T
+	mu      sync.Mutex
+	created []string
+	uids    map[string]string
+	admit   map[string]time.Time
+	ready   map[string]time.Time
+}
+
+func (k *launchTestKubectl) run(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	condition := func(kind string, at time.Time, name string) string {
+		if at.IsZero() {
+			return `{"items":[]}`
+		}
+		return fmt.Sprintf(`{"items":[{"metadata":{"name":%q},"status":{"conditions":[{"type":%q,"status":"True","lastTransitionTime":%q}]}}]}`, name, kind, at.Format(time.RFC3339))
+	}
+	switch {
+	case slices.Equal(args, []string{"-n", "builds", "create", "-o", "json", "-f", "-"}):
+		var job struct {
+			Metadata struct {
+				Name         string `yaml:"name"`
+				GenerateName string `yaml:"generateName"`
+			} `yaml:"metadata"`
+		}
+		if err := yaml.Unmarshal(stdin, &job); err != nil {
+			k.t.Errorf("create of a document that is no Job: %v", err)
+			return nil, err
+		}
+		name := job.Metadata.Name
+		if name == "" {
+			name = job.Metadata.GenerateName + "x7k2p"
+		}
+		k.created = append(k.created, name)
+		k.uids[name] = "uid-" + name
+		return fmt.Appendf(nil, `{"metadata":{"name":%q,"uid":%q,"creationTimestamp":"2026-12-20T09:00:00Z"}}`, name, k.uids[name]), nil
+	case len(args) == 8 && args[3] == "workloads.kueue.x-k8s.io":
+		for name, uid := range k.uids {
+			if args[5] == "kueue.x-k8s.io/job-uid="+uid {
+				return []byte(condition("Admitted", k.admit[name], "workload-"+name)), nil
+			}
+		}
+		return []byte(`{"items":[]}`), nil
+	case len(args) == 8 && args[3] == "pods":
+		name := strings.TrimPrefix(args[5], "batch.kubernetes.io/job-name=")
+		return []byte(condition("Ready", k.ready[name], name+"-pod")), nil
+	}
+	k.t.Errorf("kubectl %v", args)
+	return nil, fmt.Errorf("kubectl %v: not a call the launcher makes", args)
+}
+
+// The launcher submits a native run's four Jobs together, reads each Job's admission and its pod's
+// Ready time until every one is Ready, and writes them under the run's cluster folder, where the
+// driver reads them into the record. Where a Job is not admitted within the bound, it still writes
+// what it read, says the run was not within the bound, and fails naming that Job.
+func TestTheLauncherSubmitsTheFourJobsAndRecordsTheirAdmission(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	manifest, err := RenderJobManifest(nativeTestOptions(t, nativeTestRunFiles[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := "envoy-harness-job-test-1-x7k2p"
+	names := []string{driver}
+	for _, server := range jobServers {
+		names = append(names, nativeNATSJobName("job-test-1", server))
+	}
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	for _, row := range []struct {
+		name      string
+		admitted  []string
+		within    bool
+		wantError string
+	}{
+		{"every Job admitted and Ready", names, true, ""},
+		{"nats-2 never admitted", names[:3], false, names[3]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, ready: map[string]time.Time{}}
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				kubectl.mu.Lock()
+				defer kubectl.mu.Unlock()
+				for i, name := range row.admitted {
+					kubectl.admit[name], kubectl.ready[name] = at.Add(time.Duration(i)*time.Second), at.Add(time.Duration(10+i)*time.Second)
+				}
+			}()
+			store := newMemoryStore()
+			var bucket, prefix string
+			record, err := LaunchJobs(ctx, LaunchOptions{Manifest: []byte(manifest), Kubectl: kubectl.run,
+				Store: func(b, p string) ObjectStore { bucket, prefix = b, p; return store.at(p) },
+				Bound: 400 * time.Millisecond, Poll: 10 * time.Millisecond})
+			if row.wantError == "" && err != nil {
+				t.Fatal(err)
+			}
+			if row.wantError != "" && (err == nil || !strings.Contains(err.Error(), row.wantError)) {
+				t.Errorf("the launch answers %v, want a failure naming %s", err, row.wantError)
+			}
+			if !slices.Equal(kubectl.created, names) {
+				t.Errorf("the launcher created %v, want the driver's Job and each NATS Job, %v", kubectl.created, names)
+			}
+			if bucket != "example-bucket" || prefix != ClusterPrefix("folder", "job-test-1") {
+				t.Errorf("the launcher wrote to %s/%s, want the run's cluster folder", bucket, prefix)
+			}
+			var written AdmissionRecord
+			if err := readJSON(ctx, store.at(prefix), admissionObject, "", &written); err != nil {
+				t.Fatal(err)
+			}
+			if written.WithinBound != row.within || record.WithinBound != row.within || written.BoundS != 0.4 || len(written.Jobs) != 4 {
+				t.Fatalf("the launcher wrote %s, want within_bound %t for four Jobs", workloadRaw(written), row.within)
+			}
+			for i, job := range written.Jobs {
+				if want := append([]string{"driver"}, jobServers...)[i]; job.Name != names[i] || job.Role != want || job.CreatedAt == nil {
+					t.Errorf("Job %d is %+v, want %s's of role %s", i, job, names[i], want)
+				}
+				admittedNow := slices.Contains(row.admitted, job.Name)
+				if admittedNow != (job.AdmittedAt != nil && job.ReadyAt != nil) {
+					t.Errorf("%s's admission is %+v", job.Name, job)
+				}
+				if admittedNow && (!job.AdmittedAt.Equal(at.Add(time.Duration(i)*time.Second)) || !job.ReadyAt.Equal(at.Add(time.Duration(10+i)*time.Second)) || job.Pod != job.Name+"-pod") {
+					t.Errorf("%s's times are %+v", job.Name, job)
+				}
+			}
+			raw, err := json.Marshal(written)
+			if err != nil || !strings.Contains(string(raw), `"admitted_at"`) {
+				t.Errorf("the admission record encodes as %s (%v)", raw, err)
+			}
+		})
+	}
+	if _, err := LaunchJobs(ctx, LaunchOptions{Manifest: []byte("kind: Job\n")}); err == nil {
+		t.Error("a manifest with no driver's Job launches")
+	}
+}

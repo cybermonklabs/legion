@@ -340,6 +340,24 @@ func TestTheRunRecordStates(t *testing.T) {
 		t.Errorf("A7: %+v", st)
 	}
 
+	// A native run's cluster folder, beside its attempts, holds no attempt: an attempt read with
+	// it is the same attempt, and a run with nothing but it has no attempt.
+	cluster := bucket.at(ClusterPrefix("folder", "a7"))
+	for _, object := range []string{natsAddressObject("nats-0", "uid-0"), natsLogObject("nats-0", "uid-0"), admissionObject} {
+		if _, err := cluster.InsertOnce(ctx, object, "application/json", []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := state("a7", true); st.Retried || st.Newest.PodUID != "pod-1" || st.Newest.Row != "A7" {
+		t.Errorf("A7 beside its cluster folder: %+v", st)
+	}
+	if _, err := bucket.at(ClusterPrefix("folder", "only-cluster")).InsertOnce(ctx, admissionObject, "application/json", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAttemptState(ctx, bucket, RunPrefix("folder", "only-cluster"), true); !errors.Is(err, errNoAttempt) {
+		t.Errorf("a run with nothing but its cluster folder answers %v, want no attempt", err)
+	}
+
 	if _, err := ReadAttemptState(ctx, bucket, RunPrefix("folder", "none"), true); err == nil {
 		t.Error("a run with no attempt read with no error")
 	}

@@ -18,10 +18,13 @@ var natsVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za
 // merges but is not.
 const benchmarkCommitWord = "benchmark"
 
-// jobNATSBin is where a native run's Job keeps the nats-server its build fetched from the
-// production NATS image (the driver's builds under its /work work directory), which each node
-// runs in place of the image's own.
+// jobNATSBin is where each NATS pod of a native run keeps the nats-server it fetched from the NATS
+// image, which its node runs in place of the worker image's own; the driver fetches the same build
+// to the same path of its own pod for the record.
 const jobNATSBin = "/work/builds/" + programNATSServer
+
+// workerPattern is a cluster name a native run's Jobs are pinned to.
+var workerPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // runFileDriver is the driver data's run file names, "" where it names none or does not parse.
 func runFileDriver(data []byte) string {
@@ -36,25 +39,30 @@ func runFileDriver(data []byte) string {
 
 // nativeInputProblems names each of a native run's external inputs the render lacks or cannot
 // take, and refuses them beside a run on the listener: the measured profiles file (-profiles),
-// the benchmark commit (-benchmark-commit), the production NATS image (-nats-image) and the
-// version it runs (-nats-version).
+// the benchmark commit (-benchmark-commit), the worker its Jobs are pinned to (-worker), and the
+// NATS image (-nats-image) and the version it runs (-nats-version), which RenderJobManifest
+// defaults before it asks.
 func (o JobRenderOptions) nativeInputProblems() []error {
 	var errs []error
 	if runFileDriver(o.RunFileData) != DriverNative {
-		if o.ProfilesFile != "" || o.BenchmarkCommit != "" || o.NATSImage != "" || o.NATSVersion != "" {
-			errs = append(errs, errors.New("-profiles, -benchmark-commit, -nats-image and -nats-version are a native run's inputs, and the run file names driver listener"))
+		if o.ProfilesFile != "" || o.BenchmarkCommit != "" || o.NATSImage != "" || o.NATSVersion != "" || o.Worker != "" {
+			errs = append(errs, errors.New("-profiles, -benchmark-commit, -worker, -nats-image and -nats-version are a native run's inputs, and the run file names driver listener"))
 		}
 		return errs
 	}
 	for _, r := range []struct{ flag, value, what string }{
 		{"-profiles", o.ProfilesFile, "the measured profiles file, with each input's source and capture"},
 		{"-benchmark-commit", o.BenchmarkCommit, "the benchmark commit whose cmd/fanoutproto the run builds"},
-		{"-nats-image", o.NATSImage, "the production NATS image, pinned by its digest"},
-		{"-nats-version", o.NATSVersion, "the nats-server version production runs"},
+		{"-worker", o.Worker, "the cluster all four of the run's Jobs are pinned to"},
+		{"-nats-image", o.NATSImage, "the NATS image, pinned by its digest"},
+		{"-nats-version", o.NATSVersion, "the nats-server version the NATS image runs"},
 	} {
 		if r.value == "" {
 			errs = append(errs, fmt.Errorf("%s is required for a native run and has no default: %s", r.flag, r.what))
 		}
+	}
+	if o.Worker != "" && !workerPattern.MatchString(o.Worker) {
+		errs = append(errs, fmt.Errorf("-worker %q is not a cluster name", o.Worker))
 	}
 	if o.ProfilesFile != "" && len(o.Profiles) == 0 {
 		errs = append(errs, fmt.Errorf("-profiles %s is empty", o.ProfilesFile))
