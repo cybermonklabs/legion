@@ -178,7 +178,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 			attribute.String("legion.session.id", c.Session.ID.String()),
 			attribute.String("legion.session.root_id", c.Session.Root.String()),
 			attribute.String("legion.agent", c.Session.Agent),
-			attribute.String("legion.model.route", route.Route.String()),
+			attribute.String("legion.model.route", route.String()),
 			attribute.String("legion.account", route.Account),
 		))
 	defer span.End()

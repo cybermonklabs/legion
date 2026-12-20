@@ -58,7 +58,9 @@ func (s sse) event(name string, data any) {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", name, encoded)
+	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", name, encoded); err != nil {
+		return
+	}
 	s.w.(http.Flusher).Flush()
 }
 
@@ -108,7 +110,7 @@ func cutMidReply(model string) func(http.ResponseWriter) {
 		s.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": "Partial te"}})
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
-			conn.Close()
+			_ = conn.Close()
 		}
 	}
 }

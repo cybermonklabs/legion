@@ -1372,7 +1372,7 @@ func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testin
 		}}}, nil), nil))
 		w.event("chunk", chatChunk(chatDelta(map[string]any{}, "tool_calls"), nil))
 		w.event("chunk", chatChunk([]any{}, chatUsage{Prompt: 1, Completion: 1}.object()))
-		fmt.Fprint(&w, "data: [DONE]\n\n")
+		w.WriteString("data: [DONE]\n\n")
 		return reply{body: w.Bytes()}
 	}
 	every := []string{"list", toolName, other}
