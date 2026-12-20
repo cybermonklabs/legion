@@ -210,6 +210,7 @@ S comes from the write clock that `TraceConn` installs with the tracer (`TracePo
 The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.
 For frontend writes, S is the first flush after the latest frontend response read, above TLS.
 A cold batch's preparation round trip ends in a response read before that flush, so preparation stays out of the hold.
+So do the round trips in which the save of a take that waits has the wait's statements prepared under its lift, which pgx runs after the part's clock is armed (`lockwait.go`).
 `QueryExecModeExec` sends the batch through `pgconn.ExecBatch`, which bypasses the frontend writer: S is its first transport write that can carry T0, and stays fixed until the part ends.
 Later writes and TLS records cannot overwrite the selected start; a large write's later records can block on the network while the server already runs the part.
 A part with no clock, or no eligible write for its own capture, logs an error, also where no timer is installed, and times nothing: its takes observe no wait and no hold, while the connection still keeps their holds for the skip rule and the lock-order recorder.

@@ -13,8 +13,8 @@ import (
 // testHelperSites are the helper sites of the tree at testdata.
 var testHelperSites = map[string][]string{
 	"internal/dispatch/api/helpers.go": {
-		"builders.lock", "goneHelper", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings", "lockThingsSQL",
-		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
+		"builders.lock", "goneHelper", "liftByHand", "lockByVariable", "lockDelivered", "lockLocal", "lockStatements", "lockThings",
+		"lockThingsSQL", "lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
 }

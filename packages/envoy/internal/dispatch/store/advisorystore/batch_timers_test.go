@@ -364,8 +364,10 @@ func TestATrackedScalarTryRecordsItsGrantedHold(t *testing.T) {
 }
 
 // delayOneBatchRead holds back one response on a real Postgres connection. Armed after Connect,
-// its next response is the descriptions of a cold batch's statements, before those statements run:
-// the read closes reached once that response has arrived, and returns it once release is closed.
+// its next response is the first of a cold batch's preparation, before the batch's statements run:
+// the answer to the lift that its take that waits has its statements prepared under
+// (liftedPrepare). The read closes reached once that response has arrived, and returns it once
+// release is closed.
 type delayOneBatchRead struct {
 	net.Conn
 	armed   atomic.Bool
@@ -382,8 +384,10 @@ func (c *delayOneBatchRead) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// Preparing a cold batch happens before the server takes its locks. That round trip must not
-// enter a take's hold timer, even though pgx calls TraceBatchStart before it prepares statements.
+// Preparing a cold batch - the round trips in which a take that waits has its statements prepared
+// under its lift, and pgx's own round trip that prepares the rest - happens before the server takes
+// its locks. Neither may enter a take's hold timer, even though pgx calls TraceBatchStart and the
+// part arms its clock before either.
 func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 	// Not parallel: it installs the process's lock timers and measures an injected network delay.
 	pool := testPool(t, false)
@@ -449,7 +453,7 @@ func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 	wire.armed.Store(true)
 	cold, coldServer := send(true)
 	warm, warmServer := send(false)
-	t.Logf("description-response delay %v; cold hold %v, server span %v; warm hold %v, server span %v",
+	t.Logf("preparation-response delay %v; cold hold %v, server span %v; warm hold %v, server span %v",
 		delay, cold, coldServer, warm, warmServer)
 	if cold-warm >= delay/2 {
 		t.Errorf("the cold batch's hold includes its preparation round trip: cold %v, warm %v, injected delay %v",

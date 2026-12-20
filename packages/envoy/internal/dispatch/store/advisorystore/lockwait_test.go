@@ -481,3 +481,147 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 		})
 	}
 }
+
+// prepareBlockedSQL takes a lock in a statement that reads prepare_blocker, a table of the test's
+// own with one row: parse analysis takes the table's access share lock, so the statement's prepare
+// queues behind a holder of the table's access exclusive lock as its run would.
+const prepareBlockedSQL = `select pg_advisory_xact_lock($1) from prepare_blocker`
+
+// prepareBlocked is a row of the test's own, outside Rows, whose one take is prepareBlockedSQL.
+var prepareBlocked = Row{Name: "test-prepare-blocked", Statements: []Statement{{Mode: Exclusive, Scope: Transaction, sql: prepareBlockedSQL}}}
+
+// init gives prepareBlocked's statement its timed form before any test runs, as Rows' statements
+// have theirs (timed).
+func init() { timed[prepareBlockedSQL] = timedStatement(prepareBlockedSQL) }
+
+// A take that waits, on a connection that has prepared none of its wait's statements, in the pool's
+// default exec mode, prepares them under its wait's lift (liftedPrepare). Its statement here reads
+// a table that another transaction holds in access exclusive mode, so its prepare queues behind
+// that holder, which lets go waitPastTheDefault after the waiter queued: past the session's default
+// of waitRoleDefault. The take answers nil and holds its lock: through Exec in a transaction at the
+// session's default, which it gives back after; through Exec in a transaction at a bound of its own
+// above the hold, which it gives back after; through Exec on a pooled connection that holds no
+// transaction, whose session keeps its default; and through a write phase's tracked query (Track).
+// A transaction's own bound below the hold still ends the prepare's wait with SQLSTATE 57014 at
+// that bound. Each row's waiter runs on a pool of its own, so its connection is cold. Sent with
+// only pgx's own preparation, which runs ahead of the lift under the session's default, each row but
+// the two at a bound of their own fails at that default with 57014 (error preprocessing batch
+// (prepare)).
+func TestATakeWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *testing.T) {
+	// Not parallel: every statement of each row runs under a 200 ms default.
+	ctx := t.Context()
+	base := testPool(t, true)
+	_, err := base.Exec(ctx, `create table prepare_blocker (one int); insert into prepare_blocker values (1)`)
+	must(t, err)
+	lock := take(&prepareBlocked, Exclusive, Transaction, "7303", int64(7303))
+	tracked := func(ctx context.Context, q Execer) error {
+		sql, args := lock.SQL()
+		batch := &pgx.Batch{}
+		called := false
+		queued := batch.Queue(sql, args...)
+		queued.Exec(func(pgconn.CommandTag) error { called = true; return nil })
+		var locks Batch
+		locks.Track(queued, lock)
+		if err := locks.Send(ctx, q, batch).Close(); err != nil {
+			return err
+		}
+		if !called {
+			return errors.New("the tracked query's own callback was not called")
+		}
+		return nil
+	}
+	for _, row := range []struct {
+		name string
+		// pooled runs the wait on a pooled connection that holds no transaction.
+		pooled bool
+		// ownBound is the bound the waiter's transaction sets for itself, none where zero.
+		ownBound time.Duration
+		// endsAtOwnBound is whether ownBound ends the wait before the holder lets go.
+		endsAtOwnBound bool
+		wait           func(context.Context, Execer) error
+	}{
+		{name: "Exec in a transaction at the session's default", wait: func(ctx context.Context, q Execer) error {
+			_, err := lock.Exec(ctx, q)
+			return err
+		}},
+		{name: "Exec in a transaction at a bound of its own above the hold", ownBound: 5 * time.Second, wait: func(ctx context.Context, q Execer) error {
+			_, err := lock.Exec(ctx, q)
+			return err
+		}},
+		{name: "Exec on a pooled connection that holds no transaction", pooled: true, wait: func(ctx context.Context, q Execer) error {
+			_, err := lock.Exec(ctx, q)
+			return err
+		}},
+		{name: "a write phase's tracked query", wait: tracked},
+		{name: "Exec in a transaction at a bound of its own below the hold", ownBound: 300 * time.Millisecond, endsAtOwnBound: true, wait: func(ctx context.Context, q Execer) error {
+			_, err := lock.Exec(ctx, q)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			holder, err := base.Begin(ctx)
+			must(t, err)
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			_, err = holder.Exec(ctx, `lock table prepare_blocker in access exclusive mode`)
+			must(t, err)
+			slow := slowPool(t, base)
+			var q Execer
+			var tx pgx.Tx
+			if row.pooled {
+				conn, err := slow.Acquire(ctx)
+				must(t, err)
+				t.Cleanup(conn.Release)
+				q = conn
+			} else {
+				tx, err = slow.Begin(ctx)
+				must(t, err)
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				q = tx
+			}
+			bound := waitRoleDefault
+			if row.ownBound != 0 {
+				_, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(row.ownBound.Milliseconds(), 10))
+				must(t, err)
+				bound = row.ownBound
+			}
+			var pid uint32
+			must(t, q.(RowQuerier).QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid))
+			waited := make(chan error, 1)
+			began := time.Now()
+			go func() { waited <- row.wait(ctx, q) }()
+			awaitQueuedBehind(t, holder, pid, waited)
+			if row.endsAtOwnBound {
+				err := testwait.Receive(t, "the wait to end at the transaction's own bound", waited)
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+					t.Fatalf("the wait answered %v, want SQLSTATE 57014 at the transaction's own %s bound: the lift keeps a bound the transaction set, for the prepare too", err, row.ownBound)
+				}
+				if elapsed := time.Since(began); elapsed < row.ownBound {
+					t.Fatalf("the wait ended with 57014 after %s, before the transaction's %s bound", elapsed, row.ownBound)
+				}
+				return
+			}
+			testwait.Span(t, waitPastTheDefault, waitSpanWhy)
+			must(t, holder.Commit(ctx))
+			if err := testwait.Receive(t, "the wait to answer once the table was let go", waited); err != nil {
+				t.Fatalf("the wait answered %v after its prepare waited %s past the default of %s, want nil: a take that waits prepares its statements under its lift", err, waitPastTheDefault, waitRoleDefault)
+			}
+			if row.pooled {
+				var ms int64
+				must(t, q.(RowQuerier).QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&ms))
+				if after := time.Duration(ms) * time.Millisecond; after != waitRoleDefault {
+					t.Fatalf("statement_timeout = %s on the pooled connection after the wait, want its session's %s", after, waitRoleDefault)
+				}
+				return
+			}
+			var held bool
+			must(t, tx.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)`).Scan(&held))
+			if !held {
+				t.Fatal("the wait answered nil, but its transaction holds no advisory lock")
+			}
+			if after := statementTimeoutIn(t, tx); after != bound {
+				t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, bound)
+			}
+		})
+	}
+}

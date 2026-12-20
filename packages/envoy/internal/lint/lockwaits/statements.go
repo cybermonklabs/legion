@@ -358,18 +358,11 @@ func (r *reader) readCalls(f *file, declared ast.Decl) {
 }
 
 // liftsTheDefault reports whether called lifts the session's default statement_timeout for the
-// statement queued after it by hand: a store.QueueLiftDefaultStatementTimeout, or a Queue of
-// store.LiftDefaultStatementTimeout.
+// statement queued after it by hand: a store.QueueLiftDefaultStatementTimeout. A Queue of
+// store.LiftDefaultStatementTimeout does not: the lift it queues runs after pgx prepared the
+// statements behind it, under the session's default (advisorystore's lockwait.go).
 func liftsTheDefault(called *ast.CallExpr) bool {
-	switch astread.CalledName(called.Fun) {
-	case "QueueLiftDefaultStatementTimeout":
-		return true
-	case "Queue":
-		return slices.ContainsFunc(called.Args, func(arg ast.Expr) bool {
-			return astread.CalledName(ast.Unparen(arg)) == "LiftDefaultStatementTimeout"
-		})
-	}
-	return false
+	return astread.CalledName(called.Fun) == "QueueLiftDefaultStatementTimeout"
 }
 
 // rangeOverACall is loop where it ranges over a call's answer into a named element, with each use

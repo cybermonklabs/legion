@@ -2,9 +2,10 @@
 // to the rule that such a statement lifts only the session's default statement_timeout for its
 // wait and keeps any bound its transaction set of its own (cmd/dispatch/doc.go, the lock-wait
 // section): it reaches Postgres through a lock-wait helper (helperNames), or by hand, as a Queue
-// after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
-// or it is a take of the advisory lock registry, whose take paths send every take that waits
-// between the statements that lift the default around it (advisorystore's lockwait.go).
+// after a store.QueueLiftDefaultStatementTimeout, or it is a take of the advisory lock registry,
+// whose take paths send every take that waits between the statements that lift the default around
+// it (advisorystore's lockwait.go). A Queue after a Queue of store.LiftDefaultStatementTimeout is
+// not such a Queue: only the helpers have the wait's statements prepared under the lift.
 //
 // The rule reads every non-test Go file of a package under scopeRoots but test support and the
 // advisory lock registry (inScope, registryPackage), with the lock functions of the server's

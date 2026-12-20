@@ -513,12 +513,22 @@
 // (advisorystore's lockwait.go) and sends every take that waits between them in the take's round
 // trip, whether it goes out alone (Take.Exec, Take.Scan, Take.Query), in a batch beside other takes
 // and the read they guard, or tracked on a write phase's batch (Batch.Send). A row's or a table's
-// lock waits this way through the store's helpers, which send the same statements
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.WriteBatch.QueueLockWait). A take a caller embeds in a statement of
-// its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or lift
-// fails, as in a transaction a failed statement aborted, answers that failure, times no wait and
-// starts no hold.
+// lock waits this way through the store's helpers, which queue the same statements through the
+// registry (advisorystore.QueueLift, through store.QueueLiftDefaultStatementTimeout,
+// store.ExecLockWait, store.ExecLockWaitTag and store.WriteBatch.QueueLockWait); a Queue of
+// store.LiftDefaultStatementTimeout by hand is no lock wait. A take a caller embeds in a statement
+// of its own (Take.Embed) goes out as written, under the bound in force, and a take whose save or
+// lift fails, as in a transaction a failed statement aborted, answers that failure, times no wait
+// and starts no hold.
+//
+// The lift covers each statement's prepare too. pgx prepares the statements of a batch that its
+// connection has not prepared in a round trip of their own, before any of them runs, so under the
+// session's default; and parse analysis takes an access share lock on each table a statement
+// names, so a prepare can queue behind a table lock. So the first statement of each wait has pgx,
+// before that round trip, prepare the wait's statements on the batch's connection under the lift:
+// in a savepoint of the caller's transaction, or in a transaction of its own on a connection that
+// holds none. A connection that has prepared them all sends nothing more; one that has not sends
+// two round trips more, and one for each statement it prepares.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
