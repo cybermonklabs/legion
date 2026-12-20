@@ -1,0 +1,12 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "the request has been limited",
+  "reason": "TooManyRequests",
+  "details": {
+    "retryAfterSeconds": 1
+  },
+  "code": 429
+}

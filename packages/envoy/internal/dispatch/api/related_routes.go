@@ -153,7 +153,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 // requireProjectIssue refuses an exclude_issue that is not an issue of project, as a create
 // refuses a parent it cannot find or that sits in another project.
 func (s *server) requireProjectIssue(r *http.Request, project, key string) error {
-	if !issueKeyPattern.MatchString(key) {
+	if !text.IsIssueKey(key) {
 		return errorf(apicode.ExcludeIssueInput, "exclude_issue %q is not an issue key", key)
 	}
 	var issueProject string
@@ -183,7 +183,7 @@ func (s *server) requireProjectIssues(r *http.Request, project string, keys []st
 			"exclude_issues takes at most %d issues; %d were sent", relatedExcludeLimit, len(keys))
 	}
 	for _, key := range keys {
-		if !issueKeyPattern.MatchString(key) {
+		if !text.IsIssueKey(key) {
 			return errorf(apicode.ExcludeIssueInput, "exclude_issues %q is not an issue key", key)
 		}
 	}
