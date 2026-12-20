@@ -105,6 +105,14 @@ harness_test(
     data = [":files"],
 )
 
+# Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
+# (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build).
+harness_test(
+    name = "dispatch_build_prepare_test",
+    src = "dispatch-build-prepare.test.sh",
+    data = [":files"],
+)
+
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
@@ -964,12 +972,16 @@ sh_binary(
     for build, inherit in [
         (
             "first-rollout",
-            ["DISPATCH_BUILD_CACHE"],
+            [
+                "DISPATCH_BUILD_CACHE",
+                "LEGION_BASE_SHA",
+            ],
         ),
         (
             "previous",
             [
                 "DISPATCH_BUILD_CACHE",
+                "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
         ),
