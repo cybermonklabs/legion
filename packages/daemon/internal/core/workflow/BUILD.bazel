@@ -34,6 +34,7 @@ go_test(
         "approval_bool_round_test.go",
         "approval_bool_step_test.go",
         "approval_fail_input_test.go",
+        "approval_reset_rerun_test.go",
         "attest_wait_owed_test.go",
         "attester_done_inputs_test.go",
         "await_agent_handoff_test.go",
