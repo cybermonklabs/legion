@@ -6,6 +6,7 @@ go_library(
         "backend.go",
         "conn.go",
         "drift.go",
+        "gateway_class.go",
         "leakcheck.go",
         "locator.go",
         "outcome.go",
