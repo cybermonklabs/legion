@@ -88,7 +88,7 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := bus.ConnectOwningStream([]string{uri})
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	publisher, err := bus.Connect([]string{uri})
+	publisher, err := bus.Connect([]string{uri}, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithSilentCutDetection())
+	client, err := bus.Connect([]string{uri}, bus.StartDeadline(t), bus.WithSilentCutDetection())
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

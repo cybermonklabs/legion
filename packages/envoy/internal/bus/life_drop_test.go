@@ -27,7 +27,7 @@ import (
 func TestALifeEndsAtTheDropWhileNatsGosCallbacksAreHeld(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := Connect([]string{proxy.URL()})
+	client, err := Connect([]string{proxy.URL()}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	// subjects are read again only after an hour, so no background call of the client's takes the
 	// row's gate.
 	fake := clocktest.New(time.Now())
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+	client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 			o.watchRead = func(take func() connWatch) connWatch {
 				if !armed.CompareAndSwap(true, false) {
@@ -169,7 +169,7 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			// stream's subjects are read again only after an hour, so no background call of the
 			// client's follows the connection or takes the row's gate.
 			fake := clocktest.New(time.Now())
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -274,7 +274,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {

@@ -77,12 +77,20 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 
 // Answered is answered, for a test outside the package: the row's options with a request wait
 // (WithRequestWait) and a start's hang guard (WithStartHangGuard), each of the time left to the
-// test's give-up, put first, for a client whose JetStream requests and start the row needs
-// answered, since the bus's ten seconds and its 36 s guard are margins a loaded runner can pass,
-// and neither under -timeout 0. An option the row names after it, a WithRequestWait or a
-// WithStartHangGuard of its own among them, wins.
+// test's give-up, and a start deadline (WithStartDeadline) at the give-up, put first, for a client
+// whose JetStream requests and start the row needs answered, since the bus's ten seconds, its 36 s
+// guard and its start's ten tries are margins a loaded runner can pass, and none of them under
+// -timeout 0. An option the row names after it, a WithRequestWait or a WithStartHangGuard of its
+// own among them, wins.
 func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
+}
+
+// StartDeadline is startDeadline, for a test outside the package: WithStartDeadline at the test's
+// give-up, for a start the row needs connected whose other options it leaves alone, a Dial's among
+// them, and no deadline under -timeout 0.
+func StartDeadline(t testing.TB) DialOption {
+	return startDeadline(t)
 }
 
 // MovedAtTheGiveUp is movedAtTheGiveUp, for a test outside the package: fake, held as the row holds

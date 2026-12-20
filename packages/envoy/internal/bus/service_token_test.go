@@ -140,7 +140,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	nc, err := bus.Dial("service-token-test", []string{url}, func(name string) (string, bool) {
 		value, set := environment[name]
 		return value, set
-	}, bus.WithLogger(logs.logger))
+	}, bus.StartDeadline(t), bus.WithLogger(logs.logger))
 	require.NoError(t, err)
 	defer nc.Close()
 	t.Cleanup(func() {
@@ -320,7 +320,7 @@ func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	}
 
 	_, url := testnats.Start(t)
-	nc, err := bus.Dial("keeper-count", []string{url}, lookup)
+	nc, err := bus.Dial("keeper-count", []string{url}, lookup, bus.StartDeadline(t))
 	require.NoError(t, err)
 	// The control of the stuck rule: with the connection live, its keeper and the keeper's watcher
 	// wait for the token's renewal and the connection's close, and its callback dispatcher waits for a

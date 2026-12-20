@@ -1371,7 +1371,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1379,7 +1379,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	held := clocktest.New(time.Now())
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, append([]ConnectOption{startDeadline(t)}, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}
@@ -1879,6 +1879,7 @@ func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID stri
 func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
 	ctx := testwait.Context(t)
 	const session = "ses_released"
 	agent := contracts.LegacyAgentSubject(session)
@@ -2021,12 +2022,12 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -2096,14 +2097,14 @@ func (f *detachFlushes) seen() []SessionPullFlushEnd {
 // (SetDrainObserver) says the drain has begun. The call that began the drain sends its flush
 // whatever its context, so that flush ends by its caller (SessionPullFlushEndedByCaller) however
 // soon the row's cancel comes, and the server takes the drain's UNSUB only once the row thaws the
-// link. The first Detach's context carries the shared wait's deadline (rowWait), but its
-// confirmation flush still ends by the drain's start plus sessionPullFlushBound (10 s), even
-// with a later caller deadline or none. The row cancels the caller before that fixed boundary.
-// That initial-flush boundary does not bound nats.go's subsequent wait for pending callbacks.
-// The row thaws the link once that Detach has returned. The next pull is then delivered both
-// messages, each as a second delivery, by Release's naks. The consumers' ack wait ends after the
-// test binary's deadline (pastTheDeadline, checked by requireAckWait), so no ack wait delivers them
-// again while the row runs.
+// link. Both Detach calls time their confirmation bound, the drain's start plus
+// sessionPullFlushBound (10 s), on the consumers' detach clock (detachClock), which the row holds
+// still until the shared give-up, so neither the row's cancel nor the Release's flush races that
+// bound on a slow machine. That initial-flush boundary does not bound nats.go's subsequent wait
+// for pending callbacks. The row thaws the link once that Detach has returned. The next pull is
+// then delivered both messages, each as a second delivery, by Release's naks. The consumers' ack
+// wait ends after the test binary's deadline (pastTheDeadline, checked by requireAckWait), so no
+// ack wait delivers them again while the row runs.
 func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -2118,6 +2119,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	}
 	t.Cleanup(consumers.Close)
 	consumers.ackWait = pastTheDeadline(t)
+	holdDetachClock(t, consumers)
 	flushes := &detachFlushes{}
 	consumers.SetFlushObserver(flushes.add)
 	drainBegun := make(chan struct{}, 1)
@@ -2190,18 +2192,20 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 // reaches the queue: receive is held inside the first, and nats.go holds the second behind it,
 // counting both pending (Subscription.Pending counts a message until its handler returns), and its
 // drain cannot end while the row holds receive. The first Detach's context has no deadline, so its
-// flush runs under Detach's own bound (sessionPullFlushBound). The pull's flush observer
-// (SetFlushObserver) records how each flush ended and ends that context at every end, so the first
-// Detach ends whatever its flush did. That flush must have been answered, and the Detach must then
-// return its caller's cause while receive is still held: one that answered nil there did not wait
-// for the drain. The row starts the Release, lets receive go, and the Release must return both
-// messages, its Detach having sent no flush. The next pull is then delivered both, each as a second
-// delivery, by Release's naks: the consumers' ack wait ends after the test binary's deadline
-// (pastTheDeadline, checked by requireAckWait), so no ack wait delivers them again while the row
-// runs.
+// flush runs under Detach's own bound (sessionPullFlushBound), which the row's detach clock
+// (detachClock) holds still until the shared give-up, so a late answer does not end it. The pull's
+// flush observer (SetFlushObserver) records how each flush ended and ends that context at every
+// end, so the first Detach ends whatever its flush did. That flush must have been answered, and
+// the Detach must then return its caller's cause while receive is still held: one that answered
+// nil there did not wait for the drain. The row starts the Release, lets receive go, and the
+// Release must return both messages, its Detach having sent no flush. The next pull is then
+// delivered both, each as a second delivery, by Release's naks: the consumers' ack wait ends after
+// the test binary's deadline (pastTheDeadline, checked by requireAckWait), so no ack wait delivers
+// them again while the row runs.
 func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
 	first, cancelFirst := context.WithCancelCause(context.Background())
 	t.Cleanup(func() { cancelFirst(nil) })
 	flushes := &detachFlushes{}

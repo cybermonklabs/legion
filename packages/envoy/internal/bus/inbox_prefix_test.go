@@ -36,7 +36,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 	}
 
 	t.Run("with the prefix", func(t *testing.T) {
-		client, err := bus.Connect([]string{uri}, bus.WithInboxPrefix(testInboxPrefix))
+		client, err := bus.Connect([]string{uri}, bus.StartDeadline(t), bus.WithInboxPrefix(testInboxPrefix))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -48,7 +48,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		if err := ask(testwait.Context(t), client); err != nil {
 			t.Fatalf("JetStream's account info under the prefix: %v", err)
 		}
-		consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.WithInboxPrefix(testInboxPrefix))
+		consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.StartDeadline(t), bus.WithInboxPrefix(testInboxPrefix))
 		if err != nil {
 			t.Fatalf("connect the session consumers: %v", err)
 		}
@@ -56,7 +56,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		if inbox := consumers.NewInbox(); !strings.HasPrefix(inbox, testInboxPrefix+".") {
 			t.Fatalf("the session consumers' inbox is %q, want one under %s", inbox, testInboxPrefix)
 		}
-		conn, err := bus.Dial("inbox-prefix-dial", []string{uri}, os.LookupEnv, bus.WithInboxPrefix(testInboxPrefix))
+		conn, err := bus.Dial("inbox-prefix-dial", []string{uri}, os.LookupEnv, bus.StartDeadline(t), bus.WithInboxPrefix(testInboxPrefix))
 		if err != nil {
 			t.Fatalf("dial: %v", err)
 		}
@@ -66,7 +66,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		}
 	})
 	t.Run("without it", func(t *testing.T) {
-		client, err := bus.Connect([]string{uri})
+		client, err := bus.Connect([]string{uri}, bus.StartDeadline(t))
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}

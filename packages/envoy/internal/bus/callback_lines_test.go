@@ -88,7 +88,7 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	h := &heldConnectionLines{entered: make(chan struct{}), release: make(chan struct{})}
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	client, err := Connect([]string{relay.URL()}, startDeadline(t), WithLogger(slog.New(h)))
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}

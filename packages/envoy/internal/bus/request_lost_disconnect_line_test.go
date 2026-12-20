@@ -52,7 +52,7 @@ func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 		key    = "ses_read_lost_under_held_disconnect_line"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(&heldDisconnectLine{hold: disconnectLineHold})))
+	client, err := Connect([]string{relay.URL()}, startDeadline(t), WithLogger(slog.New(&heldDisconnectLine{hold: disconnectLineHold})))
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}

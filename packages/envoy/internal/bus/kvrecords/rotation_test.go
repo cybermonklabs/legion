@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // copiesRead is infra/README.md's read of the records-only copies a key signed ("Rotating the hold
@@ -50,7 +51,7 @@ func TestTheRotationReadFindsTheCopiesTheOldKeySigned(t *testing.T) {
 	write := func(base, name string, key ed25519.PrivateKey) (string, kvrecords.Manifest) {
 		t.Helper()
 		dir := filepath.Join(base, name)
-		manifest, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, key)
+		manifest, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, dir, key)
 		require.NoError(t, err)
 		return dir, manifest
 	}

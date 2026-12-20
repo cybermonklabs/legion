@@ -237,7 +237,7 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 			if got := replacement.Opts.ReconnectWait; got != row.want {
 				t.Fatalf("the client's replacement connection waits %s between reconnect attempts, want %s", got, row.want)
 			}
-			dialled, err := Dial(t.Name(), []string{uri}, lookupOf(nil), row.options...)
+			dialled, err := Dial(t.Name(), []string{uri}, lookupOf(nil), append([]DialOption{startDeadline(t)}, row.options...)...)
 			if err != nil {
 				t.Fatalf("dial: %v", err)
 			}
@@ -273,7 +273,7 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			client, err := Connect([]string{uri}, append([]ConnectOption{startDeadline(t), WithName(t.Name())}, row.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -885,8 +885,11 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 // answered is options with a request wait (WithRequestWait) and a start's hang guard
-// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
-// first, for a client whose JetStream requests and start the row needs answered. The bus's own
+// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), and a
+// start deadline (WithStartDeadline) at the give-up itself, put first, for a client whose
+// JetStream requests and start the row needs answered. A start without that deadline fails the row
+// after connectTries tries a slow handshake can spend well before the give-up, or runs past the
+// give-up over a pool of servers. The bus's own
 // wait, RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a
 // margin a loaded runner can pass: a request answered after it would end as one nobody answered
 // and fail the row on a timeout of no one's making. The bus's own guard, startHangGuard's 36 s,
@@ -902,7 +905,8 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 // client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
 // the step begins, so a request or a step made later can run past the give-up by that much, where
 // the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
-// neither first and the client keeps the bus's wait and guard. An option the row names in options
+// none of the three first and the client keeps the bus's wait and guard, and its start its
+// connectTries tries. An option the row names in options
 // wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
 // requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
 // that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
@@ -913,7 +917,16 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 		return options
 	}
 	left := time.Until(end)
-	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left), WithStartDeadline(end)}, options...)
+}
+
+// startDeadline is WithStartDeadline at the test's give-up (testwait.GiveUpAt), the start deadline
+// answered puts first, for a start the row needs connected whose other options it leaves alone: a
+// Dial, which takes no ConnectOption, and a client whose requests keep the bus's own waits. Under
+// -timeout 0 it names no deadline, and the start keeps its connectTries tries.
+func startDeadline(t testing.TB) DialOption {
+	end, _ := testwait.GiveUpAt(t)
+	return WithStartDeadline(end)
 }
 
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,

@@ -29,7 +29,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	const outage = 2 * time.Second
 	server, url := testnats.Start(t)
 	held := clocktest.New(time.Now())
-	client, err := Connect([]string{url}, WithClock(held))
+	client, err := Connect([]string{url}, startDeadline(t), WithClock(held))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url})
+	client, err := Connect([]string{url}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

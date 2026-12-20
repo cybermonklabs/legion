@@ -144,22 +144,25 @@ func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.Co
 
 // Answered is internal/bus's answered (clock_options_test.go), which a test outside package bus
 // cannot reach: options with a request wait (bus.WithRequestWait) and a start's hang guard
-// (bus.WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
-// first, for a client whose JetStream requests and start the test needs answered. The bus's own
+// (bus.WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), and a
+// start deadline (bus.WithStartDeadline) at the give-up, put first, for a client whose JetStream
+// requests and start the test needs answered. The start then tries until the give-up, where its
+// ten tries could end it earlier on a slow handshake, or later over a pool. The bus's own
 // wait, RequestTimeout's ten seconds, and its start's 36 s guard are margins a loaded runner can
 // pass: a request answered after them would end as one nobody answered and fail the test on a
 // timeout of no one's making. The time left to the give-up is past every guard of the test, so a
 // request left unanswered ends at the shared give-up, where the test's own wait fails naming what
 // it waited for. The span is read once, here. Under -timeout 0, whose waits have no end, it puts
-// neither first and the client keeps the bus's wait and guard. An option in options wins over it:
-// the bus applies the options in order, each over what the ones before it set.
+// none of them first and the client keeps the bus's wait and guard, and its start's ten tries. An
+// option in options wins over it: the bus applies the options in order, each over what the ones
+// before it set.
 func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
-	return append([]bus.ConnectOption{bus.WithStartHangGuard(left), bus.WithRequestWait(left)}, options...)
+	return append([]bus.ConnectOption{bus.WithStartHangGuard(left), bus.WithRequestWait(left), bus.WithStartDeadline(end)}, options...)
 }
 
 // AnsweredWait is the span Answered gives a client's request wait, the time left to the test's

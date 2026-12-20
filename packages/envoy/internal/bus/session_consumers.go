@@ -219,6 +219,12 @@ type SessionConsumers struct {
 	// moves itself, and a test of a program over this package a fake nothing moves, so how long the
 	// machine takes decides nothing.
 	pullClock clock.Clock
+	// detachClock is the clock every pull it starts times its Detach's confirmation bound on
+	// (SessionPull.detachClock), apart from pullClock, whose fake a test moves past heartbeats
+	// and would move that bound with them; nil, production's, is the real clock. A test whose
+	// rows race that bound only because the machine is slow sets a fake that holds still until the
+	// shared give-up, before it starts a pull; nothing else sets it.
+	detachClock clock.Clock
 	// logger is the logger the connection was opened with (ConnectSessionConsumers), the client's
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.

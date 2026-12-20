@@ -142,16 +142,20 @@ type SessionPull struct {
 	// moment where a loss that lands is one the wait itself must see. Nothing outside a test sets
 	// it: a test sets it to drop the connection at exactly that moment.
 	beforeWait func()
+	// detachClock is what Detach reads detachBegan and its confirmation bound on, and arms its
+	// flush's deadline on (flushWithin): SessionConsumers.detachClock, or the real clock where that
+	// is nil.
+	detachClock clock.Clock
 	// detachMu guards the detach state: detachInitiated is made once a Detach begins the drain
 	// of the inbox subscription and closed once Drain returns, with detachReconnects the
-	// connection's reconnect count and detachBegan the time (with its monotonic reading), both
-	// read just before it; detachConfirmed once the server has answered a flush sent after the
-	// drain's UNSUB and a Detach read that answer before detachBegan plus sessionPullFlushBound;
-	// and detachDone once the first Detach to reach the drain's terminal outcome records it,
-	// detachErr, which no later one replaces. A caller whose own context ended leaves no terminal
-	// outcome, so the next caller resumes where it stopped. It is separate from mu, so receive
-	// holding mu never blocks a Detach reading this state, and no Detach holds it across the
-	// drain, the flush, an observer or the wait for the drain.
+	// connection's reconnect count and detachBegan the time on detachClock (with the real clock's
+	// monotonic reading), both read just before it; detachConfirmed once the server has answered a
+	// flush sent after the drain's UNSUB and a Detach read that answer before detachBegan plus
+	// sessionPullFlushBound; and detachDone once the first Detach to reach the drain's terminal
+	// outcome records it, detachErr, which no later one replaces. A caller whose own context ended
+	// leaves no terminal outcome, so the next caller resumes where it stopped. It is separate from
+	// mu, so receive holding mu never blocks a Detach reading this state, and no Detach holds it
+	// across the drain, the flush, an observer or the wait for the drain.
 	detachMu         sync.Mutex
 	detachInitiated  chan struct{}
 	detachConfirmed  bool
@@ -268,7 +272,8 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
-		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun,
+		clock: cmp.Or(s.pullClock, clock.Real()), detachClock: cmp.Or(s.detachClock, clock.Real()), wake: make(chan struct{}, 1),
+		flushEnded: flushEnded, drainBegun: drainBegun,
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
@@ -616,7 +621,7 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 		p.detachReconnects = p.watch.conn.Stats().Reconnects
 		// Read before the drain is called, so no later than nats.go starts the timer of the flush
 		// its drain opens with (checkDrained).
-		p.detachBegan = time.Now()
+		p.detachBegan = p.detachClock.Now()
 	}
 	initiated := p.detachInitiated
 	p.detachMu.Unlock()
@@ -677,10 +682,10 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	bound := began.Add(sessionPullFlushBound)
 	var flushErr error
 	if !confirmed && (begins || ctx.Err() == nil) {
-		if time.Now().Before(bound) {
+		if p.detachClock.Now().Before(bound) {
 			flushErr = p.flushWithin(ctx, bound)
 		}
-		if flushErr == nil && !time.Now().Before(bound) {
+		if flushErr == nil && !p.detachClock.Now().Before(bound) {
 			flushErr = fmt.Errorf("%w: nats.go's initial flush bound, %s from the drain's start, passed before Detach read the server's answer. After that bound, nats.go may remove the inbox subscription without that answer and drop later deliveries", errSessionPullLateConfirmation, sessionPullFlushBound)
 		}
 		if flushErr == nil {
@@ -743,11 +748,14 @@ func (p *SessionPull) detachEnded(err error) error {
 }
 
 // flushWithin is the server's answer to a PING sent now: nil once it answered, else why it did
-// not before ctx ended or bound passed, bound being the drain's start plus nats.go's own bound on
-// a flush (sessionPullFlushBound). It tells the pull's flush observer, if any, how the flush
-// ended.
+// not before ctx ended or bound passed on detachClock, bound being the drain's start plus
+// nats.go's own bound on a flush (sessionPullFlushBound). It tells the pull's flush observer, if
+// any, how the flush ended.
 func (p *SessionPull) flushWithin(ctx context.Context, bound time.Time) error {
-	bounded, cancel := context.WithDeadline(ctx, bound)
+	// FlushWithContext refuses a context that reports no deadline. A deadline armed on a fake
+	// detachClock reports only its parent's, so the parent is ctx as shown with one.
+	shown, _ := clock.WithShownDeadline(ctx)
+	bounded, cancel := p.detachClock.WithDeadline(shown, bound)
 	defer cancel()
 	err := p.watch.conn.FlushWithContext(bounded)
 	if p.flushEnded != nil {

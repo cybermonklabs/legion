@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -186,7 +187,7 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &fakeStartClock{at: time.Date(2026, 11, 22, 0, 3, 50, 0, time.UTC), late: row.late}
 			made, tries, refused := &Client{}, 0, 0
-			client, err := waitOutCredentialRefusals(row.bound, func(error, time.Duration) { refused++ }, clock, func() (*Client, error) {
+			client, err := waitOutCredentialRefusals(context.Background(), connectTries, row.bound, func(error, time.Duration) { refused++ }, clock, func() (*Client, error) {
 				try := row.tries[min(tries, len(row.tries)-1)]
 				tries++
 				clock.at = clock.at.Add(try.took)
@@ -249,7 +250,7 @@ func TestACredentialWaitThatEndsNamesTheLastRefusal(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &fakeStartClock{at: time.Date(2026, 11, 22, 0, 3, 50, 0, time.UTC)}
 			tries := 0
-			_, err := waitOutCredentialRefusals(5*time.Second, nil, clock, func() (*Client, error) {
+			_, err := waitOutCredentialRefusals(context.Background(), connectTries, 5*time.Second, nil, clock, func() (*Client, error) {
 				tries++
 				return nil, row.try(tries)
 			})

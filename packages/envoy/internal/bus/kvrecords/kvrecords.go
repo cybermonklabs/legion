@@ -139,9 +139,6 @@ func restorable(headers Headers) Headers {
 	return kept
 }
 
-// requestTimeout bounds each of Write's requests, inside its caller's context.
-const requestTimeout = 10 * time.Second
-
 // timeLayout is how a record writes its time: RFC 3339 in UTC with all nine digits of nanoseconds.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
@@ -403,21 +400,20 @@ type apiError struct {
 	Description string `json:"description"`
 }
 
-// request asks subject with body through nc within requestTimeout, and decodes the answer into out,
+// request asks subject with body through nc within ctx, and decodes the answer into out,
 // returning its error when it carries one. It asks through the bus's request helper for a
 // connection no bus client owns (bus.RequestConfirmedOnConn), from an inbox of nc's own, whose
 // prefix is the one the operator's grant subscribes (natsgrant.OperatorInbox): a request the
 // grant refuses fails at once with bus.ErrPublishDenied, and one whose reply the connection's drop
-// or close lost fails at that loss with bus.ErrRequestLostWithConnection, rather than at
-// requestTimeout. Each request subscribes its inbox, flushes its publish and unsubscribes the
-// inbox, where nats.go's own request shares one reply subscription: the walk of
-// TestAKeyRewrittenDuringTheWalkIsInTheCopy, 2,001 sequences in two passes, took 0.58 to 0.62 s
-// through nats.go's request and 1.96 to 2.05 s through the helper, measured on a pod of two CPUs,
-// against maxCatchUp's 30 s for the passes after the first and maxPasses, which counts passes and
-// no time, so neither bound widens.
+// or close lost fails at that loss with bus.ErrRequestLostWithConnection, rather than at ctx's
+// deadline. Each request waits to ctx's deadline, later or earlier than the helper's own ten
+// seconds, which bound a request whose ctx has none. Each request subscribes its inbox, flushes
+// its publish and unsubscribes the inbox, where nats.go's own request shares one reply
+// subscription: the walk of TestAKeyRewrittenDuringTheWalkIsInTheCopy, 2,001 sequences in two
+// passes, took 0.58 to 0.62 s through nats.go's request and 1.96 to 2.05 s through the helper,
+// measured on a pod of two CPUs, against maxCatchUp's 30 s for the passes after the first and
+// maxPasses, which counts passes and no time, so neither bound widens.
 func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (*apiError, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	msg, err := bus.RequestConfirmedOnConn(ctx, nc, subject, body)
 	if err != nil {
 		return nil, fmt.Errorf("kvrecords: %s: %w", subject, err)

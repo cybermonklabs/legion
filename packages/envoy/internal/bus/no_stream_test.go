@@ -542,7 +542,7 @@ func (p *countedPublisher) messages() []uint64 {
 // makes to the stream.
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -742,7 +742,7 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 // an hour away, sends again and stores the message.
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithKeepInterval(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -833,7 +833,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	}
 
 	logs := captureLogs()
-	client, err := Connect([]string{server.URL()}, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
+	client, err := Connect([]string{server.URL()}, startDeadline(t), WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect granted client: %v", err)
 	}
@@ -888,7 +888,7 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	}
 
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{server.URL()},
+	client, err := ConnectOwningStream([]string{server.URL()}, startDeadline(t),
 		WithEnvironment(testnats.SeedOnly(seed)),
 		WithLogger(logs.logger),
 		WithReplicas(1),

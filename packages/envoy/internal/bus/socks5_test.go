@@ -158,7 +158,7 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
 		fake := testsocks5.Start(t, hostOf(t, uri))
-		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.WithReconnectWait(shortReconnectWait))
+		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.StartDeadline(t), bus.WithReconnectWait(shortReconnectWait))
 		if err != nil {
 			t.Fatalf("dial through the proxy: %v", err)
 		}

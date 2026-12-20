@@ -89,7 +89,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 func sessionRegistryThroughRelay(t *testing.T, sessionID string) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

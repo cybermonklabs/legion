@@ -342,7 +342,7 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 
 func connectForStreamRead(t *testing.T, url string, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := Connect([]string{url}, options...)
+	client, err := Connect([]string{url}, append([]ConnectOption{startDeadline(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the stream reader: %v", err)
 	}

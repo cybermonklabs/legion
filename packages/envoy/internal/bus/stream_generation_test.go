@@ -63,7 +63,7 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 		{"a client that names none", []ConnectOption{WithName("dispatch")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, err := ConnectOwningStream(urls, tc.options...)
+			client, err := ConnectOwningStream(urls, append([]ConnectOption{startDeadline(t)}, tc.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -111,7 +111,7 @@ func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 
 	uri := testnats.URL(t)
 	js := rawJetStream(t, uri)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("this build connects: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 	if _, err := js.AddStream(&unstamped); err != nil {
 		t.Fatalf("the previous build creates the stream: %v", err)
 	}
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

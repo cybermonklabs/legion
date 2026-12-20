@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -41,7 +42,7 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 	name := "ensure-fails-" + t.Name()
 	var refused atomic.Int32
 	started := time.Now()
-	client, err := ConnectOwningStream([]string{uri}, WithName(name), WithReplicas(3),
+	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithName(name), WithReplicas(3),
 		WithCredentialWait(time.Minute, func(error) { refused.Add(1) }, nil))
 	took := time.Since(started)
 	if client != nil {
@@ -73,7 +74,7 @@ func TestACredentialWaitThatMetNoRefusalEndsWithItsLastTrysOwnError(t *testing.T
 	other := errors.New("nats: no servers available for connection")
 	clock := &fakeStartClock{at: time.Date(2026, 11, 22, 0, 3, 50, 0, time.UTC)}
 	tries := 0
-	_, err := waitOutCredentialRefusals(3*time.Second, nil, clock, func() (*Client, error) {
+	_, err := waitOutCredentialRefusals(context.Background(), connectTries, 3*time.Second, nil, clock, func() (*Client, error) {
 		tries++
 		return nil, other
 	})

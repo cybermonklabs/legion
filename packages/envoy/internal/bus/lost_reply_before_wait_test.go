@@ -25,12 +25,12 @@ import (
 func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}

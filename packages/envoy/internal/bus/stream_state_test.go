@@ -33,13 +33,13 @@ const streamReadBehindALostOne = time.Second
 func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T
 	t.Parallel()
 	// The keeper puts the stream's identity back every defaultKeepInterval, which would undo the
 	// removal below between the update and the second read, so it runs once an hour here.
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithKeepInterval(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

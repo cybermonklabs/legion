@@ -29,7 +29,7 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
 	_, err = bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.WithRemoteNATSAuthorization(false))
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
-	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.WithRemoteNATSAuthorization(true))
+	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.StartDeadline(t), bus.WithRemoteNATSAuthorization(true))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.True(t, conn.IsConnected())
@@ -38,7 +38,7 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 			return "1", true
 		}
 		return lookup(name)
-	})
+	}, bus.StartDeadline(t))
 	require.NoError(t, err)
 	t.Cleanup(legacy.Close)
 	require.Len(t, proxy.Requests(), 2)

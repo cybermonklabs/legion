@@ -12,8 +12,8 @@ import (
 )
 
 // detachContextEntry reports the first wait (Done) or flush (Deadline) a Detach
-// reaches. flushWithin's child context (context.WithDeadline) reads the parent's
-// Deadline before its Done, so a Detach that begins its flush reports Deadline.
+// reaches. flushWithin reads the parent's Deadline (clock.WithShownDeadline) before
+// its child context reads Done, so a Detach that begins its flush reports Deadline.
 type detachContextEntry struct {
 	context.Context
 	once    sync.Once
@@ -41,6 +41,7 @@ func (c *detachContextEntry) Done() <-chan struct{} {
 func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
 	const session = "ses_concurrent_detach"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
@@ -150,6 +151,7 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	_, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
 	const session = "ses_concurrent_detach_outcome"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {

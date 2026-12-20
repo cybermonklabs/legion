@@ -578,9 +578,11 @@ const connectTimeout = 5 * time.Second
 // connectRetryWait the wait between two of its dials: a server that is restarting, or a network
 // that dropped a dial, answers within them, and a start that ends after them is restarted by
 // whatever runs the process. A start with WithCredentialWait holds the tries of its own that fail
-// other than by a refusal of the credential to the same two (waitOutCredentialRefusals). A connect
-// waits connectRetryWait on the dial clock of its client or Dial (WithDialClock), the real clock
-// unless a test sets one, and never on the client's own clock (WithClock).
+// other than by a refusal of the credential to the same two (waitOutCredentialRefusals). A start
+// with WithStartDeadline tries until its deadline instead, whose end a test's start sets to its
+// give-up. A connect waits connectRetryWait on the dial clock of its client or Dial
+// (WithDialClock), the real clock unless a test sets one, and never on the client's own clock
+// (WithClock).
 const (
 	connectTries     = 10
 	connectRetryWait = time.Second
@@ -594,10 +596,10 @@ const (
 // handed the server's host name as the URL spells it. It dials up to connectTries times, waiting
 // connectRetryWait on dialClock, the dial clock of the dialling client or Dial (WithDialClock),
 // after each dial that fails, the last one included, whatever each dial failed on, a refusal of
-// the credential included, and returns the first connection that connects (connectTrying). Dial's
-// connect is one, with no deadline, and a replacement dial (ensureConnWithContext) is another,
-// within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
-// for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
+// the credential included, and returns the first connection that connects (connectTrying). A
+// replacement dial (ensureConnWithContext) is one, within its caller's ctx. lines is the writer of
+// the connection's lines, which the caller builds for this connect alone (newCallbackLines) and
+// every attempt of it shares (connectTrying).
 //
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
@@ -613,10 +615,12 @@ func connectWithContext(ctx context.Context, lines *callbackLines, name string, 
 
 // connectTrying is connectWithContext dialling up to tries times in place of connectTries, and
 // waiting wait after each dial that fails, the last one included, in place of connectRetryWait,
-// each wait one timer of dialClock (WithDialClock): every connect but one dials connectTries times
-// connectRetryWait apart and ends that long after its last failed dial, as it always has. The one
-// is a try of a start that waits out refusals of its credential, which dials once with no wait
-// (tries 1, wait 0) and waits between its tries itself (waitOutCredentialRefusals).
+// each wait one timer of dialClock (WithDialClock): every connect but two dials connectTries times
+// connectRetryWait apart and ends that long after its last failed dial, as it always has. One is a
+// start with WithStartDeadline, which dials under a ctx with that deadline and tries until it ends
+// (startDial). The other is a try of a start that waits out refusals of its credential, which
+// dials once with no wait (tries 1, wait 0) and waits between its tries itself
+// (waitOutCredentialRefusals).
 //
 // Every attempt's options hand their callbacks' lines to lines, the one writer the caller built
 // for this connect, and that one writer serves every attempt: an attempt whose dial or handshake

@@ -105,7 +105,7 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 // as every test of the kept lanes needs: the kept subjects are captured by that stream alone.
 func keptClient(t *testing.T) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

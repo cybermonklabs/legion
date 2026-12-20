@@ -22,7 +22,7 @@ import (
 // it is nats.ErrMsgNotFound, and with no stream nats.ErrStreamNotFound.
 func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -73,12 +73,12 @@ var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	responder, err := Dial("request-core-responder", []string{uri}, os.LookupEnv)
+	responder, err := Dial("request-core-responder", []string{uri}, os.LookupEnv, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the responder: %v", err)
 	}

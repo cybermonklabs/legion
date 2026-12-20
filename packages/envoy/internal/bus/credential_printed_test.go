@@ -396,7 +396,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// reconnects, is refused twice and closes the connection (TestANkeyConnectionRefusedTwice-
 		// ClosesAsAtTheMergeBase).
 		server, seedURL := testnats.StartNkeyAuthorizedServer(t, public)
-		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), WithLogger(logs.logger))
+		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), startDeadline(t), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer seeded.Close()
 		_, other := testnats.User(t)

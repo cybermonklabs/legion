@@ -44,7 +44,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 	granting := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, refusing, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 	t.Setenv("NATS_NKEY_SEED", seed)
 	var conn *nats.Conn
 	hooked := false
-	client, err := Connect([]string{uri}, WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, startDeadline(t), WithBeforeCoreSendFlush(func() {
 		hooked = true
 		reconnects := conn.Stats().Reconnects
 		server.Restart(t, granting)
@@ -172,7 +172,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
-		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv)
+		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv, startDeadline(t))
 		if err != nil {
 			t.Fatalf("connect the publisher: %v", err)
 		}
@@ -265,9 +265,9 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
 	}
-	client, err := Connect([]string{uri}, WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, startDeadline(t), WithBeforeCoreSendFlush(func() {
 		restartAndReconnect("the connection to reconnect inside the send")
-		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv)
+		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv, startDeadline(t))
 		if err != nil {
 			t.Fatalf("connect the publisher: %v", err)
 		}
@@ -336,7 +336,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	server, uri := testnats.StartConfig(t, granting, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	var conn *nats.Conn
-	client, err := Connect([]string{uri}, WithBeforeCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, startDeadline(t), WithBeforeCoreSendFlush(func() {
 		reconnects := conn.Stats().Reconnects
 		server.Restart(t, granting)
 		testwait.Until(t, "the connection to reconnect inside the send", func() (nats.Status, bool) {
@@ -346,7 +346,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
-		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv)
+		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv, startDeadline(t))
 		if err != nil {
 			t.Fatalf("connect the publisher: %v", err)
 		}
@@ -448,7 +448,7 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	t.Setenv("NATS_NKEY_SEED", seed)
 	var conn *nats.Conn
 	hooked := false
-	client, err := Connect([]string{uri}, WithAfterCoreSendFlush(func() {
+	client, err := Connect([]string{uri}, startDeadline(t), WithAfterCoreSendFlush(func() {
 		hooked = true
 		server.Stop(t)
 		testwait.Until(t, "the connection to read the stop", func() (nats.Status, bool) {

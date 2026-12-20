@@ -26,7 +26,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	const key = "ses_live"
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri}, WithStreamMessageReads())
+	client, err := Connect([]string{uri}, startDeadline(t), WithStreamMessageReads())
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}

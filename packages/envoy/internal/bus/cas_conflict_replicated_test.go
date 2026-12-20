@@ -194,7 +194,7 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, startDeadline(t), WithReplicas(3))
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
@@ -225,7 +225,7 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, startDeadline(t), WithReplicas(3))
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}

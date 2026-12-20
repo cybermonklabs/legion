@@ -18,7 +18,7 @@ import (
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 		t.Fatalf("put %s: %v", key, err)
 	}
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}

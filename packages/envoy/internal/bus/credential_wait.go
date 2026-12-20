@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -67,10 +68,13 @@ const startTryLateness = time.Second
 //
 // After any other error, a dial's that no wait for the credential repairs, it waits
 // connectRetryWait, the wait after each failed dial of a start without the wait, the tenth too
-// (connectTrying), and such errors count toward connectTries in a row whatever the bound, so no
-// start ends on them sooner than one without the wait would: it ends where that start ends, a
-// second after its tenth failed dial, and a connect begun with little of its bound left, as a later
-// connect of the listener's start can be, still makes those ten tries. A refusal ends such a row.
+// (connectTrying), and such errors count toward tries, connectTries, in a row whatever the bound,
+// so no start ends on them sooner than one without the wait would: it ends where that start ends,
+// a second after its tenth failed dial, and a connect begun with little of its bound left, as a
+// later connect of the listener's start can be, still makes those ten tries. A refusal ends such a
+// row. A start with WithStartDeadline counts no such row (tries is math.MaxInt): ctx, the start's
+// (startDial), carries that deadline, and its end ends the start at once, during a try or a wait,
+// with ctx's error, naming the last refusal.
 // The start ends with the error of its last try at the first of the two limits, naming the last
 // refusal (credentialWaitEnded, withLastRefusal), and at once on an error that no wait repairs
 // (endsStart), with the error it carries, naming the last refusal too.
@@ -78,7 +82,7 @@ const startTryLateness = time.Second
 // refused, when not nil, is told of each refusal as it comes, with the wait before the next try is
 // due, or zero when the start ends on it at once. A wait that ends past the bound ends the start
 // after refused was told of its wait.
-func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next time.Duration), clock startClock, try func() (*Client, error)) (*Client, error) {
+func waitOutCredentialRefusals(ctx context.Context, tries int, bound time.Duration, refused func(err error, next time.Duration), clock startClock, try func() (*Client, error)) (*Client, error) {
 	end := clock.Now().Add(bound)
 	retry := credentialRetryFirst
 	var lastRefusal error
@@ -94,8 +98,10 @@ func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next
 		}
 		if !credentialRefusal(err) {
 			others++
-			<-clock.After(connectRetryWait)
-			if others == connectTries {
+			if !waitedOut(ctx, clock.After(connectRetryWait)) {
+				return nil, withLastRefusal(ctx.Err(), lastRefusal)
+			}
+			if others == tries {
 				return nil, withLastRefusal(err, lastRefusal)
 			}
 			continue
@@ -115,10 +121,22 @@ func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next
 		if refused != nil {
 			refused(err, next)
 		}
-		<-clock.After(next)
+		if !waitedOut(ctx, clock.After(next)) {
+			return nil, withLastRefusal(ctx.Err(), lastRefusal)
+		}
 		if late := clock.Now().Sub(end); late > 0 && (!atBound || late > startTryLateness) {
 			return nil, credentialWaitEnded(bound, err)
 		}
+	}
+}
+
+// waitedOut reports whether wait fired before ctx ended.
+func waitedOut(ctx context.Context, wait <-chan time.Time) bool {
+	select {
+	case <-wait:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -132,8 +150,8 @@ func credentialWaitEnded(bound time.Duration, refusal error) error {
 }
 
 // withLastRefusal is err, the error of the last of connectTries tries in a row that failed other
-// than by a refusal, naming refusal, the last refusal of the credential before them, when there
-// was one.
+// than by a refusal, or of the end of the start's deadline (WithStartDeadline), naming refusal, the
+// last refusal of the credential before it, when there was one.
 func withLastRefusal(err, refusal error) error {
 	if refusal == nil {
 		return err

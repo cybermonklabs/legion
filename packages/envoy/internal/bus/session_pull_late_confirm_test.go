@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,6 +44,17 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	consumers.ackWait = pastTheDeadline(t)
 	drainBegun := make(chan struct{}, 1)
 	consumers.SetDrainObserver(func() { drainBegun <- struct{}{} })
+	// The detach clock holds still from just before the first Detach, so that Detach's flush waits
+	// for the row's cancel however late it comes. Release reads the real clock again, so the
+	// refusal the row requires is nats.go's real bound's: a fake the row moved to the bound would
+	// call a confirmation late under a bound of any length.
+	var heldAt atomic.Pointer[time.Time]
+	consumers.detachClock = clocktest.WithNow(movedAtTheGiveUp(t, clocktest.New(time.Now())), func() time.Time {
+		if at := heldAt.Load(); at != nil {
+			return *at
+		}
+		return time.Now()
+	})
 
 	ctx := testwait.Context(t)
 	const session = "ses_drain_late_confirm"
@@ -64,6 +78,8 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	first, cancelFirst := context.WithCancelCause(rowWait(t))
 	t.Cleanup(func() { cancelFirst(nil) })
 	detached := make(chan error, 1)
+	at := time.Now()
+	heldAt.Store(&at)
 	go func() { detached <- pull.Detach(first) }()
 	testwait.Receive(t, "the first Detach to begin the drain on the frozen link", drainBegun)
 	cancelFirst(errTestCallerStopped)
@@ -97,6 +113,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
 	// Production handOverCtx has no deadline until a stop.
+	heldAt.Store(nil)
 	returned, err := pull.Release(context.Background())
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
 	if err == nil {

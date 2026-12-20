@@ -193,7 +193,7 @@ func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay
 func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	// Not parallel: the call must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 		t.Fatalf("no consumer name for %s", session)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 // clock (relayedJetStream's rows do).
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	client, err := Connect([]string{relay.URL()})
+	client, err := Connect([]string{relay.URL()}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestALostRequestFailsAtTheDropWhileTheReconnectLineIsHeld(t *testing.T) {
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	h := &heldReconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	client, err := Connect([]string{relay.URL()}, startDeadline(t), WithLogger(slog.New(h)))
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	lane, err := Connect([]string{hold.URL()})
+	lane, err := Connect([]string{hold.URL()}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the other client through the handshake hold: %v", err)
 	}
@@ -456,7 +456,7 @@ func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T)
 	// redial the verdict's failure message reads.
 	const role = "reviewer"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+RoleClaimBucket+".$KV."+RoleClaimBucket+"."+role)
-	client, err := Connect([]string{relay.URL()})
+	client, err := Connect([]string{relay.URL()}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -523,7 +523,7 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.
 		claim = `{"holder_session_id":"ses_leader_read_lost"}`
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+RoleClaimBucket)
-	client, err := Connect([]string{relay.URL()})
+	client, err := Connect([]string{relay.URL()}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -565,13 +565,13 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.
 func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{relay.URL()}, startDeadline(t), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -638,7 +638,7 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound
 func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -649,7 +649,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 		t.Fatalf("store a kept copy on %s: %v", subject, err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
-	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{relay.URL()}, startDeadline(t), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -761,7 +761,7 @@ func (r *reconnectAfterTheAnswer) cut(t *testing.T) time.Time {
 func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 	// Not parallel: the request must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -781,7 +781,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 		t.Fatalf("flush the subscriber that never answers: %v", err)
 	}
 	link := newReconnectAfterTheAnswer(t, uri)
-	client, err := Connect([]string{link.proxy.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{link.proxy.URL()}, startDeadline(t), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -823,13 +823,13 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the pull must end within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	link := newReconnectAfterTheAnswer(t, uri)
-	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, startDeadline(t))
 	if err != nil {
 		t.Fatalf("connect session consumers through the proxy: %v", err)
 	}
@@ -1209,7 +1209,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 			if err != nil {
 				t.Fatalf("connect stream owner: %v", err)
 			}
@@ -1237,7 +1237,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			gate := &heldFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
 			// Keep periodic PINGs out of this fixture: the first PING after its dropped PUB
 			// must be the confirming flush, not nats.go's keepalive.
-			client, err := Connect([]string{relay.url}, WithWindowClock(gate), WithPromptReconnect(),
+			client, err := Connect([]string{relay.url}, startDeadline(t), WithWindowClock(gate), WithPromptReconnect(),
 				WithStreamSubjectsRefresh(time.Hour), WithSilentCutDetection(), WithSilentCutPingInterval(time.Duration(1<<63-1)))
 			if err != nil {
 				t.Fatalf("connect through held flush relay: %v", err)
@@ -1409,7 +1409,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
@@ -1417,7 +1417,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
 			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
-			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, startDeadline(t), WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -1472,7 +1472,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
@@ -1480,7 +1480,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
 			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
-			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, startDeadline(t), WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -1721,14 +1721,14 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
 			t.Cleanup(owner.Close)
 			served := form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
-			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, startDeadline(t), WithStreamSubjectsRefresh(time.Hour))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

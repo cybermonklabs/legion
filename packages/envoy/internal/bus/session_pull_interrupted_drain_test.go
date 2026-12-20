@@ -14,6 +14,7 @@ import (
 func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
 	const session = "ses_close_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {

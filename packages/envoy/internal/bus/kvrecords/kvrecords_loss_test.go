@@ -30,7 +30,7 @@ import (
 //
 // At the base, request's nats.go request (RequestWithContext) waits through the drop, since
 // nats.go fails no request that waits for its reply when its connection drops, and the copy waits
-// out its own bound, requestTimeout, and fails at the loss's assertion.
+// out its caller's context, the test's give-up, so the row fails at its wait for the copy's answer.
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	operatorSeed, operatorKey := testnats.User(t)
@@ -87,7 +87,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		_, err := kvrecords.Write(t.Context(), operator, bucket, dir, key)
+		_, err := kvrecords.Write(testwait.Context(t), operator, bucket, dir, key)
 		answered <- answer{err, time.Now()}
 	}()
 	select {

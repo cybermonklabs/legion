@@ -37,7 +37,7 @@ func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	subscriber, err := bus.Dial("role-subscriber", []string{uri}, os.LookupEnv)
+	subscriber, err := bus.Dial("role-subscriber", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect subscriber: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the re-sent subscription: %v", err)
 	}
-	publisher, err := bus.Dial("refusal-publisher", []string{uri}, os.LookupEnv)
+	publisher, err := bus.Dial("refusal-publisher", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	if err := client.Conn.FlushWithContext(flushes); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
-	publisher, err := bus.Dial("resend-publisher", []string{uri}, os.LookupEnv)
+	publisher, err := bus.Dial("resend-publisher", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -31,9 +32,10 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
-// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait, WithRedialWait and
+// WithStartDeadline. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -115,6 +117,9 @@ type connectOpts struct {
 	reconnectWait    time.Duration
 	requestWait      time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
+	// startDeadline is WithStartDeadline's end of a start in the foreground, zero for a start of
+	// connectTries tries.
+	startDeadline time.Time
 }
 
 // connectionSettings is what every connection of a client applies after envoy's own options
@@ -551,6 +556,34 @@ func WithClock(c clock.Clock) DialOption {
 // is: no deployment sets it, and no caller outside a test may.
 func WithDialClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.dialClock = c }
+}
+
+// WithStartDeadline has a start in the foreground, Dial's or a client constructor's, try until end
+// rather than connectTries times: it dials under a context with that deadline, waits
+// connectRetryWait on its dial clock after each try that fails, as before, and ends at end with
+// context.DeadlineExceeded, cutting a try still in its dial or handshake (connectTrying). Each try
+// keeps connectTimeout, or what remains of end when that is less: nats.go keeps a connection's
+// timeout for every reconnect handshake it makes later, so a longer one would hold each of those.
+// A start that waits out refusals of its credential (WithCredentialWait) stops counting the tries
+// that failed otherwise, and ends at end too (waitOutCredentialRefusals). A zero end is no
+// deadline. A start in the background (WithConnectInBackground) dials nothing in the foreground and
+// ignores it, and so does a recovery's replacement dial (ensureConnWithContext), which its
+// caller's context bounds. A test's start gives it the test's give-up, so a server that answers its
+// handshake late fails no start the give-up is still far from, and one that never answers ends the
+// start at the give-up; no deployment sets it, and a production start keeps its connectTries tries.
+func WithStartDeadline(end time.Time) DialOption {
+	return func(o *connectOpts) { o.startDeadline = end }
+}
+
+// startDial is the context a start dials under and the tries it makes: until WithStartDeadline's
+// end for a start in the foreground that names one, else connectTries with no deadline. Its caller
+// releases the context once the start has ended: a start that connected holds nothing of it.
+func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
+	if o.background || o.startDeadline.IsZero() {
+		return context.Background(), func() {}, connectTries
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), o.startDeadline)
+	return ctx, cancel, math.MaxInt
 }
 
 // WithReconnectWait has every connection the client makes, the first and each one it dials to
@@ -1107,7 +1140,8 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait, WithRedialWait
+// and WithStartDeadline.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -1133,8 +1167,10 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
+	ctx, cancel, tries := opts.startDial()
+	defer cancel()
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectTrying(ctx, tries, connectRetryWait, opts.dialClock, lines, name, dialled, allOf(settings, first), dialer, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -1196,12 +1232,13 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 // of its tries a client of its own whose start dials once (startClient) and whose check then runs
 // (WithStartCheck, checkedStart), and logs each refusal at WARN with the wait that follows it. A
 // try whose dial failed otherwise counts toward the ten tries in a row of a start without the
-// wait, whatever the bound; a try whose install (an owning client's ensure of the stream among it)
-// or start check failed otherwise ends the start at once (endsStart), as such a failure ends a
-// start without the wait: no wait repairs a stream the server will not take, and the ensure's
-// hang guard has already waited out its whole bound. Every other start in the foreground is one
-// startClient that dials up to connectTries times, connectRetryWait after each dial that fails, and
-// whose check then runs. A start in the foreground that got in reports it to WithCredentialWait's
+// wait, whatever the bound, and a start with WithStartDeadline tries on until its end; a try whose
+// install (an owning client's ensure of the stream among it) or start check failed otherwise ends
+// the start at once (endsStart), as such a failure ends a start without the wait: no wait repairs
+// a stream the server will not take, and the ensure's hang guard has already waited out its whole
+// bound. Every other start in the foreground is one startClient that dials up to connectTries
+// times, or until WithStartDeadline's end, connectRetryWait after each dial that fails, and whose
+// check then runs. A start in the foreground that got in reports it to WithCredentialWait's
 // admitted before newClient returns.
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	urls, err := checkedNATSURLs(configured)
@@ -1220,23 +1257,25 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	ctx, cancel, tries := opts.startDial()
+	defer cancel()
 	if opts.background {
-		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := startClient(ctx, urls, ownsStream, opts, settings, dialer, tries, connectRetryWait)
 		return client, err
 	}
-	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
+	client, err := credentialStart(ctx, tries, urls, ownsStream, opts, settings, dialer)
 	if err == nil && opts.credentialAdmitted != nil {
 		opts.credentialAdmitted()
 	}
 	return client, err
 }
 
-// credentialStart is newClient's start in the foreground: one checkedStart of up to connectTries
+// credentialStart is newClient's start in the foreground under ctx: one checkedStart of up to tries
 // dials without WithCredentialWait's bound, and the start that waits out refusals of the
-// credential with it.
-func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
+// credential with it, whose tries that fail otherwise count to tries too.
+func credentialStart(ctx context.Context, tries int, urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		client, _, err := checkedStart(ctx, urls, ownsStream, opts, settings, dialer, tries, connectRetryWait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -1258,8 +1297,8 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			opts.credentialRefused(err)
 		}
 	}
-	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
-		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
+	return waitOutCredentialRefusals(ctx, tries, opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
+		client, failedAt, err := checkedStart(ctx, urls, ownsStream, opts, settings, dialer, 1, 0)
 		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
 			return nil, endsStart{err}
 		}
@@ -1282,8 +1321,8 @@ const (
 // start or of the check and the step that failed; a client whose check failed is closed first, and
 // checkedStart returns once its close's callbacks and recovery have run, or, when one hangs, once
 // closeSettled's bound has passed and it has logged a WARN (closeFailedStart).
-func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
+func checkedStart(ctx context.Context, urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+	client, failedAt, err := startClient(ctx, urls, ownsStream, opts, settings, dialer, tries, wait)
 	if err != nil || opts.startCheck == nil {
 		return client, failedAt, err
 	}
@@ -1299,11 +1338,11 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 // the stream (ensureStreamWithConfig) and then starts its keeper (startKeeper): once install has
 // returned, or, connecting in the background (WithConnectInBackground), in the first connection's
 // reconnect hook once its ensure has succeeded (startKeeperOnce), so its keeper runs no pass
-// before that ensure. A start in the foreground dials up to tries times, waiting wait on the
-// client's dial clock (WithDialClock) after each dial that fails (connectTrying), and one that
+// before that ensure. A start in the foreground dials under ctx up to tries times, waiting wait on
+// the client's dial clock (WithDialClock) after each dial that fails (connectTrying), and one that
 // fails stops the client it made before it closes the connection, so nothing of a failed try runs
 // on: the next try of a start that waits out refusals makes a client afresh.
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+func startClient(ctx context.Context, urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
 		urls:                        urls,
 		name:                        connectionName(opts.name),
@@ -1356,7 +1395,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	}
 	lines := newCallbackLines(c.log(), c.name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+		return connectTrying(ctx, tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true

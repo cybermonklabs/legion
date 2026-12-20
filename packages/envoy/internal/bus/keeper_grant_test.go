@@ -56,7 +56,7 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	k.logs = captureLogs()
 	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := ConnectOwningStream([]string{k.relay.URL()}, WithReplicas(3), WithKeptBuckets(buckets...),
+	client, err := ConnectOwningStream([]string{k.relay.URL()}, startDeadline(t), WithReplicas(3), WithKeptBuckets(buckets...),
 		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))
 	if err != nil {
 		t.Fatalf("start the keeper's client: %v", err)
