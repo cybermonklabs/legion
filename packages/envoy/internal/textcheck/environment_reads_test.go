@@ -1,5 +1,8 @@
 package textcheck
 
+//ci:reads packages/envoy/cmd/intake-receiver/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the receiver command
+//ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
+
 import (
 	"fmt"
 	"go/ast"
@@ -154,21 +157,29 @@ func writeFile(t *testing.T, name, contents string) string {
 	return path
 }
 
-// Dispatch reads its environment in one place: processSettings, over the settings table. Any
-// other reference to the process environment under cmd/dispatch or internal/dispatch is a reader
-// the table, `envoy-dispatch settings` and the generated configuration reference do not list, but
-// a test-support package's (testSupport), which only test files import.
+// Each program reads its environment at one entry point before its settings table.
+// Product packages receive validated values, never an unrestricted environment reader.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
-	reads, supportImporters, err := environmentReads(filepath.Join("..", "..", "cmd", "dispatch"), filepath.Join("..", "dispatch"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"../../cmd/dispatch/settings.go os.LookupEnv"}; !slices.Equal(reads, want) {
-		t.Errorf("environment reads outside the settings table: %q, want only %q (processSettings). Add the variable as a row of the settings table in cmd/dispatch/settings_<feature>.go and hand its reader the value", reads, want)
-	}
-	if len(supportImporters) > 0 {
-		t.Errorf("non-test files import a test-support package (%s), which reads the environment outside the settings table: %q", strings.Join(slices.Sorted(maps.Keys(testSupport)), ", "), supportImporters)
+	for _, row := range []struct {
+		name           string
+		roots, allowed []string
+	}{
+		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv"}},
+		{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reads, supportImporters, err := environmentReads(row.roots...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reads, row.allowed) {
+				t.Errorf("environment reads outside the settings table: %q, want only %q", reads, row.allowed)
+			}
+			if len(supportImporters) > 0 {
+				t.Errorf("non-test files import environment-reading test support: %q", supportImporters)
+			}
+		})
 	}
 }
 
