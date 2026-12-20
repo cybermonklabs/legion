@@ -57,7 +57,7 @@ import { issueStatuses, openIssueStatuses, statusText } from "../project/board-m
 import { useCachedAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
+import { dialogOpen, useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { HeaderPullRequest } from "./HeaderPullRequest";
@@ -190,12 +190,18 @@ export function IssueHeader({
    *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
+  const followersList = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!subscribersOpen) return;
     const close = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event) || dialogOpen()) {
+        return;
+      }
+      const focusInList = followersList.current?.contains(document.activeElement) === true;
       event.preventDefault();
       setSubscribersOpen(false);
+      if (focusInList) moreButton.current?.focus({ preventScroll: true });
     };
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
@@ -558,11 +564,12 @@ export function IssueHeader({
               onRevealSidebar?.();
             }}
             setParentDisabled={isClosed}
+            triggerRef={moreButton}
           />
         </span>
       </div>
       {subscribersOpen ? (
-        <div className="mt-2">
+        <div className="mt-2" ref={followersList}>
           <SubscribedAgents
             onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
             ownerLabel={issue.key}

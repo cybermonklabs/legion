@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
 
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
@@ -20,6 +20,7 @@ export function IssueHeaderMenu({
   onAgentsFollowing,
   onSetParent,
   setParentDisabled,
+  triggerRef,
 }: {
   /** How many agents follow the issue; undefined while the page's read of them has not
    *  answered, or failed. */
@@ -27,13 +28,13 @@ export function IssueHeaderMenu({
   issueKey: string;
   onAgentsFollowing: () => void;
   onSetParent: () => void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
   setParentDisabled: boolean;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const panel = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  usePanelDismiss({ onOpenChange: setOpen, open, panelRef: panel, triggerRef: trigger });
+  usePanelDismiss({ onOpenChange: setOpen, open, panelRef: panel, triggerRef });
   const item = `rounded-md px-2 py-1 text-left ${surfaceMutedHoverBg} disabled:cursor-not-allowed disabled:opacity-50`;
   const choose = (act: () => void) => () => {
     setOpen(false);
@@ -51,7 +52,7 @@ export function IssueHeaderMenu({
         // on it reached 6 px into Close issue's (step 9's review, fix 7).
         className={`${dsGhostControl} max-md:w-9 max-md:justify-center`}
         onClick={() => setOpen((was) => !was)}
-        ref={trigger}
+        ref={triggerRef}
         title="More"
         type="button"
       >
