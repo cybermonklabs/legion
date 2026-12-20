@@ -8,6 +8,11 @@
 //
 //	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //	ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --bazel-results <dir> [--bazel-results <dir>...] --unit <unit> --commit <sha> --project <key> [--deadline <time>]
+//	ci-report --bazel-selection <file> --commit <sha> --project <key> [--deadline <time>]
+//
+// The last two are its Bazel modes, which the last paragraph describes; the rest of this comment
+// describes the first two, its spec-file modes.
 //
 // The job is --job, or the job of the job's check run, named --check-run-name, which
 // checkrunjob.JobOf maps with the jobs of --workflow, the workflow file that the job ran, read from
@@ -142,6 +147,34 @@
 // cannot be written ends the run: each result stored before it stays stored, and no later check
 // gets a call. For a refused tree it writes each problem with its file and line, the first one
 // first, as Dispatch names that first one when it refuses a result of the tree.
+//
+// A Bazel mode reports what Bazel itself recorded, per test target, and never a job's conclusion.
+// With --bazel-results, given once for each invocation directory the job's capture wrote
+// (bep.json, test-results.jsonl, configs.json, testlogs/, and go-cases.jsonl with cases/; the
+// directory's base name is the invocation, and no two directories share one), it reads each
+// invocation's results and summaries (readBazelResults) into batches of
+// citarget.TargetReportInput for --unit, each under Dispatch's body bound, and sends each with
+// POST ${DISPATCH_URL%/}/api/v1/projects/<key>/ci-targets. With --bazel-selection, a file of the
+// selector's snapshots, one per declared configuration set (readSelectionFile), it sends each as
+// citarget.SelectionReportInput with POST .../ci-selections, its commit set to --commit and the
+// rest as the file gives it. It sends each body itself, as JSON with the bearer
+// DISPATCH_RESULTS_TOKEN holds, renewed as for a dispatch command's call (jobToken.forRequest), and
+// runs no dispatch command. --commit is required and only format-checked. A directory with no
+// build events, whose capture is partial, malformed or disagrees with itself, or that holds no
+// test result gives one line with outcome unknown, and nothing of that invocation is sent, never
+// a part of it or an empty report; the other directories still report. A test Bazel aborted, and
+// so posted no result of, is in no report. Each report gets one line, with check "Bazel report
+// <n> of <invocation>" or "Bazel selection configuration \"<c>\"" and exit null: reported, with
+// the stored report's id, for 201 {"id"}; not_reported, with a notice on standard error that
+// names the method and path and no host, for Dispatch's own router's 404 NOT_FOUND "no route for
+// …", the answer of a Dispatch older than the routes, which stored nothing; and failed for every
+// other answer, whose why names its status, code and words, for a 2xx with no id, and for a
+// request that got no whole answer, whose outcome is unknown. --deadline, an RFC 3339 time, is
+// the reporter's total deadline: no request starts at or after it, a request still out then is
+// ended, and each report it did not finish has a failed line that names it. A Bazel mode exits 0
+// when each report was reported or not_reported; 1 when one failed or was not sent, an invocation
+// was unknown, or a line could not be written; and 2, with no request, for arguments it does not
+// take, a DISPATCH_URL or DISPATCH_RESULTS_TOKEN it cannot use, or a selection file it refuses.
 package main
 
 import (
@@ -172,7 +205,9 @@ import (
 )
 
 const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
+       ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+       ci-report --bazel-results <dir> [--bazel-results <dir>...] --unit <unit> --commit <sha> --project <key> [--deadline <time>]
+       ci-report --bazel-selection <file> --commit <sha> --project <key> [--deadline <time>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
@@ -191,16 +226,31 @@ again, and Dispatch keeps each result and decides the state from all of them.
 At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
 
+With --bazel-results, once for each invocation directory the job's capture wrote, it sends
+Bazel's own record of each test target of each invocation, per --unit, with
+POST <DISPATCH_URL>/api/v1/projects/<key>/ci-targets; with --bazel-selection, each snapshot
+of the selector's file, its commit set to <sha>, with POST .../ci-selections. It sends them
+itself with the bearer DISPATCH_RESULTS_TOKEN holds, and runs no dispatch command. A
+directory with no build events, a partial, malformed or self-contradictory capture, or no
+test result gives one line with outcome unknown, and nothing of that invocation is sent.
+Dispatch's own 404 NOT_FOUND "no route for ..." gives not_reported, with a notice: that
+Dispatch does not serve the route yet. With --deadline, an RFC 3339 time, no request starts
+at or after it, a request still out then is ended, and each report not finished fails.
+
 Exit status:
   0  each call stored its result, or no check of the job had a test that ran or a listed
-     outcome, or the check run maps to no job
+     outcome, or the check run maps to no job; in a Bazel mode, each report was stored or
+     its route is not served yet
   1  a call of the dispatch command failed, or a line could not be written on standard
      output: each result stored before it stays stored, and no later check gets a call;
      a call not made for want of a new token of the job is a failed call, and a test that
-     two of the reports hold fails the run
+     two of the reports hold fails the run; in a Bazel mode, a report failed or was not
+     sent before --deadline, or an invocation gave no report (unknown)
   2  no call was made: an argument it does not take, a workflow file it cannot read, or a
      commit, a spec directory, a report, an outcomes file or a tree of spec files that it
-     cannot read, that is over a bound of the spec set, or that the graph logic refuses`
+     cannot read, that is over a bound of the spec set, or that the graph logic refuses;
+     in a Bazel mode, a DISPATCH_URL or DISPATCH_RESULTS_TOKEN it cannot use, or a
+     selection file it refuses`
 
 // prefix is the fixed text that starts every line the command prints but the usage and the JSON
 // lines.
@@ -236,11 +286,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var reports reportFiles
 	flags.Var(&reports, "report", "a go test -json file of the job, given once for each file")
 	outcomesFlag := flags.String("outcomes-file", "", "a file of one line <check id>=<step outcome> for each check, in place of --report")
-	commitFlag := flags.String("commit", "", "the commit the results are for, whose spec files it reads; the checkout's HEAD when left out")
+	commitFlag := flags.String("commit", "", "the commit the results are for; spec-file modes read its spec files and default to the checkout's HEAD, Bazel modes require it and only check its form")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
 	cliFlag := flags.String("dispatch-cli", "dispatch", "the dispatch command, split at white space")
-	if code, ok := parse(flags, args, stderr, "dir", "project"); !ok {
+	var bazelResults bazelDirs
+	flags.Var(&bazelResults, "bazel-results", "one invocation directory of the job's Bazel capture, given once for each, in place of --dir")
+	flags.String("bazel-selection", "", "a JSON file of the selector's snapshots, one per declared configuration set, in place of --dir")
+	flags.String("unit", "", "the CI unit of --bazel-results")
+	flags.String("deadline", "", "the reporter's total deadline in a Bazel mode, an RFC 3339 time")
+	if code, ok := parse(flags, args, stderr); !ok {
 		return code
+	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if given["bazel-results"] || given["bazel-selection"] {
+		report, ok := bazelArgs(flags, given, stderr)
+		if !ok {
+			return 2
+		}
+		report.getenv, report.client = os.Getenv, http.DefaultClient
+		return runBazelReports(report, stdout, stderr)
+	}
+	for _, name := range []string{"unit", "deadline"} {
+		if given[name] {
+			say(stderr, "--%s goes only with --bazel-results or --bazel-selection", name)
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+	}
+	if !requireFlags(flags, stderr, "dir", "project") {
+		return 2
 	}
 	if problem := checkrunjob.JobFlagsProblem(*job, *checkRun, *workflowFlag); problem != "" {
 		say(stderr, "%s", problem)
@@ -368,11 +443,11 @@ func say(w io.Writer, format string, args ...any) {
 }
 
 // parse reads args into flags and answers whether the command goes on and, when it does not, its
-// exit status: 0 for -h, and 2 for a flag it does not take, an argument besides the flags or a
-// required flag left empty, each with one line naming the case, then the usage. The flag package
-// would print a parse error with the argument in it as it is, so parse prints nothing through it
-// and writes the error through runnerlog.Say.
-func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...string) (int, bool) {
+// exit status: 0 for -h, and 2 for a flag it does not take or an argument besides the flags, each
+// with one line naming the case, then the usage. The flag package would print a parse error with
+// the argument in it as it is, so parse prints nothing through it and writes the error through
+// runnerlog.Say.
+func parse(flags *flag.FlagSet, args []string, stderr io.Writer) (int, bool) {
 	flags.SetOutput(io.Discard)
 	err := flags.Parse(args)
 	switch {
@@ -384,14 +459,22 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	case flags.NArg() > 0:
 		say(stderr, "takes no argument but its flags, got %q", flags.Arg(0))
 	default:
-		missing := slices.IndexFunc(required, func(name string) bool { return flags.Lookup(name).Value.String() == "" })
-		if missing < 0 {
-			return 0, true
-		}
-		say(stderr, "--%s is required", required[missing])
+		return 0, true
 	}
 	fmt.Fprintln(stderr, usage)
 	return 2, false
+}
+
+// requireFlags reports whether each flag of required has a value, and where one is left out or
+// given empty writes the line that names the first such, in required's order, then the usage.
+func requireFlags(flags *flag.FlagSet, stderr io.Writer, required ...string) bool {
+	missing := slices.IndexFunc(required, func(name string) bool { return flags.Lookup(name).Value.String() == "" })
+	if missing < 0 {
+		return true
+	}
+	say(stderr, "--%s is required", required[missing])
+	fmt.Fprintln(stderr, usage)
+	return false
 }
 
 // oneSource reports whether the flags give the job's outcomes one way: --report, once or more, or
@@ -413,7 +496,7 @@ func oneSource(stderr io.Writer, reports []string, outcomes string) bool {
 
 // reportFiles is the value of --report: the job's go test -json files, in the order the flags give
 // them. A value that is empty names no file and adds none, so a step that passes the flag from an
-// empty variable gives no --report, as parse reads a required flag given empty.
+// empty variable gives no --report, as requireFlags reads a required flag given empty.
 type reportFiles []string
 
 func (r *reportFiles) String() string { return strings.Join(*r, " ") }

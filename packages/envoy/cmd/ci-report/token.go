@@ -63,27 +63,54 @@ func newJobToken(getenv func(string) string, client *http.Client) *jobToken {
 
 // forCall answers the environment of a call that starts at now: env as it is while the token held
 // lasts callBound and renewMargin past now, and otherwise env with resultsToken set to a new token
-// of the job (request), which it keeps for every later call. It writes the new token's mask on
-// stderr before the token reaches any call, since standard output holds the JSON lines alone and
-// the runner reads a workflow command on either stream, and then a line that names both exps. A
-// request that fails is its error, which names the token endpoint, and a later call asks again.
+// of the job (renew).
 func (j *jobToken) forCall(env []string, now time.Time, stderr io.Writer) ([]string, error) {
-	if j.exp.IsZero() || j.exp.Sub(now) >= callBound+renewMargin {
+	renewed, err := j.renew(now, stderr)
+	if err != nil {
+		return nil, err
+	}
+	if !renewed {
 		return env, nil
+	}
+	env = slices.DeleteFunc(slices.Clone(env), func(variable string) bool {
+		return strings.HasPrefix(variable, resultsToken+"=")
+	})
+	return append(env, resultsToken+"="+j.current()), nil
+}
+
+// forRequest is the token a Bazel report's request that starts at now presents: the token held,
+// or a new token of the job where the one held would not last callBound and renewMargin past now
+// (renew), which outlasts the request's reportBound.
+func (j *jobToken) forRequest(now time.Time, stderr io.Writer) (string, error) {
+	if _, err := j.renew(now, stderr); err != nil {
+		return "", err
+	}
+	return j.current(), nil
+}
+
+// current is the value the run holds now: the last token renew got, else the one it started with.
+func (j *jobToken) current() string { return j.held[len(j.held)-1] }
+
+// renew asks GitHub's token endpoint for a new token of the job (request) where the token held
+// would not last callBound and renewMargin past now, keeps it for every later call, and answers
+// whether it did. It writes the new token's mask on stderr before the token reaches any call,
+// since standard output holds the JSON lines alone and the runner reads a workflow command on
+// either stream, and then a line that names both exps. A request that fails is its error, which
+// names the token endpoint, and a later call asks again.
+func (j *jobToken) renew(now time.Time, stderr io.Writer) (bool, error) {
+	if j.exp.IsZero() || j.exp.Sub(now) >= callBound+renewMargin {
+		return false, nil
 	}
 	token, exp, err := j.request()
 	if err != nil {
-		return nil, fmt.Errorf("the job's token expires at %s, less than %s after the call starts, and the request of a new one from GitHub's token endpoint failed: %w; this check got no call, and a later check's call asks again",
+		return false, fmt.Errorf("the job's token expires at %s, less than %s after the call starts, and the request of a new one from GitHub's token endpoint failed: %w; this check got no call, and a later check's call asks again",
 			j.exp.UTC().Format(time.RFC3339), callBound+renewMargin, err)
 	}
 	fmt.Fprintf(stderr, "::add-mask::%s\n", token)
 	say(stderr, "the job's token expires at %s, less than %s after the call starts, so GitHub's token endpoint gave a new one, which expires at %s",
 		j.exp.UTC().Format(time.RFC3339), callBound+renewMargin, exp.UTC().Format(time.RFC3339))
 	j.exp, j.held = exp, append(j.held, token)
-	env = slices.DeleteFunc(slices.Clone(env), func(variable string) bool {
-		return strings.HasPrefix(variable, resultsToken+"=")
-	})
-	return append(env, resultsToken+"="+token), nil
+	return true, nil
 }
 
 // request asks GitHub's token endpoint for a new token of the job for j.audience, as GitHub's

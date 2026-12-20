@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "ci-report_lib",
     srcs = [
+        "bazel.go",
+        "bazel_run.go",
         "files.go",
         "main.go",
         "outcomes.go",
@@ -15,6 +17,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/checkrunjob",
+        "//packages/envoy/internal/dispatch/citarget",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/runnerlog",
@@ -30,6 +33,7 @@ go_binary(
 go_test(
     name = "ci-report_test",
     srcs = [
+        "bazel_test.go",
         "helpers_test.go",
         "main_test.go",
         "record_test.go",
@@ -65,6 +69,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/citarget",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/githubtest",

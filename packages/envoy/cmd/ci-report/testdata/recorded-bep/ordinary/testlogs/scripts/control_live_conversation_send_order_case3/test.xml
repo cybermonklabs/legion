@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="scripts/control_live_conversation_send_order_case3" tests="1" failures="0" errors="0">
+    <testcase name="scripts/control_live_conversation_send_order_case3" status="run" duration="105" time="105"></testcase>
+      <system-out>
+Generated test.log (if the file is not UTF-8, then this may be unreadable):
+<![CDATA[exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //scripts:control_live_conversation_send_order_case3
+-----------------------------------------------------------------------------
+patching file packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
+Hunk #1 succeeded at 340 (offset 6 lines).
+Hunk #2 succeeded at 413 (offset 3 lines).
+Hunk #3 succeeded at 476 (offset 4 lines).]]>
+      </system-out>
+    </testsuite>
+</testsuites>

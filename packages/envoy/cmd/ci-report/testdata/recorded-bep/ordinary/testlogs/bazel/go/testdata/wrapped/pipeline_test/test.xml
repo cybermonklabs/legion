@@ -1,0 +1,5 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.020" name="bazel/go/testdata/wrapped/pipeline_test_inner.TestTools" timestamp="2026-12-19T21:54:37.229Z">
+		<testcase classname="pipeline_test_inner" name="TestTools" time="0.020"></testcase>
+	</testsuite>
+</testsuites>
