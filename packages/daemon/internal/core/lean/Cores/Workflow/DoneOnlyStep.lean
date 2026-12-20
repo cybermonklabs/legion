@@ -164,6 +164,7 @@ theorem pre_noNew {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     rw [emit_eq]
     exact NoNew.same ih rfl rfl
   | rows rows hp ih => exact NoNew.same ih rfl rfl
+  | told told hp ih => exact NoNew.same ih rfl rfl
   | lateReview ti entry c row hp ih =>
     rename_i st
     obtain ⟨L, hL⟩ := tellLateReview_state st ti entry c row

@@ -4384,17 +4384,89 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// m's own tester fails m, whose passed head is on the base: m's defect is recorded and m goes past its
-			// tester, standing on main; a Go that refuses it answers one refusal.
+			// m's own tester fails m, whose passed head is on the base: m's defect is recorded, the tester is
+			// told once that its fail stands and the work is on main (tellFailStands, spec v135 "Work on main"),
+			// and m goes past its tester, standing on main; a Go that refuses it answers one refusal.
 			name:   "own_testers_failure_of_work_on_main_stands",
 			start:  ownTesterOnMain(),
 			events: []workflow.Event{workflow.NewReport(200, ownTesterFails())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "m's own tester's failure of merged m", effects[0], workflow.EffectRecordDefect, workflow.EffectNotice,
-					workflow.EffectEndStep)
+				wantKinds(t, "m's own tester's failure of merged m", effects[0], workflow.EffectRecordDefect,
+					workflow.EffectRoleMessage, workflow.EffectNotice, workflow.EffectEndStep)
 				if m := states[0].Tasks[0]; m.State != workflow.TaskPassed || m.Pass != 0 || effects[0][0].Defect.Task != "m" {
 					t.Fatalf("the failure left m %s at Pass %d, recording %q's defect; want m passed at Pass 0 and its own defect", m.State,
 						m.Pass, effects[0][0].Defect.Task)
+				}
+				if to := effects[0][1].Message.To; to != "t" {
+					t.Fatalf("the failure told %q; want m's tester t", to)
+				}
+			},
+		},
+		{
+			// INFRA-3570 spec v135, "A review round": m's own reviewer passes m, whose passed head is on the base,
+			// while GitHub requests changes on m's own pull request. The report alone decides: nothing is
+			// recorded, the reviewer is told once that the request decides nothing, and m moves past its review,
+			// its run ending passed, done. A Go that lets GitHub decide returns m to its implementer.
+			name:   "reviewers_pass_of_work_on_main_beside_a_request_moves_on",
+			start:  ownReviewerOnMain(workflow.DecisionChangesRequested, true),
+			events: []workflow.Event{workflow.NewReport(200, ownReviewerReport(workflow.VerdictPass))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "m's reviewer's pass of merged m beside a request", effects[0], workflow.EffectRoleMessage,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				msg, end := effects[0][0].Message, effects[0][2].Step
+				if msg.To != "v" || !strings.Contains(msg.Body, "does not decide this step") || end.Result != workflow.ResultPassed {
+					t.Fatalf("the pass told %q %q and ended %q; want v told the request decides nothing, the run passed", msg.To,
+						msg.Body, end.Result)
+				}
+				if m := states[0].Tasks[0]; m.State != workflow.TaskDone || m.Pass != 0 ||
+					!slices.Equal(states[0].Told, []workflow.Told{{Kind: "attestation-failure-on-main",
+						Key: "LEG-7:3:m:1:0:task m's pull request:m1"}}) {
+					t.Fatalf("the pass left m %s at Pass %d, told %v; want m done at Pass 0 and one told record", m.State, m.Pass,
+						states[0].Told)
+				}
+			},
+		},
+		{
+			// INFRA-3570 spec v135, "Work on main": m's own reviewer fails m, whose passed head is on the base,
+			// while GitHub approves m. The fail is taken, not refused FAILED_TASKS_NEED_REJECTION: one defect of
+			// m with the key of the failure of m's work on main (failureKey: issue, generation, m, m's own pull
+			// request, m's head on main), the reviewer told once that its fail stands, and m goes on, its run
+			// ending failed. A Go that lets the approval decide refuses it.
+			name:   "reviewers_fail_of_work_on_main_records_one_keyed_defect",
+			start:  ownReviewerOnMain(workflow.DecisionApproved, true),
+			events: []workflow.Event{workflow.NewReport(200, ownReviewerReport(workflow.VerdictFail, "m"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "m's reviewer's fail of merged m beside an approval", effects[0], workflow.EffectRecordDefect,
+					workflow.EffectRoleMessage, workflow.EffectNotice, workflow.EffectEndStep)
+				d, msg, end := effects[0][0].Defect, effects[0][1].Message, effects[0][3].Step
+				if d.Task != "m" || d.Role != workflow.Reviewer || d.Head != "m1" || d.FailureKey != "LEG-7:3:m:o/r#12:m1" {
+					t.Fatalf("the fail recorded %+v; want m's defect by the reviewer at m1 keyed LEG-7:3:m:o/r#12:m1", d)
+				}
+				if msg.To != "v" || !strings.Contains(msg.Body, "stands") || end.Result != workflow.ResultFailed ||
+					len(states[0].Told) != 1 {
+					t.Fatalf("the fail told %q %q under %v and ended %q; want v told once its fail stands, the run failed", msg.To,
+						msg.Body, states[0].Told, end.Result)
+				}
+			},
+		},
+		{
+			// LEGION's ruling of 2026-12-20 12:42:04Z: a reviewer may send a verdict on any task, and the core
+			// reads it only for a task whose own work is on main. m's is not, so its reviewer's fail beside an
+			// approval of m answers as the same report with no verdict: no refusal, and the approval moves m on.
+			// A Go that reads the verdict refuses it FAILED_TASKS_NEED_REJECTION.
+			name:   "reviewers_verdict_on_work_not_on_main_is_read_as_none",
+			start:  ownReviewerOnMain(workflow.DecisionApproved, false),
+			events: []workflow.Event{workflow.NewReport(200, ownReviewerReport(workflow.VerdictFail))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				none, noneEffects := goAnswers(ownReviewerOnMain(workflow.DecisionApproved, false),
+					[]workflow.Event{workflow.NewReport(200, ownReviewerReport(""))})
+				if !slices.Equal(kinds(effects[0]), kinds(noneEffects[0])) ||
+					!reflect.DeepEqual(states[0].Tasks, none[0].Tasks) || !reflect.DeepEqual(states[0].Evidence, none[0].Evidence) {
+					t.Fatalf("the fail verdict answered %v with tasks %+v and evidence %+v; want %v, %+v and %+v as with none",
+						kinds(effects[0]), states[0].Tasks, states[0].Evidence, kinds(noneEffects[0]), none[0].Tasks, none[0].Evidence)
+				}
+				if slices.Contains(kinds(effects[0]), workflow.EffectRefuse) {
+					t.Fatalf("the fail verdict was refused: %+v", effects[0])
 				}
 			},
 		},
@@ -5157,6 +5229,30 @@ func ownTesterFails() workflow.Report {
 	return workflow.Report{Key: "test-1", Claim: "t", Role: workflow.Tester, Task: "m", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "m1", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: caseFailBody, Record: "rec-test", Version: 1,
 		Session: "s-test"}
+}
+
+// ownReviewerOnMain: m implements at 1 and reviews itself at 2, its passed head m1 on the base where onMain holds, its
+// own pull request o/r#12 open at m1, and its reviewer's row holding a decision of state at m1.
+func ownReviewerOnMain(state string, onMain bool) workflow.State {
+	return workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "m1", Repo: "o/r", Number: 12, Task: "m",
+			MergeState: workflow.MergeStateClean},
+		Tasks: []workflow.Task{{ID: "m", At: 2, State: workflow.TaskRunning, PassedHead: "m1", PassedHeadOnMain: onMain, JoinedHead: "m1",
+			JoinedInputs: []workflow.Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: workflow.PullRequestOpen,
+			PullHead: "m1", PullRepo: "o/r", PullNumber: 12, Line: []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true, Type: workflow.TypeImplementation},
+				{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true, Type: workflow.TypeReview}}}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},
+			{Task: "m", Place: 2, Role: workflow.Reviewer, Claim: "v", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Commit: "m1", Completed: 50},
+			{Task: "m", Place: 2, Role: workflow.Reviewer, Decision: workflow.ReviewDecision{State: state, Head: "m1", Body: "review body"}}}}
+}
+
+// ownReviewerReport is m's reviewer's completion at m1 with verdict, naming failed.
+func ownReviewerReport(verdict string, failed ...string) workflow.Report {
+	return workflow.Report{Key: "rev-1", Claim: "v", Role: workflow.Reviewer, Task: "m", Generation: 3, Serving: 3, Entry: 1,
+		Commit: "m1", Verdict: verdict, Summary: "review", Body: caseReviewBody, Record: "rec-rev", Version: 1, Session: "s-rev",
+		FailedTasks: failed}
 }
 
 // heldOverMergedFail: t waits for attestation at its tester, its line merging after it; its tester failed a, whose passed
