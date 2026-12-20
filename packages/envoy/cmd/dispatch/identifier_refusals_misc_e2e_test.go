@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -511,10 +513,14 @@ func famMiscAssertRenameToLegacySlug(t *testing.T, h *identifierRefusalsHarness,
 // each case compares B's answer there with B-own's, B's on a copy of that database taken before H
 // first booted on it, which B alone migrates (famMiscReference, compareWithOwn). An entry whose
 // route upgraded cannot serve runs on a pair of its own, H migrating that pair's database and B
-// serving it beside H, with B-own on that database's copy. The harness's long-lived stacks hold
-// most of the Dispatch process slots (testlimits.MaxProcessesAtOnce), so the cases run in phases and
-// each phase stops the processes it started before the next starts its own: at most three of this
-// family's run beside the harness's.
+// serving it beside H, or for the group and App entries B migrating it first
+// (famMiscMixedGroupPair), with B-own on that database's copy. On each database B shares with H
+// over NATS, B's process holds the events outbox's publisher hold, so B's captures read the
+// notifications of B's own writes on B's own NATS: on the group and App entries' databases B starts
+// first, and on upgraded H's process hands the hold over (famMiscHandOutboxTo). The harness's
+// long-lived stacks hold most of the Dispatch process slots (testlimits.MaxProcessesAtOnce), so the
+// cases run in phases and each phase stops the processes it started before the next starts its own:
+// at most three of this family's run beside the harness's.
 func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	upgraded := h.ensureUpgradedFromWarning(t)
 	baseOnUpgraded := h.ensureBaseOn(t, upgraded.DatabaseURL)
@@ -549,7 +555,8 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	}
 
 	head := famMiscBuild{name: "H", stack: upgraded, beside: []*identifierRoleStack{baseOnUpgraded}, project: headProject}
-	base := famMiscBuild{name: "B", stack: baseOnUpgraded, beside: []*identifierRoleStack{upgraded}, project: baseProject}
+	base := famMiscBuild{name: "B", stack: baseOnUpgraded, beside: []*identifierRoleStack{upgraded}, project: baseProject, holdsOutbox: true}
+	famMiscHandOutboxTo(t, baseOnUpgraded, upgraded)
 	if len(plain) > 0 {
 		if h.upgradedReference == "" {
 			t.Fatal("mixed-build: the upgraded database was not copied before H booted on it, so B-own has no database")
@@ -600,15 +607,18 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			// with this subtest.
 			db := storetest.Empty(h.ownerT(t))
 			reference := famMiscReference(t, db)
-			appHead := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Head.Role, h.Inputs.Head, db, entry.TestHook)
 			appBase := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Base.Role, h.Inputs.Base, db, entry.TestHook)
+			if !entry.TestHook {
+				famMiscAwaitOutboxHold(t, appBase)
+			}
+			appHead := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Head.Role, h.Inputs.Head, db, entry.TestHook)
 			appOwn := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Base.Role+"-own", h.Inputs.Base, reference, entry.TestHook)
 			famKeyedCreateProject(t, appHead, headProject)
 			famKeyedCreateProject(t, appBase, baseProject)
 			famKeyedCreateProject(t, appOwn, baseProject)
 			m.runEntry(t, entry,
 				famMiscBuild{name: "H", stack: appHead, beside: []*identifierRoleStack{appBase}, project: headProject},
-				famMiscBuild{name: "B", stack: appBase, beside: []*identifierRoleStack{appHead}, project: baseProject},
+				famMiscBuild{name: "B", stack: appBase, beside: []*identifierRoleStack{appHead}, project: baseProject, holdsOutbox: !entry.TestHook, startedFirst: true},
 				famMiscBuild{name: "B-own", stack: appOwn, project: baseProject}, nil)
 		})
 	}
@@ -704,6 +714,9 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	var sharedPrior identifierEffectSnapshot
 	bReq.priorState = &sharedPrior
 	m.settler.settle(t, "mixed-build/"+entry.ID+"/base", base.stack, famKeyedBuiltAuthorization(base.stack, bReq), bReq.ExtraTables, base.beside...)
+	if base.holdsOutbox {
+		famMiscRequireOutboxHold(t, "mixed-build/"+entry.ID+"/base", base.stack)
+	}
 	bAns, _, bWindow, bRawLogs, bClocks := base.stack.sendBuiltWitnessed(t, bReq)
 	bPaired := base.stack.sendPairedGETWitnessed(t, "B "+entry.ID, bReq, bAns, bWindow, bClocks)
 	if bAns.status != entry.Control.WarningStatus {
@@ -730,7 +743,11 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	} else {
 		ownReq = reg.Builder(t, &identifierCaseEnv{Stack: own.stack, Project: own.project, Form: controlForm, Seq: bSeq}, entry, controlForm)
 	}
-	m.compareWithOwn(t, entry, own, base, head.stack.startXact, ownReq, bReq, famMiscSent{bAns, bWindow, bClocks, bPaired}, sharedPrior)
+	servedFrom := head.stack.startXact
+	if base.startedFirst {
+		servedFrom = base.stack.startXact
+	}
+	m.compareWithOwn(t, entry, own, base, servedFrom, ownReq, bReq, famMiscSent{bAns, bWindow, bClocks, bPaired}, sharedPrior)
 }
 
 // famMiscSent is one build's answer to a request it was sent, with the request's window, the
@@ -752,11 +769,13 @@ func (sent famMiscSent) observed(s *identifierRoleStack, req identifierBuiltRequ
 // compareWithOwn sends ownReq, the request built on own's database as sharedReq was on shared's, or
 // the one W seeded for both, to own, B on the copy of shared's database that only B migrated, and
 // compares the answer with shared's under the B-on-H-database rule, each with its own request's
-// effects: the binders refusal-build's B-to-H comparison runs, the case's own and each side's
-// write_recipients rows and fixture tokens, own on the left (famMiscBOnHDatabase). It compares them
-// only where the two databases held the route's tables alike before the two requests
-// (famMiscPriorState), the check that the copy matched, sharedPrior as sharedReq's capture read
-// shared's and hStart the transaction snapshot as H first served it.
+// effects: the binders refusal-build's B-to-H comparison runs, the case's own, each side's issue
+// in its request's path (famMiscBindPathIssueKeys), the token each side's request presented
+// (famMiscBindPresentedTokens), and each side's write_recipients rows and fixture tokens, own on
+// the left (famMiscBOnHDatabase). It compares them only where the two databases held the route's
+// tables alike before the two requests (famMiscPriorState), the check that the copy matched,
+// sharedPrior as sharedReq's capture read shared's and hStart the transaction snapshot as the first
+// process after W's seeding served it.
 func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntry, own, shared famMiscBuild, hStart string, ownReq, sharedReq identifierBuiltRequest, sharedSent famMiscSent, sharedPrior identifierEffectSnapshot) {
 	label := "mixed-build/" + entry.ID + "/base-own"
 	ownReq.UserAgent = m.h.nextUserAgent("mixed-b-own-" + entry.ID)
@@ -773,6 +792,8 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	binder := newIdentifierIDBinder()
 	own.stack.quiesce(t, "B-own before comparison "+entry.ID)
 	shared.stack.quiesce(t, "B-shared before comparison "+entry.ID)
+	famMiscBindPathIssueKeys(t, entry.Pattern, own.stack, shared.stack, ownReq, &sharedReq, ownSent.ans, sharedSent.ans, binder)
+	famMiscBindPresentedTokens(t, own.stack, shared.stack, ownReq, sharedReq, binder)
 	if sharedReq.AfterComparison != nil {
 		left, right := ownSent.ans, sharedSent.ans
 		if ownSent.paired != nil && sharedSent.paired != nil {
@@ -783,10 +804,29 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	}
 	bindWriteRecipientRows(&sharedReq, own.stack, shared.stack, ownSent.ans, sharedSent.ans, ownSent.window, sharedSent.window, binder)
 	bindFixtureTokenRows(t, own.stack, shared.stack, binder)
-	res := famMiscBOnHDatabase(ownSent.observed(own.stack, ownReq, entry.Pattern), sharedSent.observed(shared.stack, sharedReq, entry.Pattern),
-		ownReq, sharedReq, binder, m.h.effectConfig(t, sharedReq))
+	ownServing := append([]*identifierRoleStack{own.stack}, own.beside...)
+	sharedServing := append([]*identifierRoleStack{shared.stack}, shared.beside...)
+	ownObs := ownSent.observed(own.stack, ownReq, entry.Pattern)
+	ownObs.FactsPasses = famMiscFactsProcesses(ownReq.inventoryEffects.Window, ownServing...)
+	sharedObs := sharedSent.observed(shared.stack, sharedReq, entry.Pattern)
+	sharedObs.FactsPasses = famMiscFactsProcesses(sharedReq.inventoryEffects.Window, sharedServing...)
+	famMiscLogFactsLines(t, label, "B-own", ownReq.inventoryEffects.Window, ownServing)
+	famMiscLogFactsLines(t, label, "B-shared", sharedReq.inventoryEffects.Window, sharedServing)
+	res := famMiscBOnHDatabase(ownObs, sharedObs, ownReq, sharedReq, binder, m.h.effectConfig(t, sharedReq))
 	if !res.Equal {
 		t.Errorf("%s: B-own to B-shared comparison failed:\n  %s", label, strings.Join(res.Differences, "\n  "))
+	}
+}
+
+// famMiscLogFactsLines logs, for each process of serving, the processes serving one side's
+// database, each facts pass and whole read its own log records inside win (famMiscFactsLines), so
+// each pass a comparison binds a computed_build through is named with what woke it.
+func famMiscLogFactsLines(t *testing.T, label, side string, win identifierTimeWindow, serving []*identifierRoleStack) {
+	t.Helper()
+	for _, s := range serving {
+		for _, line := range famMiscFactsLines(s.Process.Output.String(), win) {
+			t.Logf("%s: facts-line side=%s role=%s window=%s..%s %s", label, side, s.Role, win.Start.Format(time.RFC3339Nano), win.End.Format(time.RFC3339Nano), line)
+		}
 	}
 }
 
@@ -800,6 +840,275 @@ func famMiscBOnHDatabase(ownObs, sharedObs identifierObservedAnswer, ownReq, sha
 		Mode: compareBOnHDatabase, IDBinder: binder, IDPaths: sharedReq.IDPaths, TimestampPaths: sharedReq.TimestampPaths,
 		DeriveETag: sharedReq.DeriveETag, Effects: effects,
 	})
+}
+
+// famMiscBindPathIssueKeys binds the issue key in own's request path to the one in shared's, at
+// the {key} slot that follows issues in pattern, where the two differ and each names an issues row
+// of its own side's database, and declares each answer member that holds its side's key as that
+// pair (famMiscBindIssueKeys). A builder that creates its issue on the stack it builds on draws the
+// key from its project's next_number (api/issue_create.go:551-556 at B 7e7470c1, :554-559 at H),
+// and runEntry builds H's request first on the database B shares with H, so in a project H's
+// builder also writes to, B's key there is the one after B-own's on the copy.
+func famMiscBindPathIssueKeys(t *testing.T, pattern string, own, shared *identifierRoleStack, ownReq identifierBuiltRequest, sharedReq *identifierBuiltRequest, ownAns, sharedAns httpAnswer, binder *identifierIDBinder) {
+	t.Helper()
+	lKey, lOK := famMiscPathIssueKey(pattern, ownReq.Path)
+	rKey, rOK := famMiscPathIssueKey(pattern, sharedReq.Path)
+	if !lOK || !rOK || lKey == rKey || !famMiscIssueHeld(t, own, lKey) || !famMiscIssueHeld(t, shared, rKey) {
+		return
+	}
+	if sharedReq.IDPaths == nil {
+		sharedReq.IDPaths = map[string]string{}
+	}
+	if err := famMiscBindIssueKeys(lKey, rKey, ownAns.body, sharedAns.body, binder, sharedReq.IDPaths); err != nil {
+		t.Errorf("%s-to-%s: bind the issue each side's request path names: %v", own.Role, shared.Role, err)
+	}
+}
+
+// famMiscPathIssueKey is the issue key path holds at the {key} slot that follows issues in
+// pattern, its route's pattern; false where pattern has no such slot or path does not fit it.
+func famMiscPathIssueKey(pattern, path string) (string, bool) {
+	want := strings.Split(pattern, "/")
+	got := strings.Split(strings.SplitN(path, "?", 2)[0], "/")
+	if len(want) != len(got) {
+		return "", false
+	}
+	for i := 1; i < len(want); i++ {
+		if want[i] != "{key}" || want[i-1] != "issues" {
+			continue
+		}
+		key, err := url.PathUnescape(got[i])
+		return key, err == nil && key != ""
+	}
+	return "", false
+}
+
+// famMiscIssueHeld reports whether s's database holds the issue key.
+func famMiscIssueHeld(t *testing.T, s *identifierRoleStack, key string) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var held bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM issues WHERE key = $1)`, key).Scan(&held); err != nil {
+		t.Fatalf("%s: read whether issue %s is stored: %v", s.Role, key, err)
+	}
+	return held
+}
+
+// famMiscBindIssueKeys binds lKey, the issue the left side's request names, to rKey, the right's,
+// as issues.key, and names in idPaths each member of the two answers that holds lKey on the left
+// and rKey at the same place on the right. A member that holds any other value on either side is
+// left to compare exactly.
+func famMiscBindIssueKeys(lKey, rKey string, left, right []byte, binder *identifierIDBinder, idPaths map[string]string) error {
+	if err := binder.BindPair(lKey, rKey, "issues.key"); err != nil {
+		return err
+	}
+	l, lErr := decodeStrictJSON(left)
+	r, rErr := decodeStrictJSON(right)
+	if lErr != nil || rErr != nil {
+		return nil
+	}
+	var walk func(path string, l, r any)
+	walk = func(path string, l, r any) {
+		switch lv := l.(type) {
+		case map[string]any:
+			rv, _ := r.(map[string]any)
+			for k, child := range lv {
+				if rc, ok := rv[k]; ok {
+					walk(path+"."+k, child, rc)
+				}
+			}
+		case []any:
+			rv, _ := r.([]any)
+			for i := range min(len(lv), len(rv)) {
+				walk(fmt.Sprintf("%s[%d]", path, i), lv[i], rv[i])
+			}
+		case string:
+			if lv == lKey && r == any(rKey) {
+				idPaths[path] = "issues.key"
+			}
+		}
+	}
+	walk("$", l, r)
+	return nil
+}
+
+// famMiscTokenRow is one personal token row of a side's database: its table, its id and its
+// token_hash.
+type famMiscTokenRow struct {
+	Table, ID string
+	Hash      []byte
+}
+
+// famMiscBindPresentedTokens binds the id of the personal token own's request presented to the id
+// of the one shared's presented (famMiscBindPresented), each read from its own side's database.
+// Each stack mints its fixture tokens at its start (signInAndMintTokens), so a database two stacks
+// serve, and the copy of W's database that B-own migrates, hold one token of each fixture name for
+// each stack that started there, which bindFixtureTokenRows leaves unbound; the token a request
+// presented is the one whose id its act records as token_id (personalTokenActor,
+// api/agent_tokens.go:452 at B 7e7470c1 and H, the row minted at :150).
+func famMiscBindPresentedTokens(t *testing.T, own, shared *identifierRoleStack, ownReq, sharedReq identifierBuiltRequest, binder *identifierIDBinder) {
+	t.Helper()
+	rows := func(s *identifierRoleStack) []famMiscTokenRow {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		found, err := s.Pool.Query(ctx, `
+			SELECT 'agent_tokens', id::text, token_hash FROM agent_tokens WHERE owner = $1
+			UNION ALL
+			SELECT 'agent_read_tokens', id::text, token_hash FROM agent_read_tokens WHERE owner = $1`, idRefPersonEmail)
+		if err != nil {
+			t.Fatalf("%s: read the personal tokens: %v", s.Role, err)
+		}
+		defer found.Close()
+		var out []famMiscTokenRow
+		for found.Next() {
+			var row famMiscTokenRow
+			if err := found.Scan(&row.Table, &row.ID, &row.Hash); err != nil {
+				t.Fatalf("%s: read a personal token: %v", s.Role, err)
+			}
+			out = append(out, row)
+		}
+		if err := found.Err(); err != nil {
+			t.Fatalf("%s: read the personal tokens: %v", s.Role, err)
+		}
+		return out
+	}
+	if err := famMiscBindPresented(rows(own), famKeyedBuiltAuthorization(own, ownReq), rows(shared), famKeyedBuiltAuthorization(shared, sharedReq), binder); err != nil {
+		t.Errorf("%s-to-%s: bind the token each side's request presented: %v", own.Role, shared.Role, err)
+	}
+}
+
+// famMiscBindPresented binds the id of the row of lRows that the left request's Authorization
+// presented to the id of the row of rRows the right's presented (famMiscPresentedToken), where
+// each side presented one and both keep it in one table. It binds nothing for a request that
+// presented no row of its side's.
+func famMiscBindPresented(lRows []famMiscTokenRow, lAuthorization string, rRows []famMiscTokenRow, rAuthorization string, binder *identifierIDBinder) error {
+	l, lOK := famMiscPresentedToken(lRows, lAuthorization)
+	r, rOK := famMiscPresentedToken(rRows, rAuthorization)
+	if !lOK || !rOK || l.Table != r.Table {
+		return nil
+	}
+	return binder.BindPair(l.ID, r.ID, l.Table+".id")
+}
+
+// famMiscPresentedToken is the one row of rows whose token_hash is the SHA-256 of the bearer token
+// authorization carries, as Dispatch finds a personal token by its hash.
+func famMiscPresentedToken(rows []famMiscTokenRow, authorization string) (famMiscTokenRow, bool) {
+	bearer, ok := strings.CutPrefix(authorization, "Bearer ")
+	if !ok || bearer == "" {
+		return famMiscTokenRow{}, false
+	}
+	sum := sha256.Sum256([]byte(bearer))
+	var found []famMiscTokenRow
+	for _, row := range rows {
+		if bytes.Equal(row.Hash, sum[:]) {
+			found = append(found, row)
+		}
+	}
+	if len(found) != 1 {
+		return famMiscTokenRow{}, false
+	}
+	return found[0], true
+}
+
+// famMiscFactsProcesses is each process of stacks, the stacks serving one database, with its
+// /healthz commit, the commit the harness built it from and the facts passes its own log records
+// inside win (famMiscFactsPassesIn). Every B and H process runs the consumer, one pass at a time
+// under its lease (legionfacts.Lease, legionfacts/consumer.go:28 at B 7e7470c1 and H), and a pass
+// records the build of the process that ran it as issue_facts_computed.computed_build
+// (markComputedWhole, consumer.go:1017, Deps.Build = processBuild(),
+// startup_late_background.go:44), so on a database H serves beside B a row B's request owed can
+// carry H's build (identifierFactsPassBuild).
+func famMiscFactsProcesses(win identifierTimeWindow, stacks ...*identifierRoleStack) []identifierFactsProcess {
+	out := make([]identifierFactsProcess, 0, len(stacks))
+	for _, s := range stacks {
+		out = append(out, identifierFactsProcess{Commit: s.Health.Commit, Built: s.Input.DispatchCommit, Passes: famMiscFactsPassesIn(s.Process.Output.String(), win)})
+	}
+	return out
+}
+
+// famMiscFactsPassesIn counts the passes of the Legion facts consumer that output, a Dispatch
+// process's log, records inside win: duty.Exclusive writes `dispatch duty: leased pass ran` with
+// the pass's lease as each pass ends (duty/exclusive.go:431 at B 7e7470c1 and H), its time the
+// process's clock as the line is written.
+func famMiscFactsPassesIn(output string, win identifierTimeWindow) int {
+	passes := 0
+	for _, line := range famMiscFactsLines(output, win) {
+		if famMiscLogAttrs(line)["msg"] == "dispatch duty: leased pass ran" {
+			passes++
+		}
+	}
+	return passes
+}
+
+// famMiscFactsLines is each line of output, a Dispatch process's log, inside win that records a
+// Legion facts pass or the intake's whole read, whose record wakes the consumer: the lease's line
+// as each pass ends (duty/exclusive.go:431 at B 7e7470c1 and H), the consumer's start and end
+// lines of each pass, the end line with the events the pass consumed (legionfacts/consumer.go:406
+// and :515), and the whole read's line (legion/whole_read.go:93), logged once its record has
+// announced itself on the state channel the consumer wakes on (legion/store.go:302,
+// cmd/dispatch/startup_wakes.go:61).
+func famMiscFactsLines(output string, win identifierTimeWindow) []string {
+	var lines []string
+	for line := range strings.Lines(output) {
+		attrs := famMiscLogAttrs(line)
+		switch attrs["msg"] {
+		case "dispatch duty: leased pass ran":
+			if attrs["lease"] != "legion-facts" {
+				continue
+			}
+		case "dispatch: Legion facts pass started", "dispatch: Legion facts pass", "legion intake: whole read":
+		default:
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339Nano, attrs["time"]); err == nil && identifierInsideWindow(at, win) {
+			lines = append(lines, strings.TrimRight(line, "\n"))
+		}
+	}
+	return lines
+}
+
+// famMiscLogAttrs is each key=value of a slog text line, its value unquoted.
+func famMiscLogAttrs(line string) map[string]string {
+	attrs := map[string]string{}
+	for _, attr := range logAttribute.FindAllStringSubmatch(line, -1) {
+		attrs[attr[1]] = strings.Trim(attr[2], `"`)
+	}
+	return attrs
+}
+
+// TestMixedBuildCountsTheFactsPassesInsideTheWindow holds famMiscFactsPassesIn to counting each
+// facts consumer pass a process's log records inside the window, and famMiscFactsLines to naming
+// each such pass's lines and the intake's whole read there; and, must-fail, to counting and naming
+// no pass that ended before or after the window, no pass of another lease and no skipped pass.
+func TestMixedBuildCountsTheFactsPassesInsideTheWindow(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	win := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(offset time.Duration) string {
+		return "time=" + start.Add(offset).Format(time.RFC3339Nano) + " level=INFO "
+	}
+	line := func(offset time.Duration, msg, lease string) string {
+		return at(offset) + `msg="dispatch duty: ` + msg + `" lease=` + lease + "\n"
+	}
+	inside := at(300*time.Millisecond) + `msg="legion intake: whole read" project=P reason=settings ok=true` + "\n" +
+		at(400*time.Millisecond) + `msg="dispatch: Legion facts pass started" started=2026-12-20T12:00:00.4Z` + "\n" +
+		at(500*time.Millisecond) + `msg="dispatch: Legion facts pass" started=2026-12-20T12:00:00.4Z took=100ms failed=false events=0 max_event_age=0s events_cursor=7` + "\n" +
+		line(time.Second, "leased pass ran", "legion-facts")
+	if n, lines := famMiscFactsPassesIn(inside, win), famMiscFactsLines(inside, win); n != 1 || len(lines) != 4 {
+		t.Fatalf("a facts pass inside the window counts once and names its three lines beside the whole read, read %d passes and %q", n, lines)
+	}
+	for _, c := range []struct{ name, output string }{
+		{"before-the-window", line(-time.Second, "leased pass ran", "legion-facts")},
+		{"after-the-window", line(3*time.Second, "leased pass ran", "legion-facts")},
+		{"another-lease", line(time.Second, "leased pass ran", "search-text-versions-fill")},
+		{"skipped", line(time.Second, "leased pass skipped", "legion-facts")},
+	} {
+		if n, lines := famMiscFactsPassesIn(c.output, win), famMiscFactsLines(c.output, win); n != 0 || len(lines) != 0 {
+			t.Errorf("%s: must count and name no pass of the window, read %d and %q", c.name, n, lines)
+			continue
+		}
+		t.Logf("must-fail control %s: no facts pass inside the window", c.name)
+	}
 }
 
 // The classes of a row that one of mixed-build's two databases held before B's requests and the
@@ -825,8 +1134,9 @@ func famMiscPriorStateTables(entry identifierInventoryEntry, req identifierBuilt
 // (famMiscPriorStateTables) that the two B requests' captures read before them, ownPrior on own's
 // database and sharedPrior on shared's, differ under refusal-build's B-to-H binders, the fixture
 // tokens' (bindFixtureTokenRows) and those the rows' own pairing makes (famMiscPriorStateDiffs), or
-// where a capture read none; nil where they agree. hStart is the transaction snapshot as H first
-// served shared's database (identifierRoleStack.startXact).
+// where a capture read none; nil where they agree. hStart is the transaction snapshot as the first
+// process after W's seeding, H's or a B that started first (famMiscBuild.startedFirst), served
+// shared's database (identifierRoleStack.startXact).
 func famMiscPriorState(t *testing.T, entry identifierInventoryEntry, own, shared famMiscBuild, hStart string, ownReq, sharedReq identifierBuiltRequest, ownPrior, sharedPrior identifierEffectSnapshot) *identifierMixedBuildRecord {
 	var unread []string
 	for side, prior := range [2]identifierEffectSnapshot{ownPrior, sharedPrior} {
@@ -1036,10 +1346,10 @@ func famMiscIsTimestamp(s string) bool {
 
 // famMiscPriorStateClass is the class of d. A row of B-own's is other: no writer of the shared
 // database explains a row it lacks. A row of B-shared's whose xmin committed before hStart, the
-// transaction snapshot as H's process first served that database, was written by W's seeding, its
-// only writer before H, so B-own's copy should hold it too, and any later one by H's process or
-// another serving beside it; a row whose xmin cannot be placed against hStart and sharedEnd, the
-// shared capture's snapshot, is other.
+// transaction snapshot as the first process after W's seeding (H's, or a B that started first)
+// served that database, was written by W's seeding, its only writer before then, so B-own's copy
+// should hold it too, and any later one by H's process or another serving beside it; a row whose
+// xmin cannot be placed against hStart and sharedEnd, the shared capture's snapshot, is other.
 func famMiscPriorStateClass(d famMiscPriorDiff, hStart, sharedEnd string) string {
 	if d.side == 0 {
 		return famMiscPriorOther
@@ -1170,6 +1480,200 @@ func TestMixedBuildHoldsBOnHsDatabaseToBOnItsOwn(t *testing.T) {
 		if res := compare(c.shared); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
 			t.Errorf("%s: B's answers must fail at %s: %v", c.name, c.at, res.Differences)
 		}
+	}
+}
+
+// TestMixedBuildBindsTheTokenEachSidesRequestPresented holds famMiscBindPresented to binding the
+// token each side's request presented, found by its hash among every personal token of its own
+// side's database, where the fixture tokens' binding binds none because the shared database holds
+// a token of the fixture name for each stack that started there: the row B's request wrote with
+// its own token then compares equal, and, must-fail, a row holding the shared database's other
+// token of that name, H's, does not, nor does B's own row where the comparison has no such binding.
+func TestMixedBuildBindsTheTokenEachSidesRequestPresented(t *testing.T) {
+	t.Parallel()
+	const (
+		wToken    = "0195d1a0-3242-7000-8000-0000000000c0"
+		ownToken  = "0195d1a0-3242-7000-8000-0000000000c1"
+		baseToken = "0195d1a0-3242-7000-8000-0000000000c2"
+		headToken = "0195d1a0-3242-7000-8000-0000000000c3"
+	)
+	row := func(id, bearer string) famMiscTokenRow {
+		sum := sha256.Sum256([]byte(bearer))
+		return famMiscTokenRow{Table: "agent_tokens", ID: id, Hash: sum[:]}
+	}
+	ownRows := []famMiscTokenRow{row(wToken, "dsp_w"), row(ownToken, "dsp_own")}
+	sharedRows := []famMiscTokenRow{row(wToken, "dsp_w"), row(headToken, "dsp_head"), row(baseToken, "dsp_base")}
+	fixtures := newIdentifierIDBinder()
+	identifierBindFixtureTokens(
+		map[string][]identifierFixtureTokenRow{"idref-person": {{"agent_tokens", wToken}, {"agent_tokens", ownToken}}},
+		map[string][]identifierFixtureTokenRow{"idref-person": {{"agent_tokens", wToken}, {"agent_tokens", headToken}, {"agent_tokens", baseToken}}},
+		fixtures)
+	if _, ok := fixtures.match(ownToken, baseToken); ok {
+		t.Fatal("a fixture name each side holds more than once must bind nothing, the gap this binding fills")
+	}
+	if err := famMiscBindPresented(ownRows, "Cookie", sharedRows, "Bearer dsp_base", newIdentifierIDBinder()); err != nil {
+		t.Fatalf("a side that presented no token must bind nothing and refuse nothing: %v", err)
+	}
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	ownWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	sharedWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	sent := func(win identifierTimeWindow, token string) identifierBuiltRequest {
+		return identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/asks/a-1/agreement", inventoryEffects: &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"answer_agreements": {{Key: "login=ada@example.test,answer_event_id=12", Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"login": "ada@example.test", "answer_event_id": json.Number("12"), "token_id": token},
+			}}}},
+			Probes: map[string]int64{},
+			Calls:  map[string][]map[string]any{},
+			Window: win,
+		}}
+	}
+	answer := func(win identifierTimeWindow) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodPut, Status: http.StatusNoContent, Header: http.Header{}, Window: win}
+	}
+	compare := func(sharedToken string, bind bool) identifierComparisonResult {
+		binder := newIdentifierIDBinder()
+		if bind {
+			if err := famMiscBindPresented(ownRows, "Bearer dsp_own", sharedRows, "Bearer dsp_base", binder); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return famMiscBOnHDatabase(answer(ownWin), answer(sharedWin), sent(ownWin, ownToken), sent(sharedWin, sharedToken), binder, identifierEffectConfig{})
+	}
+	if res := compare(baseToken, true); !res.Equal {
+		t.Fatalf("the row each side's request wrote with the token it presented must compare equal: %v", res.Differences)
+	}
+	for _, c := range []struct {
+		name  string
+		token string
+		bind  bool
+	}{
+		{"the-shared-database's-other-token-of-the-name", headToken, true},
+		{"without-the-presented-token-binding", baseToken, false},
+	} {
+		res := compare(c.token, c.bind)
+		at := slices.IndexFunc(res.Differences, func(d string) bool {
+			return strings.Contains(d, "answer_agreements") && strings.Contains(d, ".after.token_id")
+		})
+		if res.Equal || at < 0 {
+			t.Errorf("%s: the row must fail at its token_id: %v", c.name, res.Differences)
+			continue
+		}
+		t.Logf("must-fail control %s: %s", c.name, res.Differences[at])
+	}
+}
+
+// TestMixedBuildBindsEachSidesPathIssue holds famMiscPathIssueKey to the issue at the {key} slot
+// that follows issues in a route's pattern, and famMiscBindIssueKeys to binding the issue each
+// side's request path names: the answer's member, its successor Link and the rows keyed by the
+// issue then compare equal, and, must-fail, an answer naming another issue than its own request's
+// does not, nor does an answer naming its own where the comparison has no such binding.
+func TestMixedBuildBindsEachSidesPathIssue(t *testing.T) {
+	t.Parallel()
+	const pattern = "/api/v1/issues/{key}/design-gates"
+	if key, ok := famMiscPathIssueKey(pattern, "/api/v1/issues/FAJD8WRB-2/design-gates?session=s"); !ok || key != "FAJD8WRB-2" {
+		t.Fatalf("the path's issue is %q (%t), want FAJD8WRB-2", key, ok)
+	}
+	for _, c := range []struct{ pattern, path string }{
+		{"/api/v1/projects/{key}/artifacts", "/api/v1/projects/FAJD8WRB/artifacts"},
+		{pattern, "/api/v1/issues/FAJD8WRB-2"},
+	} {
+		if key, ok := famMiscPathIssueKey(c.pattern, c.path); ok {
+			t.Errorf("%s on %s names issue %q, want none", c.path, c.pattern, key)
+		}
+	}
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	ownWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	sharedWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	side := func(win identifierTimeWindow, key, answered string) (identifierObservedAnswer, identifierBuiltRequest) {
+		obs := identifierObservedAnswer{Method: http.MethodPut, Status: http.StatusOK, Window: win,
+			Header: http.Header{"Link": {`</api/v2/issues/` + key + `>; rel="successor-version"`}},
+			Body:   []byte(`{"issue":"` + answered + `","step":"spec"}` + "\n")}
+		req := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/issues/" + key + "/design-gates", inventoryEffects: &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"design_gates": {{Key: "issue=" + key + ",step=spec", Columns: map[string]any{
+				"operation": "added",
+				"after":     map[string]any{"issue": key, "step": "spec", "artifact_id": "doc-1"},
+			}}}},
+			Probes: map[string]int64{},
+			Calls:  map[string][]map[string]any{},
+			Window: win,
+		}}
+		return obs, req
+	}
+	compare := func(answered string, bind bool) identifierComparisonResult {
+		ownObs, ownReq := side(ownWin, "FAJD8WRB-1", "FAJD8WRB-1")
+		sharedObs, sharedReq := side(sharedWin, "FAJD8WRB-2", answered)
+		lKey, _ := famMiscPathIssueKey(pattern, ownReq.Path)
+		rKey, _ := famMiscPathIssueKey(pattern, sharedReq.Path)
+		binder := newIdentifierIDBinder()
+		sharedReq.IDPaths = map[string]string{}
+		if bind {
+			if err := famMiscBindIssueKeys(lKey, rKey, ownObs.Body, sharedObs.Body, binder, sharedReq.IDPaths); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return famMiscBOnHDatabase(ownObs, sharedObs, ownReq, sharedReq, binder, identifierEffectConfig{})
+	}
+	if res := compare("FAJD8WRB-2", true); !res.Equal {
+		t.Fatalf("answers and rows naming each side's own issue must compare equal: %v", res.Differences)
+	}
+	for _, c := range []struct {
+		name, answered string
+		bind           bool
+	}{
+		{"an-answer-naming-another-issue-than-its-request's", "FAJD8WRB-3", true},
+		{"without-the-issue-binding", "FAJD8WRB-2", false},
+	} {
+		res := compare(c.answered, c.bind)
+		at := slices.IndexFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "$.issue ") })
+		if res.Equal || at < 0 {
+			t.Errorf("%s: the answer must fail at $.issue: %v", c.name, res.Differences)
+			continue
+		}
+		t.Logf("must-fail control %s: %s (all differences: %v)", c.name, res.Differences[at], res.Differences)
+	}
+}
+
+// TestMixedBuildBSharedCaptureNeedsItsOwnOutboxHold holds famMiscOutboxHeldBy, the check before each
+// B-shared capture that reads publishes and the reading famMiscHandOutboxTo hands the plain phase's
+// hold over by, to passing where B's process logged its take of the publisher hold and the
+// database's live row names that instance, also once B's long-lived process took the hold again
+// after losing it, as it does when H's process stops beside it; and to failing by name where,
+// must-fail, H's process holds it, where B's logged releasing it, where B's logged no take, where
+// the row lapsed and where there is no row.
+func TestMixedBuildBSharedCaptureNeedsItsOwnOutboxHold(t *testing.T) {
+	t.Parallel()
+	const bInstance, hInstance = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000d2"
+	line := func(msg, instance string) string {
+		return `time=2026-12-20T11:00:00.000Z level=INFO msg="dispatch outbox: ` + msg + `" instance=` + instance + " token=host:1\n"
+	}
+	took := line("took the publisher hold", bInstance)
+	held := famMiscHoldRow{held: true, live: true, holder: bInstance}
+	for name, output := range map[string]string{
+		"took":                  took,
+		"took-again-after-loss": took + line("lost the publisher hold", bInstance) + took,
+	} {
+		if err := famMiscOutboxHeldBy(output, held); err != nil {
+			t.Fatalf("%s: B's own take of the live hold must pass: %v", name, err)
+		}
+	}
+	for _, c := range []struct {
+		name, output string
+		row          famMiscHoldRow
+		want         string
+	}{
+		{"h-holds-the-outbox", took, famMiscHoldRow{held: true, live: true, holder: hInstance}, "is held by " + hInstance},
+		{"b-released-it", took + line("released the publisher hold", bInstance), held, "losing or releasing"},
+		{"b-took-none", "", held, "logged no take"},
+		{"lapsed", took, famMiscHoldRow{held: true, holder: bInstance}, "has lapsed"},
+		{"no-row", took, famMiscHoldRow{}, "has no row"},
+	} {
+		err := famMiscOutboxHeldBy(c.output, c.row)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the check must fail naming %q: %v", c.name, c.want, err)
+			continue
+		}
+		t.Logf("must-fail control %s: %v", c.name, err)
 	}
 }
 
@@ -1316,8 +1820,8 @@ func (f *famMiscFakeJudgeT) Logf(format string, args ...any) {
 }
 
 // famMiscStartGitHubOn starts input as role, serving the GitHub App on db, under an App entry
-// stack's rate-reading window, and stops it as t ends: for an App entry, H and B on the database H
-// migrates, and B-own on its copy (famMiscReference).
+// stack's rate-reading window, and stops it as t ends: for an App entry, B and then H on the
+// database B migrates, and B-own on its copy (famMiscReference).
 func famMiscStartGitHubOn(t *testing.T, h *identifierRefusalsHarness, id, role string, input identifierRoleInput, db string, testHook bool) *identifierRoleStack {
 	t.Helper()
 	started := time.Now()
@@ -1623,9 +2127,11 @@ var famMiscMixedGroupEntries = map[string]bool{
 // famMiscMixedGroupPair builds each of entries' control-form request on W, once, on a database of
 // its own, the entries in their order: W writes the rows each builder seeds as the warning release
 // wrote them, and stops before any other process starts. The database is then copied
-// (famMiscReference): H migrates the database and B serves it beside H, and B alone migrates the
-// copy and answers there as own. The copy holds W's rows with their ids, so each request, by entry
-// ID, serves both databases.
+// (famMiscReference): B starts first on the database, migrates it and takes its events outbox's
+// publisher hold (famMiscAwaitOutboxHold), so B's process publishes the events of B's requests to
+// B's own NATS as B-own's does on the copy, and H then serves the database beside B; B alone
+// migrates the copy and answers there as own. The copy holds W's rows with their ids, so each
+// request, by entry ID, serves both databases.
 func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, headProject, baseProject string, entries []identifierInventoryEntry) (head, base, own famMiscBuild, requests map[string]identifierBuiltRequest) {
 	t.Helper()
 	db := storetest.Empty(t)
@@ -1648,21 +2154,133 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, builders 
 		return built
 	}()
 	reference := famMiscReference(t, db)
-	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
 	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db})
+	famMiscAwaitOutboxHold(t, baseStack)
+	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
 	ownStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups-own", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: reference})
 	return famMiscBuild{name: "H", stack: headStack, beside: []*identifierRoleStack{baseStack}, project: headProject},
-		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject},
+		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject, holdsOutbox: true, startedFirst: true},
 		famMiscBuild{name: "B-own", stack: ownStack, project: baseProject}, requests
+}
+
+// famMiscOutboxHold is the events outbox's publisher hold (outbox/lease.go:22 at B 7e7470c1 and
+// H): of the processes serving one database, its holder alone publishes the database's events, to
+// its own NATS.
+const famMiscOutboxHold = "dispatch-outbox"
+
+// famMiscOutboxTakeBound is how long a process started alone on its database may take to hold
+// famMiscOutboxHold: five times the hold's 6 s TTL (identifierOwnHolds), within which a hold the
+// stopped W left behind lapses and the new process's outbox takes it.
+const famMiscOutboxTakeBound = 30 * time.Second
+
+// famMiscHoldRow is a database's row of famMiscOutboxHold: whether it has one, its holder, and
+// whether its expiry is still ahead on the database's clock.
+type famMiscHoldRow struct {
+	held, live bool
+	holder     string
+}
+
+// famMiscReadOutboxHold reads s's database's row of famMiscOutboxHold.
+func famMiscReadOutboxHold(t *testing.T, s *identifierRoleStack) famMiscHoldRow {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var row famMiscHoldRow
+	err := s.Pool.QueryRow(ctx, `SELECT holder::text, expires_at > now() FROM duty_holds WHERE name = $1`, famMiscOutboxHold).Scan(&row.holder, &row.live)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return famMiscHoldRow{}
+	case err != nil:
+		t.Fatalf("%s: read the publisher hold %s: %v", s.Role, famMiscOutboxHold, err)
+	}
+	row.held = true
+	return row
+}
+
+// famMiscOutboxHeldBy is nil where output, a Dispatch process's log, records the process's take of
+// famMiscOutboxHold ("dispatch outbox: took the publisher hold", outbox/lease.go:501 at B 7e7470c1
+// and H, naming the instance the take writes as the hold's holder, :402) with no later loss or
+// release of it (:516, :520), and row, the database's hold, is live under that instance; otherwise
+// it names what does not hold.
+func famMiscOutboxHeldBy(output string, row famMiscHoldRow) error {
+	var instance string
+	holding := false
+	for line := range strings.Lines(output) {
+		takes := strings.Contains(line, `msg="dispatch outbox: took the publisher hold"`)
+		if !takes && !strings.Contains(line, `msg="dispatch outbox: lost the publisher hold"`) && !strings.Contains(line, `msg="dispatch outbox: released the publisher hold"`) {
+			continue
+		}
+		for _, attr := range logAttribute.FindAllStringSubmatch(line, -1) {
+			if attr[1] == "instance" {
+				instance = strings.Trim(attr[2], `"`)
+			}
+		}
+		holding = takes
+	}
+	switch {
+	case instance == "":
+		return fmt.Errorf("the process logged no take of the publisher hold %s", famMiscOutboxHold)
+	case !holding:
+		return fmt.Errorf("the process, instance %s, logged losing or releasing the publisher hold %s after its last take", instance, famMiscOutboxHold)
+	case !row.held:
+		return fmt.Errorf("the database has no row of the publisher hold %s", famMiscOutboxHold)
+	case row.holder != instance:
+		return fmt.Errorf("the publisher hold %s is held by %s, not by the process, whose instance %s logged its take", famMiscOutboxHold, row.holder, instance)
+	case !row.live:
+		return fmt.Errorf("the publisher hold %s of the process, instance %s, has lapsed", famMiscOutboxHold, instance)
+	}
+	return nil
+}
+
+// famMiscAwaitOutboxHold waits, up to famMiscOutboxTakeBound, until s's process holds its
+// database's famMiscOutboxHold (famMiscOutboxHeldBy), and fails naming the last reading.
+func famMiscAwaitOutboxHold(t *testing.T, s *identifierRoleStack) {
+	t.Helper()
+	r4PreparedPoll(t, s.Role+"'s process to hold the publisher hold "+famMiscOutboxHold, famMiscOutboxTakeBound, func() (string, bool) {
+		if err := famMiscOutboxHeldBy(s.Process.Output.String(), famMiscReadOutboxHold(t, s)); err != nil {
+			return err.Error(), false
+		}
+		return "held", true
+	})
+}
+
+// famMiscRequireOutboxHold fails the case, named by label, unless s's process still holds its
+// database's famMiscOutboxHold, read just before the capture of s's request.
+func famMiscRequireOutboxHold(t *testing.T, label string, s *identifierRoleStack) {
+	t.Helper()
+	if err := famMiscOutboxHeldBy(s.Process.Output.String(), famMiscReadOutboxHold(t, s)); err != nil {
+		t.Fatalf("%s: %s publishes its own requests' events only while its process holds the events outbox: %v", label, s.Role, err)
+	}
+}
+
+// famMiscHandOutboxTo leaves base's process holding its database's famMiscOutboxHold where head's
+// process, which started there first, holds it: head's process then stops by its own shutdown,
+// which releases the hold (outbox/lease.go:520 at B 7e7470c1 and H) and wakes base's standby, and
+// head's build starts again on the same database, without the GitHub App as the upgraded stack
+// serves, only once base's process holds it (famMiscAwaitOutboxHold), so head's new process stands
+// by. The stack keeps everything but its process (identifierRoleStack.relaunch).
+func famMiscHandOutboxTo(t *testing.T, base, head *identifierRoleStack) {
+	t.Helper()
+	if famMiscOutboxHeldBy(base.Process.Output.String(), famMiscReadOutboxHold(t, base)) == nil {
+		return
+	}
+	head.relaunch(t, false, func(*dispatchProcess) { famMiscAwaitOutboxHold(t, base) })
 }
 
 // famMiscBuild is one process the no-control cases send to, with the processes serving its database
 // beside it, whose writers settle before each snapshot, and the project its builders seed in.
+// holdsOutbox marks a B that shares its database with H and has NATS: its process holds the events
+// outbox's publisher hold, so it publishes its own requests' events to its own NATS, and each
+// capture of its requests requires that it still does (famMiscRequireOutboxHold). startedFirst marks
+// a B that started on that database before H (famMiscMixedGroupPair, the App entries' stacks), so
+// its start, not H's, is the first there after W's seeding.
 type famMiscBuild struct {
-	name    string
-	stack   *identifierRoleStack
-	beside  []*identifierRoleStack
-	project string
+	name         string
+	stack        *identifierRoleStack
+	beside       []*identifierRoleStack
+	project      string
+	holdsOutbox  bool
+	startedFirst bool
 }
 
 // famMiscRunNoControl drives each refuses entry that has no accepted warning-build form of its own.
@@ -1871,6 +2489,9 @@ func famMiscSendSettled(t *testing.T, settler *famKeyedSettler, b famMiscBuild, 
 	t.Helper()
 	auth := famKeyedBuiltAuthorization(b.stack, req)
 	settler.settle(t, label, b.stack, auth, req.ExtraTables, b.beside...)
+	if b.holdsOutbox {
+		famMiscRequireOutboxHold(t, label, b.stack)
+	}
 	before := captureEffectSnapshot(t, context.Background(), b.stack.Pool, b.stack.Probes, req.ExtraTables)
 	ans, window, logLines := b.stack.sendBuilt(t, req)
 	r4AwaitCursors(t, b.stack.Pool, label, before)

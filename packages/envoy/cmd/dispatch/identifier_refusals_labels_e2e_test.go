@@ -139,6 +139,14 @@ var (
 	// :297 and :312-318 at H); W has neither table. PUT /api/v1/issues/{key}/design-gates and PATCH
 	// /api/v2/issues/{key}'s design_gates both write through it.
 	identifierDesignGateWrites = []string{"design_gate_changes", "design_gate_publications"}
+	// An upload that versions a document with the text it already holds renders no tree, so its
+	// index takes the unrendered path (docs' indexDocument, docs/reference_excerpts.go:168 at B
+	// 7e7470c1 and H): it owes the document's excerpts whole (refs.OweExcerpts, queued at
+	// reference_excerpts.go:355, its insert at refs/excerpts.go:724), and it leaves owed the forms
+	// row the version's insert queues (artifact_versions_refs_forms_owed, migration
+	// 20261117025904:28, inserting at 20261117025900:67), which only a rendered index that wins its
+	// revision fence settles in the same write (reference_excerpts.go:338).
+	identifierUnrenderedVersionWrites = []string{"reference_excerpt_owed", "refs_forms_owed"}
 )
 
 // The sets each kind of write reaches, beside the ones its own route adds.
@@ -280,10 +288,10 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/messages/{id}/reply":   append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
 	"POST /api/v2/messages/{id}/replies": append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
 
-	"POST /api/v1/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),
-	"POST /api/v2/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),
-	"POST /api/v1/projects/{key}/artifacts":                 identifierDocumentText,
-	"POST /api/v2/projects/{key}/artifacts":                 identifierDocumentText,
+	"POST /api/v1/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites, identifierUnrenderedVersionWrites),
+	"POST /api/v2/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites, identifierUnrenderedVersionWrites),
+	"POST /api/v1/projects/{key}/artifacts":                 append(slices.Clone(identifierDocumentText), identifierUnrenderedVersionWrites),
+	"POST /api/v2/projects/{key}/artifacts":                 append(slices.Clone(identifierDocumentText), identifierUnrenderedVersionWrites),
 	"POST /api/v1/artifacts/{id}/edits":                     append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),
 	"POST /api/v2/artifacts/{id}/edits":                     append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":      append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites),

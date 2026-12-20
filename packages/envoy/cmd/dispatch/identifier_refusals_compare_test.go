@@ -282,6 +282,51 @@ type identifierObservedAnswer struct {
 	// Sent is the request this side sent for the answer, which the request_digest its keyed write
 	// stored is recomputed from (identifierRequestDigest); nil where the harness kept none.
 	Sent *identifierSentRequest
+	// FactsPasses is, for each Dispatch process serving this answer's database, its /healthz
+	// commit, the commit the harness built it from and the Legion facts consumer's passes its own
+	// log records inside the answer's request-effect window, by which the window's
+	// issue_facts_computed.computed_build binds (identifierFactsPassBuild); nil where the producer
+	// read none, and computed_build then binds to its own stack's build.
+	FactsPasses []identifierFactsProcess
+}
+
+// identifierFactsProcess is one process of identifierObservedAnswer.FactsPasses.
+type identifierFactsProcess struct {
+	Commit, Built string
+	Passes        int
+}
+
+// identifierFactsPassBuild is the legion-facts passes the window's passing process records, and
+// nil, where build, a computed_build a window wrote, is the /healthz commit of the one process of
+// processes, the processes serving the window's database, whose own log records one or more Legion
+// facts passes inside the window, no other process records any, and that process's /healthz
+// commit is the commit the harness built it from: a pass records its own process's build
+// (markComputedWhole, legionfacts/consumer.go:1017 at B 7e7470c1 and H, Deps.Build =
+// processBuild(), cmd/dispatch/startup_late_background.go:44), and of the processes serving one
+// database whichever takes the consumer's lease runs it.
+func identifierFactsPassBuild(processes []identifierFactsProcess, build any) (int, error) {
+	var ran []identifierFactsProcess
+	for _, p := range processes {
+		if p.Passes > 0 {
+			ran = append(ran, p)
+		}
+	}
+	switch {
+	case len(ran) == 0:
+		return 0, errors.New("no process serving its database records a legion-facts pass inside the window")
+	case len(ran) > 1:
+		return 0, fmt.Errorf("%d processes serving its database record legion-facts passes inside the window", len(ran))
+	case ran[0].Commit == "" || ran[0].Commit != ran[0].Built:
+		return 0, fmt.Errorf("the process that ran the window's passes serves commit %q, not the commit it was built from, %q", ran[0].Commit, ran[0].Built)
+	case build == any(ran[0].Commit):
+		return ran[0].Passes, nil
+	}
+	for _, p := range processes {
+		if build == any(p.Commit) {
+			return 0, fmt.Errorf("%v is the build of a process that records no legion-facts pass inside the window", build)
+		}
+	}
+	return 0, fmt.Errorf("%v matches no serving process's /healthz commit", build)
 }
 
 // identifierSentRequest is a request as its side sent it: the method, the route pattern the server
@@ -13981,6 +14026,22 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 				}
 				res.differ(path+" duration is no whole number of milliseconds inside its own operation window", identifierGeneratedFact("duration", path, "duration outside its own operation window", left, right))
 			}}
+		case table+"."+col == "issue_facts_computed.computed_build" && image == "after" && c.lAnswer.FactsPasses != nil && c.rAnswer.FactsPasses != nil:
+			times[at+"."+col] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+				lPasses, lErr := identifierFactsPassBuild(c.lAnswer.FactsPasses, left)
+				rPasses, rErr := identifierFactsPassBuild(c.rAnswer.FactsPasses, right)
+				switch {
+				case lErr != nil || rErr != nil:
+					res.differ(fmt.Sprintf("%s is not the build of the one process that ran the window's legion-facts passes: left=%v right=%v", path, lErr, rErr),
+						identifierGeneratedFact("facts-pass-build", path, "build is not the one process's that ran the window's legion-facts passes", left, right))
+				case lPasses != rPasses:
+					res.differ(fmt.Sprintf("%s: the windows' legion-facts passes differ: left=%d right=%d", path, lPasses, rPasses),
+						identifierGeneratedFact("facts-pass-count", path, "the windows' legion-facts passes differ", lPasses, rPasses))
+				default:
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "facts-pass-build",
+						Source: fmt.Sprintf("build of the one process whose own log records the window's legion-facts passes, %d on each side", lPasses)})
+				}
+			}}
 		case identifierEffectBuildColumns[table+"."+col] || c.cfg.Mode == compareWToB && identifierWToBBuildColumns[table+"."+col]:
 			times[at+"."+col] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 				lb, rb := c.lAnswer.BuildCommit, c.rAnswer.BuildCommit
@@ -21029,6 +21090,64 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if check(side(rWin, rBuild, "", rBuild)) {
 			t.Fatal("a side with no built commit must fail")
 		}
+	})
+
+	t.Run("a-computed-build-binds-to-the-one-process-that-ran-the-window's-facts-passes", func(t *testing.T) {
+		bBuild, hBuild, other := strings.Repeat("b", 40), strings.Repeat("e", 40), strings.Repeat("c", 40)
+		side := func(win identifierTimeWindow, computed string, processes ...identifierFactsProcess) identifierObservedAnswer {
+			a := answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"issue_facts_computed": {{
+				Key: "project_key=P", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"project_key": "P", "computed_rows": json.Number("0"), "computed_build": computed,
+				}},
+			}}}))
+			a.BuildCommit, a.BuiltCommit, a.FactsPasses = bBuild, bBuild, processes
+			return a
+		}
+		process := func(build string, passes int) identifierFactsProcess {
+			return identifierFactsProcess{Commit: build, Built: build, Passes: passes}
+		}
+		for _, c := range []struct {
+			name        string
+			own, shared identifierObservedAnswer
+		}{
+			{"the-process-beside-b-ran-the-one-pass", side(lWin, bBuild, process(bBuild, 1)), side(rWin, hBuild, process(bBuild, 0), process(hBuild, 1))},
+			{"one-process-ran-two-passes-on-each-side", side(lWin, bBuild, process(bBuild, 2)), side(rWin, bBuild, process(bBuild, 2), process(hBuild, 0))},
+		} {
+			res := compare(c.own, c.shared, identifierComparisonConfig{})
+			if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Kind == "facts-pass-build" }) {
+				t.Errorf("%s: a computed_build of the one process that ran the window's passes must bind: %v", c.name, res.Differences)
+			}
+		}
+		own := side(lWin, bBuild, process(bBuild, 1))
+		for _, c := range []struct {
+			name, want string
+			shared     identifierObservedAnswer
+		}{
+			{"a-process-with-no-pass-in-the-window", "is the build of a process that records no legion-facts pass", side(rWin, bBuild, process(bBuild, 0), process(hBuild, 1))},
+			{"two-processes-with-passes", "2 processes serving its database record", side(rWin, hBuild, process(bBuild, 1), process(hBuild, 1))},
+			{"no-pass", "no process serving its database records", side(rWin, hBuild, process(bBuild, 0), process(hBuild, 0))},
+			{"no-process's-healthz-commit", "matches no serving process's /healthz commit", side(rWin, other, process(bBuild, 0), process(hBuild, 1))},
+			{"a-health-commit-not-the-built-one", "not the commit it was built from", side(rWin, hBuild, process(bBuild, 0), identifierFactsProcess{Commit: hBuild, Built: other, Passes: 1})},
+			{"the-windows'-pass-counts-differ", "the windows' legion-facts passes differ: left=1 right=2", side(rWin, hBuild, process(bBuild, 0), process(hBuild, 2))},
+		} {
+			res := compare(own, c.shared, identifierComparisonConfig{})
+			at := slices.IndexFunc(res.Differences, func(d string) bool {
+				return strings.Contains(d, ".after.computed_build") && strings.Contains(d, c.want)
+			})
+			if res.Equal || at < 0 {
+				t.Errorf("%s: the computed_build must fail naming %q: %v", c.name, c.want, res.Differences)
+				continue
+			}
+			t.Logf("must-fail control %s: %s", c.name, res.Differences[at])
+		}
+		withoutPasses := compare(side(lWin, bBuild), side(rWin, hBuild), identifierComparisonConfig{})
+		at := slices.IndexFunc(withoutPasses.Differences, func(d string) bool {
+			return strings.Contains(d, ".after.computed_build is not its own stack's build commit")
+		})
+		if withoutPasses.Equal || at < 0 {
+			t.Fatalf("without the processes' passes the process beside B's computed_build must fail as not its own stack's build: %v", withoutPasses.Differences)
+		}
+		t.Logf("must-fail control without-the-facts-pass-binding: %s", withoutPasses.Differences[at])
 	})
 
 	t.Run("sequences-and-ids-bind-pairwise", func(t *testing.T) {
