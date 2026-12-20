@@ -77,5 +77,7 @@ func workspaceCache(ctx context.Context, ws workspaceProcess, repo, root, listen
 		Log:      func(line string) { fmt.Fprintln(stdout, "workspace-init cache: "+line) },
 		Run:      ws.runner(programbound.Of(&commandBudget), tools),
 		ErrorLog: log.New(stderr, "", log.LstdFlags),
+
+		HistoryCheckHeld: ws.historyCheckHeld,
 	})
 }

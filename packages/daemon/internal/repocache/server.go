@@ -84,6 +84,11 @@ type Options struct {
 	Log            func(line string)
 	Run            workspace.Runner
 	ErrorLog       *log.Logger
+	// HistoryCheckHeld is called, for a test, with the directory of each check of the history once
+	// the check's repository exists in it and before git reads that repository (historyChecked):
+	// a test holds the check there to read the volume while that repository is on it. Nil, as every
+	// deployment leaves it, calls nothing.
+	HistoryCheckHeld func(ctx context.Context, dir string)
 }
 
 // Health is what GET /healthz answers: whether the cache has a clone narrowed to the default branch

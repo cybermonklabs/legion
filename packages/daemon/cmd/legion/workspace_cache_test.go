@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,11 +209,28 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 // its clone of the repository onto its root with the provisioning token handed to git as a one-shot
 // credential under its TMPDIR, answers /healthz ready at the remote's head to a request carrying no
 // token, holds no token on the volume, and exits 0 once stopped.
+//
+// The volume is read twice for the token: while the cache's first check of its history holds the
+// repository it copies the clone's files into, on the volume beside the clone, whose config is
+// where a token would sit; and again once that check has ended and removed it. The check is held
+// there (workspaceProcess.historyCheckHeld) because a walk that ran beside it could list that
+// repository and then find it removed.
 func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 	v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
 	v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken+"\n")
+	held, release := make(chan string, 1), make(chan struct{})
+	var first sync.Once
+	v.proc.historyCheckHeld = func(ctx context.Context, dir string) {
+		first.Do(func() {
+			held <- dir
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stdout, stderr lockedBuffer
@@ -278,7 +297,17 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}
-	holdsNoToken(t, v.root, "while the cache serves")
+	check := testwait.Receive(t, "the cache's first check of its history to hold its repository", held)
+	if _, err := os.Stat(filepath.Join(check, "repo.git", "config")); err != nil {
+		t.Fatalf("the history check held at %s holds no repository config: %v", check, err)
+	}
+	holdsNoToken(t, v.root, "while the cache serves and its history check holds its repository")
+	close(release)
+	testwait.Eventually(t, "the history check to end and remove "+check, func() bool {
+		_, err := os.Stat(check)
+		return errors.Is(err, fs.ErrNotExist)
+	})
+	holdsNoToken(t, v.root, "while the cache serves, once its history check has ended")
 
 	cancel()
 	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {

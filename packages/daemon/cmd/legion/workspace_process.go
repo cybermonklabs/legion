@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"time"
@@ -36,6 +37,10 @@ type workspaceProcess struct {
 	// writer of it the command is known to start, the cache's HTTP server, is handed a logger on
 	// stderr of its own (repocache.Options.ErrorLog).
 	standardLog bool
+	// historyCheckHeld is what the cache calls with the directory of each check of its history
+	// once the check's repository exists (repocache.Options.HistoryCheckHeld): a test's run holds
+	// the check there to read the volume meanwhile. A run as `legion` sets none.
+	historyCheckHeld func(ctx context.Context, dir string)
 }
 
 // processWorkspace is this process's own: its environment as it started, the real clock, the
