@@ -179,12 +179,13 @@ type githubWrite struct {
 }
 
 // classifyGitHubWrite reads a request to GitHub's API that is no GET or HEAD as a write of the class
-// table, with app saying whether the secret that serves it is an App's. It answers nil for a request
-// that writes nothing - a GraphQL query, a Markdown render - which is sent unkeyed as a read is.
-func classifyGitHubWrite(method, path string, body []byte, app bool) *githubWrite {
+// table, with graphql the call's one parse of a GraphQL request (readGitHubGraphQL) and app saying
+// whether the secret that serves it is an App's. It answers nil for a request that writes nothing -
+// a GraphQL query, a Markdown render - which is sent unkeyed as a read is.
+func classifyGitHubWrite(method, path string, body []byte, graphql githubGraphQL, app bool) *githubWrite {
 	segments := strings.Split(strings.Trim(path, "/"), "/")
 	if method == http.MethodPost && len(segments) == 1 && segments[0] == "graphql" {
-		return classifyGraphQLWrite(body, app)
+		return classifyGraphQLWrite(body, graphql, app)
 	}
 	if method == http.MethodPost && slices.Contains(githubReadPosts, strings.Trim(path, "/")) {
 		return nil
@@ -361,26 +362,26 @@ type graphqlWrite struct {
 	payload graphqlPayload
 }
 
-// classifyGraphQLWrite reads a POST to /graphql. A query (or a subscription) is no write; a document
-// that does not parse, or names no operation it runs, is an unmarked write of target "graphql". A
-// mutation is classed by its fields: one marker field whose text and subject can be read and whose
-// answer can be rebuilt is marker where app is; fields all repeat-safe are repeat_safe; any other
-// is unmarked.
-func classifyGraphQLWrite(body []byte, app bool) *githubWrite {
+// classifyGraphQLWrite reads a POST to /graphql by the call's one parse of it, graphql. A query (or
+// a subscription) is no write; a body that is no GraphQL request, a document that does not parse,
+// and one that names no operation it runs are an unmarked write of target "graphql". A mutation is
+// classed by its fields: one marker field whose text and subject can be read and whose answer can
+// be rebuilt is marker where app is; fields all repeat-safe are repeat_safe; any other is
+// unmarked. The request's members are read as GitHub reads them, keys byte for byte: its
+// operationName, and the members a marked attempt sends on as they came.
+func classifyGraphQLWrite(body []byte, graphql githubGraphQL, app bool) *githubWrite {
 	w := &githubWrite{class: writeClassUnmarked, target: "graphql", body: body}
 	var members map[string]json.RawMessage
-	var request struct {
-		Query         string `json:"query"`
-		OperationName string `json:"operationName"`
-	}
-	if json.Unmarshal(body, &members) != nil || json.Unmarshal(body, &request) != nil {
+	if !graphql.read || json.Unmarshal(body, &members) != nil {
 		return w
 	}
-	document, err := parseGraphQL(request.Query)
+	document, err := parseGraphQL(graphql)
 	if err != nil {
 		return w
 	}
-	op, ok := document.operation(request.OperationName)
+	var operationName string
+	_ = json.Unmarshal(members["operationName"], &operationName)
+	op, ok := document.operation(operationName)
 	if !ok {
 		return w
 	}

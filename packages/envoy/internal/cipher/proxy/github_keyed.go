@@ -120,6 +120,9 @@ type githubKeyedTransport struct {
 	result *boundResult
 	call   githubKeyedCall
 	log    *slog.Logger
+	// graphql is the call's one parse of a GraphQL request (readGitHubGraphQL), whose body is the
+	// request's, already read; the zero value for every other request.
+	graphql githubGraphQL
 
 	write     *githubWrite
 	holder    string
@@ -163,18 +166,23 @@ func (t *githubKeyedTransport) times(now time.Time) store.GitHubWriteTimes {
 }
 
 // RoundTrip carries out, a request to GitHub's API that is no GET or HEAD (serveBound): a read
-// (a GraphQL query, a Markdown render) as it is; a write by its key. Its body is read whole, up to
-// keyedBodyBound, and a larger one is carried as it is, unkeyed (too-large-unkeyed).
+// (a GraphQL query, a Markdown render) as it is; a write by its key. A GraphQL request's body is
+// the one serveBound read (t.graphql); any other body is read whole here, up to keyedBodyBound,
+// and a larger one is carried as it is, unkeyed (too-large-unkeyed).
 func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, error) {
-	body, rest, err := readBounded(out.Body, keyedBodyBound)
-	if err != nil {
-		return nil, err
+	body := t.graphql.body
+	if body == nil {
+		var rest io.Reader
+		var err error
+		if body, rest, err = readBounded(out.Body, keyedBodyBound); err != nil {
+			return nil, err
+		}
+		if rest != nil {
+			t.result.writeClass, t.result.writeOutcome = writeClassUnmarked, writeOutcomeTooLarge
+			return t.base.RoundTrip(withBody(out, io.MultiReader(bytes.NewReader(body), rest), out.ContentLength))
+		}
 	}
-	if rest != nil {
-		t.result.writeClass, t.result.writeOutcome = writeClassUnmarked, writeOutcomeTooLarge
-		return t.base.RoundTrip(withBody(out, io.MultiReader(bytes.NewReader(body), rest), out.ContentLength))
-	}
-	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, t.call.app)
+	t.write = classifyGitHubWrite(out.Method, out.URL.Path, body, t.graphql, t.call.app)
 	if t.write == nil {
 		return t.base.RoundTrip(withBody(out, bytes.NewReader(body), int64(len(body))))
 	}
