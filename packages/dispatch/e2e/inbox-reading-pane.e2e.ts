@@ -34,6 +34,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
+import { runOutPlacement } from "./inbox-pane-scroll";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -98,12 +99,15 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The placement's bound is run out on the page's clock (`runOutPlacement`), installed before
+    // the first load.
+    await page.clock.install();
     const list = inboxList(page);
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
 
     // The column shows from 1280 px, so both widths draw the same two columns, select the same
-    // first row, and place the same section heading at the top of the right column.
+    // first row, and place the same question in the right column.
     for (const width of [1440, 1280]) {
       await page.setViewportSize({ height: 900, width });
       await page.goto(INBOX);
@@ -115,19 +119,30 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
       await expect(block).toContainText(DECISION_QUESTION);
       await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
-      // The column places the section's heading at its top, with the question below it. The
+      // The question and its options, which the early form showed in the column, stand in it once
+      // the document places them, as they fit in it, and still once the placement has settled. The
       // editor draws its blocks after the socket syncs, so the placement is polled for.
-      await expect
-        .poll(async () => {
-          const offsets = await paneOffsets(page, DECISION_BLOCK);
-          return offsets.heading - offsets.columnTop;
-        })
-        .toBeLessThanOrEqual(8);
-      const placed = await paneOffsets(page, DECISION_BLOCK);
-      expect(placed.heading - placed.columnTop).toBeGreaterThanOrEqual(0);
-      expect(placed.block).toBeGreaterThan(placed.heading);
-      // 36 lines stand between the heading and the question, so the answer is off the column.
-      expect(placed.block).toBeGreaterThan(placed.columnBottom);
+      const questionInColumn = () =>
+        block.evaluate((placed) => {
+          const column = placed.closest("[data-inbox-pane-scroller]");
+          const question = placed.querySelector("[data-proof-block-content]");
+          const options = [...placed.querySelectorAll('input[type="radio"]')];
+          if (column === null || question === null || options.length === 0) {
+            return "the question or its options are not drawn in the block";
+          }
+          const box = column.getBoundingClientRect();
+          const top = question.getBoundingClientRect().top;
+          const bottom = Math.max(
+            ...options.map((option) => option.getBoundingClientRect().bottom)
+          );
+          if (bottom - top > box.height) return "the question and its options do not fit";
+          return top >= box.top - 1 && bottom <= box.bottom + 1
+            ? "in the column"
+            : `from ${top} to ${bottom}, outside the column from ${box.top} to ${box.bottom}`;
+        });
+      await expect.poll(questionInColumn).toBe("in the column");
+      await runOutPlacement(page);
+      expect(await questionInColumn()).toBe("in the column");
     }
 
     // "Skip to the answer" brings the decision block into the column it heads.
@@ -1064,17 +1079,17 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
 });
 
 // Below 1280 px a key's pick of an option opens the row's reading view and presses the option
-// once the view has drawn it, and a decision block's options are drawn only once its document is
-// read: the view draws a skeleton until then. A focus on the page's body as the block draws says
-// only that a control went, not who took it. Here the document's read is held while the reader
-// moves to Un-snooze in the view's head, and the reader's other session ends the snooze in
-// Dispatch: the page reads the Inbox again through its live feed and Un-snooze goes, so the focus
-// falls to the body, where the block drawing leaves it, with no option pressed and nothing
-// scrolled. A view that took any focus on the body as the block drew for the pick's own loss
-// would press the option. The body and the option are read again two frames later, so a
-// late press fails the row too.
-// SLOW(>=2s): six questions seeded, then a decision block's document held open across a snooze
-// ended in another session, which the page reads through its live feed.
+// once the view has drawn it, and a decision block's options are drawn only once its document or
+// its block's readiness is read: the view draws a skeleton until then. A focus on the page's body
+// as the block draws says only that a control went, not who took it. Here the document's read and
+// the block's readiness read are held while the reader moves to Un-snooze in the view's head, and
+// the reader's other session ends the snooze in Dispatch: the page reads the Inbox again through
+// its live feed and Un-snooze goes, so the focus falls to the body, where the block drawing leaves
+// it, with no option pressed and nothing scrolled. A view that took any focus on the body as the
+// block drew for the pick's own loss would press the option. The body and the option are read
+// again two frames later, so a late press fails the row too.
+// SLOW(>=2s): six questions seeded, then a decision block's document and readiness held open
+// across a snooze ended in another session, which the page reads through its live feed.
 test("an option key's pick whose decision block draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async ({
   browser,
 }) => {
@@ -1091,11 +1106,16 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
-    // The block's document is held, as a slow server would hold it, and its text is waited for,
-    // so the view reads nothing more in while the reader moves.
+    // The block's document and its readiness are held, as a slow server would hold them, and its
+    // text is waited for, so the view reads nothing more in while the reader moves.
     const documentRead = await holdFirstRequest(
       page,
       new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
+      { method: "GET" }
+    );
+    const readinessRead = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v2/artifacts/${documentId}/blocks/${DECISION_BLOCK}/readiness(\\?|$)`),
       { method: "GET" }
     );
     const textRead = page.waitForResponse((response) =>
@@ -1106,12 +1126,13 @@ test("an option key's pick whose decision block draws after a live update took a
     const view = readingView(page);
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.decisionAskId);
     const held = await documentRead.held;
+    const heldReadiness = await readinessRead.held;
     await textRead;
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
-    // While the document is out the reader moves to Un-snooze, and their other session ends the
-    // snooze in Dispatch.
+    // While the document and the readiness are out the reader moves to Un-snooze, and their other
+    // session ends the snooze in Dispatch.
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
@@ -1124,6 +1145,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const before = await offsets();
 
     await held.continue();
+    await heldReadiness.continue();
     await expect(block).toContainText(DECISION_QUESTION);
     const option = block.getByRole("radio", { exact: true, name: "Ledger first" });
     await expect(option).toBeAttached();
