@@ -645,14 +645,16 @@ from the operation descriptions and response schemas:
   `staging` (empty for a `drained` row), its `action`, `main_before` (the commit the bot read
   before its post), `layers` (each layer bottom first: `number`, tested `head`, `commit`, its
   squash commit, empty until it merged, and `landed_at`, when it merged: GitHub's `merged_at`, or
-  the committer date of the squash commit the bot's own merge call made),
+  the committer date of the squash commit the bot's own merge call made, which GitHub sets when it
+  makes that commit, up to a second before the pull request's `merged_at`),
   `refused_kind` (empty for none: `github_refused` where GitHub refused the bot's merge call,
   `stack_merge_failed` where GitHub failed a stack's merge, `merged_outside_landing` where every
   layer merged, but not as the bot's merge lands it), `refused_reason` (the refusal's words),
   `intended_at` (when the bot wrote the row, before its post), `posted_at`, `confirmed_at`,
-  `refused_at` (when the bot recorded the refusal) and `failure_posted_at` (when it recorded
-  `merge-bot` failure posted on each head that did not merge). A time a release before it did not
-  record is null. A Dispatch without merge bot records answers 404 `FEATURE_OFF`.
+  `refused_at` (when the bot first recorded the refusal) and `failure_posted_at` (when it first
+  recorded `merge-bot` failure posted on each head that did not merge). A time a release before it
+  did not record is null, also once this release records the same refusal again. A Dispatch
+  without merge bot records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical

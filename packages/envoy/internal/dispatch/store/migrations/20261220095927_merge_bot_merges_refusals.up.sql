@@ -19,9 +19,9 @@
 -- refused rows, which the journal holds a few of a day. The release before this one neither reads
 -- nor writes the new columns, and its writes name their columns, so it rolls beside this one
 -- (internal/dispatch/store/README.md, "Rolling releases"): a refusal it records during the roll
--- keeps refused_kind '' beside its refused_reason, and null times, until this release records the
--- same refusal again (mergebotstore.Store.RefuseMerge), and the journal route says so. Rolling
--- back needs only the image.
+-- keeps refused_kind '' beside its refused_reason until this release records the same refusal
+-- again (mergebotstore.Store.RefuseMerge), and its times stay null; the journal route says so.
+-- Rolling back needs only the image.
 alter table merge_bot_merges
     add column refused_kind text not null default ''
         check (refused_kind in ('', 'github_refused', 'stack_merge_failed', 'merged_outside_landing')),

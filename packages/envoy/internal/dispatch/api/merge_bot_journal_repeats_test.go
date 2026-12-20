@@ -47,8 +47,9 @@ func TestMergeBotJournalKeepsTheFirstTimeOfARepeatedRefusalAndFailure(t *testing
 }
 
 // A refusal that the release before refused_kind recorded, its words and no kind, takes its kind
-// when the bot records the same refusal again; a refusal of another kind, or with other words, is
-// refused and changes nothing.
+// when the bot records the same refusal again, and keeps the null refused_at that release left:
+// the bot did not see when that release refused it. A refusal of another kind, or with other
+// words, is refused and changes nothing.
 func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -59,7 +60,6 @@ func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testin
 	const reason = "Pull Request is not mergeable"
 	// The release before wrote a refusal as `set refused_reason=$2` alone.
 	seedExec(t, db, "the earlier release's refusal", `update merge_bot_merges set refused_reason=$2 where id=$1`, id, reason)
-	before := databaseClock(t, db)
 	if err := bot.RefuseMerge(t.Context(), id, mergebot.RefusedByGitHub, reason); err != nil {
 		t.Fatalf("record the earlier release's refusal again: %v", err)
 	}
@@ -71,9 +71,11 @@ func TestMergeBotJournalTakesTheKindOfARefusalAnEarlierReleaseRecorded(t *testin
 			t.Errorf("a refusal of kind %s with the words %q on a row refused as %s was recorded", other.kind, other.reason, mergebot.RefusedByGitHub)
 		}
 	}
-	entry := journalEntry(t, handler, staging, 5, before, databaseClock(t, db))
+	entry := journalEntry(t, handler, staging, 5, databaseClock(t, db), databaseClock(t, db))
 	if entry["refused_kind"] != mergebot.RefusedByGitHub || entry["refused_reason"] != reason {
 		t.Fatalf("the entry answers refused_kind %#v and refused_reason %#v, want %q and %q", entry["refused_kind"], entry["refused_reason"], mergebot.RefusedByGitHub, reason)
 	}
-	entryTime(t, entry, "refused_at", before, databaseClock(t, db))
+	if got, held := entry["refused_at"]; !held || got != nil {
+		t.Fatalf("the entry answers refused_at %#v (present %t), want null: the earlier release recorded no time", got, held)
+	}
 }

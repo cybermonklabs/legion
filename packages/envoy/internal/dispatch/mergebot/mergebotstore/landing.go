@@ -96,9 +96,10 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 }
 
 // RefuseMerge records the refusal of row id's merge, of kind, one of mergebot.RefusalKinds, and
-// with reason, its words, and when it recorded it. A row already refused takes the same refusal
-// again and keeps its first time; a row whose same refusal a release before the kind recorded
-// takes its kind. A confirmed row, and a row refused otherwise, take none.
+// with reason, its words, and, on the row's first refusal, when it recorded it. A row already
+// refused takes the same refusal again and keeps its time; a row whose same refusal a release
+// before the kind recorded takes its kind, and keeps the null time that release left. A confirmed
+// row, and a row refused otherwise, take none.
 func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) error {
 	if !slices.Contains(mergebot.RefusalKinds, kind) {
 		return fmt.Errorf("a merge refusal of kind %q is none of %v", kind, mergebot.RefusalKinds)
@@ -106,7 +107,7 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=coalesce(refused_at,clock_timestamp())
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end
 		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason)
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
 }

@@ -1831,7 +1831,7 @@ func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string)
 }
 
 // GitCommit is a commit's root tree, its parents and its committer date, as GitHub's git data
-// names them; CommittedAt is zero where GitHub answered no date.
+// names them; CommittedAt is zero where GitHub answered no date, or one that is no RFC 3339 time.
 type GitCommit struct {
 	Tree        string
 	Parents     []string
@@ -1856,7 +1856,7 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 			SHA string `json:"sha"`
 		} `json:"parents"`
 		Committer struct {
-			Date *time.Time `json:"date"`
+			Date string `json:"date"`
 		} `json:"committer"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
@@ -1866,8 +1866,8 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
 	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents))}
-	if commit.Committer.Date != nil {
-		answer.CommittedAt = commit.Committer.Date.UTC()
+	if at, err := time.Parse(time.RFC3339, commit.Committer.Date); err == nil {
+		answer.CommittedAt = at.UTC()
 	}
 	for i, p := range commit.Parents {
 		if !commitSHA.MatchString(p.SHA) {

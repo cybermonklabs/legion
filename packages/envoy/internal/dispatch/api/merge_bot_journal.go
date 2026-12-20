@@ -27,10 +27,10 @@ type mergeBotJournalV2 struct {
 // confirmed. refused_kind is the kind of the row's refusal, one of mergebot.RefusalKinds or ""
 // for none, and refused_reason its words: GitHub's refusal of the merge (github_refused), its
 // failure of a stack merge (stack_merge_failed), or why a merge the bot found is not its own
-// (merged_outside_landing, mergebot's Bot.settleMerges). refused_at is when the bot recorded the
-// refusal, and failure_posted_at when it recorded merge-bot failure posted on each head that did
-// not merge; each is null where the row records none, and on a row that a release before them
-// refused or failed.
+// (merged_outside_landing, mergebot's Bot.settleMerges). refused_at is when the bot first
+// recorded the refusal, and failure_posted_at when it first recorded merge-bot failure posted on
+// each head that did not merge; each is null where the row records none, and on a row that a
+// release before them refused or failed, also once this release records the same refusal again.
 type mergeBotJournalEntryV2 struct {
 	ID              int64                    `json:"id"`
 	Staging         string                   `json:"staging"`
@@ -48,8 +48,10 @@ type mergeBotJournalEntryV2 struct {
 
 // mergeBotJournalLayerV2 is one layer of a journalled unit: the pull request at the head its
 // staging tested, the squash commit its merge made on the base branch, "" while it has not merged,
-// and landed_at, when it merged (GitHub's merged_at, or the committer date of the squash commit the
-// bot's own merge call made), null where it did not merge or a release before it confirmed it.
+// and landed_at, when it merged: GitHub's merged_at, or the committer date of the squash commit the
+// bot's own merge call made, which GitHub sets when it makes that commit, up to a second before the
+// pull request's merged_at. landed_at is null where the layer did not merge or a release before it
+// confirmed it.
 type mergeBotJournalLayerV2 struct {
 	Number   int        `json:"number"`
 	Head     string     `json:"head"`
