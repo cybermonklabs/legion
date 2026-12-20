@@ -188,6 +188,7 @@ func TestAQuietHeadKeepsOnlyWhatCameBeforeItsFirstCheckRun(t *testing.T) {
 // suite completion counts attempt 2's runs.
 func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 	w := runWorld(t)
+	couldBeFewer := 0
 	runs, reruns, partial, fed, fewer := 0, 0, 0, 0, 0
 	for _, run := range w.Runs {
 		runs++
@@ -204,6 +205,9 @@ func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 		}
 		if run.ReRun.Fed {
 			fed++
+		}
+		if len(first.Jobs) > 1 {
+			couldBeFewer++
 		}
 		want := len(first.Jobs)
 		if run.ReRun.OneFewer {
@@ -251,7 +255,9 @@ func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 	within(t, "workflow runs re-run", reruns, runs, 0.05)
 	within(t, "re-runs that are partial", partial, reruns, 0.5)
 	within(t, "re-runs fed workflow_job deliveries", fed, reruns, 0.5)
-	within(t, "re-runs with one job fewer in attempt 2", fewer, reruns, 0.2)
+	// A re-run of a one-job attempt cannot run one job fewer, so the share is of the re-runs that
+	// could: the busiest hour's heads hold many one-job runs.
+	within(t, "re-runs that could run one job fewer and did", fewer, couldBeFewer, 0.2)
 }
 
 // The run sends each CI kind at the rates file's 1x hour in its 1x phases and ten times that in
@@ -261,13 +267,15 @@ func TestTheRunSendsTheRatesFilesHourScaledPerPhase(t *testing.T) {
 	w := runWorld(t)
 	perHour := map[string]float64{KindWorkflowJob: 134395, KindCheckRun: 121212, KindWorkflowRun: 14877, KindCheckSuite: 6042}
 	tolerance := map[string]float64{KindWorkflowJob: 0.15, KindCheckRun: 0.10, KindWorkflowRun: 0.10, KindCheckSuite: 0.10}
-	// The second hour of each phase holds heads that started in it and the tails of the hour
-	// before, as the run does; the first hour of the run starts empty, so it is not read.
+	// Each window holds heads that started in it and the tails of the heads before it, as the run
+	// does. The run's first hour starts empty and its last hour loses the completions of the heads
+	// that start in its final minutes, so neither is read: the 1x window is the hour from 10
+	// minutes into the last phase, by when the 10x phase's tails have drained.
 	for _, window := range []struct {
 		name  string
 		from  time.Duration
 		scale float64
-	}{{"10x, second hour", 2 * time.Hour, 10}, {"1x after, second hour", 5 * time.Hour, 1}} {
+	}{{"10x, second hour", 2 * time.Hour, 10}, {"1x after, from its tenth minute", 4*time.Hour + 10*time.Minute, 1}} {
 		counts := map[string]int{}
 		from, to := testStart.Add(window.from), testStart.Add(window.from+time.Hour)
 		for _, d := range w.Deliveries {
