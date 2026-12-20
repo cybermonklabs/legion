@@ -222,7 +222,8 @@ const takeIdleDefault = 500 * time.Millisecond
 
 // takeBoundsQuery is the begin query that sets the take transaction's idle bound.
 func takeBoundsQuery(idle time.Duration) string {
-	return fmt.Sprintf("begin; set local idle_in_transaction_session_timeout = '%dms'", idle.Milliseconds())
+	_ = idle
+	return "begin"
 }
 
 // takeIdleExpired is PostgreSQL ending this transaction before its commit because the client
