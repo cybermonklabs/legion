@@ -81,7 +81,7 @@ const NO_LOG: DeletionLog = {
   element: () => undefined,
   hasBlockId: () => false,
   removedFormats: () => new Map(),
-  restored: () => false,
+  restoredLook: () => undefined,
   size: 0,
   units: () => [],
   writtenLook: () => undefined,
@@ -2578,6 +2578,27 @@ describe("a restored character retires its entry", () => {
     // The diff puts the l after the last of the equal ones: between other neighbours.
     expect(restored.map(({ id }) => id.client)).toEqual([SEED, SEED, SEED, SEED, PAGE, SEED]);
     expect(books.log.characters(unit)).toEqual([]);
+  });
+
+  test("the page deletes the b of xb and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b; Alice, who has Carol's c, Tabs: her copy's b, in the deleted b's look, stands for the page's b, which is not carried, and the item reads xbc", () => {
+    const list = seed("- A\n- xb\n");
+    const unit = textblockId(list.doc, "xb");
+    // Yjs orders inserts after the same item by client, the lower first: Carol's c before the
+    // page's b.
+    const { books, page, watch } = bookedPage(list, LATER_PAGE);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    page.write(deleteAt(unit, 1));
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["b"]);
+    page.write(typingStrong(unit, "b"));
+    expect(books.log.characters(unit)).toEqual([]);
+    carol.write(typing(unit, "c"));
+    const carols = carol.flush();
+    alice.receive(carols).write(tab(unit));
+    page.receive(carols);
+    expect(liveCharacters(page.doc, unit).map(({ text }) => text)).toEqual(["x", "c", "b"]);
+    page.receive(alice.flush());
+    expect(resultText(page, watch, unit)).toBe("xbc");
   });
 });
 
