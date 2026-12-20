@@ -2,17 +2,17 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -23,23 +23,25 @@ import (
 // on notifications.envoy.context.<sid>.<ctx>, and from the context's records in the bucket.
 //
 // A message on a head subject is a record only when its Nats-Stream-Source header names the
-// bucket's stream, which the server refuses on every publish that is not a source's, so no
-// publisher can forge one: the header is
-// "<stream>:C=<consumer hash> <revision> <filters> <transforms> <origin subject> <identity>"
-// (nats-server v2.15.1, server/stream.go, genSourceHeader and composeIName), where the stream is
-// the bucket's stream, the consumer is the epoch's durable envoy_context_heads_<epoch>, and the
-// revision is the head key's. A head key's delete marker and a purge marker (KV-Operation DEL or
-// PURGE) reach the head subject the same way, and neither is a record. A head is decoded with the
-// catch-up wire's codec, a creation record being no head; the context's scope, read_only and
-// projects come from its authority parts, whose concatenation hashes to ctx, and each topic's text
-// from its digest's key, each read at the bucket stream's leader. A head that the context takes
-// copies by, a registered one that carries no loss mark, waits for each of those reads: one the
-// bucket cannot yet answer holds its source for a read, as every held read does.
+// bucket's stream through an epoch's durable envoy_context_heads_<epoch>, which the server refuses
+// on every publish that is not a source's, so no publisher can forge one. The header is read with
+// INFRA-8632's contextstate.ReadSourceOrigin, under the external API prefix of ENVOY_NOTIFICATIONS'
+// source of the bucket (ContextBucket.SourcePrefix): a head the source stored from the bucket's
+// own account, and one it stored across accounts through that prefix, whose first field carries
+// the prefix's hash; one under another prefix's hash is no record. A head key's delete marker and a
+// purge marker (KV-Operation DEL or PURGE) reach the head subject the same way, and neither is a
+// record. A head is decoded with the catch-up wire's codec, a creation record being no head; the
+// context's scope, read_only and projects come from its authority parts, whose concatenation
+// hashes to ctx, and each topic's text from its digest's key, each read at the bucket stream's
+// leader. A head that the context takes copies by, a registered one that carries no loss mark,
+// waits for each of those reads: one the bucket cannot yet answer holds its source for a read, as
+// every held read does.
 
 // ContextHeadsConsumerPrefix is the name of each epoch's durable consumer of the bucket's stream,
 // envoy_context_heads_<epoch>, through which ENVOY_NOTIFICATIONS sources the head keys: a sourced
-// head's Nats-Stream-Source names the consumer by the server's hash of its name, the first epoch is
-// 1, and each restore of either stream starts the next.
+// head's Nats-Stream-Source names the consumer by the server's hash of its name
+// (contextstate.SourceHash), the first epoch is 1, and each restore of either stream starts the
+// next.
 const ContextHeadsConsumerPrefix = "envoy_context_heads_"
 
 // ContextRecordsStream is envoy_context_records' stream, which a sourced head's Nats-Stream-Source
@@ -54,15 +56,19 @@ const streamSourceHeader = "Nats-Stream-Source"
 // the core applies nothing of it, and a later read of the same bytes refuses it again.
 var ErrHeadRefused = errors.New("store: a sourced head the head codec refuses")
 
-// ContextBucket reads the values of envoy_context_records.
+// ContextBucket reads the values of envoy_context_records, and the prefix its heads are read under.
 type ContextBucket interface {
 	// Value is key's value and true, or false where the bucket holds none: no message, or a delete
 	// or purge marker. An error decides nothing about the key.
 	Value(ctx context.Context, key string) ([]byte, bool, error)
+	// SourcePrefix is the external API prefix of ENVOY_NOTIFICATIONS' source of the bucket's
+	// stream, "" for a source in the bucket's own account. An error decides nothing about it.
+	SourcePrefix(ctx context.Context) (string, error)
 }
 
 // LeaderBucket is the ContextBucket that reads each value at the bucket stream's leader, by a
-// stream message get of the key's subject (bus.Client.LastBySubject).
+// stream message get of the key's subject (bus.Client.LastBySubject), and the source's prefix from
+// ENVOY_NOTIFICATIONS' information at its leader (bus.Client.StreamStatus).
 type LeaderBucket struct {
 	Client *bus.Client
 }
@@ -81,6 +87,21 @@ func (b LeaderBucket) Value(ctx context.Context, key string) ([]byte, bool, erro
 	return msg.Data, true, nil
 }
 
+// SourcePrefix reads the API prefix of ENVOY_NOTIFICATIONS' source of ContextRecordsStream at the
+// stream's leader: "" where the source names none, or where the stream holds no such source.
+func (b LeaderBucket) SourcePrefix(ctx context.Context) (string, error) {
+	status, err := b.Client.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return "", fmt.Errorf("store: read the source of %s: %w", bus.Stream, err)
+	}
+	for _, source := range status.Sources {
+		if source.Name == ContextRecordsStream {
+			return source.APIPrefix, nil
+		}
+	}
+	return "", nil
+}
+
 // HeadRecords is the head-record adapter of an owner of the bucket's source epoch, and every epoch
 // before it.
 type HeadRecords struct {
@@ -89,6 +110,12 @@ type HeadRecords struct {
 	// consumer's name.
 	epoch  uint64
 	epochs map[string]uint64
+
+	mu sync.Mutex
+	// prefix is the source's API prefix as last read (ContextBucket.SourcePrefix), and read whether
+	// it was read.
+	prefix string
+	read   bool
 }
 
 // NewHeadRecords is the adapter reading from bucket, of the bucket's source in epoch epoch, 1 for a
@@ -97,7 +124,7 @@ func NewHeadRecords(bucket ContextBucket, epoch uint64) *HeadRecords {
 	epoch = max(epoch, 1)
 	h := &HeadRecords{bucket: bucket, epoch: epoch, epochs: make(map[string]uint64, epoch)}
 	for n := uint64(1); n <= epoch; n++ {
-		h.epochs[ConsumerHash(ContextHeadsConsumer(n))] = n
+		h.epochs[contextstate.SourceHash(ContextHeadsConsumer(n))] = n
 	}
 	return h
 }
@@ -110,20 +137,20 @@ func ContextHeadsConsumer(epoch uint64) string {
 	return ContextHeadsConsumerPrefix + strconv.FormatUint(epoch, 10)
 }
 
-// consumerHashDigits are the digits of the server's name hash (nats-server v2.15.1,
-// server/accounts.go, digits).
-const consumerHashDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-// ConsumerHash is the server's hash of a consumer's name, as a source's Nats-Stream-Source names
-// the consumer it reads through: the first eight bytes of the name's SHA-256, each a digit of base
-// 62 (nats-server v2.15.1, server/events.go, getHash).
-func ConsumerHash(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	out := make([]byte, 8)
-	for i := range out {
-		out[i] = consumerHashDigits[int(sum[i]%byte(len(consumerHashDigits)))]
+// sourcePrefix is the source's API prefix the adapter holds, read at its first use and, where
+// again, read once more.
+func (h *HeadRecords) sourcePrefix(ctx context.Context, again bool) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.read && !again {
+		return h.prefix, nil
 	}
-	return string(out)
+	prefix, err := h.bucket.SourcePrefix(ctx)
+	if err != nil {
+		return "", err
+	}
+	h.prefix, h.read = prefix, true
+	return prefix, nil
 }
 
 // SourcedHead is what a message on a head subject's Nats-Stream-Source says of it: the epoch of
@@ -137,37 +164,37 @@ type SourcedHead struct {
 // its next one, and until then holds the source.
 var errUnknownEpoch = errors.New("store: a head stored by a source of an epoch the owner does not know")
 
-// sourced is what header says of a message on the head subject of sid and ctx, and false where
-// the message is no record: its Nats-Stream-Source does not name the bucket's stream through an
-// epoch's consumer, or names another key's origin, or it is a delete or purge marker.
-func (h *HeadRecords) sourced(header map[string][]string, sid, ctx string) (SourcedHead, bool, error) {
+// sourced is what header says of a message on a head subject, and false where the message is no
+// record: its Nats-Stream-Source does not name the bucket's stream through an epoch's consumer
+// under the source's API prefix, or it is a delete or purge marker. A header that does not read
+// under the prefix the adapter holds is read once more under the prefix read again, since a source
+// a restore moved stores its heads under its new prefix's hash; a prefix the bucket does not answer
+// is an error.
+func (h *HeadRecords) sourced(ctx context.Context, header map[string][]string) (SourcedHead, bool, error) {
 	hdr := nats.Header(header)
 	if hdr.Get(kvOperationHeader) != "" {
 		return SourcedHead{}, false, nil
 	}
-	// The header's fields are separated by one space each; a source of more than one filter joins
-	// its filters, and its transforms, with a form feed (composeIName), inside one field.
-	fields := strings.Split(hdr.Get(streamSourceHeader), " ")
-	if len(fields) < 5 {
-		return SourcedHead{}, false, nil
+	value := hdr.Get(streamSourceHeader)
+	prefix, err := h.sourcePrefix(ctx, false)
+	if err != nil {
+		return SourcedHead{}, false, err
 	}
-	name, consumer, ok := strings.Cut(fields[0], ":C=")
-	if !ok || name != ContextRecordsStream || strings.Contains(consumer, ":") {
-		return SourcedHead{}, false, nil
-	}
-	origin, err := native.ContextHeadKeySubject(sid, ctx)
-	if err != nil || fields[4] != origin {
-		return SourcedHead{}, false, nil
-	}
-	revision, err := strconv.ParseUint(fields[1], 10, 64)
-	if err != nil || revision == 0 {
-		return SourcedHead{}, false, nil
-	}
-	epoch, ok := h.epochs[consumer]
+	origin, ok := contextstate.ReadSourceOrigin(value, ContextRecordsStream, prefix)
 	if !ok {
-		return SourcedHead{}, false, fmt.Errorf("%w: consumer hash %s", errUnknownEpoch, consumer)
+		if prefix, err = h.sourcePrefix(ctx, true); err != nil {
+			return SourcedHead{}, false, err
+		}
+		origin, ok = contextstate.ReadSourceOrigin(value, ContextRecordsStream, prefix)
 	}
-	return SourcedHead{Epoch: epoch, Revision: revision}, true, nil
+	if !ok || origin.ConsumerHash == "" {
+		return SourcedHead{}, false, nil
+	}
+	epoch, ok := h.epochs[origin.ConsumerHash]
+	if !ok {
+		return SourcedHead{}, false, fmt.Errorf("%w: consumer hash %s", errUnknownEpoch, origin.ConsumerHash)
+	}
+	return SourcedHead{Epoch: epoch, Revision: origin.Revision}, true, nil
 }
 
 // Record is the record src, a message on a context's head subject, holds, for the core; nil where
@@ -181,7 +208,7 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		return nil, fmt.Errorf("store: %s is no context's head subject", src.Subject)
 	}
 	sid, cid := cls.Session, cls.Context
-	at, ok, err := h.sourced(src.Header, sid, cid)
+	at, ok, err := h.sourced(ctx, src.Header)
 	if err != nil || !ok {
 		return nil, err
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,14 +74,20 @@ type world struct {
 // with no repository.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
+	return startWorldOf(t, partitions, options, nil, fanouttest.ContextHeads)
+}
+
+// startWorldOf is startWorld from placement, a case's starting state of the stores, with
+// envoy_context_records and its source made by heads.
+func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, placement nativeaccounts.Placement, heads func(testing.TB, fanouttest.Operators) *fanouttest.Heads) *world {
+	t.Helper()
 	var durables []string
 	for p := range partitions {
 		durables = append(durables, scan.Durable(p))
 	}
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Placement: placement})
 	ops := rig.ConnectOperators(t, 0)
 	fanouttest.Stores(t, ops, options)
-	heads := fanouttest.ContextHeads(t, ops)
 	w := &world{
 		rig:        rig,
 		partitions: partitions,
@@ -88,7 +95,7 @@ func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *wo
 		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		role:       jetStream(t, rig.Connect(t, 1, rig.RoleService)),
 		cipher:     startCipher(t),
-		heads:      heads,
+		heads:      heads(t, ops),
 	}
 	for p := range partitions {
 		if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {

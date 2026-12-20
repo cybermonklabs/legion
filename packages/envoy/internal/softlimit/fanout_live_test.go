@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -310,7 +311,7 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 			held: inMailbox(mailbox),
 		},
-		"registration marker":        marker(store.Marker{Kind: native.MarkerRegistration, Registration: src.Position()}),
+		"registration marker":        marker(store.Marker{Kind: native.MarkerRegistration, Registration: src.Position(), RegistrationOrigin: "context-records-1", RegistrationRevision: 1}),
 		"rebuild_complete marker":    marker(store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"}),
 		"retention marker":           marker(store.Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: w.notifications, Seq: 1}}),
 		"stream_replaced marker":     marker(store.Marker{Kind: native.GapKindStreamReplaced, Gap: protocol.Position{StreamID: w.mailboxes, Seq: 1}}),
@@ -618,11 +619,12 @@ func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T
 	if err != nil {
 		t.Fatalf("encode the registration's commit: %v", err)
 	}
-	// The confirmation names a sequence the stand-in cannot know before its commit lands, so it is
-	// sized with the longest one the codec takes.
+	// The confirmation names a sequence and a revision the stand-in cannot know before its commit
+	// lands, so it is sized with the longest one the codec takes.
 	largest := uint64(native.JSONSequenceMax)
 	confirmation := h.head
 	confirmation.Registration.Seq, confirmation.Registration.Stream = &largest, stream
+	confirmation.Registration.Identity.Revision, confirmation.Change.Identity.Revision = &largest, &largest
 	confirmed, err := listenerwire.EncodeCatchup(confirmation)
 	if err != nil {
 		t.Fatalf("encode the registration's confirmation: %v", err)
@@ -727,12 +729,14 @@ func (w *world) createHead(t *testing.T, heads *fanouttest.Heads, sid string) *r
 	}
 	h.created = w.sourcedHead(t, h.subject, creation)
 	id := fmt.Sprintf("%032x", h.created.Sequence)
+	identity := listenerwire.CatchupHeadIdentity{Origin: w.streamID(t, "KV_"+native.ContextRecordsBucket)}
 	h.head = listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-		Registration: listenerwire.CatchupHeadRegistration{ID: id, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}},
-		Follows:      []string{},
-		Change:       listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
-		Parts:        uint64(len(parts)),
+		Registration: listenerwire.CatchupHeadRegistration{ID: id, Identity: identity, Accepted: []string{},
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: w.mailboxes, At: time.Now().UTC()}},
+		Follows: []string{},
+		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
+		Parts:   uint64(len(parts)),
 	}
 	return h
 }
@@ -794,9 +798,10 @@ func (w *world) sourcedHead(t *testing.T, subject string, value []byte) bus.Subj
 }
 
 // confirmation is the confirmation of the registration whose commit is commit: the head key's value
-// read at its bucket stream's leader where it is commit's head with commit's own position, and that
-// value's head once the bucket's source stored it in ENVOY_NOTIFICATIONS; false where the head key
-// holds no such confirmation.
+// read at its bucket stream's leader where it is commit's head with commit's own position and, in
+// its registration's identity and its change's, the commit's revision, which commit's
+// Nats-Stream-Source names; and that value's head once the bucket's source stored it in
+// ENVOY_NOTIFICATIONS; false where the head key holds no such confirmation.
 func (w *world) confirmation(t *testing.T, commit protocol.Source) (stored, sourced bus.SubjectMessage, ok bool) {
 	t.Helper()
 	cls := protocol.Classify(commit.Subject)
@@ -812,7 +817,12 @@ func (w *world) confirmation(t *testing.T, commit protocol.Source) (stored, sour
 	if err != nil {
 		t.Fatalf("decode the registration's commit: %v", err)
 	}
+	origin, ok := contextstate.ReadSourceOrigin(natsgo.Header(commit.Header).Get("Nats-Stream-Source"), store.ContextRecordsStream, "")
+	if !ok {
+		t.Fatalf("the registration's commit at %d names no source of %s", commit.Seq, store.ContextRecordsStream)
+	}
 	head.Registration.Seq, head.Registration.Stream = &commit.Seq, stream
+	head.Registration.Identity.Revision, head.Change.Identity.Revision = &origin.Revision, &origin.Revision
 	value, err := listenerwire.EncodeCatchup(head)
 	if err != nil {
 		t.Fatalf("encode the registration's confirmation: %v", err)

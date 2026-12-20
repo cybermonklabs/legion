@@ -91,7 +91,7 @@ func declared(options Options) []topology.Store {
 }
 
 // Stores makes fan-out's stores (declared, with options) on the cluster ops reach, which holds
-// none of them, each in its store account (nativeaccounts.AccountOf) on that account's operator
+// none of them, each in its store account (the rig's placement) on that account's operator
 // connection, through internal/topology's Apply, the applier production's provisioning makes every
 // store with, so no store of a fan-out test is made another way, and returns their rows once each
 // holds its three copies settled. Apply makes a store whose row declares atomic batch publishes with
@@ -103,7 +103,7 @@ func Stores(t testing.TB, ops Operators, options Options) []topology.Store {
 	for _, account := range nativeaccounts.StoreAccounts {
 		var rows []topology.Store
 		for _, store := range stores {
-			if nativeaccounts.AccountOf(store.Name()) == account {
+			if ops.placement.Of(store.Name()) == account {
 				rows = append(rows, store)
 			}
 		}
@@ -148,10 +148,12 @@ type Users struct {
 	ready string
 	// durables are fan-out's durables on ENVOY_NOTIFICATIONS, which its grant names.
 	durables []string
+	// placement is the case's starting state of the stores (RigConfig.Placement).
+	placement nativeaccounts.Placement
 }
 
-// newUsers are fresh users of a layout whose fan-out reads through durables.
-func newUsers(t testing.TB, durables []string) Users {
+// newUsers are fresh users of a layout of config.
+func newUsers(t testing.TB, config RigConfig) Users {
 	t.Helper()
 	user := func(inboxPrefix string) testnats.CatchupUser {
 		seed, public := testnats.User(t)
@@ -162,7 +164,8 @@ func newUsers(t testing.TB, durables []string) Users {
 		RoleService: user(""),
 		Writer:      user(""),
 		operators:   map[string]testnats.CatchupUser{},
-		durables:    durables,
+		durables:    config.Durables,
+		placement:   config.Placement,
 	}
 	for _, account := range nativeaccounts.StoreAccounts {
 		u.operators[account] = user("")
@@ -173,7 +176,7 @@ func newUsers(t testing.TB, durables []string) Users {
 
 // Operator is the operator user of the store account that holds stream.
 func (u Users) Operator(stream string) testnats.CatchupUser {
-	return u.operators[nativeaccounts.AccountOf(stream)]
+	return u.operators[u.placement.Of(stream)]
 }
 
 // authorization is the accounts block of u (nativeaccounts.Accounts) and its no_auth_user, which
@@ -193,6 +196,7 @@ func (u Users) authorization(t testing.TB) string {
 		Writer:        u.Writer.Public,
 		Operators:     operators,
 		Ready:         u.ready,
+		Placement:     u.placement,
 	})
 	if err != nil {
 		t.Fatalf("the rig refuses to start: %v", err)
@@ -203,14 +207,15 @@ func (u Users) authorization(t testing.TB) string {
 // Operators are the operator's connection to each store account, as the operator's tool opens one
 // per account and picks the account by stream: each may ask anything of its account's JetStream.
 type Operators struct {
-	conns   map[string]*natsgo.Conn
-	js      map[string]jetstream.JetStream
-	leaders map[string]*bus.Client
+	conns     map[string]*natsgo.Conn
+	js        map[string]jetstream.JetStream
+	leaders   map[string]*bus.Client
+	placement nativeaccounts.Placement
 }
 
 // Conn is the operator's connection to the store account that holds stream.
 func (o Operators) Conn(stream string) *natsgo.Conn {
-	return o.conns[nativeaccounts.AccountOf(stream)]
+	return o.conns[o.placement.Of(stream)]
 }
 
 // AccountConn is the operator's connection to account, one of nativeaccounts.StoreAccounts.
@@ -220,20 +225,25 @@ func (o Operators) AccountConn(account string) *natsgo.Conn {
 
 // JetStream is the JetStream of the operator's connection to the store account that holds stream.
 func (o Operators) JetStream(stream string) jetstream.JetStream {
-	return o.js[nativeaccounts.AccountOf(stream)]
+	return o.js[o.placement.Of(stream)]
+}
+
+// AccountJetStream is the JetStream of the operator's connection to account.
+func (o Operators) AccountJetStream(account string) jetstream.JetStream {
+	return o.js[account]
 }
 
 // Leader makes the operator's reads at the leader of a stream of the store account that holds
 // stream.
 func (o Operators) Leader(stream string) *bus.Client {
-	return o.leaders[nativeaccounts.AccountOf(stream)]
+	return o.leaders[o.placement.Of(stream)]
 }
 
 // connectOperators is a connection to url as each store account's operator, each closed when the
 // test ends.
 func (u Users) connectOperators(t testing.TB, url string) Operators {
 	t.Helper()
-	ops := Operators{conns: map[string]*natsgo.Conn{}, js: map[string]jetstream.JetStream{}, leaders: map[string]*bus.Client{}}
+	ops := Operators{conns: map[string]*natsgo.Conn{}, js: map[string]jetstream.JetStream{}, leaders: map[string]*bus.Client{}, placement: u.placement}
 	for account, user := range u.operators {
 		conn, err := testnats.AwaitConnectSeed(t, url, "", user.Options(t)...)
 		if err != nil {
@@ -262,12 +272,15 @@ type RigConfig struct {
 	// names, that the storage user reads through: a scan arm's one for each partition, or the
 	// router's one.
 	Durables []string
+	// Placement is a case's starting state of the stores, nil for nativeaccounts.AccountOf's: the
+	// layout's crossings and every operator's pick of an account follow it.
+	Placement nativeaccounts.Placement
 }
 
 // StartRig starts a rig of config and returns once it is ready.
 func StartRig(t testing.TB, config RigConfig) *Rig {
 	t.Helper()
-	users := newUsers(t, config.Durables)
+	users := newUsers(t, config)
 	return &Rig{Cluster: testnats.StartClusterConfig(t, 3, users.authorization(t)), Users: users}
 }
 

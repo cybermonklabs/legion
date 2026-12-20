@@ -23,7 +23,8 @@ import (
 
 // The catch-up writer stops after committing a first registration. Hold the owner's mailbox
 // publish before the server receives it: the head must already name the commit's position then,
-// not a position filled in after the marker is visible to a reader.
+// not a position filled in after the marker is visible to a reader, and, as a rewrite of the
+// commit, name the commit's revision in its registration's identity and its change's.
 func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	const partition, partitions = uint32(1), uint32(2)
 	w := startWorld(t, scan.Durable(partition))
@@ -110,6 +111,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	}
 	expected := committed
 	expected.Registration.Seq, expected.Registration.Stream = &activation.Seq, stream
+	expected.Registration.Identity.Revision, expected.Change.Identity.Revision = &revision, &revision
 	value, err := listenerwire.EncodeCatchup(expected)
 	if err != nil {
 		t.Fatalf("encode the expected confirmation: %v", err)

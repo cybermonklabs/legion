@@ -306,14 +306,17 @@ func (w *world) registration(t *testing.T, sid, ctx string) protocol.Source {
 	}
 	src := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: []byte(`{"test":"context record"}`)})
 	id := fmt.Sprintf("%032x", src.Seq)
+	// No bucket holds this head, so its identity names a stand-in generation of envoy_context_records.
+	identity := listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}
 	src.Context = &protocol.ContextRecord{
 		Epoch: 1, Revision: src.Seq,
 		Head: &listenerwire.CatchupContextHead{
 			Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
-			Registration: listenerwire.CatchupHeadRegistration{ID: id, Accepted: []string{}, Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}},
-			Follows:      []string{},
-			Change:       listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
-			Parts:        1,
+			Registration: listenerwire.CatchupHeadRegistration{ID: id, Identity: identity, Accepted: []string{},
+				Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: w.mailboxes, At: time.Now().UTC()}},
+			Follows: []string{},
+			Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: []listenerwire.CatchupHeadTouch{}},
+			Parts:   1,
 		},
 		Scope: &protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{project}},
 		Texts: map[string]string{},
