@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Two Dispatch processes' search items workers no longer wait on each other. Each worker batch first tries for the lease `search-items-worker` for its own transaction alone (`pg_try_advisory_xact_lock` in the loop leases' namespace), and a tick that finds another process's batch holding it ends at once. Holding the lease, the batch takes the search items lock as before, so it still waits behind a fill batch, and no row read earlier lands over one read later.
+  After its first batch that took rows and was not full, a worker pass now makes one batch more, as well as draining on while a batch is full, so the rows people commit while a batch runs are written by that batch rather than at the next tick; the pass then ends, so a steady stream of writes does not keep it sending batches.
+  Before it tries for the lease, a worker batch sets `idle_in_transaction_session_timeout` to 30 s for its own transaction, so a process that freezes between two statements of a batch has its session ended by Postgres and gives the lease and the search items lock back, rather than stopping every process's worker until it returns.
+  The lease takes no connection of the lease pool, so the connection counts do not change. During a roll, a process of the previous build takes the search items lock without the lease, so its batches and the new build's still wait on each other until it stops.
+time: 2026-12-18T20:07:26Z
+custom:
+  Issue: INFRA-4847
