@@ -321,7 +321,8 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
     · by_cases he : ReentersReview st.s (st.s.tasks.getD k default)
       · obtain ⟨-, entered, hE, hstate⟩ := h.2.2.1 he
         rw [hstate]
-        exact entry_attests hE
+        have ha := entry_attests hE
+        exact ha
       · have e := h.2.2.2 hr hm he
         subst e
         rfl
