@@ -13,14 +13,3 @@ func TraceTransportForTest(transport *http.Transport) { tracedTransports.Store(t
 func OwnClientTracesConnectionsForTest() (own, callers bool) {
 	return tracesConnections(ownClient), tracesConnections(&http.Client{Transport: &http.Transport{}})
 }
-
-// The userdata minter's check of a person and its builders of a person's prefix, condition and
-// access boundary, which its tests read apart from a mint. They exist in tests alone: the builders
-// write person and bucket into a CEL string as they are, so Mint, which checks both first, is
-// their one caller in the broker.
-var (
-	ValidUserDataPerson = validUserDataPerson
-	UserDataPrefix      = userDataPrefix
-	UserDataCondition   = userDataCondition
-	UserDataBoundary    = userDataBoundary
-)

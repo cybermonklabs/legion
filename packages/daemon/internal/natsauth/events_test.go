@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -307,17 +309,17 @@ func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
 // A connection lost with no reconnect to follow is a terminal close, logged once at error with the
 // connection's cause.
 func TestAConnectionLostWithoutReconnectLogsOneClose(t *testing.T) {
-	proxy := testnats.NewCutProxy(t, strings.TrimPrefix(testnats.URL(t), "nats://"))
+	proxy := dropProxy(t, strings.TrimPrefix(testnats.URL(t), "nats://"))
 	var out lockedBuffer
 	closed := make(chan struct{}, 1)
-	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
+	conn, err := natsauth.Connect([]string{"nats://" + proxy.addr}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
 		signalled(make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1), closed))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	proxy.Cut()
+	proxy.drop()
 	wait(t, closed, "the close", &out)
 	logged := out.String()
 	if strings.Count(logged, "NATS connection closed") != 1 || !strings.Contains(logged, `level=ERROR msg="NATS connection closed" error=`) {
@@ -398,17 +400,17 @@ func TestAnAsynchronousErrorIsLoggedWithItsSubscriptionSubject(t *testing.T) {
 // the server by its position in the servers the connection was configured with, never its URL.
 func TestADisconnectAndItsReconnectAreLogged(t *testing.T) {
 	upstream := strings.TrimPrefix(testnats.URL(t), "nats://")
-	proxy := testnats.NewCutProxy(t, upstream)
+	proxy := dropProxy(t, upstream)
 	var out lockedBuffer
 	disconnected, reconnected := make(chan struct{}, 1), make(chan struct{}, 1)
-	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", t.Name(), nats.Timeout(5*time.Second),
+	conn, err := natsauth.Connect([]string{"nats://" + proxy.addr}, "", t.Name(), nats.Timeout(5*time.Second),
 		nats.ReconnectWait(10*time.Millisecond), nats.ReconnectJitter(0, 0),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
 		signalled(make(chan struct{}, 1), disconnected, reconnected, make(chan struct{}, 1)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	proxy.Drop()
+	proxy.drop()
 	wait(t, disconnected, "the disconnect", &out)
 	wait(t, reconnected, "the reconnect", &out)
 	conn.Close()
@@ -421,7 +423,57 @@ func TestADisconnectAndItsReconnectAreLogged(t *testing.T) {
 			t.Errorf("log = %s\nwant exactly one line containing %s", logged, want)
 		}
 	}
-	if strings.Contains(logged, proxy.Addr) {
-		t.Errorf("log = %s\nwant no line naming the server's address %s", logged, proxy.Addr)
+	if strings.Contains(logged, proxy.addr) {
+		t.Errorf("log = %s\nwant no line naming the server's address %s", logged, proxy.addr)
 	}
+}
+
+// proxy forwards every connection to its address on to upstream until drop closes them.
+type proxy struct {
+	addr  string
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+// dropProxy is a proxy to upstream, closed with t.
+func dropProxy(t *testing.T, upstream string) *proxy {
+	t.Helper()
+	ln, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &proxy{addr: ln.Addr().String()}
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", upstream)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, client, server)
+			p.mu.Unlock()
+			go func() { _, _ = io.Copy(server, client); server.Close() }()
+			go func() { _, _ = io.Copy(client, server); client.Close() }()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		p.drop()
+	})
+	return p
+}
+
+// drop closes every connection forwarded so far.
+func (p *proxy) drop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		c.Close()
+	}
+	p.conns = nil
 }

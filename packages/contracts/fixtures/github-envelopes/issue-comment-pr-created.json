@@ -4,7 +4,6 @@
   "payload": {
     "action": "created",
     "author": "octocat",
-    "author_association": "OWNER",
     "body": "Please review the pull request.",
     "kind": "comment",
     "number": "42",

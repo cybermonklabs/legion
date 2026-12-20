@@ -377,7 +377,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			human := model.Actor{Kind: "user", ID: "alice"}
-			if _, err := service.AcceptSuggestion(joined, artifactID, "s1", "Omega", human); err != nil {
+			if err := service.AcceptSuggestion(joined, artifactID, "s1", "Omega", human); err != nil {
 				t.Fatalf("accept the suggestion: %v", err)
 			}
 			deleteTheParagraph := func() {
@@ -458,7 +458,7 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 			}
 			joined, ledger := service.Join(ctx, tx)
 			testcleanup.Add(t, ledger.Discard)
-			if _, err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, nil); err != nil {
+			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent); err != nil {
 				t.Fatalf("reject the suggestion: %v", err)
 			}
 			if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {
@@ -484,101 +484,6 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 			}
 			if message := lost.Error(); !strings.Contains(message, "rejecting the suggestion") || strings.Contains(message, "accepted") {
 				t.Fatalf("refusal says %q, want it to name the reject and no accept", message)
-			}
-		})
-	}
-}
-
-// A reject held to the tokens of the two blocks its suggestion spans is judged on the tree the
-// reject is computed from, inside its write. A browser that changed one of them after the caller
-// read it refuses the reject, naming that block at the token it carries now, and the reject leaves
-// the suggestion's words and its mark where they were. A reject the tree still meets writes, and
-// the version its route then settles (SettleVersion) answers for the kept text the reject wrote
-// again, as the snapshot does above: a browser that deletes the block holding that text before
-// the version is rendered refuses the version, and the refusal names the reject.
-//
-// Controls: applySuggestion with its checkEditPrecondition call dropped writes the stale row's
-// reject, which fails at its "want the reject refused naming block" assertion; captureWrite with
-// its refuseLostWrite call dropped takes the settled version, and the current row fails at its
-// "want the reject's settled version refused as lost" assertion.
-func TestARejectHeldToItsBlocksTokenIsJudgedOnTheTreeItWritesAndSettlesAnswerable(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name  string
-		stale bool
-	}{
-		{name: "a block a browser changed after the read", stale: true},
-		{name: "a block as the caller read it"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := lostEditServiceWith(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
-			for _, run := range []string{"QQ", "ZZ"} {
-				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
-			}
-			browser := model.Actor{Kind: "user", ID: "alice"}
-			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
-			var held []model.EditBlockPrecondition
-			var hello string
-			for _, block := range liveTree(t, service, artifactID).Children {
-				own := blockOwnText(block)
-				if own != "HelloQQ" && own != "ZZ world." {
-					continue
-				}
-				token, err := nodeToken(block)
-				if err != nil || block.ID() == "" {
-					t.Fatalf("the block %q: id %q, token error %v; want an id and a token to hold the reject to", own, block.ID(), err)
-				}
-				held = append(held, model.EditBlockPrecondition{ID: block.ID(), Token: token})
-				if own == "HelloQQ" {
-					hello = block.ID()
-				}
-			}
-			if len(held) != 2 || hello == "" {
-				t.Fatalf("the blocks the suggestion spans = %#v, want HelloQQ and ZZ world.", held)
-			}
-			if test.stale {
-				if err := browserStyleWrite(service, artifactID, replaceRun("Hello", "Howdy"), make(chan struct{})); err != nil {
-					t.Fatalf("browser write: %v", err)
-				}
-			}
-			precondition := &model.EditPrecondition{Blocks: held}
-
-			ctx := context.Background()
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the reject's transaction: %v", err)
-			}
-			testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
-				t.Fatalf("lock document owner: %v", err)
-			}
-			joined, ledger := service.Join(ctx, tx)
-			testcleanup.Add(t, ledger.Discard)
-			_, err = service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, precondition)
-			if test.stale {
-				var failed *ErrPreconditionFailed
-				if !errors.As(err, &failed) || len(failed.Mismatches) != 1 || failed.Mismatches[0].BlockID != hello ||
-					failed.Mismatches[0].Current == nil || *failed.Mismatches[0].Current == held[0].Token {
-					t.Fatalf("the reject held to the blocks' tokens before the browser changed one = %v (%#v), want the reject refused naming block %q at the token it carries now", err, failed, hello)
-				}
-				if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHowdyQQ\n\nZZ world.\n" {
-					t.Fatalf("the document after the refused reject = %q, %v; want the suggestion's words kept in the browser's text", text, err)
-				}
-				if kind, err := service.SuggestionKind(joined, artifactID, "ins"); err != nil || kind != "insert" {
-					t.Fatalf("the suggestion's mark after the refused reject = %q, %v; want the insert's mark kept", kind, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("the reject held to the tokens the blocks carry = %v, want it written", err)
-			}
-			if err := browserStyleWrite(service, artifactID, withoutTopLevelBlock("HelloQQ"), make(chan struct{})); err != nil {
-				t.Fatalf("browser write: %v", err)
-			}
-			_, err = service.SettleVersion(joined, artifactID, lostEditAgent)
-			var lost *ErrEditLost
-			if !errors.As(err, &lost) || !lost.Rejected || lost.Suggestion != "ins" {
-				t.Fatalf("the settled version after the browser deleted the block holding the reject's text = %v, want the reject's settled version refused as lost, naming the reject of %q", err, "ins")
 			}
 		})
 	}

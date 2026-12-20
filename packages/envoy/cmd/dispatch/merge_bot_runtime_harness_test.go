@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -661,8 +660,11 @@ func (h *mergeBotRuntime) listings() int {
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
-	// Decode the body's bytes as the listener's webhook route decodes a delivery.
-	decoded := contractstest.Github(h.t, event, runtimeJSON(h.t, body))
+	// Match the JSON-decoded webhook objects the listener's normalizer receives.
+	var decoded map[string]any
+	if err := json.Unmarshal(runtimeJSON(h.t, body), &decoded); err != nil {
+		h.t.Fatal(err)
+	}
 	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: id, EventID: id, TraceID: id, Body: decoded}, "@legion")
 	if len(envelopes) == 0 {
 		h.t.Fatalf("no envelopes for %s", event)

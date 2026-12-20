@@ -181,40 +181,6 @@ func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "reject")
 }
 
-// commentRejectionInput is the body of POST /api/v2/comments/{id}/rejections, the reject held to
-// what its caller read: who rejects, as actorInput names them, and the precondition the reject is
-// held to, as an edit's holds its batch (docs.RejectSuggestion). The caller names every block the
-// suggestion spans, each at the token it read, or the whole document's token where it cannot name
-// them. The precondition is the route's reason to exist: a reject without one is POST
-// /api/v1/comments/{id}/reject or PUT /api/v2/comments/{id}/state, so a body that names none, the
-// zero precondition, is refused as one that names neither document nor blocks.
-type commentRejectionInput struct {
-	Actor        *model.Actor           `json:"actor,omitempty"`
-	Precondition model.EditPrecondition `json:"precondition" required:"true"`
-}
-
-// postCommentRejectionV2 answers POST /api/v2/comments/{id}/rejections: the reject commentActionAs
-// makes, held to the body's precondition. A route of its own, since a build that ignored the
-// member would apply the reject unheld; a build that does not serve the route answers 404 and the
-// page and the command send it again. A missing or malformed precondition is refused 400
-// INVALID_PRECONDITION before the reject reads the document or writes anything, so a suggestion
-// with no anchor, whose reject writes no document, is refused the same way.
-func (s *server) postCommentRejectionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
-		return
-	}
-	input := v2Body[commentRejectionInput](r)
-	if err := docs.ValidateEditPrecondition(input.Precondition); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.commentActionAs(w, r, actor, "reject", &input.Precondition)
-}
-
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "reopen")
 }
@@ -610,20 +576,15 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 		s.reopenCommentAs(w, r, actor)
 		return
 	}
-	s.commentActionAs(w, r, actor, action, nil)
+	s.commentActionAs(w, r, actor, action)
 }
 
 // commentActionAs resolves the comment the path's {id} names, or accepts or rejects its
 // suggestion, as actor, once the route has resolved who acts: the work of POST
-// /api/v1/comments/{id}/resolve, /accept and /reject, of PUT /api/v2/comments/{id}/state
-// {state: resolved, accepted or rejected} and of POST /api/v2/comments/{id}/rejections. It answers
-// the comment itself, an accept with whether its text was lost (acceptedComment), or the refusal.
-//
-// precondition is the held reject's (postCommentRejectionV2), nil for every other route: it holds
-// the reject to the tokens of the document its caller read (docs.RejectSuggestion), refused 409
-// PRECONDITION_FAILED with nothing written where the live document no longer meets it, and has the
-// reject write the document's next version in its own transaction (settleVersionInRequest, below).
-func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string, precondition *model.EditPrecondition) {
+// /api/v1/comments/{id}/resolve, /accept and /reject and of PUT /api/v2/comments/{id}/state
+// {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
+// whether its text was lost (acceptedComment), or the refusal.
+func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -643,9 +604,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	projectionKind := ""
-	// What an accept's or a held reject's write did to the document's tokens, which its response
-	// carries (acceptedComment, heldRejection).
-	var tokens *model.WriteTokens
 	eventType := "comment.resolved"
 	resolvedBy, err := encodeJSON(actor)
 	if err != nil {
@@ -725,14 +683,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		if comment.Anchor != nil {
 			var markErr error
-			var written *model.WriteTokens
 			if action == "accept" {
-				written, markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				written, markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
-			}
-			if markErr == nil {
-				tokens = written
+				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -820,19 +774,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
-	// A reject held to the tokens its caller read writes the document's next version here, as the
-	// document's settlement would (docs.SettleVersion), after every document write it makes. That
-	// capture checks the kept text the reject's update wrote again against every browser change
-	// the room took since the reject read it: a change that removed that text refuses the reject
-	// 409 EDIT_LOST_TO_CONCURRENT_CHANGE with nothing written. The settlement then finds nothing
-	// left to version. A reject with no precondition leaves the version to that settlement.
-	var settled *docs.VersionResult
-	if action == "reject" && precondition != nil && comment.Anchor != nil {
-		if settled, err = s.settleVersionInRequest(documentCtx, comment.Anchor.ArtifactID, actor); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	events := make([]*model.Event, 0, 2)
 	if action == "accept" {
 		// Accepting a suggestion is a decision, so it names the version it produced; the
@@ -880,16 +821,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
-	// The settled version's artifact.version follows the reject's own event, as the settlement's
-	// would have, and carries no diff, as the settlement's carries none.
-	if settled != nil {
-		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		events = append(events, versionEvent)
-	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -905,7 +836,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		// change after this write's version was rendered and before it reached the room, which is
 		// past undoing (LEGION-269). The accept stands and says so.
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), Tokens: tokens}
+		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -913,44 +844,16 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	if precondition != nil {
-		WriteJSON(w, http.StatusOK, heldRejection{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), Tokens: tokens})
-		return
-	}
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
-}
-
-// settleVersionInRequest writes the document's next version in the route's own transaction, as
-// the settlement would (docs.SettleVersion), after every document write the route makes. It
-// answers that version, or nil where the settlement found nothing to version.
-func (s *server) settleVersionInRequest(documentCtx context.Context, artifactID string, actor model.Actor) (*docs.VersionResult, error) {
-	written, err := s.deps.Docs.SettleVersion(documentCtx, artifactID, actor)
-	if err != nil || !written.Wrote {
-		return nil, err
-	}
-	return &written, nil
 }
 
 // acceptedComment is the accept route's response: the comment, plus whether the live document
 // already lacks the text the accept wrote. It is null when the check reached no verdict - the
 // publish failed and the room is reloading, or the room holds a tree too deep to read - which is
-// not the same statement as false, exactly as an edit's lost_ops distinguishes them. Tokens is
-// what the accept did to the document's tokens (heldRejection says why a client reads it).
+// not the same statement as false, exactly as an edit's lost_ops distinguishes them.
 type acceptedComment struct {
 	shapedComment
-	Lost   *bool              `json:"lost"`
-	Tokens *model.WriteTokens `json:"tokens,omitempty"`
-}
-
-// heldRejection is the held reject's response (POST /api/v2/comments/{id}/rejections): the
-// comment, plus what the reject did to the document's tokens, the token on the tree it was judged
-// on and on the tree it left (model.WriteTokens). A client that queued another write held to
-// tokens it read before this one swaps each token equal to a `before` for its `after`, so its own
-// writes do not refuse each other, while a token another writer changed first still refuses it.
-// Absent where the reject wrote no document, or the tree it left could not be read back.
-type heldRejection struct {
-	shapedComment
-	Tokens *model.WriteTokens `json:"tokens,omitempty"`
+	Lost *bool `json:"lost"`
 }
 
 // acceptedVersionName is the name an accept gives the document version it makes: the comment's

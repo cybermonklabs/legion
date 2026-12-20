@@ -6,7 +6,6 @@ go_library(
         "client.go",
         "jws.go",
         "registration.go",
-        "session.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -31,7 +30,6 @@ go_test(
         "login_retry_test.go",
         "registration_pacing_test.go",
         "registration_test.go",
-        "session_test.go",
     ],
     # keySetOutage reads the broker's answers through an unreadable key set by relative path
     # (keySetAnswersFile).

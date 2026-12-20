@@ -174,8 +174,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   reopenComment: (client) => client.reopenComment("comment-1", actor),
   acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
   rejectSuggestion: (client) => client.rejectSuggestion("comment-1", actor),
-  rejectSuggestionHeld: (client) =>
-    client.rejectSuggestionHeld("comment-1", actor, { document: "sha256:document" }),
   editComment: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
   deleteComment: (client) => client.deleteComment("comment-1", actor),
   commentHistory: (client) => client.commentHistory("comment-1", AT),

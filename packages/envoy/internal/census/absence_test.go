@@ -29,10 +29,14 @@ func (s sessions) visit(yield func(string, session.Registration, time.Time)) {
 
 func token(c string) string { return strings.Repeat(c, 32) }
 
+// advanceCensusTo steps p each 30 seconds of the bubble's clock until that clock is the span at
+// past start, and answers the capture p exports there. synctest.Sleep moves the bubble's clock and
+// then waits until every other goroutine of the bubble is blocked; that wait panics outside a
+// bubble, so a call outside synctest.Test fails.
 func advanceCensusTo(t *testing.T, p *Producer, store *memoryStore, start time.Time, at time.Duration) report {
 	t.Helper()
 	for time.Since(start) < at {
-		time.Sleep(min(30*time.Second, at-time.Since(start)))
+		synctest.Sleep(min(30*time.Second, at-time.Since(start)))
 		p.step(t.Context())
 	}
 	if observed, _, _ := store.clock.totals(); observed != uint64(at) {

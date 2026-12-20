@@ -29,7 +29,8 @@ body: |-
     seeds of the provider-level `api` where the block declares no models and names one
     (`baseUrlApis`, `packages/coding-agent/src/config/model-registry.ts`). Against the rig's stand-in
     gateway, which answers `GET /v1/models` with 404, scored-job.sh's GPT profile lists 73 models
-    where `…162745` listed 83 (the rig's roster row, `rig.test.ts`).
+    where `…162745` listed 83, when omp reaches the network; with no network, as CI's Bazel sandbox
+    runs it, this build lists 63 (the rig's roster row, `rig.test.ts`).
   - mnemopi and coding-agent: memory stores and prompt history read through new indexes; "an
     existing memory store builds [them] the first time it opens while no other process is
     writing it, or else at a later open", and "an existing history is indexed in the background

@@ -115,9 +115,12 @@ func scrape(met *metrics.Registry) string {
 	return recorder.Body.String()
 }
 
+// steps steps p n times, each after the bubble's clock moves by every. synctest.Sleep moves the
+// bubble's clock and then waits until every other goroutine of the bubble is blocked; that wait
+// panics outside a bubble, so a call outside synctest.Test fails.
 func steps(p *Producer, n int, every time.Duration) {
 	for range n {
-		time.Sleep(every)
+		synctest.Sleep(every)
 		p.step(context.Background())
 	}
 }

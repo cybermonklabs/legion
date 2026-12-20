@@ -73,7 +73,6 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 			newControllerStartCommand(own, stderr),
 		),
 		newWorkerShimCommand(stdout, own),
-		newForwarderCommand(own),
 		newLauncherCommand(stdout, stderr),
 		newClaudeBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),

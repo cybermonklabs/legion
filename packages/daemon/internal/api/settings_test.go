@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/consumernames"
-
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -103,7 +101,6 @@ var settingsEmitted = map[string]string{
 	"Config.ControllerLaunch":                        "controller",
 	"Config.ControllerTurnBound":                     "controller_turn_bound_minutes",
 	"Config.ControllerSessionMaxAge":                 "controller_session_max_age_hours",
-	"Config.ConsumerNames":                           "consumer_names",
 	"Config.Capabilities":                            "capabilities",
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
@@ -246,8 +243,6 @@ var settingsExcluded = map[string]string{
 	"Config.DispatchTokenFile":           "the path of a file holding a credential",
 	"Config.DispatchTokenTransitionFile": "the path of a file holding a credential: the shared Dispatch token a launch into a pod built before dispatch_token_broker gets",
 	"AgentSecretsConfig.TokenFile":       "the path of a file holding a credential: the daemon's own broker login token",
-	"AgentSecretsConfig.GitHub":          "not a setting every pod reads: each role whose GitHub is behind the broker's proxy is told its own secret names in its forwarder's start, and no other role's",
-	"AgentSecretsConfig.GitHubHosts":     "not a setting every pod reads: each role whose GitHub is behind the broker's proxy is told the GitHub kind's hosts in its forwarder's start (--github-host), and no other role is",
 	"Kubernetes.Kubeconfig":              "the daemon's cluster credential file",
 	"Kubernetes.Context":                 "the context inside the daemon's cluster credential file",
 	"Kubernetes.Pod":                     "not a daemon setting: the operator's pod pieces, which every pod reads from its own spec and whose lists are Kubernetes API types with no legion.yaml-shaped rendering",
@@ -455,7 +450,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
 		"worker_background_hours",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
-		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
+		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
 		"hooks", "roles", "role_types", "models",
 	}
@@ -596,9 +591,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
-	}
-	if settings.ConsumerNames != consumernames.ModeFresh {
-		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {

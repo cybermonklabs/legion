@@ -616,11 +616,11 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
-		s.commentActionAs(w, r, actor, "resolve", nil)
+		s.commentActionAs(w, r, actor, "resolve")
 	case "accepted":
-		s.commentActionAs(w, r, actor, "accept", nil)
+		s.commentActionAs(w, r, actor, "accept")
 	case "rejected":
-		s.commentActionAs(w, r, actor, "reject", nil)
+		s.commentActionAs(w, r, actor, "reject")
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
 	}

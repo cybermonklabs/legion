@@ -311,13 +311,7 @@ func assertChildStarted(t *testing.T, pool *pgxpool.Pool, first phase.Phase) {
 // lingeringRoot records pathsRoot done at generation 1, lingering after its close, holding no slot.
 func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	pathsRootUntil(t, pool, fixedNow.Add(time.Hour))
-}
-
-// pathsRootUntil records pathsRoot done at generation 1 with its linger's deadline at until,
-// holding no slot.
-func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
-	t.Helper()
+	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: pathsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
 }
@@ -338,13 +332,12 @@ func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 }
 
-// orphanOfLingeringTree records pathsChild at generation 1 of pathsRoot's tree, whose linger has
-// ended, standing as shape says, with its open pull request and its hand-over, and answers the
-// event of the hand-over that carries its run to a root of its own (readmit with carry).
+// orphanOfLingeringTree records pathsChild at generation 1 of the lingering pathsRoot's tree,
+// standing as shape says, with its open pull request and its hand-over, and answers the event of
+// the hand-over that carries its run to a root of its own (readmit with carry).
 func orphanOfLingeringTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.Issue)) intake.DispatchIssue {
 	t.Helper()
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
-	pathsRootUntil(t, pool, fixedNow.Add(-time.Hour))
+	lingeringRoot(t, pool)
 	parent := pathsRoot
 	child := record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot, Project: testProject,
 		Title: pathsChild, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}

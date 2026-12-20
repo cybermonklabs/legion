@@ -29,7 +29,7 @@ import (
 // agent of that role on that issue and project. Every other conversation is skipped with one log
 // line naming its path and why, including a subagent identified by either mark regardless of its
 // title and role claim. A conversation already recorded is never rewritten
-// (store.Store.ScanConversations). Both marks are read under session files (Files) and in Oh My
+// (store.Store.ScanConversation). Both marks are read under session files (Files) and in Oh My
 // Pi's session table (Table) alike.
 //
 // One mark is where a session lies: Oh My Pi lays out a subagent's session inside a directory
@@ -304,11 +304,11 @@ func (b Backfill) recordOMP(ctx context.Context, path string, d ompsessions.Desc
 
 func (b Backfill) record(ctx context.Context, c store.AgentConversation) error {
 	c.StartedAt, c.RecordedAt = c.StartedAt.UTC(), b.Now().UTC()
-	n, err := b.Store.ScanConversations(ctx, []store.AgentConversation{c})
+	recorded, err := b.Store.ScanConversation(ctx, c)
 	if err != nil {
 		return err
 	}
-	if recorded := n == 1; recorded {
+	if recorded {
 		b.Log.Info("legion daemon recorded a conversation found by its title", "session", c.Session, "claim", c.Token, "path", c.Location)
 	}
 	return nil

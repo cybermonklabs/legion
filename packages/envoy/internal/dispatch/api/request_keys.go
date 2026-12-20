@@ -304,11 +304,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), what an accept's or a held reject's write did to the document's tokens
-// (tokens), and whether a reply route posted nothing (duplicate). A recovery replay keeps none
-// of them from an answer a delete ended (answerHeldKey); a reread keeps them from any, as none
-// of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "tokens", "duplicate"}
+// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
+// from any, as none of a reread route's holds the text of a post.
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of

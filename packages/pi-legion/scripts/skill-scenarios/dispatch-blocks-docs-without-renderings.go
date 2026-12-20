@@ -23,9 +23,8 @@
 // one way.
 //
 // The shared edit path follows ApplyOps and finishBatch (docs/mutation.go): for an empty batch only
-// the edit-precondition glue's check of the precondition's form (ValidateEditPrecondition or
-// validateEditPrecondition, docs/edits.go) and the held tokens; otherwise renderTree
-// (docs/tree.go), newBatchTree and that glue's check, the layout glue's refusal of a
+// validateEditPrecondition (docs/edits.go) and the held tokens; otherwise renderTree (docs/tree.go),
+// newBatchTree and validateEditPrecondition (docs/edits.go), the layout glue's refusal of a
 // precondition, stampAskBlockIDs (docs/mutation.go), applyBatch (docs/edits.go), the coverage
 // glue's hold of the guard (requirePreconditionCoverage, docs/edits.go), pmdoc.EnsureBlockIDs
 // (pmdoc/block_ids.go), validateEditedAskBlocks (docs/ask_blocks.go), editBatch.outcome and, when

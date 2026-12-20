@@ -303,16 +303,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the verdict test for proxy-role-check.sh (its usage, its placeholder assertion
-# and its TLS stand-in GitHub on a loopback port, with python3, openssl and curl; no stack).
-harness_test(
-    name = "proxy_role_check_test",
-    src = "proxy-role-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
 # Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
 # real Postgres).
 harness_test(
@@ -570,10 +560,18 @@ filegroup(
 
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
-    ["fixtures/github/recorded/push.json"],
+    ["fixtures/github/push.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/architecture:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
+    ],
+)
+
+exports_files(
+    ["fixtures/github/workflow-run-default-branch-schedule.json"],
+    visibility = [
+        "//packages/envoy/internal/ghrename:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
 
@@ -581,10 +579,9 @@ exports_files(
 # (:e2e_local).
 filegroup(
     name = "files_fixtures_github_any",
-    srcs = glob(["fixtures/github/**"]),
+    srcs = glob(["fixtures/github/*"]),
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/ghrename:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
@@ -603,15 +600,13 @@ filegroup(
     ],
 )
 
-# Slack's published bodies, replayed by the normalizer, signed HTTP handler and corpus tests.
+# Slack's published bodies, read by the corpus generator's tests.
 # keep
 filegroup(
     name = "files_fixtures_slack_any",
     srcs = glob(["fixtures/slack/*"]),
     visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/intake/receiver:__pkg__",
-        "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
 )
@@ -693,43 +688,6 @@ harness_test(
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
-# The daemon intake's forced-order rows (durable_names_forced_order_test.go and
-# durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
-# run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
-# migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
-# forced-order.sh fails a package whose forced-order tests all skipped. Like every no-sandbox
-# target this one is external, so harness_test adds the job's service URLs to its env_inherit
-# (bazel/go/services.bzl#JOB_URLS): it reads the Postgres service of its test-x86_64 leg through
-# LEGION_TEST_PG_DSN, as intake_test does (job_services) and forced_order_linked_test's Legion rows
-# read theirs through DISPATCH_TEST_DATABASE_URL.
-# keep
-harness_test(
-    name = "forced_order_intake_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/daemon",
-        "./internal/intake/",
-    ],
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_intake_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/intake:all_files",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/testnatsinprocess:all_files",
     ],
     deadline = 900,
     tags = [
@@ -834,14 +792,6 @@ go_srcs(
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
-)
-
-# The intake run compiles the daemon intake's tests, with every package they import.
-# keep
-go_srcs(
-    name = "forced_order_intake_go_srcs",
-    testonly = True,
-    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local

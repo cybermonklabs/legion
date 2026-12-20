@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"time"
 )
 
 const ToolRows = ".github/ci-tools.yaml"
@@ -178,8 +177,6 @@ func (d Depth) Leg(name string) (Leg, bool) {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
-	// SimulateTimeout bounds each simulator command; zero leaves the runner's default.
-	SimulateTimeout time.Duration
 	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
 	Timeouts map[string]string
 }
@@ -242,9 +239,6 @@ func runnerDepth(o object) Depth {
 		s := o.obj(stage)
 		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
-		if stage == "simulate" {
-			bounds.SimulateTimeout = duration(s.get("timeout"))
-		}
 		if stage == "exhaustive" {
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {

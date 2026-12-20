@@ -244,7 +244,7 @@ func (r *recordWatchRig) claim(number int, sha string) cistore.State {
 // published the settlement (cistore.Store.MarkSettled).
 func (r *recordWatchRig) settle(number int, sha string, claimed cistore.State) {
 	r.t.Helper()
-	if marked, err := r.listener.MarkSettled(watchKey(number, sha), claimed, "", true); err != nil || !marked {
+	if marked, err := r.listener.MarkSettled(watchKey(number, sha), claimed); err != nil || !marked {
 		r.t.Fatalf("mark the settlement of acme/tools#%d at %.7s = %t, %v; want it marked", number, sha, marked, err)
 	}
 }

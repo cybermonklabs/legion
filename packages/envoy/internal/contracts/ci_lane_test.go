@@ -38,11 +38,11 @@ func TestTheWorkflowJobEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			raw, body := recordedWorkflowJob(t, action)
-			item := GithubCIEnvelope(GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: ciTestDelivery, Body: testGithubEvent(GithubWorkflowJob, body), EventID: "e", TraceID: "t"}, raw)
+			item := GithubCIEnvelope(GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, raw)
 			if err := item.Validate(); err != nil {
 				t.Fatalf("the envelope is not valid: %v", err)
 			}
-			owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
+			owner, repo := githubRepo(body)
 			if want := "notifications.ci." + owner + "." + repo + ".workflow_job"; item.Topic != want {
 				t.Errorf("topic = %q, want %q", item.Topic, want)
 			}
@@ -83,7 +83,7 @@ func TestTheCISubjectKeepsEachNameOneToken(t *testing.T) {
 func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 	t.Parallel()
 	raw, body := recordedWorkflowJob(t, "completed")
-	input := GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: ciTestDelivery, Body: testGithubEvent(GithubWorkflowJob, body), EventID: "e", TraceID: "t"}
+	input := GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}
 	item := GithubCIMarkerEnvelope(input, len(raw), "past the hub's max payload of 1048576 bytes")
 	if err := item.Validate(); err != nil {
 		t.Fatalf("the marker is not valid: %v", err)
@@ -167,7 +167,7 @@ func TestTheWorkflowRunEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
 			if row.name != "" {
 				body["workflow_run"].(map[string]any)["name"] = row.name
 			}
-			item := GithubCIEnvelope(GithubEnvelopeInput{Event: GithubWorkflowRun, Delivery: ciTestDelivery, Body: testGithubEvent(GithubWorkflowRun, body), EventID: "e", TraceID: "t"}, raw)
+			item := GithubCIEnvelope(GithubEnvelopeInput{Event: GithubWorkflowRun, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, raw)
 			if err := item.Validate(); err != nil {
 				t.Fatalf("the envelope is not valid: %v", err)
 			}
@@ -194,7 +194,7 @@ func TestARunMarkerNamesTheRunAndLeavesTheBodyOut(t *testing.T) {
 	t.Parallel()
 	raw, body := recordedWorkflowRun(t, "completed")
 	body["workflow_run"].(map[string]any)["run_attempt"] = float64(3)
-	input := GithubEnvelopeInput{Event: GithubWorkflowRun, Delivery: ciTestDelivery, Body: testGithubEvent(GithubWorkflowRun, body), EventID: "e", TraceID: "t"}
+	input := GithubEnvelopeInput{Event: GithubWorkflowRun, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}
 	item := GithubCIMarkerEnvelope(input, len(raw), "past the hub's max payload of 1048576 bytes")
 	if err := item.Validate(); err != nil {
 		t.Fatalf("the marker is not valid: %v", err)
