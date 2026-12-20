@@ -4124,6 +4124,7 @@ func (d *listenerDeps) registerPass(
 	// carried, also one another listener set after this listener's copy last read the entry. The
 	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects)
+	entry.AdmissionToken = id.New()
 	if registered.registeredAt, err = d.sessions.PutWithin(locked, body.SessionID, entry); err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
