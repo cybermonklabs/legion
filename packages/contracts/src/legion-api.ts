@@ -1335,7 +1335,7 @@ const legionIssue = z.object({
    * `withoutRecordFields`), so every reader takes it as optional. */
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  /** Served only to a caller below entry 20261219042001 (linger-and-promotion-deleted), on each root
+  /** Served only to a caller below entry 20261220030156 (linger-and-promotion-deleted), on each root
    * at phase `done`, as the Unix epoch: such a reader takes its presence as a tree that left the
    * workflow, whose held issues carry no `holdReason`. No tree lingers, so the daemon serves no
    * caller at or above that entry the key (`withLingerUntil`). */

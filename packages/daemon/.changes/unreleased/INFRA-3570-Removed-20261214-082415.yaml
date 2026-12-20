@@ -7,7 +7,7 @@ body: |-
   volume, so workspace files there do not persist. A child becomes a root of its own only when Dispatch
   shows it with no parent. The `linger_hours` key is ignored with a warning, the settings serve
   no `linger_hours`, the state serves `lingerUntil` only to a caller below contract entry
-  20261219042001, and the refusal `TREE_LINGERING` is `TREE_LEFT_WORKFLOW`.
+  20261220030156, and the refusal `TREE_LINGERING` is `TREE_LEFT_WORKFLOW`.
 time: 2026-12-14T08:24:15Z
 custom:
     Issue: INFRA-3570

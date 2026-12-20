@@ -3235,7 +3235,7 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 // it ended ("leaves"); the field is gone, and the outbox decodes rows strictly, so each such row is
 // deleted rather than left to fail on every attempt or, read without the field, stop a role its
 // issue still needs. Every other supervise row stays queued and decodes: a close's suspend, a start
-// and a tree close, whose `linger` key the later migration 20261214080226 renames to `treeClose`.
+// and a tree close, whose `linger` key the later migration 20261220030153 renames to `treeClose`.
 func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)

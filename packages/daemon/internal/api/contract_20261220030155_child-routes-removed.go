@@ -1,6 +1,6 @@
 package api
 
-// 20261219042000 child-routes-removed: no daemon route sets the status of a child, since Dispatch
+// 20261220030155 child-routes-removed: no daemon route sets the status of a child, since Dispatch
 // alone holds the writer rights on a child. `POST /legion/v1/waves/release` (`release_children`)
 // and `POST /legion/v1/children/rerun` (`rerun_child`) are removed, and so is `POST
 // /legion/v1/children/todo` (`set_child_todo`), which no released contract served. Each reads no
@@ -16,7 +16,7 @@ package api
 // child, so set_child_todo started a child that a person had paused, and rerun_child reopened a
 // closed child, which Dispatch refuses to an agent. A plugin below this entry that calls
 // release_children or rerun_child is answered with the refusal, which every plugin parses.
-const childRoutesRemovedContract = 20261219042000
+const childRoutesRemovedContract = 20261220030155
 
 func init() {
 	registerEntry(contractEntry{

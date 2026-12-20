@@ -32,7 +32,7 @@ const (
 	// the store is seeded as the release before that one left it, and that migration converts it.
 	legacyStepRunsVersion = 20261207052831
 	// lingerAndPromotionDeletedVersion drops issues.linger_until, which this file's migration reads.
-	lingerAndPromotionDeletedVersion = 20261214080226
+	lingerAndPromotionDeletedVersion = 20261220030153
 )
 
 // legacyReviewNow is the instant the state is read at and a start is made at.

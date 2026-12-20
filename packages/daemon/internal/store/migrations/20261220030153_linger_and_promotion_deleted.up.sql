@@ -1,4 +1,4 @@
--- 20261214080226_linger_and_promotion_deleted.up.sql — a tree no longer lingers after its root
+-- 20261220030153_linger_and_promotion_deleted.up.sql — a tree no longer lingers after its root
 -- leaves the workflow, and no member is promoted to a root of its own when it closes
 -- (dispatch://INFRA-3570).
 --
@@ -83,10 +83,11 @@
 --     'supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed',
 --     'reparent_seed', 'issue_branch', 'task_branch', 'task_pull_requests_close',
---     'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due'
+--     'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due',
+--     'core_point'
 --   );
 -- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'tree-member-moved';
--- delete from schema_version where version = 20261214080226;
+-- delete from schema_version where version = 20261220030153;
 -- commit;
 update outbox
 set kind = 'close_tree', next_at = least(next_at, now())
@@ -123,5 +124,6 @@ create index outbox_project_kind_due on outbox (project, kind, next_at)
     'supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
     'close_tree', 'workspace_remove', 'gate_seed', 'pending_basis_seed',
     'reparent_seed', 'issue_branch', 'task_branch', 'task_pull_requests_close',
-    'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due'
+    'task_copy_remove', 'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due',
+    'core_point'
   );

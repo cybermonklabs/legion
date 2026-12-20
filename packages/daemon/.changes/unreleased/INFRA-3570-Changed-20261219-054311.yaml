@@ -13,7 +13,7 @@ body: |-
   only from `triage`. After a person's move the notice tells the controller to write those records
   `todo` with `set_status` to run them again. After an agent's move it calls the move a request to
   move a child, which the controller decides, writing that `todo` only if it takes the request. The
-  way back of migration 20261214080226_linger_and_promotion_deleted deletes the unsent notices of
+  way back of migration 20261220030153_linger_and_promotion_deleted deletes the unsent notices of
   that kind.
 time: 2026-12-19T05:43:11Z
 custom:

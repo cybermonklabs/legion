@@ -265,7 +265,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // the seeded rows. The negative controls are each of the eight kinds taken out of any of
 // the eight lists, where the Migrate below then fails on that pending row.
 //
-// That upgrade is the one to the release before 20261214095008 (noMidPhaseStopVersion), which
+// That upgrade is the one to the release before 20261220030154 (noMidPhaseStopVersion), which
 // deletes each queued phase_ended row on purpose, since that release no longer decodes the kind:
 // every kind list and the outbox kinds stand below it, so the test holds the eight rows there.
 // The upgrade on through it then deletes the phase_ended row and keeps the other seven.
@@ -765,8 +765,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
 					// This branch's migrations carry two of the historical kinds across: a linger_close
-					// row becomes a close_tree row (20261214080226_linger_and_promotion_deleted), and a
-					// phase_ended row goes (20261214095008_no_mid_phase_stop).
+					// row becomes a close_tree row (20261220030153_linger_and_promotion_deleted), and a
+					// phase_ended row goes (20261220030154_no_mid_phase_stop).
 					var want []string
 					for _, kind := range seeded {
 						switch kind {

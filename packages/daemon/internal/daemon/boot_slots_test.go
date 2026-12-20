@@ -207,7 +207,7 @@ const dispatchValueSequencesMigration = 20261120055717
 // issueSlotsMigration reads to grant no slot to an issue of a tree whose root closed.
 // preReleaseStore withholds it beside issueSlotsMigration, since issueSlotsMigration fails on a
 // database that lacks that column.
-const lingerAndPromotionDeletedMigration = 20261214080226
+const lingerAndPromotionDeletedMigration = 20261220030153
 
 // preReleaseStore is a database of this test's own carrying every embedded migration except
 // issueSlotsMigration, dispatchValueSequencesMigration and lingerAndPromotionDeletedMigration,

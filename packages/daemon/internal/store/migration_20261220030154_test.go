@@ -6,9 +6,9 @@ import (
 )
 
 // noMidPhaseStopVersion is the version of the migration this file tests.
-const noMidPhaseStopVersion = 20261214095008
+const noMidPhaseStopVersion = 20261220030154
 
-// 20261214095008 deletes the queued rows of the admission pass's mid-phase stop, which this
+// 20261220030154 deletes the queued rows of the admission pass's mid-phase stop, which this
 // release no longer makes: each phase_ended message and each supervise row whose op is
 // retire_task. A supervise row of another op and a row of another kind queued beside them stay.
 func TestTheNoMidPhaseStopMigrationDeletesTheStopsQueuedRows(t *testing.T) {

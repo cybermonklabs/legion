@@ -206,7 +206,7 @@ func (n ControllerNotice) validateObligation() error {
 // well; after any other move it calls the move a request to move a child, which the controller
 // decides, writing that todo only if it takes the request. The architect of the live tree is told
 // the same words in a child-status notice. No earlier release decodes the kind, so the way back of
-// migration 20261214080226_linger_and_promotion_deleted deletes its unsent rows.
+// migration 20261220030153_linger_and_promotion_deleted deletes its unsent rows.
 const (
 	TreeMemberMovedNotice   NoticeKind = "tree-member-moved"
 	TriageNotice            NoticeKind = "triage"

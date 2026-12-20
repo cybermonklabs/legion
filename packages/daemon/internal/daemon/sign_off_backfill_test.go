@@ -145,15 +145,15 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		sentBack(key)
 	}
 	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
-	// sign-off migration does: the round counts' way back adds back the round columns the step
-	// runs copy; the sign-off moment's way back drops the column it adds to the sign-offs the step
-	// runs keep; the generation bounds' way back puts back the step runs' check on step_starts; the
-	// linger and promotion deletion's way back puts back issues.linger_until, which the legacy
-	// reviewer runs' roll forward reads; the legacy reviewer runs' way back deletes its version row
-	// alone, and the step-run way back copies run entries back onto the phases rows the backfill
-	// reads.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration,
-		lingerAndPromotionDeletedMigration, legacyReviewerRunsMigration} {
+	// sign-off migration does: the linger and promotion deletion's way back puts back
+	// issues.linger_until, which the legacy reviewer runs' roll forward reads; the round counts'
+	// way back adds back the round columns the step runs copy; the sign-off moment's way back drops
+	// the column it adds to the sign-offs the step runs keep; the generation bounds' way back puts
+	// back the step runs' check on step_starts; the legacy reviewer runs' way back deletes its
+	// version row alone, and the step-run way back copies run entries back onto the phases rows the
+	// backfill reads.
+	for _, version := range []int{lingerAndPromotionDeletedMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration} {
 		newer, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatal(err)
@@ -185,7 +185,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Fatalf("the way back: %v", err)
 	}
 	if applied, err := r.st.Migrate(ctx); err != nil || applied != 7 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the linger and promotion deletion, the generation bounds, the sign-off moment and the round counts' drop", applied, err)
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the generation bounds, the sign-off moment, the round counts' drop and the linger and promotion deletion", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {

@@ -1016,7 +1016,7 @@ func TestTheServingRunBackfillsForClaimsBetweenTurns(t *testing.T) {
 // (a close naming no root generation, a removal naming its issue's generation) the generation of
 // its tree's root when that root's row still holds a close to come (linger_until, at that schema),
 // and deletes the rest: their close has run, and a row that never decodes would fail every tick.
-// The full chain names that generation treeClose (20261214080226).
+// The full chain names that generation treeClose (20261220030153).
 func TestQueuedTreeCloseRowsOfTheOlderShapeNameTheirRootGenerationOrGo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

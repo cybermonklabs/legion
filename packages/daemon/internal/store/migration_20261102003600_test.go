@@ -66,7 +66,7 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 		}
 	}
 	// A hand-over the release before this one queued: this migration gives it the kind hand-over,
-	// and 20261214080226 deletes each row of that kind, whose rule is gone, so the full chain
+	// and 20261220030153 deletes each row of that kind, whose rule is gone, so the full chain
 	// leaves none of it for the decode to refuse.
 	if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('dispatch_status', 'LEGION-210', $1, 0, now(), '')`,

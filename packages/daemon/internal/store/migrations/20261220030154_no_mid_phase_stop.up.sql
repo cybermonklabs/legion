@@ -1,4 +1,4 @@
--- 20261214095008_no_mid_phase_stop.up.sql — delete the queued rows of the admission pass's
+-- 20261220030154_no_mid_phase_stop.up.sql — delete the queued rows of the admission pass's
 -- mid-phase stop of a parent, which this release no longer makes: an open Dispatch child holds the
 -- parent's next start, not the work under way.
 --

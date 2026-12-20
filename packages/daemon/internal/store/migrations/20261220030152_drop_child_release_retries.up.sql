@@ -1,4 +1,4 @@
--- 20261214065846_drop_child_release_retries.up.sql — the end of release_children's retries.
+-- 20261220030152_drop_child_release_retries.up.sql — the end of release_children's retries.
 --
 -- release_children kept, for each todo child whose parent had not reached the daemon, a bounded
 -- retry in child_release_retries (0041_child_release_retries), and told the releasing architect by
@@ -27,7 +27,7 @@
 --     next_at timestamptz not null,
 --     exhausted boolean not null default false
 -- );
--- delete from schema_version where version = 20261214065846;
+-- delete from schema_version where version = 20261220030152;
 -- commit;
 delete from outbox where kind = 'notice' and payload->>'kind' = 'child-release-stalled';
 drop table if exists child_release_retries;
