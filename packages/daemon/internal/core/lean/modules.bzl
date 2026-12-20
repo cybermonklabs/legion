@@ -105,6 +105,7 @@ MODULES = {
     ],
     "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed": [
         "Cores.Workflow.C5Points",
+        "Cores.Workflow.LegacyWaits",
     ],
     "Cores.Acceptance.Workflow.AwaitStartStateClosed": [
         "Cores.Acceptance.Workflow.Transport",
@@ -326,6 +327,9 @@ MODULES = {
     "Cores.Daemon.Faults.RouteOwnerOnly": [
         "Cores.Daemon.WorkflowProofs",
     ],
+    "Cores.Daemon.Faults.RouteRound": [
+        "Cores.Daemon.WorkflowRound",
+    ],
     "Cores.Daemon.Faults.RouteShift": [
         "Cores.Daemon.WorkflowProofs",
     ],
@@ -412,6 +416,10 @@ MODULES = {
         "Cores.Daemon.Workflow",
         "Cores.Workflow.C5",
     ],
+    "Cores.Daemon.WorkflowRound": [
+        "Cores.Daemon.WorkflowRun",
+        "Cores.Workflow.RoundObligation",
+    ],
     "Cores.Daemon.WorkflowRun": [
         "Cores.Daemon.WorkflowProofs",
     ],
@@ -465,6 +473,8 @@ MODULES = {
     ],
     "Cores.Tree.State": [],
     "Cores.Workflow": [
+        "Cores.Workflow.ApprovalBool",
+        "Cores.Workflow.ApprovalKept",
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.C5Answers",
@@ -472,6 +482,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.CaseRules",
+        "Cores.Workflow.ClarifyFailure",
         "Cores.Workflow.Codec",
         "Cores.Workflow.DoneKept",
         "Cores.Workflow.DoneKeptStep",
@@ -480,6 +491,7 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.Faults.ApprovalBool",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttesterUnreadWaits",
@@ -494,6 +506,8 @@ MODULES = {
         "Cores.Workflow.Faults.AwaitAgentRetakes",
         "Cores.Workflow.Faults.AwaitDropsOwed",
         "Cores.Workflow.Faults.AwaitLosesSince",
+        "Cores.Workflow.Faults.ClarifySilent",
+        "Cores.Workflow.Faults.ClearedEntryMoves",
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
@@ -515,6 +529,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeldForever",
+        "Cores.Workflow.Faults.HeldReviewDropped",
         "Cores.Workflow.Faults.InferredRecorded",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
@@ -531,6 +546,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedRejection",
         "Cores.Workflow.Faults.MergedReturns",
         "Cores.Workflow.Faults.MergedSentBack",
+        "Cores.Workflow.Faults.MergedSentBackS3",
         "Cores.Workflow.Faults.MergedStands",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
@@ -553,6 +569,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReadDigestStale",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.RerunReportRefused",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.ReturnOweFailure",
@@ -566,7 +583,18 @@ MODULES = {
         "Cores.Workflow.Faults.RevokeLoop",
         "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
+        "Cores.Workflow.Faults.RoundEarlierRun",
+        "Cores.Workflow.Faults.RoundEndedWaits",
+        "Cores.Workflow.Faults.RoundInputKeeps",
+        "Cores.Workflow.Faults.RoundMergeUnapproved",
+        "Cores.Workflow.Faults.RoundMergedReturns",
+        "Cores.Workflow.Faults.RoundObligation",
+        "Cores.Workflow.Faults.RoundRejoinKeeps",
+        "Cores.Workflow.Faults.RoundRerunsDropped",
+        "Cores.Workflow.Faults.RoundSettleSkips",
         "Cores.Workflow.Faults.RoundStuckOpened",
+        "Cores.Workflow.Faults.RoundTakeThrough",
+        "Cores.Workflow.Faults.RoundToldTwice",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
         "Cores.Workflow.Faults.SettleGateFaults",
@@ -574,16 +602,22 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SharesOutsideRound",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
+        "Cores.Workflow.Faults.StaleBroad",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
+        "Cores.Workflow.Faults.StaleNarrowed",
+        "Cores.Workflow.Faults.StaleReviewerDropped",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
         "Cores.Workflow.Faults.StartWhileBusy",
+        "Cores.Workflow.Faults.StepLeavesMerge",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
+        "Cores.Workflow.Faults.WaitsOutsideRound",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
@@ -595,6 +629,8 @@ MODULES = {
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.MergeDoneWalk",
+        "Cores.Workflow.MergeKept",
+        "Cores.Workflow.MergeProgress",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackReport",
@@ -610,6 +646,9 @@ MODULES = {
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
         "Cores.Workflow.RevokeRules",
+        "Cores.Workflow.Round",
+        "Cores.Workflow.RoundMembers",
+        "Cores.Workflow.RoundObligation",
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.Rows.OpenSpec",
         "Cores.Workflow.Rows.ReturnRule",
@@ -618,6 +657,7 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StaleGate",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
@@ -634,11 +674,15 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.Witnesses.ApprovalBool",
+        "Cores.Workflow.Witnesses.ClearedEntryReview",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.GateUnreadable",
+        "Cores.Workflow.Witnesses.HeldReview",
+        "Cores.Workflow.Witnesses.LinkedOldHead",
         "Cores.Workflow.Witnesses.Main9982",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
@@ -648,12 +692,22 @@ MODULES = {
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
         "Cores.Workflow.Witnesses.RevokeInputs",
+        "Cores.Workflow.Witnesses.Round",
+        "Cores.Workflow.Witnesses.RoundMembers",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
     ],
     "Cores.Workflow.AgentWaitRules": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.ApprovalBool": [
+        "Cores.Workflow.ApprovalKept",
+    ],
+    "Cores.Workflow.ApprovalKept": [
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StartOneDecider",
     ],
     "Cores.Workflow.Attest": [
         "Cores.Workflow.GoText",
@@ -673,6 +727,7 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.StartPasses",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -704,6 +759,9 @@ MODULES = {
     ],
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.SupersedingRules",
+    ],
+    "Cores.Workflow.ClarifyFailure": [
+        "Cores.Workflow.MergedRejectionRules",
     ],
     "Cores.Workflow.Codec": [
         "Cores.Codec",
@@ -785,11 +843,25 @@ MODULES = {
     "Cores.Workflow.Faults.AwaitLosesSince": [
         "Cores.Workflow.C5Answers",
     ],
+    "Cores.Workflow.Faults.ClarifySilent": [
+        "Cores.Workflow.ClarifyFailure",
+        "Cores.Workflow.MergedRejectionRules",
+    ],
+    "Cores.Workflow.Faults.ClearedEntryMoves": [
+        "Cores.Workflow.Witnesses.ClearedEntryReview",
+    ],
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.Compare": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Faults.ConflictArmStale": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.ConflictRead",
+    ],
+    "Cores.Workflow.Faults.ConsumeBeforeDecides": [
+        "Cores.Workflow.Witnesses.ConsumeDeciding",
     ],
     "Cores.Workflow.Faults.DeliveredDiscards": [
         "Cores.Workflow.C5Answers",
@@ -860,6 +932,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
     ],
+    "Cores.Workflow.Faults.HeldReviewDropped": [
+        "Cores.Workflow.Witnesses.HeldReview",
+    ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
     ],
@@ -915,6 +990,10 @@ MODULES = {
     "Cores.Workflow.Faults.MergedSentBack": [
         "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.MergedNeverBackStep",
+    ],
+    "Cores.Workflow.Faults.MergedSentBackS3": [
+        "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Faults.MergedStands": [
         "Cores.Workflow.HeldCompletion",
@@ -1000,11 +1079,18 @@ MODULES = {
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.Witnesses.Main9982",
     ],
+    "Cores.Workflow.Faults.ReadOnAnswer": [
+        "Cores.Workflow.Witnesses.MergeStateAnswer",
+    ],
     "Cores.Workflow.Faults.RefusalReceipt": [
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.ReleaseKeepsOwed": [
         "Cores.Workflow.C5Settle",
+    ],
+    "Cores.Workflow.Faults.RerunReportRefused": [
+        "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Faults.RerunWithdrawsOwe": [
         "Cores.Workflow.SettleRerun",
@@ -1050,8 +1136,52 @@ MODULES = {
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Witnesses.RevokeInputs",
     ],
+    "Cores.Workflow.Faults.RoundEarlierRun": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundEndedWaits": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundInputKeeps": [
+        "Cores.Workflow.Rows.EnterExact",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundMergeUnapproved": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundMergedReturns": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundObligation": [
+        "Cores.Workflow.RoundObligation",
+    ],
+    "Cores.Workflow.Faults.RoundRejoinKeeps": [
+        "Cores.Workflow.MergeKept",
+        "Cores.Workflow.Rows.Fixtures",
+    ],
+    "Cores.Workflow.Faults.RoundRerunsDropped": [
+        "Cores.Workflow.MergeKept",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundSettleSkips": [
+        "Cores.Workflow.MergeKept",
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Faults.RoundStuckOpened": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.RoundTakeThrough": [
+        "Cores.Workflow.MergeKept",
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Faults.RoundToldTwice": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Faults.RunEndLeavesOwed": [
         "Cores.Workflow.C5",
@@ -1074,17 +1204,29 @@ MODULES = {
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.Faults.SharesOutsideRound": [
+        "Cores.Workflow.Witnesses.RoundMembers",
+    ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
     ],
     "Cores.Workflow.Faults.SilentRound": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.StaleBroad": [
+        "Cores.Workflow.StaleGate",
+    ],
     "Cores.Workflow.Faults.StaleDropsStarts": [
         "Cores.Workflow.C5Answers",
     ],
     "Cores.Workflow.Faults.StaleEntryReowes": [
         "Cores.Workflow.StartAgentStep",
+    ],
+    "Cores.Workflow.Faults.StaleNarrowed": [
+        "Cores.Workflow.StaleGate",
+    ],
+    "Cores.Workflow.Faults.StaleReviewerDropped": [
+        "Cores.Workflow.StaleGate",
     ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",
@@ -1093,12 +1235,20 @@ MODULES = {
     "Cores.Workflow.Faults.StartMootUnwithdrawn": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.StartPassOnce": [
+        "Cores.Workflow.HeldRelease",
+        "Cores.Workflow.StartPasses",
+    ],
     "Cores.Workflow.Faults.StartPointClosesOther": [
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.StartWhileBusy": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.Faults.StepLeavesMerge": [
+        "Cores.Workflow.Faults.RoundTakeThrough",
+        "Cores.Workflow.StepKeepsMerge",
     ],
     "Cores.Workflow.Faults.UnreadJoinUnready": [
         "Cores.Workflow.Main9982Rules",
@@ -1107,6 +1257,12 @@ MODULES = {
     "Cores.Workflow.Faults.UnreadWaits": [
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Faults.UntimedReviewEarlier": [
+        "Cores.Workflow.Witnesses.UntimedReview",
+    ],
+    "Cores.Workflow.Faults.WaitsOutsideRound": [
+        "Cores.Workflow.Witnesses.RoundMembers",
     ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
@@ -1158,6 +1314,13 @@ MODULES = {
     "Cores.Workflow.MergeDoneWalk": [
         "Cores.Workflow.DoneKeptWalk",
         "Cores.Workflow.Rows.Return",
+    ],
+    "Cores.Workflow.MergeKept": [
+        "Cores.Workflow.C5Reach",
+    ],
+    "Cores.Workflow.MergeProgress": [
+        "Cores.Workflow.MergeKept",
+        "Cores.Workflow.Rows.StartsExact",
     ],
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
@@ -1395,6 +1558,7 @@ MODULES = {
         "Cores.Workflow.C5",
         "Cores.Workflow.CaseRules",
         "Cores.Workflow.GateRules",
+        "Cores.Workflow.MergeKept",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
@@ -1438,6 +1602,19 @@ MODULES = {
         "Cores.Workflow.Rows.Inputs",
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.StartAgentRelease",
+    ],
+    "Cores.Workflow.Round": [
+        "Cores.Workflow.PullRequestRules",
+        "Cores.Workflow.RoundRules",
+        "Cores.Workflow.Rows.EnterExact",
+    ],
+    "Cores.Workflow.RoundMembers": [
+        "Cores.Workflow.ApprovalBool",
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.RoundRules",
+    ],
+    "Cores.Workflow.RoundObligation": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.RoundRules": [
         "Cores.Workflow.Review",
@@ -1509,6 +1686,11 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
     ],
+    "Cores.Workflow.StaleGate": [
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.Rows.EnterFields",
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.StartOneDecider",
@@ -1539,6 +1721,9 @@ MODULES = {
     "Cores.Workflow.StartOneDecider": [
         "Cores.Workflow.StartHandedOff",
     ],
+    "Cores.Workflow.StartPasses": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.StartRunFrame": [
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.SettleRules",
@@ -1552,6 +1737,10 @@ MODULES = {
         "Cores.Workflow.Merger",
         "Cores.Workflow.Techread",
         "Cores.Workflow.Tree",
+    ],
+    "Cores.Workflow.StepKeepsMerge": [
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Stepping": [
         "Cores.Workflow.Words",
@@ -1574,6 +1763,18 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.Witnesses.ApprovalBool": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Witnesses.ClearedEntryReview": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Witnesses.ConflictRead": [
+        "Cores.Workflow.RoundObligation",
+    ],
+    "Cores.Workflow.Witnesses.ConsumeDeciding": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1592,9 +1793,18 @@ MODULES = {
     "Cores.Workflow.Witnesses.GateUnreadable": [
         "Cores.Workflow.GateUnreadRules",
     ],
+    "Cores.Workflow.Witnesses.HeldReview": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
+    "Cores.Workflow.Witnesses.LinkedOldHead": [
+        "Cores.Workflow.Rows.Fixtures",
+    ],
     "Cores.Workflow.Witnesses.Main9982": [
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Witnesses.MergeStateAnswer": [
+        "Cores.Workflow.RoundObligation",
     ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
@@ -1628,11 +1838,22 @@ MODULES = {
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
+    "Cores.Workflow.Witnesses.Round": [
+        "Cores.Workflow.Rows.Fixtures",
+    ],
+    "Cores.Workflow.Witnesses.RoundMembers": [
+        "Cores.Workflow.RoundMembers",
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.UntimedReview": [
+        "Cores.Workflow.Round",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",
@@ -1687,6 +1908,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.RouteLaterInt64",
             "Cores.Daemon.Faults.RouteOpenNotice",
             "Cores.Daemon.Faults.RouteOwnerOnly",
+            "Cores.Daemon.Faults.RouteRound",
             "Cores.Daemon.Faults.RouteShift",
             "Cores.Daemon.Faults.RouteTellAnyway",
             "Cores.Daemon.Faults.RouteTellTwice",
@@ -1706,6 +1928,7 @@ ENTRIES = {
             "Cores.Daemon.WorkflowFrame",
             "Cores.Daemon.WorkflowOnce",
             "Cores.Daemon.WorkflowProofs",
+            "Cores.Daemon.WorkflowRound",
             "Cores.Daemon.WorkflowRun",
             "Cores.Daemon.WorkflowWitnesses",
         ],
@@ -1758,19 +1981,28 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.ApprovalBool",
+            "Cores.Workflow.ApprovalKept",
+            "Cores.Workflow.ClarifyFailure",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.ClarifySilent",
+            "Cores.Workflow.Faults.ClearedEntryMoves",
+            "Cores.Workflow.Faults.ConflictArmStale",
+            "Cores.Workflow.Faults.ConsumeBeforeDecides",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.HeldReviewDropped",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
+            "Cores.Workflow.Faults.MergedSentBackS3",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.OnMainWaitingPasses",
             "Cores.Workflow.Faults.OweLeavesPlace",
@@ -1781,11 +2013,32 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.RoundEarlierRun",
+            "Cores.Workflow.Faults.RoundEndedWaits",
+            "Cores.Workflow.Faults.RoundInputKeeps",
+            "Cores.Workflow.Faults.RoundMergeUnapproved",
+            "Cores.Workflow.Faults.RoundMergedReturns",
+            "Cores.Workflow.Faults.RoundObligation",
+            "Cores.Workflow.Faults.RoundRejoinKeeps",
+            "Cores.Workflow.Faults.RoundRerunsDropped",
+            "Cores.Workflow.Faults.RoundSettleSkips",
+            "Cores.Workflow.Faults.RoundTakeThrough",
+            "Cores.Workflow.Faults.RoundToldTwice",
+            "Cores.Workflow.Faults.SharesOutsideRound",
+            "Cores.Workflow.Faults.StaleBroad",
             "Cores.Workflow.Faults.StaleEntryReowes",
+            "Cores.Workflow.Faults.StaleNarrowed",
+            "Cores.Workflow.Faults.StaleReviewerDropped",
             "Cores.Workflow.Faults.StartAlwaysWaits",
+            "Cores.Workflow.Faults.StartPassOnce",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.Faults.StepLeavesMerge",
+            "Cores.Workflow.Faults.UntimedReviewEarlier",
+            "Cores.Workflow.Faults.WaitsOutsideRound",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
+            "Cores.Workflow.MergeKept",
+            "Cores.Workflow.MergeProgress",
             "Cores.Workflow.MergedNeverBackStep",
             "Cores.Workflow.Progress",
             "Cores.Workflow.ProgressAttestPass",
@@ -1831,6 +2084,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressWrites",
             "Cores.Workflow.RejoinRound",
             "Cores.Workflow.SettleRerun",
+            "Cores.Workflow.StaleGate",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
             "Cores.Workflow.StartAgentRelease",
@@ -1840,6 +2094,7 @@ ENTRIES = {
             "Cores.Workflow.StartAgentWhole",
             "Cores.Workflow.StartHandedOff",
             "Cores.Workflow.StartOneDecider",
+            "Cores.Workflow.StartPasses",
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",

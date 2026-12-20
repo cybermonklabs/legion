@@ -284,9 +284,9 @@ theorem closeOwed_tasks (st : Stepping) (m : Owed → Bool) (outcome : Core.Outc
     exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl
       (fun o p hp => by split <;> exact hp)
 
-theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    (mootAgentTask st task by_).s.tasks = st.s.tasks := by
-  unfold mootAgentTask
+theorem withdrawAgentWaits_tasks (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    (withdrawAgentWaits st which by_).s.tasks = st.s.tasks := by
+  unfold withdrawAgentWaits
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl ?_
   intro _ p hp
@@ -295,6 +295,10 @@ theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdraw
   · split
     · exact hp
     · exact hp
+
+theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask st task by_).s.tasks = st.s.tasks :=
+  withdrawAgentWaits_tasks st _ by_
 
 /-! ## The functions that write the task they enter -/
 
@@ -322,6 +326,66 @@ theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   tasks_kept
+
+/-- S3: telling the merger writes no task. -/
+theorem tellMerger_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks = st.s.tasks := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' split
+  all_goals rfl
+
+/-- S3: the rerun of a stale step keeps every task as it stood. -/
+theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti why).s.tasks = st.s.tasks := by
+  unfold oweRerun
+  dsimp only
+  split
+  · rfl
+  · split <;> rfl
+
+/-- S3: what follows an entry writes no task. -/
+theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
+    (afterEntry st t step).s.tasks = st.s.tasks := by
+  unfold afterEntry
+  split
+  · rw [tellMerger_tasks, oweRerun_tasks]
+  · rfl
+
+/-- S3: the withdrawal of a reset's unrun rerun starts writes no task. -/
+theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t).s.tasks = st.s.tasks := by
+  unfold supersedeReruns
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  show (withdrawAgentWaits _ _ _).s.tasks = _
+  rw [withdrawAgentWaits_tasks]
+  refine forIn_inv (β := Stepping) _ _ _ (fun p => p.s.tasks = st.s.tasks) rfl ?_
+  intro _ p hp
+  repeat' split
+  all_goals first | exact (mootOwed_tasks _ _ _).trans hp | exact hp
+
+/-- S3: a reset's rerun writes the reruns of the task at `ti` alone. -/
+theorem rerunAgain_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
+    (rerunAgain st ti why stale newCommit).s.tasks =
+      putTask st.s.tasks ti { st.s.tasks.getD ti default with
+        reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
+  unfold rerunAgain
+  simp only [tellMerger_tasks, ite_s_tasks, oweRerun_tasks, ite_self]
+  exact congrArg (putTask · ti _) (supersedeReruns_tasks _ _)
+
+/-- S3: a reset writes the reruns of the task at `ti` alone, where the approval read yes. -/
+theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
+    (resetApproval st ti why stale newCommit).s.tasks = st.s.tasks ∨
+      (resetApproval st ti why stale newCommit).s.tasks =
+        putTask st.s.tasks ti { st.s.tasks.getD ti default with
+          reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
+  unfold resetApproval
+  split
+  · exact Or.inl rfl
+  · exact Or.inr (rerunAgain_tasks _ _ _ _ _)
+
+/-- S3: what follows an entry at a step that is no merge changes nothing. -/
+theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
+    afterEntry st t step = st := by
+  have h' : (step.phase == Merging) = false := by simpa using h
+  simp only [afterEntry, h', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
 theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
@@ -399,6 +463,6 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
             (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
           mb c reason ended false default (by rw [hself])
         rw [hself] at this
-        exact this
+        rw [afterEntry_tasks]; exact this
 
 end Workflow.Rows

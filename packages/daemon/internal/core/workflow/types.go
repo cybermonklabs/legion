@@ -142,6 +142,17 @@ type PullRequest struct {
 	ConflictRead       string
 	ConflictingHead    string
 	Decision           ReviewDecision
+	// S3: the base branch (A5(b)), the newest deciding review the round consumed, by GitHub's order
+	// (SeenAt, then SeenID; R27: "Of two reviews that decide one run, the later one decides"), and
+	// the own pull request's approval.
+	Base     string
+	SeenAt   core.Time
+	SeenID   int64
+	Approval Approval
+	// R13 (v117): ResetWhy is why the approval last reset, which the merger and each stale step that
+	// runs again are told. MergerTold is the merger's mark, `<status>@<head>` (A8).
+	ResetWhy   string
+	MergerTold string
 }
 
 type Task struct {
@@ -171,6 +182,15 @@ type Task struct {
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
+	// Reruns is S3's: the places of the task's steps whose pass went stale with its approval, in line
+	// order, each to run again in place while the task stands at its merge (INFRA-3570 R13; R24: "in
+	// order, so that no step starts before the steps before it passed again"; LEGION's Q2, Q3, Q9 and
+	// points 1-4 of 2026-12-17 23:31Z). The first runs.
+	Reruns []int64
+	// Round is the episode of the task's open round obligation, as the core asked it (openRound: the round
+	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
+	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
+	Round int64
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared
@@ -214,6 +234,10 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	// RaisedAt is S3's: when the run's entry was raised, runner time; 0 where the record holds none.
+	// A person's review submitted more than ten seconds before it is of an earlier run (R27, "A
+	// review of an earlier run").
+	RaisedAt core.Time
 }
 
 type Row struct {
@@ -418,11 +442,42 @@ const EventPullRequest EventKind = "pull_request"
 
 // PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
 // handler's write of the record. It names no Own: the core derives whether the pull request is the
-// task's own from State.PullRequest (ownPullRequest).
+// task's own from State.PullRequest (ownPullRequest). S3 widens it to "a pull request of task T
+// changed as the round reads it": Cause names the fact ("" for the implementing gate's own event;
+// CauseReview carries Review; any other word is a change of the pull request the event carries,
+// which names the notice it causes). NewWork (INFRA-3570 spec v117, R13; the owner's answer to D7):
+// the head the event carries holds a new commit that is no merge of main (a rebase and a force-push
+// with new commits are such commits); a merge commit with main among its parents is a merge of main,
+// extra edits included, and the engine reads which from the commits' parents, with no comparison.
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
+	Cause       string
+	Review      Review
+	NewWork     bool
+}
+
+// Review is one review event of a pull request, as the engine decodes it and decides nothing of it
+// (LEGION's Q5; the copy's Review): the pull request, GitHub's review id, its state (approved,
+// changes_requested, commented or dismissed), the head it was given at (the head the daemon posted
+// it at for the review App, GitHub's commit_id for a person), the base, its author, whether that
+// author has write access, whether the review App wrote it, the claim and entry the daemon's
+// submission record names (none for a person's), GitHub's submission time and its body.
+type Review struct {
+	Repo      string
+	Number    int64
+	ID        int64
+	State     string
+	Head      string
+	Base      string
+	Author    string
+	CanWrite  bool
+	ByApp     bool
+	Claim     string
+	Entry     int64
+	Submitted core.Time
+	Body      string
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -452,13 +507,33 @@ const (
 const EffectJudgeClose EffectKind = "judge_close"
 
 // EffectRound asks for the obligation of a review round the reviewer's completion left moving
-// nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's
-// entry, and Message.Body is what the obligation's work point would tell the reviewer. Neither the
-// composed route nor the runner opens an obligation on it, and the runner sends nothing: a round
-// that moved nothing is silent, as on main.
+// nothing, where the round does not wait on GitHub's merge state (openRound): Owe names the
+// reviewer's claim, the task, its place and phase and the run's entry, and Message.Body is what the
+// obligation's work point tells the reviewer later. It sends nothing at once: the composed route
+// opens the obligation on it (kind round, subject <issue>/<task>/reviewer/round, episode the
+// effect's id, which the core keeps as Task.Round) and closes it on the reviewer's next report of
+// that task. The core moots it (EffectMoot, kind round, NoLongerWanted) when the round comes to wait
+// on GitHub or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
+// 2026-12-19); the architect is told at its deadline only where nothing ended it first.
 const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
+
+// The causes of a widened pull_request event the round reads by name (S3): a review event and a
+// merge-state read. Any other cause is a change of the pull request.
+const (
+	CauseReview     = "review"
+	CauseMergeState = "merge_state"
+)
+
+// HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict
+// whose head checks concluded ends a deferred technical read).
+const HeadChecksConcluded = "concluded"
+
+// answerSkew bounds the clocks of a person's review and of the run it answers, in milliseconds: a
+// review submitted more than this before its run's entry was raised is of an earlier run (S3; R27,
+// "A review of an earlier run").
+const answerSkew core.Time = 10000
 
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.

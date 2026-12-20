@@ -59,7 +59,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   have hno : ∀ g ∈ (step heldAndOwed heldAgain).2,
       ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin ∨
          g.kind = EffectTakeMerge) := by decide +kernel
-  obtain ⟨-, ⟨o, hoo, -, ⟨-, hcause⟩ | ⟨hb, -⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
+  obtain ⟨-, ⟨o, hoo, -, ⟨-, hcause⟩ | ⟨hb, -⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩ | ⟨hr, -⟩⟩ :=
     h heldAndOwed heldAgain ((step heldAndOwed heldAgain).2.getD 0 default) (by decide +kernel)
       (by decide +kernel)
   · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨hbase, -⟩ | ⟨hen, -⟩
@@ -74,6 +74,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   · exact absurd hb (by decide +kernel)
   · exact absurd hb (by decide +kernel)
   · exact absurd hs (by decide +kernel)
+  · exact absurd hr (by decide +kernel)
 
 /-- info: 'Workflow.Faults.MootAnyBy.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unchanged

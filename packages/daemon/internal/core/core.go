@@ -47,9 +47,9 @@ const (
 )
 
 // ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core opens,
-// `start` and `step`. No core in this release opens a `deliver`, `wait` or `notice` obligation, so a
-// Close of any of them is refused like any unknown kind's; each comes back with the core that opens
-// it.
+// `start` and `step`. No core in this release opens a `deliver`, `wait` or `notice`
+// obligation, so a Close of any of them is refused like any unknown kind's; each comes back with the
+// core that opens it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":

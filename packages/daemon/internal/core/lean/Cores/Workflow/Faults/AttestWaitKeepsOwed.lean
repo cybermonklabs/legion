@@ -180,16 +180,22 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- The copy's `pullRequestEvent` with `moveOnOld`. -/
+/-- The copy's `pullRequestEvent` with `moveOnOld`: the pull request the gate keeps (`gatePull`), the merger told off
+implementing (`tellMerger`), a passed task on main moved by nothing. -/
 def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := p.pullRequest }
+  st := { st with s.pullRequest := gatePull s.pullRequest p }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found then
     return (st.s, [])
+  if standing (s.tasks.getD ti default) != Implementing then
+    st := tellMerger st ti
+    return (st.s, st.effects)
   let t := s.tasks.getD ti default
+  if onMain t && stepsPassed t then
+    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])

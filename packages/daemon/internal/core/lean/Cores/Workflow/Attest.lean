@@ -33,6 +33,10 @@ def ToldInputHead : String := "attestation-input-told"
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
+/-- The kind of the told record of a request for changes that names no failed input of a round that reads other than
+one input (`Review.lean`, `tellClarification`; the engine's processed kind of `clarifyAttestationFailure` at 3e5132c7,
+`workflow/attestation.go:649-667`). -/
+def ToldFailureClarification : String := "attestation-failure-clarification"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -957,4 +961,7 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
+/-- The subject of the round obligation the composed route keys on a round effect of task `task` of `issue`
+(`core/workflow/doc.go:305`: "kind round, subject issue/task/role/round"), the role the reviewer's. -/
+def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/round"
 end Workflow

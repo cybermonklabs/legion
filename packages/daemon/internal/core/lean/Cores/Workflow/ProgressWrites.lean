@@ -75,12 +75,13 @@ theorem mem_zip_getD {l l' : List Task} {k : Nat} (h : k < l.length) (h' : k < l
 /-! ## The fields of a task `Carried` reads -/
 
 /-- Two tasks agree on each field `Carried` and `invalidAgentWait` read but the task's own pull request: id, line,
-place, state, wait, and whether the owner runs the task's retro (`claimOf`). -/
+place, state, wait, whether the owner runs the task's retro (`claimOf`), and since S3 the steps that run again at its
+merge (`rerunWaits`, `MergeRerunAt`). -/
 def Same (t' t : Task) : Prop :=
   t'.id = t.id ∧ t'.line = t.line ∧ t'.«at» = t.«at» ∧ t'.state = t.state ∧ t'.wait = t.wait ∧
-    t'.ownersRetro = t.ownersRetro
+    t'.ownersRetro = t.ownersRetro ∧ t'.reruns = t.reruns
 
-theorem Same.refl (t : Task) : Same t t := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Same.refl (t : Task) : Same t t := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Two tasks agree on what `Carried` reads of their own pull request: its state and whether it merged into another
 issue's branch. -/
@@ -126,12 +127,12 @@ theorem invalidAgentWait_eq {s s' : State} {w : AgentWaiter} (hg : s'.generation
     (hT : Same (s'.tasks.getD (taskIndex s.tasks w.task).1 default)
       (s.tasks.getD (taskIndex s.tasks w.task).1 default)) :
     invalidAgentWait s' w = invalidAgentWait s w := by
-  obtain ⟨-, hl, hat, hst, hw, hr⟩ := hT
-  unfold invalidAgentWait claimOf
+  obtain ⟨-, hl, hat, hst, hw, hr, hrr⟩ := hT
+  unfold invalidAgentWait claimOf rerunWaits
   rw [hidx]
-  generalize taskIndex s.tasks w.task = p at hl hat hst hw hr
+  generalize taskIndex s.tasks w.task = p at hl hat hst hw hr hrr
   rcases p with ⟨ti, found⟩
-  simp only [Id.run, hg, ho, stepAt_line hl, hat, hst, hw, hr]
+  simp only [Id.run, hg, ho, stepAt_line hl, hat, hst, hw, hr, hrr]
 
 /-! ## What a task carries, read again after a write -/
 
@@ -153,9 +154,9 @@ theorem heldStart_of {s s' : State} {t' t : Task} {i : Nat} (hw : s'.agentWaiter
   rw [hw, hg, hid, hat, hinv _ h.2.1]; exact h
 
 /-- The task's own pull request, as an idle task at its merge reads it (`Carried`'s merge clause): merged only into
-another issue's branch or with the close held. -/
+another issue's branch, with the close held, or, since S3, while a stale step still has to pass again. -/
 def MergeHeld (s : State) (t : Task) : Prop :=
-  t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true
+  t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ t.reruns ≠ []
 
 theorem onMain_samePull {t' t : Task} (h : SamePull t' t) :
     onMainByOwnPullRequest t' = onMainByOwnPullRequest t := by
@@ -173,8 +174,8 @@ theorem merged_of_onMain {t : Task} (h : onMainByOwnPullRequest t = true) :
   unfold onMainByOwnPullRequest at h; simpa using h
 
 theorem mergeHeld_keeps {s s' : State} {t' t : Task} (hp : SamePull t' t) (hc : s'.closeHeld = s.closeHeld)
-    (h : MergeHeld s t) : MergeHeld s' t' := by
-  unfold MergeHeld at *; rw [hp.1, hp.2, hc]; exact h
+    (hr : t'.reruns = t.reruns) (h : MergeHeld s t) : MergeHeld s' t' := by
+  unfold MergeHeld at *; rw [hp.1, hp.2, hc, hr]; exact h
 
 /-- The clauses of `Carried` that read only the task's line, place, state and wait, and whether the plan attests. -/
 def Local (attests : Bool) (t : Task) : Prop :=
@@ -186,11 +187,13 @@ def Local (attests : Bool) (t : Task) : Prop :=
     (t.wait = WaitAttestation → implements t = true → merges t = true)
 
 /-- `Carried`, its clauses grouped by what they read: the task and the plan (`Local`), the merge an idle task at its
-merge reads (`MergeHeld`), the history of an idle task, and the held start of a task waiting for its agent. Proved by
-normalizing the order of the conjunctions, so a reordering of `Carried`'s clauses leaves it. -/
+merge reads (`MergeHeld`), the history of an idle task, the held start of a task waiting for its agent, and what a task
+carries while a stale step runs again at its merge. Proved by normalizing the order of the conjunctions, so a
+reordering of `Carried`'s clauses leaves it. -/
 theorem carried_iff (s : State) (t : Task) : Carried s t ↔
     Local s.attests t ∧ (Idle t → phaseAt t = Merging → MergeHeld s t) ∧ (Idle t → IdleCarried s t) ∧
-      (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) := by
+      (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
+      (∀ p, MergeRerunAt t p → MergeRerunCarried s t p) := by
   unfold Carried Local MergeHeld
   simp only [and_assoc, and_comm, and_left_comm]
 
@@ -207,20 +210,39 @@ theorem merges_line {t' t : Task} (h : t'.line = t.line) : merges t' = merges t 
 
 /-- `Local` reads only fields `Same` keeps. -/
 theorem Local.frame {a : Bool} {t' t : Task} (hT : Same t' t) (h : Local a t) : Local a t' := by
-  obtain ⟨-, hl, hpl, hst, hw, -⟩ := hT
+  obtain ⟨-, hl, hpl, hst, hw, -, -⟩ := hT
   unfold Local at *
   simp only [hl, hpl, hst, hw, stepAt_line hl, implements_line hl, merges_line hl]
   exact h
 
+theorem Same.rerunAt {t' t : Task} (h : Same t' t) {p : Int64} : MergeRerunAt t' p ↔ MergeRerunAt t p := by
+  unfold MergeRerunAt; rw [h.idle, h.phase, h.2.2.2.2.2.2]
+
+/-- What a task carries while a stale step runs again at its merge, read in `s'` from `s`: the owed starts and the open
+runs only grow, the generation and the held starts stay, and every held start of the task is as valid. -/
+theorem rerunCarried_keep {s s' : State} {t' t : Task} {p : Int64} (ho : ∀ o ∈ s.owed, o ∈ s'.owed)
+    (hr : ∀ r ∈ s.openRuns, r ∈ s'.openRuns) (hg : s'.generation = s.generation)
+    (hw : s'.agentWaiters = s.agentWaiters)
+    (hinv : ∀ w : AgentWaiter, w.task = t.id → invalidAgentWait s' w = invalidAgentWait s w) (hid : t'.id = t.id)
+    (h : MergeRerunCarried s t p) : MergeRerunCarried s' t' p := by
+  rcases h with ⟨o, hm, h1, h2⟩ | ⟨r, hm, h1, h2, h3⟩ | ⟨i, h1, h2, h3, h4, h5, h6, h7⟩
+  · exact Or.inl ⟨o, ho o hm, h1.trans hid.symm, h2⟩
+  · exact Or.inr (Or.inl ⟨r, hr r hm, h1.trans hid.symm, h2, h3.trans hg.symm⟩)
+  · refine Or.inr (Or.inr ⟨i, by rw [hw]; exact h1, by rw [hw, hid]; exact h2, by rw [hw]; exact h3,
+      by rw [hw, hg]; exact h4, by rw [hw]; exact h5, ?_, by rw [hw]; exact h7⟩)
+    rw [hw, hinv _ h2]; exact h6
+
 /-- `Carried` read in `s'` from `s`: the task's fields agree, the plan attests as it did, and the merge an idle task at
-its merge reads, the history of an idle task and of a task waiting for its agent carry over. -/
+its merge reads, the history of an idle task, of a task waiting for its agent and of a task at its merge while a stale
+step runs again carry over. -/
 theorem carried_frame {s s' : State} {t' t : Task} (hT : Same t' t) (hat : s'.attests = s.attests)
     (hmq : Idle t → phaseAt t = Merging → MergeHeld s t → MergeHeld s' t')
     (hidle : Idle t → IdleCarried s t → IdleCarried s' t')
     (hheld : t.state = TaskRunning → t.wait = WaitAgent → (∃ i, HeldStart s t i) → ∃ i, HeldStart s' t' i)
+    (hrr : ∀ p, MergeRerunAt t p → MergeRerunCarried s t p → MergeRerunCarried s' t' p)
     (h : Carried s t) : Carried s' t' := by
-  obtain ⟨hL, hM, hI, hH⟩ := (carried_iff s t).1 h
-  refine (carried_iff s' t').2 ⟨hat ▸ hL.frame hT, fun hi hph => ?_, fun hi => ?_, fun hr ha => ?_⟩
+  obtain ⟨hL, hM, hI, hH, hR⟩ := (carried_iff s t).1 h
+  refine (carried_iff s' t').2 ⟨hat ▸ hL.frame hT, fun hi hph => ?_, fun hi => ?_, fun hr ha => ?_, fun p hp => ?_⟩
   · have hi' : Idle t := hT.idle.1 hi
     have hph' : phaseAt t = Merging := hT.phase.symm.trans hph
     exact hmq hi' hph' (hM hi' hph')
@@ -229,6 +251,8 @@ theorem carried_frame {s s' : State} {t' t : Task} (hT : Same t' t) (hat : s'.at
   · have hr' : t.state = TaskRunning := hT.2.2.2.1 ▸ hr
     have ha' : t.wait = WaitAgent := hT.2.2.2.2.1 ▸ ha
     exact hheld hr' ha' (hH hr' ha')
+  · have hp' : MergeRerunAt t p := hT.rerunAt.1 hp
+    exact hrr p hp' (hR p hp')
 
 /-- A running task that waits for its agent holds a held start: the clause `Ledger` reads of every task, exempt or
 not, and `Carried` of every task outside it. -/
@@ -253,14 +277,18 @@ theorem heldOwn_keeps {s s' : State} {t' t : Task} (hg : s'.generation = s.gener
 for the task's id agrees field by field. -/
 theorem carried_keeps {s s' : State} {t' t : Task} (hg : s'.generation = s.generation)
     (ha : s'.ownArchitect = s.ownArchitect) (hat : s'.attests = s.attests) (ho : s'.owed = s.owed)
-    (hrun : Idle t → OpenRunAt s t → IdleCarried s' t') (hw : s'.agentWaiters = s.agentWaiters)
+    (hrun : Idle t → OpenRunAt s t → IdleCarried s' t') (hruns : ∀ r ∈ s.openRuns, r ∈ s'.openRuns)
+    (hw : s'.agentWaiters = s.agentWaiters)
     (hc : s'.closeHeld = s.closeHeld)
     (hidx : taskIndex s'.tasks t.id = taskIndex s.tasks t.id)
     (hfound : Same (s'.tasks.getD (taskIndex s.tasks t.id).1 default) (s.tasks.getD (taskIndex s.tasks t.id).1 default))
     (hT : Same t' t) (hp : SamePull t' t) (h : Carried s t) : Carried s' t' := by
-  refine carried_frame hT hat (fun _ _ hm => mergeHeld_keeps hp hc hm) (fun hi hcar => ?_)
+  have hinv : ∀ w : AgentWaiter, w.task = t.id → invalidAgentWait s' w = invalidAgentWait s w := fun w hwt =>
+    invalidAgentWait_eq hg ha (by rw [hwt]; exact hidx) (by rw [hwt]; exact hfound)
+  refine carried_frame hT hat (fun _ _ hm => mergeHeld_keeps hp hc hT.2.2.2.2.2.2 hm) (fun hi hcar => ?_)
     (fun hr hwa hh => heldOwn_keeps hg ha hw hidx hfound hT (fun _ _ => hh) (hT.2.2.2.1.trans hr)
-      (hT.2.2.2.2.1.trans hwa)) h
+      (hT.2.2.2.2.1.trans hwa))
+    (fun _ _ hrc => rerunCarried_keep (fun o hm => ho ▸ hm) hruns hg hw hinv hT.1 hrc) h
   rcases hcar with hcar | hcar | hcar | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | hcar
   · exact Or.inl (startOwed_of ho hT.1 hT.2.2.1 hcar)
   · exact hrun hi hcar
@@ -358,14 +386,15 @@ theorem ledger_keeps {P E : List (String × Int64)} {s s' : State} (hK : Keeps s
   have hnP := hE _ hnot
   rw [hS.1, hS.2.2.1] at hnP
   exact carried_keeps hK.gen hK.arch hK.attests hK.owed (run_kept (fun r hr => hK.runs ▸ hr) hK.gen hS)
-    hK.waiters hK.closeHeld (C5Frames.taskIndex_ids (ids_of_same hK.len hK.tasks) _) (hK.tasks _) hS (hK.pull k)
+    (fun r hr => hK.runs ▸ hr) hK.waiters hK.closeHeld (C5Frames.taskIndex_ids (ids_of_same hK.len hK.tasks) _)
+    (hK.tasks _) hS (hK.pull k)
     (Ledger.carried hL (getD_mem hkl) hnP)
 
 /-- The answer of a read (main's E1, `answeredTask`) writes the task's joined inputs and the inputs its read compared
 alone. -/
 theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) :
     Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rel_set SamePull.refl ⟨rfl, rfl⟩⟩
 
 /-- The running steps are read by no clause of `Carried`. -/
@@ -382,7 +411,7 @@ theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s task
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, hlen, fun k => ?_, fun k => ?_⟩
   · show Same (tasks.getD k default) (s.tasks.getD k default)
     by_cases hk : k < tasks.length
-    · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
   · show SamePull (tasks.getD k default) (s.tasks.getD k default)
     by_cases hk : k < tasks.length
@@ -418,7 +447,10 @@ theorem carried_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest
     (hmt : Idle t → phaseAt t = Merging → onMainByOwnPullRequest t = false → onMainByOwnPullRequest t' = true →
       s.closeHeld = false → False)
     (hC : Carried s t) : Carried { s with pullRequest := pr, linked, rows, tasks } t' := by
-  refine carried_frame (s := s) hS rfl (fun hi hph hm => ?_) (fun hi hc => ?_) (fun _ _ ⟨i, hi⟩ => ⟨i, ?_⟩) hC
+  refine carried_frame (s := s) hS rfl (fun hi hph hm => ?_) (fun hi hc => ?_) (fun _ _ ⟨i, hi⟩ => ⟨i, ?_⟩)
+    (fun _ _ hrc => rerunCarried_keep (s := s) (fun o hm => hm) (fun r hr => hr) rfl rfl
+      (fun w _ => invalidAgentWait_eq (s := s) rfl rfl (C5Frames.taskIndex_ids (ids_of_same hlen hSall) _) (hSall _))
+      hS.1 hrc) hC
   · intro hm'
     by_cases htm : t.pullState = PullRequestMerged
     · obtain ⟨-, hb⟩ := hmerged htm
@@ -426,8 +458,11 @@ theorem carried_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest
     · by_cases hb : t'.pullMergedIntoIssueBase = true
       · exact Or.inl hb
       · by_cases hch : s.closeHeld = true
-        · exact Or.inr hch
-        · exact (hmt hi hph (onMain_false_of htm) (onMain_true_of hm' (by simpa using hb)) (by simpa using hch)).elim
+        · exact Or.inr (Or.inl hch)
+        · by_cases hre : t'.reruns = []
+          · exact (hmt hi hph (onMain_false_of htm) (onMain_true_of hm' (by simpa using hb))
+              (by simpa using hch)).elim
+          · exact Or.inr (Or.inr hre)
   · rcases hc with h | h | h | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | h
     · exact Or.inl (startOwed_of rfl hS.1 hS.2.2.1 h)
     · exact Or.inr (Or.inl (openRunAt_of (fun r hr => hr) rfl hS.1 hS.2.2.1 h))

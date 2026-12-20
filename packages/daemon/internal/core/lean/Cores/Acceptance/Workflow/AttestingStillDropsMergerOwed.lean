@@ -7,8 +7,9 @@ import Cores.Acceptance.Workflow.StillDropsMergerOwed
 
 W1 was closed by stating the whole output state of a report that moves nothing (`Stays`, `DeferOutcome`:
 `∃ L, s' = TakenState s t r L`) and of a stuck round (`StuckOutcome`), the `s.attests = false` halves of the clauses.
-The attesting halves now state the stepping `pre` before the settle whole as well: `StaysAttest`'s `AttestTaken`
-(rule 17's taken state but for the evidence kept, `T`'s joined head and inputs and the last effect id), and the same
+The attesting halves now state the stepping `pre` before the settle whole as well: `StaysAttest`'s `AttestTakenR`
+(rule 17's taken state but for the evidence kept, `T`'s joined head and inputs, the last effect id and, at a reviewer's
+completion, `T`'s round, `RoundOn`, INFRA-6532 spec R7 revised 2026-12-19), and the same
 for `StuckAttest`, `HeldAnyOutcome`, `GateHoldOutcome` and `LateReviewOutcome`. At 4426a10b6bae they pinned only
 `applied`, `movedAt`, `runs`, `owed`, the task places and the effects, and this planted step met them.
 
@@ -67,6 +68,7 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   split
   · rfl
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
+    split <;> rfl
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st
@@ -103,21 +105,28 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
       | exact ⟨_, rfl, (rejoinAttester_mergerOwed _ _).trans hx⟩
       | (exfalso; simp_all)
 
-/-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
-waiting for its attestation, so its settle keeps MergerOwed, which the planted answer clears. -/
+/-- `broken`'s answer meets no `StaysAttest` with clause 28's notices (the round, `roundOf`): every stepping the clause
+admits keeps `s1`'s MergerOwed and has no task waiting for its attestation, so its settle keeps MergerOwed, which the
+planted answer clears. -/
 theorem stays_refuted :
-    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) [] := by
-  rintro ⟨pre, hS, ⟨L, ev, hpre⟩, -, -, -, -, -, -⟩
-  have hT : pre.s.tasks = s1.tasks := by
-    rw [hpre]
-    show joinedTasks s1 stillB = s1.tasks
-    decide +kernel
+    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2)
+      (roundOf s1 200 stillB) := by
+  rintro ⟨pre, hS, ⟨⟨L, ev, hpre⟩, hRO⟩, -, -, -, -, -, -⟩
+  have hJ : joinedTasks s1 stillB = s1.tasks := by decide +kernel
+  have hW0 : ∀ u ∈ s1.tasks, u.wait ≠ WaitAttestation := by decide +kernel
   have hW : ∀ u ∈ pre.s.tasks, u.wait ≠ WaitAttestation := by
-    rw [hT]
-    decide +kernel
-  have hm : pre.s.mergerOwed = true := by
-    rw [hpre]
-    exact case_facts.2.2.2.2.2.1
+    unfold RoundOn at hRO
+    rw [hJ] at hRO
+    split at hRO
+    · obtain ⟨k, -, ht⟩ := hRO
+      intro u hu
+      rw [ht] at hu
+      rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+      · exact hW0 u hu
+      · show (s1.tasks.getD (Case.index s1 stillB) default).wait ≠ WaitAttestation
+        decide +kernel
+    · rw [hRO]; exact hW0
+  have hm : pre.s.mergerOwed = true := (congrArg State.mergerOwed hpre).trans case_facts.2.2.2.2.2.1
   have h1 := congrArg (fun o : State × List Effect => o.1.mergerOwed) hS
   simp only at h1
   rw [settle_keeps_mergerOwed pre hW, hm] at h1

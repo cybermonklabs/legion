@@ -60,7 +60,7 @@ theorem Fr.attestKR {a b : Stepping} (h : Fr a b) : AttestKR a b := ⟨h.2, fun 
 /-- A done task that waits for nothing carries all `Carried` asks. -/
 theorem carried_doneTask (s : State) (u : Task) (hs : u.state = TaskDone) (hw : u.wait = "") : Carried s u := by
   refine ⟨Or.inr (Or.inr (Or.inr hs)), Or.inl hw, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_,
-    fun h => ?_, fun h => ?_, fun h => ?_⟩
+    fun h => ?_, fun h => ?_, fun h => ?_, fun _ h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
   · rcases h with h | h
     · exact absurd (hs.symm.trans h) (by decide)
@@ -70,6 +70,7 @@ theorem carried_doneTask (s : State) (u : Task) (hs : u.state = TaskDone) (hw : 
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
+  · exact absurd (hs.symm.trans h.1.1) (by decide)
 
 /-- `finishAttested`'s write: the passed task at `i` made done, waiting for nothing. -/
 theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
@@ -210,11 +211,12 @@ theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunni
     Carried s u := by
   refine ⟨Or.inl hs, Or.inr ⟨hs, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
     fun _ => hmer,
-    fun h => ?_, fun h => ?_, fun _ h => ?_⟩
+    fun h => ?_, fun h => ?_, fun _ h => ?_, fun _ h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h) (by decide)
+  · exact absurd (hw.symm.trans h.1.2) (by decide)
 
 theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
@@ -234,12 +236,17 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
     have h1 : Keeps ((T.id, T.«at») :: P)
         (mootOwed st (fun o => o.task == T.id && o.place == T.«at» && o.role == (stepAt T T.«at»).1.role)
           Core.EntrySuperseded) := by
-      refine mootOwed_keeps (Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
-      intro o _ hm t ht hid _ _
-      left
-      simp only [Bool.and_eq_true, beq_iff_eq] at hm
-      rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (hid.trans hm.1.1)]
-      exact List.mem_cons_self
+      refine mootOwed_keeps (Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_ ?_
+      · intro o _ hm t ht hid _ _
+        left
+        simp only [Bool.and_eq_true, beq_iff_eq] at hm
+        rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (hid.trans hm.1.1)]
+        exact List.mem_cons_self
+      · intro o _ hm t ht hid _
+        left
+        simp only [Bool.and_eq_true, beq_iff_eq] at hm
+        rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (hid.trans hm.1.1)]
+        exact List.mem_cons_self
     have h2 := forgetRunningAgent_keeps h1 T.id
     have hmt : (forgetRunningAgent (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded) T.id).s.tasks = st.s.tasks := by

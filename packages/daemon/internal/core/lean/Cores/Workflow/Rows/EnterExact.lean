@@ -48,9 +48,11 @@ def OneAgent (a b : AgentIdentity) : Prop :=
 /-- The task with id `id`: the first one in `s.tasks`. -/
 def firstWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id == id)
 
-/-- `t` still waits for an agent at `place`, in a state that keeps a held start. -/
+/-- `t` still waits for an agent at `place`, in a state that keeps a held start. Since S3 (LEGION, 2026-12-17 23:31Z,
+point 3: "Its held start is keyed to its own place") also where `t` stands at its merge and the start held is that of
+its first stale step, at that step's own place (the copy's `rerunWaits`). -/
 def WaitKept (t : Task) (place : Int64) : Prop :=
-  t.wait = WaitAgent ∧ t.«at» = place ∧
+  (t.wait = WaitAgent ∧ t.«at» = place ∨ rerunWaits t place = true) ∧
     (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨ t.state = TaskHeld)
 
 /-- `t`'s step at `w`'s place still wants `w`: its role and claim, and for a held start the agents and the start
@@ -304,6 +306,27 @@ theorem firstWithId_eq (s : State) (id : String) :
   rw [find?_findIdx?, hi]
   cases s.tasks.findIdx? (fun t => t.id == id) <;> simp
 
+/-- `WaitKept` as the copy's two tests: the wait is keyed to the place, and the task's state keeps a held start. -/
+theorem waitKept_iff (t : Task) (place : Int64) :
+    WaitKept t place ↔ (t.wait == WaitAgent && t.«at» == place || rerunWaits t place) = true ∧
+      (t.state != TaskRunning && t.state != TaskAwaitingChildren && t.state != TaskHeldForChildren &&
+        t.state != TaskHeld) = false := by
+  unfold WaitKept
+  constructor
+  · rintro ⟨hk, hs⟩
+    refine ⟨?_, ?_⟩
+    · rcases hk with ⟨h1, h2⟩ | h
+      · simp [h1, h2]
+      · simp [h]
+    · rcases hs with h | h | h | h <;> simp [h]
+  · rintro ⟨hk, hs⟩
+    refine ⟨?_, ?_⟩
+    · simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hk
+      exact hk
+    · refine Classical.byContradiction fun hn => ?_
+      simp only [not_or] at hn
+      simp [hn.1, hn.2.1, hn.2.2.1, hn.2.2.2] at hs
+
 /-- The copy's `invalidAgentWait` answers `""` exactly where the held start is valid. -/
 theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgentWait s w := by
   unfold waitStale invalidAgentWait
@@ -311,60 +334,54 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
   generalize taskIndex s.tasks w.task = p
   rcases p with ⟨ti, found⟩
   generalize s.tasks.getD ti default = t
-  simp only [beq_iff_eq, bne_iff_ne, Bool.or_eq_true, Bool.and_eq_true, ne_eq, pure, Bool.not_eq_eq_eq_not,
-    Bool.not_true, agentOn_eq]
   by_cases hg : w.generation = s.generation
   · cases found
-    · simp [hg]
-    · by_cases hk : WaitKept t w.place
-      · obtain ⟨hk1, hk2, hk3⟩ := hk
-        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
-            ¬t.state = TaskHeld) := by
-          rcases hk3 with h | h | h | h <;> simp [h]
-        by_cases hw : WaitWanted s t w
-        · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
-          simp only [agentOn_eq] at hw4
-          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, WaitKept, WaitWanted, ne_eq, not_true_eq_false,
-            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false,
-            agentOn_eq]
-          by_cases he : w.episode = 0
-          · simp [he]
-          · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
-            simp [he, a1, a2, a3, a4, a5, a6, a7]
-        · have hkk : WaitKept t w.place := ⟨hk1, hk2, hk3⟩
-          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
-            Bool.true_eq_false, not_true, or_self, false_or]
-          unfold WaitWanted at hw
-          simp only [agentOn_eq] at hw
-          by_cases hA : (stepAt t w.place).snd = true
-          · by_cases hB : (stepAt t w.place).fst.role = w.role
-            · by_cases hC : claimOf s t w.place = w.claim
-              · by_cases he : w.episode = 0
-                · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
-                · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
-                  simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
-                    not_false_eq_true]
-                  split
-                  · rfl
-                  · rename_i hx
-                    simp only [not_or, Classical.not_not] at hx
-                    exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
-                      hx.2⟩ hn
-              · simp [hC]
-            · simp [hB]
-          · simp [hA]
-      · have hkk := hk
-        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
-        unfold WaitKept at hk
-        by_cases hw1 : t.wait = WaitAgent
-        · by_cases ha : t.«at» = w.place
-          · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
-                t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
-            simp only [not_or] at hs
-            simp [hw1, ha, hs]
-          · simp [ha]
-        · simp [hw1]
-  · simp [hg]
+    · simp [hg, pure]
+    · have hk := waitKept_iff t w.place
+      by_cases hkey : (t.wait == WaitAgent && t.«at» == w.place || rerunWaits t w.place) = true
+      · by_cases hst : (t.state != TaskRunning && t.state != TaskAwaitingChildren &&
+            t.state != TaskHeldForChildren && t.state != TaskHeld) = true
+        · have hnk : ¬ WaitKept t w.place := fun h => by rw [(hk.1 h).2] at hst; cases hst
+          simp [hg, hnk, hkey, hst, pure]
+        · have hst' : (t.state != TaskRunning && t.state != TaskAwaitingChildren &&
+              t.state != TaskHeldForChildren && t.state != TaskHeld) = false := by simpa using hst
+          have hkk : WaitKept t w.place := hk.2 ⟨hkey, hst'⟩
+          simp only [hg, hkk, hkey, hst', ne_eq, not_true_eq_false, not_false_eq_true, ↓reduceIte, Bool.not_true,
+            Bool.false_eq_true]
+          simp only [beq_iff_eq, bne_iff_ne, Bool.or_eq_true, Bool.and_eq_true, ne_eq, pure, Bool.not_eq_eq_eq_not,
+            Bool.not_true, agentOn_eq]
+          by_cases hw : WaitWanted s t w
+          · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
+            simp only [agentOn_eq] at hw4
+            simp only [hw1, hw2, hw3, WaitWanted, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true, true_and,
+              and_self, or_self, Bool.true_eq_false, false_or, or_false, agentOn_eq]
+            by_cases he : w.episode = 0
+            · simp [he]
+            · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
+              simp [he, a1, a2, a3, a4, a5, a6, a7]
+          · simp only [hw, not_false_eq_true, ↓reduceIte]
+            unfold WaitWanted at hw
+            simp only [agentOn_eq] at hw
+            by_cases hA : (stepAt t w.place).snd = true
+            · by_cases hB : (stepAt t w.place).fst.role = w.role
+              · by_cases hC : claimOf s t w.place = w.claim
+                · by_cases he : w.episode = 0
+                  · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
+                  · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
+                    simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
+                      not_false_eq_true]
+                    split
+                    · rfl
+                    · rename_i hx
+                      simp only [not_or, Classical.not_not] at hx
+                      exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
+                        hx.2⟩ hn
+                · simp [hC]
+              · simp [hB]
+            · simp [hA]
+      · have hnk : ¬ WaitKept t w.place := fun h => hkey (hk.1 h).1
+        simp [hg, hnk, hkey, pure]
+  · simp [hg, pure]
 
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
     (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
@@ -823,7 +840,7 @@ theorem mootAgentTask_spec (st : Stepping) (task : String) (by_ : Core.Withdrawa
       s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
       effects := st.effects ++ ms } := by
   intro ms
-  unfold mootAgentTask
+  unfold mootAgentTask withdrawAgentWaits
   exact mootAgentTask_loop task by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
 
 theorem mem_put {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α → α → Ordering) :
@@ -1447,7 +1464,7 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
       by_cases h : (enteredRow (forgetRunningAgent st t.id).s t (stepAt t t.«at»).1).2 = true
       · simp only [h, ↓reduceIte]
       · simp only [h, Bool.false_eq_true, ↓reduceIte]
-    · rfl
+    · exact afterEntry_of_ne _ _ _ hm
 
 theorem busy_forget (st : Stepping) (t : Task) : Busy (forgetRunningAgent st t.id).s t ↔ Busy st.s t := by
   obtain ⟨ra, hra, h1, h2⟩ := forget_eq st t.id
@@ -2420,7 +2437,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
     (hm : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Merging) :
     let out := returnInput st id place why carried
     let X := st.s.tasks.getD k default
-    let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+    let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] }
     let step := (stepAt X place).1
     out.s.tasks.length = st.s.tasks.length ∧
     (∀ j, j ≠ k → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
@@ -2428,7 +2445,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
     ∃ M, LeftAs st X place M ∧
     (Busy st.s R →
       out.s.tasks.getD k default =
-        { X with «at» := place, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1 } ∧
+        { X with «at» := place, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1, reruns := [] } ∧
       ∃ ms aa op, out.effects = st.effects ++ M ++ ms ++ [aa, op] ∧ (∀ x ∈ ms, MootOf st R step x) ∧
         aa.kind = EffectAwaitAgent ∧
         aa.owe = { (default : Owe) with
@@ -2451,7 +2468,8 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
         out.s.agentWaiters.countP (·.task == id) = 1 ∧
         (∀ T, T ≠ id → out.s.agentWaiters.countP (·.task == T) = st.s.agentWaiters.countP (·.task == T))) ∧
     (¬ Busy st.s R →
-      out.s.tasks.getD k default = { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 } ∧
+      out.s.tasks.getD k default =
+        { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] } ∧
       ∃ ms ot op, out.effects = st.effects ++ M ++ ms ++ [ot, op] ∧ (∀ x ∈ ms, MootOf st R step x) ∧
         ot.kind = EffectOweTask ∧
         ot.owe = { (default : Owe) with
@@ -2555,7 +2573,7 @@ theorem returnInput_counts (st : Stepping) (id : String) (place : Int64) (why : 
       out.s.owed.length ≤ st.s.owed.length + 1 ∧ out.s.agentWaiters.length ≤ st.s.agentWaiters.length + 1 := by
   intro out
   let X := st.s.tasks.getD k default
-  let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] }
   have heq := returnInput_eq st id place why carried
   rw [hkk] at heq
   obtain ⟨ow, M, hL, -, hlenL, -⟩ := leftFrom_shape st X place
@@ -2639,11 +2657,11 @@ theorem takeWhile_all {p : String → Bool} : ∀ {l : List String} (r : List St
 
 /-- The input `X` a return sends back from its place: `R` of `returnInput_exact`. -/
 def liftR (X : Task) : Task :=
-  { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1 }
+  { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] }
 
 /-- The returned input `X`, waiting for `w`. -/
 def liftTask (X : Task) (w : String) : Task :=
-  { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
+  { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1, reruns := [] }
 
 /-- What the returns of the inputs `done` leave of the task at index `j` of `st`. -/
 def Lifted (st : Stepping) (base : FailedInput) (carried : Handoff) (done : List String) (x : Stepping) (j : Nat) :
@@ -3053,15 +3071,18 @@ theorem returnInputs_exact (st : Stepping) (ids : List String) (base : FailedInp
     ∀ j < st.s.tasks.length,
       let X := st.s.tasks.getD j default
       let b := returnInputs st (ids.takeWhile (· != X.id)) base carried
-      let R : Task := { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1 }
+      let R : Task := { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                               reruns := [] }
       let stp := (stepAt X (lastImplementation X)).1
       (¬ Goes ids X → out.s.tasks.getD j default = X ∧ starts X.id out = starts X.id st) ∧
       (Goes ids X →
         starts X.id out = starts X.id st + 1 ∧
         (Busy b.s R → out.s.tasks.getD j default =
-          { X with «at» := lastImplementation X, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1 }) ∧
+          { X with «at» := lastImplementation X, state := TaskRunning, wait := WaitAgent, pass := X.pass + 1,
+                   reruns := [] }) ∧
         (¬ Busy b.s R → out.s.tasks.getD j default =
-          { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1 }) ∧
+          { X with «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1,
+                   reruns := [] }) ∧
         (∃ e ∈ out.effects, (e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent) ∧ e.owe.task = X.id ∧
           goodStart (specOf b.s R carried "") e = true ∧
           e.owe.failed = { base with input := X.id, head := X.passedHead }) ∧

@@ -23,6 +23,7 @@ go_test(
     name = "leancopy_test",
     srcs = [
         "acceptance_lean_test.go",
+        "approval_lean_test.go",
         "c5_helpers_lean_test.go",
         "causal_moot_lean_test.go",
         "codec_lean_test.go",
@@ -31,6 +32,8 @@ go_test(
         "lean_test.go",
         "progress_lean_test.go",
         "r9_inputs_lean_test.go",
+        "round_lean_test.go",
+        "round_obligation_lean_test.go",
         "rows_lean_test.go",
         "rules_lean_test.go",
         "settle_lean_test.go",

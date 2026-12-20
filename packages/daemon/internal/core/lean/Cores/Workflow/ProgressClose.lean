@@ -78,12 +78,31 @@ def NoMergeAtClosedPull (s : State) : Prop := ∀ t ∈ s.tasks, ¬ MergeAtClose
 /-- **SHARED stall (row "Review round").** The task stands idle at its review and its reviewer's report of its run is
 taken (`ReportTaken`): the round is open. #10082's runner drops the round effect
 (`corerun/workflowcore/round_effect_test.go`; `core/daemon/workflow.go` passes it to no table), so no notice reaches the
-owner and nothing moves the task; `NoticeOwed` has no round case on this copy. After-cutover PR: the round's runner
-effect (`infra-6532/s3-round`). -/
-def ReviewRoundOpen (s : State) (t : Task) : Prop := Idle t ∧ phaseAt t = Reviewing ∧ ReportTaken s t
+owner and nothing moves the task; `NoticeOwed` has no round case on this copy. Since S3 the same row holds where the
+reviewer's step runs again in place at the task's merge (`reviewRerun`; Go keeps one row): the rerun's run is open at
+its own place and its report taken. The row has two parts. A round that waits on GitHub's merge state is covered by
+wait 5 of the owner's answer (dispatch://INFRA-3570/ask/d5dc55fd). A round that decided nothing is pending t-g1-rr
+(`NoticeOwed.reviewRound`, the round obligation's runner effect). After-cutover PR: the round's runner effect
+(`infra-6532/s3-round`). Restated for S3 (old form: the first disjunct alone). -/
+def ReviewRoundOpen (s : State) (t : Task) : Prop :=
+  Idle t ∧ phaseAt t = Reviewing ∧ ReportTaken s t ∨
+    ∃ p, MergeRerunAt t p ∧ (stepAt t p).1.phase = Reviewing ∧
+      ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation ∧
+        (rowAt s.rows t.id p r.role).completed ≠ 0
 
 /-- The exclusion of `ReviewRoundOpen`. -/
 def NoReviewRoundOpen (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ReviewRoundOpen s t
+
+/-- **SHARED stall (S3, raised 2026-12-20, pending LEGION's ruling).** A task idle at its merge with stale steps holds
+an occupant of the running steps while the start of its first stale step is held (`MergeRerunHeld`). The occupant is of
+a run that ended: `rerunPassed` keeps the task's occupant after the rerun passed (`Step.lean`'s `rerunPassed`; Go
+`core/workflow/approval.go:220-234` at CoreDeletions-2's 84c51654 calls no `forgetRunningAgent`, as `moveOn` does), and
+a load lists the pod of a run whose report was taken while the pod has not exited, the task's `step_wait` being empty
+(`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`). Two such tasks
+can each block the other's held start (`Faults/StaleRerunOccupant.lean`), and then neither has a next move. Pending
+LEGION's ruling on the core's forget of the occupant and on a pod's exit as an event Go acts on. -/
+def StaleRerunOccupant (s : State) : Prop :=
+  ∃ t ∈ s.tasks, (∃ a ∈ s.runningAgents, a.task = t.id) ∧ ∃ p i, MergeRerunAt t p ∧ MergeRerunHeld s t p i
 
 /-- An open task that passed or waits for its attestation. -/
 def OpenAttesting (s : State) (t : Task) : Prop := t ∈ s.tasks ∧ Finished t = false ∧ Attesting t
@@ -276,6 +295,7 @@ structure Excluded (s : State) : Prop where
   mainGateWaits : ¬ MainGateWaits s
   ownAttestationStale : ¬ OwnAttestationStale s
   failedAtHead : ¬ FailedAtHead s
+  staleRerunOccupant : ¬ StaleRerunOccupant s
 
 /-! ## What the close leaves of the attesting tasks -/
 
@@ -309,11 +329,16 @@ theorem waitsFor_open {s : State} {t u : Task} (h : WaitsFor s t u) : Finished u
   cases h <;> assumption
 
 /-- A wait for an agent that `invalidAgentWait` keeps is of the issue's generation and names a task of the state that
-waits for its agent at the wait's place. -/
+waits for its agent at the wait's place, or, since S3, that stands at its merge waiting for nothing and holds the start
+of its first stale step at the wait's place (`rerunWaits`). Restated for S3 (old form: the first disjunct alone). -/
 theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
     w.generation = s.generation ∧ (taskIndex s.tasks w.task).2 = true ∧
-      (s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent ∧
-      (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place := by
+      ((s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent ∧
+          (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place ∨
+        (s.tasks.getD (taskIndex s.tasks w.task).1 default).state = TaskRunning ∧
+          (s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = "" ∧
+          phaseAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) = Merging ∧
+          (s.tasks.getD (taskIndex s.tasks w.task).1 default).reruns.head? = some w.place) := by
   unfold invalidAgentWait at h
   simp only [Id.run] at h
   split at h
@@ -327,23 +352,51 @@ theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWa
       · next hw =>
         simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hg
         simp only [Bool.not_eq_true', Bool.not_eq_false] at hf
-        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hw
-        exact ⟨hg, hf, hw.1, hw.2⟩
+        simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hw
+        refine ⟨hg, hf, ?_⟩
+        rcases hw with hw | hw
+        · exact Or.inl hw
+        · right
+          unfold rerunWaits at hw
+          simp only [Bool.and_eq_true, beq_iff_eq] at hw
+          exact ⟨hw.1.1.1, hw.1.1.2, hw.1.2, hw.2⟩
 
 /-! ## A task that waits for nothing and has started -/
 
-/-- M1, M3, M7 or M8 of a task that waits for nothing at a step, from what it carries (`IdleCarried`), outside the
-stalls `ReviewRoundOpen` and `MergeAtClosedPull`. The merge cases read the task's own pull request (the take rule,
-LEGION 2026-12-18 01:51Z, which #10082 carries). -/
+/-- M1, M3, M7, M8 or M10 of a task that waits for nothing at a step, from what it carries (`IdleCarried`, and at its
+merge with stale steps `MergeRerunCarried`), outside the stalls `ReviewRoundOpen` and `MergeAtClosedPull`; the held
+start of its first stale step is M10's held case, which the caller gives (`hrh`). The merge cases read the task's own
+pull request (the take rule, LEGION 2026-12-18 01:51Z, which #10082 carries). -/
 theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
-    (hi : Idle t) (hu : ¬ Unstarted t) : NextMove reaches s t := by
-  obtain ⟨-, -, -, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
+    (hi : Idle t) (hu : ¬ Unstarted t)
+    (hrh : ∀ p i, MergeRerunAt t p → MergeRerunHeld s t p i → NextMove reaches s t) : NextMove reaches s t := by
+  obtain ⟨-, -, -, -, -, -, hMg, hIC, -, hRC⟩ := carried_of_inv hI ht
+  by_cases hrr : phaseAt t = Merging ∧ t.reruns ≠ []
+  · obtain ⟨p, hp⟩ : ∃ p, t.reruns.head? = some p := by
+      cases h : t.reruns with
+      | nil => exact absurd h hrr.2
+      | cons p _ => exact ⟨p, rfl⟩
+    have hra : MergeRerunAt t p := ⟨hi, hrr.1, hp⟩
+    rcases hRC p hra with ho | ⟨r, hr, h1, h2, h3⟩ | ⟨i, hh⟩
+    · exact NextMove.rerunOwed hra ho
+    · by_cases hc : (rowAt s.rows t.id p r.role).completed = 0 ∨ (stepAt t p).1.phase ≠ Reviewing
+      · exact NextMove.rerunReport hra ⟨r, hr, h1, h2, h3, hc⟩
+      · exfalso
+        refine hC.reviewRoundOpen t ht (Or.inr ⟨p, hra, ?_, r, hr, h1, h2, h3, fun h => hc (Or.inl h)⟩)
+        exact Classical.byContradiction fun h => hc (Or.inr h)
+    · exact hrh p i hra hh
+  have hMg' : phaseAt t = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := fun hp hmg => by
+    rcases hMg hi hp hmg with h | h | h
+    · exact Or.inl h
+    · exact Or.inr h
+    · exact absurd ⟨hp, h⟩ hrr
   have merged : phaseAt t = Merging → t.pullState = PullRequestMerged → NextMove reaches s t := by
     intro hp hmg
     cases hb : t.pullMergedIntoIssueBase
     · have hh : s.closeHeld = true := by
-        rcases hMg hi hp hmg with h | h
+        rcases hMg' hp hmg with h | h
         · rw [hb] at h; exact absurd h (by decide)
         · exact h
       have hown : onMainByOwnPullRequest t = true := by simp [onMainByOwnPullRequest, hmg, hb]
@@ -358,7 +411,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
       have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩
       rcases hw with hp | hp | hp
-      · exact absurd ⟨hi, hp, hTk⟩ (hC.reviewRoundOpen t ht)
+      · exact absurd (Or.inl ⟨hi, hp, hTk⟩) (hC.reviewRoundOpen t ht)
       · exact NextMove.notice _ (NoticeOwed.pullRequestElsewhere hi hp hTk)
           (hR _ _ (NoticeOwed.pullRequestElsewhere hi hp hTk))
       · by_cases ho : t.pullState = PullRequestOpen
@@ -385,48 +438,61 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 
 /-! ## A task that waits for its agent -/
 
-/-- M2, by induction on the index of the held start in the queue: its agent is held (`HeldBlocked`, which the close's
-last `AgentAvailable` leaves); an occupant that holds the agent names a task that waits for nothing at a step or for a
-join (`Occupants`), and an earlier held start of the agent, at a lower index, is its own task's held start. -/
+/-- M2 and M10's held case, by induction on the index of the held start in the queue: its agent is held
+(`HeldBlocked`, which the close's last `AgentAvailable` leaves); an occupant that holds the agent names a task that
+waits for nothing at a step or for a join (`Occupants`), whose start of a stale step is not held (the stall
+`StaleRerunOccupant`); and an earlier held start of the agent, at a lower index, is its own task's held start or the
+held start of its task's first stale step (`invalidAgentWait_keeps`). Restated for S3 over `ReadHeld` (old form: a
+task's own held start alone). -/
 theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
-    ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
+    ∀ i, ∀ t ∈ s.tasks, ReadHeld s t i → NextMove reaches s t := by
   have hN := nodup_of_inv hI
   intro i
   induction i using Nat.strongRecOn with
   | _ i ih =>
-    intro t ht hs hw hh
-    refine NextMove.held i hs hw hh (hB t ht hs hw i hh) (fun a ha => ?_) (fun a ha u hu hua => ?_)
-      (fun j hj u hu hju => ?_)
-    · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1
+    intro t ht hh
+    have hocc : ∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task := fun a ha => by
+      obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1
       exact ⟨u, hu, hid⟩
-    · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
+    have hoccM : ∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u := by
+      intro a ha u hu hua
+      obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
       have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
       subst this
       rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
-      · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
+      · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep) fun p j hra hrh =>
+          absurd ⟨u, hu, ⟨a, ha.1, hua.symm⟩, p, j, hra, hrh⟩ hC.staleRerunOccupant
       · exact NextMove.join hs' hw'
-    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
-      obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
+    have hear : ∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task →
+        NextMove reaches s u := by
+      intro j hj u hu hju
+      obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+      obtain ⟨-, -, hwr⟩ := invalidAgentWait_keeps hinv
       obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
       have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
         eq_of_ids_nodup hN hu hm (hju.trans hid.symm)
       subst this
-      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
+      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.fields.1
       have hep : (s.agentWaiters.getD j default).episode ≠ 0 := by
         refine hI.1.2.2.2.2.2.1 _ ?_
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
         exact List.getElem_mem hjl
-      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
+      rcases hwr with ⟨hwait, hat⟩ | ⟨hrun', hw0, hmer, hhead⟩
+      · exact ih j hji _ hm (Or.inl ⟨hrun, hwait, hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩)
+      · exact ih j hji _ hm (Or.inr ⟨_, ⟨⟨hrun', hw0⟩, hmer, hhead⟩, hjl, hid.symm, rfl, hg, hep, hinv, hch⟩)
+    rcases hh with ⟨hs, hw, hH⟩ | ⟨p, hra, hrh⟩
+    · exact NextMove.held i hs hw hH (hB t ht i (Or.inl ⟨hs, hw, hH⟩)) hocc hoccM hear
+    · exact NextMove.rerunHeld i hra hrh (hB t ht i (Or.inr ⟨p, hra, hrh⟩)) hocc hoccM hear
 
 /-! ## A task that neither attests nor has yet to start -/
 
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
-through M2: it waits for nothing at a step, for its agent, or for a join. -/
+through M2 and M10's held case: it waits for nothing at a step, for its agent, or for a join. -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
-  obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
+  obtain ⟨hst, hwt, -, -, -, -, -, -, hheld, -⟩ := carried_of_inv hI ht
   have hrun : t.state = TaskRunning := by
     rcases hst with h | h | h | h
     · exact h
@@ -436,9 +502,10 @@ theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
   rcases hwt with h | ⟨-, h | h | h⟩
-  · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
+  · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU fun p i hra hh =>
+      held_next hI hC hR hB i t ht (Or.inr ⟨p, hra, hh⟩)
   · obtain ⟨i, hi⟩ := hheld hrun h
-    exact held_next hI hC hR hB i t ht hrun h hi
+    exact held_next hI hC hR hB i t ht (Or.inl ⟨hrun, h, hi⟩)
   · exact NextMove.join hrun h
   · exact absurd (Or.inr ⟨hrun, h⟩) hA
 

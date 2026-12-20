@@ -308,12 +308,14 @@
 //     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
-//   - round: asks for the obligation of a review round that answered nothing, sending nothing at
-//     once: Owe names the reviewer's Claim, Role reviewer, the Task, its Place, Phase reviewing and
-//     the reviewer run's Entry; Message.Body is what the obligation's work point tells the reviewer
-//     later. The composed route opens the obligation (kind round, subject issue/task/role/round,
-//     episode the effect's id) and closes it on the next report of that task by that role it takes;
-//     the architect is told at its deadline where nothing closed it.
+//   - round: asks for the obligation of a review round that answered nothing and does not wait on
+//     GitHub's merge state, sending nothing at once: Owe names the reviewer's Claim, Role reviewer,
+//     the Task, its Place, Phase reviewing and the reviewer run's Entry; Message.Body is what the
+//     obligation's work point tells the reviewer later. The composed route opens the obligation
+//     (kind round, subject issue/task/role/round, episode the effect's id, kept as Task.Round) and
+//     closes it on the next report of that task by that role it takes; the architect is told at its
+//     deadline where nothing ended it. A round that waits on GitHub holds no obligation (INFRA-6532
+//     spec R7, revised 2026-12-19).
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
 //     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
 //     which an input of its work passed or failed its attestation.
@@ -327,7 +329,10 @@
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
 //     held start's wait ended in "started" when its agent became free and its entry was raised.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
-//     TaskWithdrawn, NoLongerWanted and RunEnd.
+//     TaskWithdrawn, NoLongerWanted and RunEnd. A Moot of kind round, NoLongerWanted, ends the open
+//     round obligation (Task.Round) where the round comes to wait on GitHub's merge state or a
+//     decision at the head moves the task out of its round: the shared leaf has no Close outcome for
+//     kind round (INFRA-6532 spec R7, revised 2026-12-19).
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.

@@ -260,18 +260,21 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
+/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. Its open
+round, if any, is mooted (an effect only). -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
-  · rw [clearRejoinedRound_eq, mootOwed_eq]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
-    · exact absurd hw waitJoin_ne
-    · have hf := (List.mem_filter.1 ho).2
-      simp [hot] at hf
+  · split
+    all_goals
+      simp only [clearRejoinedRound_eq, mootOwed_eq, emit_eq]
+      refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+      rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+      · exact absurd hw waitJoin_ne
+      · have hf := (List.mem_filter.1 ho).2
+        simp [hot] at hf
 
 /-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settleAttestations_keeps_of

@@ -39,6 +39,8 @@ lemmas, `ProgressRelease.lean`):
   a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
+- M10 `rerunOwed`, `rerunReport`, `rerunHeld` (S3; INFRA-3570 R13, R24): idle at its merge, the first of its stale steps
+  runs again in place: that step's start is owed, its run is open with its report owed, or its start is held as M2's.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -129,11 +131,72 @@ instance (s : State) (i j : Nat) : Decidable (EarlierHolds s i j) := by unfold E
 held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174`). -/
 def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
 
-/-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
-close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlocked.lean`), and the acts after it keep it
-(`Close.close_heldBlocked`). -/
+/-! ## M10: a step that runs again in place at the merge (S3) -/
+
+/-- The task stands idle at its merge, and the first of its stale steps, at place `p`, runs again in place there
+(INFRA-3570 R13, R24; LEGION 2026-12-17 23:31Z, points 1-3; `oweRerun`, `Step.lean`): the moves of that step stand at
+`p`, not at the task's place. -/
+def MergeRerunAt (t : Task) (p : Int64) : Prop := Idle t ∧ phaseAt t = Merging ∧ t.reruns.head? = some p
+
+instance (t : Task) (p : Int64) : Decidable (MergeRerunAt t p) := by unfold MergeRerunAt; infer_instance
+
+/-- M10's owed start: Legion owes the start of the stale step at `p` (`oweRerun`: `rerunStart`, then `enterReady`'s
+`owe_task`; Go `core/workflow/approval.go:131-145` at CoreDeletions' S3 51454527), which the delivery hands on as M1's
+(`daemon/outbox.go:5026-5038`; the run opens in its transaction, `corerun/workflowcore/carry.go:166-202`). -/
+def MergeRerunOwed (s : State) (t : Task) (p : Int64) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = p
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunOwed s t p) := by
+  unfold MergeRerunOwed; infer_instance
+
+/-- M10's report: the run of the stale step at `p`, of the issue's generation, is open and its report is owed: its row
+not completed, or the step no review, whose taken report always passes it or returns the task (a review's round may
+wait: the row `ReviewRoundOpen`). The report is taken as the rerun's (Go `core/workflow/step.go:156`) and passes it
+(`rerunPassed`, `step.go:259-288`, `approval.go:220-233`) or returns the task. -/
+def MergeRerunReport (s : State) (t : Task) (p : Int64) : Prop :=
+  ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation ∧
+    ((rowAt s.rows t.id p r.role).completed = 0 ∨ (stepAt t p).1.phase ≠ Reviewing)
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunReport s t p) := by
+  unfold MergeRerunReport; infer_instance
+
+/-- M10's held start: the core's own held start of the stale step at `p`, keyed to that place (`holdRerun`,
+`rerunWaits`), of the issue's generation, valid and not held by children. The start pass starts it at its own place
+(Go `core/workflow/agent_wait.go:245-270`), as M2's held start. -/
+def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
+  i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
+    (s.agentWaiters.getD i default).place = p ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
+    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
+    (s.agentWaiters.getD i default).childrenHeld = false
+
+instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
+  unfold MergeRerunHeld; infer_instance
+
+/-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
+open, or its held start. -/
+def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
+  MergeRerunOwed s t p ∨ (∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation) ∨
+    ∃ i, MergeRerunHeld s t p i
+
+/-- The held starts the guarantee reads: a task's own held start while it waits for its agent (M2), and the held start
+of the stale step a task idle at its merge runs again (M10). -/
+def ReadHeld (s : State) (t : Task) (i : Nat) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAgent ∧ HeldStart s t i ∨ ∃ p, MergeRerunAt t p ∧ MergeRerunHeld s t p i
+
+/-- Every held start the guarantee reads has a blocker (`Blocked`): no held start's agent is free. The close's
+`AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlocked.lean`), and the acts after it keep it
+(`Close.close_heldBlocked`). Restated for S3: it reads the held start of a stale step at the merge too (`ReadHeld`). -/
 def HeldBlocked (s : State) : Prop :=
-  ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
+  ∀ t ∈ s.tasks, ∀ i, ReadHeld s t i → Blocked s i
+
+/-- A held start the guarantee reads is at an index of the queue, of its task, of the issue's generation, the core's
+own, valid and not held by children. -/
+theorem ReadHeld.fields {s : State} {t : Task} {i : Nat} (h : ReadHeld s t i) :
+    i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
+      (s.agentWaiters.getD i default).generation = s.generation ∧ (s.agentWaiters.getD i default).episode ≠ 0 ∧
+      invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧ (s.agentWaiters.getD i default).childrenHeld = false := by
+  rcases h with ⟨-, -, h1, h2, -, h3, h4, h5, h6⟩ | ⟨-, -, h1, h2, -, h3, h4, h5, h6⟩
+  · exact ⟨h1, h2, h3, h4, h5, h6⟩
+  · exact ⟨h1, h2, h3, h4, h5, h6⟩
 
 /-! ## M6: what an attesting task waits for in another task -/
 
@@ -269,6 +332,19 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
+  /-- M10 (S3; INFRA-3570 R13, R24; LEGION 2026-12-17 23:31Z, points 1-3): the task stands idle at its merge while the
+  first of its stale steps runs again in place at `p`, and that step's start is owed there (`MergeRerunOwed`): the
+  delivery, as M1's. -/
+  | rerunOwed {t : Task} {p : Int64} : MergeRerunAt t p → MergeRerunOwed s t p → NextMove reaches s t
+  /-- M10: that step's run is open at `p` and its report is owed (`MergeRerunReport`), as M3's. -/
+  | rerunReport {t : Task} {p : Int64} : MergeRerunAt t p → MergeRerunReport s t p → NextMove reaches s t
+  /-- M10: that step's start is held at `p` (`MergeRerunHeld`), its agent held, and each task that holds it can move,
+  as M2's. -/
+  | rerunHeld {t : Task} {p : Int64} (i : Nat) : MergeRerunAt t p → MergeRerunHeld s t p i → Blocked s i →
+      (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
+      (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
+      (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
+      NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -384,8 +460,13 @@ def IdleCarried (s : State) (t : Task) : Prop :=
 
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
-`returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+`returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`), of a task waiting for its
+agent (a held start, M2) and of a task at its merge while a stale step runs again there (`MergeRerunCarried`, M10).
+
+Restated for S3 (changed by the rule): the clause of an idle task at its merge whose own pull request merged gains
+`t.reruns ≠ []`. The merge holds while a stale step still has to pass again (`takesMergeNow`, the settle's rerun gate;
+LEGION 2026-12-18 16:27Z), so a hand-merged pull request leaves its task at its merge until its reruns pass. Its old
+form holds where no rerun is owed (`Carried.mergeHeld`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
@@ -394,9 +475,20 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
-      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ t.reruns ≠ []) ∧
     (Idle t → IdleCarried s t) ∧
-    (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+    (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
+    (∀ p, MergeRerunAt t p → MergeRerunCarried s t p)
+
+/-- `Carried`'s merge clause in its form before S3, where the task owes no rerun. -/
+theorem Carried.mergeHeld {s : State} {t : Task} (h : Carried s t) (hr : t.reruns = []) :
+    Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := by
+  intro hi hm hp
+  rcases h.2.2.2.2.2.2.1 hi hm hp with h1 | h1 | h1
+  · exact Or.inl h1
+  · exact Or.inr h1
+  · exact absurd hr h1
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -613,6 +705,9 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle
+  | rerunOwed hr _ => exact hI hr.1
+  | rerunReport hr _ => exact hI hr.1
+  | rerunHeld _ hr _ _ _ _ _ => exact hI hr.1
 
 end Progress
 end Workflow

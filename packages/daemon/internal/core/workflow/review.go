@@ -14,7 +14,11 @@ import (
 // words; Person, whether a person's approval decides it; Refused, why the daemon set aside a review
 // that would otherwise have decided it; Deferred, the stuck notice a technical handoff defers;
 // ToldHead, ToldState and Told, the head and the findings a stuck round of a merge state was told
-// for. The zero value is no decision.
+// for. The fields after Told are S3's (INFRA-6532): the core writes a decision from the review event
+// that gave it (LEGION's Q5), so it names that review (Review, GitHub's review id), the entry of the
+// review run it was given in (Entry) and the base it was given on (Base). Stuck is the told mark of
+// every stuck cause but the merge state's, one `<cause>@<head>` word each (N2; R27: "Legion tells the
+// owner once for each head and cause"). The zero value is no decision.
 type ReviewDecision struct {
 	State     string
 	Head      string
@@ -25,6 +29,20 @@ type ReviewDecision struct {
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
+	Review    int64
+	Entry     int64
+	Base      string
+	Stuck     []string
+}
+
+// Approval is the approval of a task's own pull request (INFRA-3570 spec v117, R13 and design row
+// 13, with the owner's answer to D7; the copy's Approval): yes or no, which the merger reads when it
+// merges a head. A review that approves the head of the task's pull request sets Yes; each reset
+// event (the copy's resetBy) sets Yes to false when the event happens. It stores no commit and no
+// approver: Legion reads no earlier approval to decide whether an approval counts, and no reset
+// reads who approved.
+type Approval struct {
+	Yes bool
 }
 
 // DeferredStuck is the stuck notice of a round deferred until GitHub decides the head: the pull
@@ -381,10 +399,17 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 }
 
 // openRound asks for the obligation of the review round of the task at ti that the reviewer's
-// completion, worked, left moving nothing: where the task runs, its step waits for nothing, and no
-// task is still owed for it, round names the reviewer's claim and run (Owe) and the words the
-// obligation's work point would tell the reviewer (Message). No obligation is opened on it, and
-// the runner sends nothing (EffectRound).
+// completion, worked, left moving nothing: where the task runs, its step waits for nothing, no task
+// is still owed for it, and its round does not wait on GitHub's merge state, round names the
+// reviewer's claim and run (Owe) and the words the obligation's work point tells the reviewer
+// (Message); it sends nothing at once. The composed route keys the obligation on the issue, the
+// task, the role and "round", the round effect's id its episode, which the task keeps (Task.Round);
+// a later completion of the same open round asks again, and the route closes the open episode
+// answered on that report (LEGION 2026-12-17 23:07Z, INFRA-3570). A round that waits on GitHub
+// holds no obligation, and the core moots the open episode when the round comes to wait on GitHub
+// or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
+// 2026-12-19; the copy's openRound, endRound and clearRound: the guard, the episode, the moot and
+// the clear are LEGION's port).
 func (st *stepping) openRound(ti int, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if t.State != TaskRunning || t.Wait != "" || slices.ContainsFunc(st.s.Owed, func(o Owed) bool { return o.Task == t.ID }) {

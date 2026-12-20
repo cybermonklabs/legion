@@ -152,15 +152,16 @@ instance (s : State) : Decidable (GatePullLoaded s) := by unfold GatePullLoaded;
 
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose own pull request merged to
 main, each other task done or standing as on main: distinct task ids on a plan that attests; the place after its last
-step is its merge; no link holds the issue's close (`closeHeld`); and no hold of the owner's retro applies at the merge
-(`retroHoldOf`, which an entry reads before it takes a merge). -/
+step is its merge; no link holds the issue's close (`closeHeld`); no hold of the owner's retro applies at the merge
+(`retroHoldOf`, which an entry reads before it takes a merge); and the task owes no rerun (since LEGION 2026-12-18
+16:27Z an entry at a merge takes a merge already made only once every owed rerun passed, `takesMergeNow`). -/
 def MergedAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMainByOwnPullRequest T = true ∧
     (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
     (stepAt T (T.«at» + 1)).1.phase = Merging ∧
-    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
+    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false ∧ T.reruns = []
 
 instance (x : Stepping) (j : Nat) : Decidable (MergedAtGate x j) := by unfold MergedAtGate; infer_instance
 
@@ -180,8 +181,8 @@ already made (LEGION's decision of 2026-12-17 05:01Z). Since the take reads the 
 2026-12-18 01:51Z) the contract is no longer needed: `Witnesses/MergedGateUnloaded.lean`. -/
 theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (h : MergedAtGate x j) (hL : GatePullLoaded x.s) : TakesMerge x j c n w := by
-  obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold⟩ := h
-  generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge hhold
+  obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold, hrr⟩ := h
+  generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge hhold hrr
   have hTmem : T ∈ x.s.tasks := hT ▸ getD_mem hj
   obtain ⟨-, hpst, hpib⟩ := hL T hTmem hr hw
   have hm' : T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = false := by
@@ -235,8 +236,8 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
     (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
-      unfold takesMergeAtMove onMainByOwnPullRequest
-      split <;> simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
+      unfold takesMergeNow takesMergeAtMove onMainByOwnPullRequest
+      split <;> simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc, hrr])
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
