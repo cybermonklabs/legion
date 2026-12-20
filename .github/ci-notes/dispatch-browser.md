@@ -1651,10 +1651,9 @@ of a Chromium install, 191, 120 and 2 MiB.
 
 ## Verified GitHub environment
 
-The browser step sets no `env:`: the target needs no image reference and no browser install of the job's.
-The target inherits LANG, LC_ALL and the run identity's file, LEGION_BROWSER_IDENTITY_FILE, which a
-`test-x86_64` leg names (`env_inherit`, `packages/dispatch/BUILD.bazel#e2e_verified_github`).
-The browser step passes through `--test_env` RUNNER_TEMP, from which the run identity's reader takes the identity where no LEGION_BROWSER_IDENTITY_FILE names it (.github/scripts/dispatch-browser-run-identity.sh), and GITHUB_WORKSPACE, as this file's other browser steps pass it.
+The browser step's one `env:` names the run identity's file, LEGION_BROWSER_IDENTITY_FILE, `$RUNNER_TEMP/run-identity.env`, as a `test-x86_64` leg names it (.github/scripts/ci-leg.sh): the target needs no image reference and no browser install of the job's.
+The target inherits that name, LANG and LC_ALL (`env_inherit`, `packages/dispatch/BUILD.bazel#e2e_verified_github`).
+The step passes it no `--test_env`: the target carries no `external`, so a per-run value such as RUNNER_TEMP or GITHUB_WORKSPACE in its environment would change its key on every run, and the run identity's reader (.github/scripts/dispatch-browser-run-identity.sh) takes the identity from the file that name gives.
 
 The rest the target's command takes from its runfiles, as every browser target's does
 ([what the legs take from Bazel](#what-the-legs-take-from-bazel)): its command starts with
@@ -1720,6 +1719,7 @@ So the job has none of the multiprocess job's fetch, Go set-up and cache restore
 It sets no DISPATCH_E2E_PG_STALL_DIR, which only e2e/read-marker-disk-stall.multiprocess.e2e.ts reads.
 Each record names the commit it ran from (`packages/dispatch/e2e/witness/run.ts#sourceCommit`): DISPATCH_E2E_WITNESS_SOURCE_COMMIT where the caller passes one through `--test_env`, else GITHUB_SHA, the commit of the run that executes the target, which .github/scripts/dispatch-browser-run-identity.sh exports from the job's identity file when the test runs and which is no input of its key.
 The copy the target runs in holds no git history, so `git rev-parse HEAD`, the record's fallback, answers nothing there, and a run with neither variable records the missing commit as an error.
+The browser step names the job's identity file with LEGION_BROWSER_IDENTITY_FILE and passes LC_ALL and LANG, which the target inherits; it passes no per-run value, since the target carries no `external`.
 Its traces go to the target's undeclared outputs (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"`).
 Its other steps are the checkout and the two steps [the Bazel budgets](#bazel-budgets) count before the browser step: it runs no contracts build, Chromium install or image pull, since the target builds its contracts and declares its browser and its Postgres.
 

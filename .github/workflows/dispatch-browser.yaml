@@ -351,9 +351,9 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#verified-github-environment
       - name: Browser-test verified GitHub snippets, accounts and shared cache
         timeout-minutes: 14 # Kept below the 15-min row estimate: the 62 rows took 253 s.
-        run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          //packages/dispatch:e2e_verified_github
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
+        run: bazel test --config=ci //packages/dispatch:e2e_verified_github
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - name: Find the target's test outputs
         id: outputs
@@ -382,9 +382,11 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
+        env:
+          LEGION_BROWSER_IDENTITY_FILE: ${{ runner.temp }}/run-identity.env
         run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
+          bazel test --config=ci --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_multiprocess_witness
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - name: Find the target's test outputs
         id: outputs
