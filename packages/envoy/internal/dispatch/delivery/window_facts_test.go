@@ -613,9 +613,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			for j := range pr.Approvals {
-				pr.Approvals[j].Proof = mergewindow.Readiness{Ready: pr.Approvals[j].Commit == pr.Head}
-			}
 			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || !strings.HasPrefix(ready.Reason, "the required check ci-ok reads unread: ") {
 				t.Fatalf("Ready(#7) = %+v, want ci-ok refused as unread", ready)
 			}
