@@ -664,6 +664,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.SettleAgain",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
+        "Cores.Workflow.Witnesses.UnstoodPullRow",
         "Cores.Workflow.Witnesses.UnstoodReentry",
         "Cores.Workflow.Witnesses.UnstoodSamePhase",
         "Cores.Workflow.Words",
@@ -1716,6 +1717,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.UnstoodPullRow": [
+        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.Witnesses.UnstoodReentry": [
         "Cores.Workflow.ProgressClose",
