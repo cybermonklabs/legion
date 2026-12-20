@@ -29,8 +29,8 @@ func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
 	fact := lastCompletion(t, facts)
-	if fact.Task != "e" || fact.Entry != 1 {
-		t.Fatalf("the completion applied task %q, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Entry)
+	if fact.Task != "e" || fact.Place != 1 || fact.Entry != 1 {
+		t.Fatalf("the completion applied task %q, step %d, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Place, fact.Entry)
 	}
 }
 
@@ -43,16 +43,18 @@ func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
 	fact := lastCompletion(t, facts)
-	if fact.Task != "e" || fact.Entry != 1 {
-		t.Fatalf("the completion applied task %q, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Entry)
+	if fact.Task != "e" || fact.Place != 1 || fact.Entry != 1 {
+		t.Fatalf("the completion applied task %q, step %d, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Place, fact.Entry)
 	}
 }
 
-// twoTasksOfOneTester records LEGION-213 in testing on a plan of two tasks, e and c, each one testing
-// step that the tester's claim works, and no attestation. The claim's run of e's step 1 started at
-// entry 1, and the claim works that entry's task. Its run of c's step 1 started later, at entry 2, and
-// is open; no task of it reached the claim. With reentered, e's run of entry 1 has ended and e's step 1
-// was entered again at entry 3, whose run started after c's and ended too.
+// twoTasksOfOneTester records LEGION-213 with a plan of two tasks, e and c, each one testing step
+// that the tester's claim works, and no attestation; the issue is seeded in implementing, so the
+// seed's own run is the implementer's and the tester's claim runs only the runs below. The claim's
+// run of e's step 1 started at entry 1, and the claim works that entry's task. Its run of c's step 1
+// started later, at entry 2, and is open; no task of it reached the claim. With reentered, e's run of
+// entry 1 has ended and e's step 1 was entered again at entry 3, whose run started after c's and
+// ended too.
 func twoTasksOfOneTester(t *testing.T, reentered bool) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

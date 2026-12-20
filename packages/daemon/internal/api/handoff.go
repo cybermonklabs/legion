@@ -323,8 +323,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition's
-	// completingTask: the task of the claim's open run at the issue's generation, else of its latest
-	// run there, record.Store.RunOfClaim, else the task that merges), and it stands where that task
+	// completionStanding: the task of the run whose start raised the entry the claim serves, else of
+	// the claim's open run at the issue's generation, else of its latest run there,
+	// record.Store.RunOfEntry and RunOfClaim, else the task that merges), and it stands where that task
 	// stands from here on (completionPosition.phase). A completion of no task of the plan completes
 	// no phase of it, and nothing is recorded; its refusal says so (intake.NoStepOfPlan), since the
 	// phase the issue stands in may be the role's.
@@ -574,7 +575,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answered already received and the first rating stands, and a completion the core refused for
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
-		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
+		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task, Place: position.runStep(),
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,

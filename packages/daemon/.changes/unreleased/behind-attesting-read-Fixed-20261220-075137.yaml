@@ -1,13 +1,17 @@
 kind: Fixed
 body: >-
-  A completion of an attesting step whose entry is behind the entry of the step's run, at the head
-  the pull request stands at and of an entry no move back raised, is taken as that run's report, as
-  the entry fence already takes it. Before, the attestation fence refused it
-  `ATTESTATION_STALE_READ` at every try, because it held the ancestry read's entry, the entry the
-  claim still served while its task of the new entry had not reached it, to the run's entry. The read
-  is still held to the completion's entry, the task's place and join attempt, the completion's
-  commit and the inputs the step attests now, and the refusal's words name the first of those that
-  differs, with both values.
+  A completion is judged on the run whose start raised the entry its claim serves, where that run is
+  of another task or step than the claim's open run: one claim's open run can be another task's, of
+  an entry whose task has not reached the claim, and the completion it sends is the work of the
+  entry it serves. Before, it was judged on the open run's task, and taken there as a completion
+  behind that run's entry. The owed answer and the claimed record read the same run. A completion of
+  an attesting step whose entry is behind the entry of the step's run, at the head the pull request
+  stands at and of an entry no move back raised, is taken as that run's report where its entry is
+  above 0 and is no entry of another step's run. Before, the attestation fence refused it
+  `ATTESTATION_STALE_READ` at every try while the claim's task of the new entry had not reached it.
+  A read of entry 0, against a run of entry 0, or of another step's entry is refused as before, and
+  the refusal's words name the first field of the read that differs, with both values, and the run
+  of another step that holds its entry.
 time: 2026-12-20T07:51:37Z
 custom:
     Issue: behind-attesting-read

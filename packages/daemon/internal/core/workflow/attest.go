@@ -622,15 +622,15 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	if !ready {
 		return nil, "ATTESTATION_INPUT_RUNNING", inputRunningWords
 	}
-	// The read's entry is held to the report's, which the route read it for, and not to the entry of
-	// the step's run: a report behind that entry, which the entry fence takes (behindClause: a verdict
-	// on the head the pull request stands at, of an entry no move back raised), is that run's report,
-	// and the read's place, join attempt, head and inputs are what say its proof holds now.
+	// The read's entry is the entry r's claim serves. It stands for the entry of the step's run where
+	// it is that entry, or where it is behind it and is the entry of no run of another step
+	// (readEntryStale): rule 8 took such a report as this run's, a verdict on the head the pull
+	// request stands at of an entry no move back raised.
 	read := r.Read
 	proved := read.Head != ""
-	if proved && (read.Task != t.ID || read.Position != t.At || read.Entry != r.Entry ||
+	if proved && (read.Task != t.ID || read.Position != t.At || readEntryStale(s.Runs, entry, r) || read.Entry != r.Entry ||
 		read.Attempt != t.JoinAttempt || read.Head != r.Commit || !slices.Equal(read.Inputs, expected)) {
-		return nil, "ATTESTATION_STALE_READ", staleReadWords(t, r, expected)
+		return nil, "ATTESTATION_STALE_READ", staleReadWords(s.Runs, t, entry, r, expected)
 	}
 	for _, in := range expected {
 		if r.Commit == "" || !(r.Commit == in.Head || t.JoinedHead == r.Commit && headOf(t.JoinedInputs, in.Key) == in.Head || proved) {
@@ -650,6 +650,32 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
+}
+
+// readEntryStale says whether the entry of r's ancestry read, the entry r's claim serves, stands for
+// no entry of run, the run of the step r is read against: it is not run's entry, and it is not one
+// behind it (above 0, below run's) that no run of another step raised (otherStepOfEntry). Entries
+// count per issue and role, so a claim's earlier entry can be its run of another task or place.
+func readEntryStale(runs []Run, run Run, r Report) bool {
+	e := r.Read.Entry
+	_, _, other := otherStepOfEntry(runs, r, e, run)
+	return e != run.Entry && !(0 < e && e < run.Entry && !other)
+}
+
+// otherStepOfEntry is the task and the step of the run of another step than run whose start raised
+// entry e, the entry r's claim serves: the step the route resolved for r (r.Task and r.Place, from
+// record.Store.RunOfEntry) where it is not run's, else the run in runs of r's claim and role at e
+// whose task or place is not run's; false where neither is.
+func otherStepOfEntry(runs []Run, r Report, e int64, run Run) (string, int64, bool) {
+	if r.Place != 0 && (r.Task != run.Task || r.Place != run.Place) {
+		return r.Task, r.Place, true
+	}
+	for _, other := range runs {
+		if other.Claim == r.Claim && other.Role == r.Role && other.Entry == e && (other.Task != run.Task || other.Place != run.Place) {
+			return other.Task, other.Place, true
+		}
+	}
+	return "", 0, false
 }
 
 // attestationReport is the inputs a report of task's step fails, failed naming them and fails

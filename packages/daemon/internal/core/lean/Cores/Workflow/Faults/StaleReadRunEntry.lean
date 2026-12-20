@@ -3,17 +3,20 @@ import Cores.Workflow.Witnesses.DoneInputs
 /-!
 # StaleReadRunEntry: rule 14c that holds a read's entry to the entry of the step's run
 
-`withRunEntry` is the copy's `attestationOf` with the comparison the copy no longer makes: a proved read is also stale
-where its entry is not the entry of the run `entry` the report is read against. The entry fence takes a report one
-entry behind that run on purpose (`behindClause`: a verdict on the head the pull request stands at, of an entry no
-move back raised), so that comparison refused every such report at an attesting step, whatever its read proved.
+`withRunEntry` is the copy's `attestationOf` with the comparison the copy no longer makes whole: a proved read is stale
+wherever its entry is not the entry of the run `entry` the report is read against. The entry fence takes a report
+behind that run on purpose (`behindClause`: a verdict on the head the pull request stands at, of an entry no move back
+raised), so that comparison refused every such report at an attesting step, whatever its read proved. The copy takes a
+read behind the run (`readEntryStale`) where its entry is above 0 and no run of another step raised it
+(`otherStepOfEntry`).
 
 On `behind`, the integration task `t`'s tester step was entered again: its run of entry 2 stands, and its claim still
 serves entry 1. `behindPass` passes at entry 1 at `t1`, the head the pull request stands at, its read of entry 1 holding
 `t`'s place, its join attempt and the inputs it attests now. The entry fence takes it and rule 14c refuses nothing, so
 the copy takes it; `withRunEntry` refuses it ATTESTATION_STALE_READ, so `attestationOf_code` stated over it is false
-(`refutes`). `controls`: the copy's step takes `behindPass`, and the same report with its read at another head, `t0`,
-is refused ATTESTATION_STALE_READ by the copy, by rule 14c and by `withRunEntry` alike.
+(`refutes`). `controls`: the copy's step takes `behindPass`; the same report with its read at another head, `t0`, is
+refused ATTESTATION_STALE_READ by the copy, by rule 14c and by `withRunEntry` alike; and on `otherTask`, where entry 1
+is the claim's run of task `e`, rule 14c refuses `behindPass` too.
 -/
 
 namespace Workflow.Faults.StaleReadRunEntry
@@ -78,6 +81,17 @@ def behindPass : Report :=
 /-- The same pass, its read of another head. -/
 def otherHead : Report := { behindPass with read := { behindPass.read with head := "t0" } }
 
+/-- `integrationOverDone TaskDone` with task `e`, whose testing step the tester's claim ran at entry 1, and `t`'s tester
+run at entry 2 on the same claim (Go's `otherTask`): the entry the claim serves is `e`'s. -/
+def otherTask : State :=
+  let s := integrationOverDone TaskDone
+  { s with
+    tasks := s.tasks ++ [{ (default : Task) with
+      id := "e", line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := cTester }], «at» := 1,
+      state := TaskDone, passedHead := "e1" }],
+    runs := s.runs.map (fun run => if run.task == "t" then { run with entry := 2 } else run) ++
+      [{ (default : Run) with task := "e", place := 1, role := Tester, claim := cTester, entry := 1, given := true }] }
+
 def behindOut : State × List Effect := step behind (NewReport 200 behindPass)
 
 def otherHeadOut : State × List Effect := step behind (NewReport 200 otherHead)
@@ -95,7 +109,9 @@ theorem controls :
       otherHead (Case.current behind otherHead) (Case.late behind otherHead) = "ATTESTATION_STALE_READ" ∧
     (withRunEntry behind (Case.task behind otherHead) (Case.row behind otherHead) (Case.entry behind otherHead)
       otherHead (Case.current behind otherHead) (Case.late behind otherHead)).2.1 = "ATTESTATION_STALE_READ" ∧
-    otherHeadOut.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "ATTESTATION_STALE_READ")] := by
+    otherHeadOut.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "ATTESTATION_STALE_READ")] ∧
+    attestCode otherTask (Case.task otherTask behindPass) (Case.row otherTask behindPass) (Case.entry otherTask behindPass)
+      behindPass (Case.current otherTask behindPass) (Case.late otherTask behindPass) = "ATTESTATION_STALE_READ" := by
   decide +kernel
 
 theorem refutes : ¬ ∀ (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool),

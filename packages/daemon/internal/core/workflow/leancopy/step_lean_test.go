@@ -1927,7 +1927,7 @@ func (g *stepGen) report() workflow.Report {
 	}
 	step := t.Line[place-1]
 	rep := workflow.Report{Key: g.key(), Claim: g.claimAt(&t, place), Role: step.Role, Task: t.ID, Generation: s.Generation,
-		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0}
+		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0, Place: place}
 	if i, ok := genLatest(s.Runs, t.ID, place, step.Role); ok {
 		rep.Claim, rep.Entry = s.Runs[i].Claim, s.Runs[i].Entry
 	}
@@ -1999,7 +1999,7 @@ func (g *stepGen) leftReport() (workflow.Report, bool) {
 	t, _ := genTask(s.Tasks, u.Task)
 	step := t.Line[u.Place-1]
 	rep := workflow.Report{Key: g.key(), Claim: u.Claim, Role: u.Role, Task: u.Task, Generation: s.Generation, Serving: s.Generation,
-		Entry: u.Entry, Commit: g.head(), Summary: "left behind"}
+		Entry: u.Entry, Commit: g.head(), Summary: "left behind", Place: u.Place}
 	if step.Phase == workflow.Testing || step.Phase == workflow.StepPhase {
 		rep.Verdict = workflow.VerdictPass
 	}
@@ -2163,7 +2163,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 			rep.ReturnTo = -1 - r.Int64N(2)
 		}
 	case 12:
-		rep.Task, rep.OwnClaim = "", r.IntN(2) == 0
+		rep.Task, rep.OwnClaim, rep.Place = "", r.IntN(2) == 0, 0
 		if r.IntN(2) == 0 {
 			rep.Claim = ""
 		}

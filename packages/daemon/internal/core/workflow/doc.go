@@ -228,7 +228,10 @@
 // # Events
 //
 //   - Report (NewReport): one completion call. Key, the report's key (intake idempotency); Claim and
-//     Role of the caller; Task, the task the route named; Generation, the issue's run the route read,
+//     Role of the caller; Task, the task the route named, and Place, the step of that task whose run
+//     the completion reports (0 for no step's run): the run whose start raised the entry the claim
+//     serves (record.Store.RunOfEntry), where it is of another task or step than the claim's open
+//     or latest run, else that run; Generation, the issue's run the route read,
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
@@ -549,17 +552,20 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, attempt, head or inputs, or of an
-//     entry other than r's, its words naming the first that differs; the read's entry is not held
-//     to the entry of the run r is read against, so a report behind that run that rule 8 takes
-//     is judged by the rest; the inputs of a task that implements are its JoinedInputs but the
-//     keys of what was read of them, attestation:, head: and read:, as
+//     ATTESTATION_STALE_READ (r.Read is of another task or place; or its entry, the entry r's claim
+//     serves, stands for no entry of entry, the run r is read against: it is not entry's Entry, and
+//     it is not one behind it, above 0 and below entry's Entry, that no run of another step raised,
+//     where the step r.Task and r.Place name, or else a run in Runs of r's Claim and Role at that
+//     entry, is of another task or place than entry; or it is of an entry other than r's, or of
+//     another attempt, head or inputs; its words name the first that differs, and the run of
+//     another step that holds the entry; the inputs of a task that implements are its JoinedInputs
+//     but the keys of what was read of them, attestation:, head: and read:, as
 //     record.StoredPlan.CompletionInputs leaves them out) and
 //     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
 //     proves it).
-//     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
-//     the input's passed head to r.Commit: fail where failed names it, read where r.Role is the
-//     reviewer and does not fail, else pass.
+//     Else the evidence is one attestation of each input at entry's Entry (the entry of the run r
+//     is read against, not r's own) and T's join attempt, from the input's passed head to r.Commit:
+//     fail where failed names it, read where r.Role is the reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
