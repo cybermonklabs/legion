@@ -360,7 +360,7 @@ state: a change of the task's own pull request that `resetBy` names (new work at
 it; a request for changes of it that decides (R27). -/
 def ResetEvent (s : State) (e : Event) : Prop :=
   e.kind = EventPullRequest ∧ (taskIndex s.tasks e.pullRequest.task).2 = true ∧
-  ((e.pullRequest.cause ≠ CauseReview ∧ ownPullRequest s e.pullRequest.pullRequest = true ∧
+  ((e.pullRequest.cause ≠ CauseReview ∧ State.ownsPullRequest s e.pullRequest.pullRequest = true ∧
       (resetBy (.change s.pullRequest e.pullRequest.pullRequest e.pullRequest.newWork)).isSome = true) ∨
     (e.pullRequest.cause = CauseReview ∧ OwnReview s e.pullRequest.review ∧
       (e.pullRequest.review.state = "dismissed" ∧ e.pullRequest.review.id ≠ 0 ∨
@@ -491,7 +491,8 @@ theorem resetOn_change_frame (X : Stepping) (ti : Nat) (old : PullRequest) (w : 
 where the event reaches it, else the approval as it was; the merger's mark is the input's or a hold where it reads no. -/
 theorem changeOn_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : String}
     (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
-    Ak ⟨if ownPullRequest st.s p.pullRequest = true then changed st.s.pullRequest p else st.s.pullRequest.approval, m0⟩
+    Ak ⟨if State.ownsPullRequest st.s p.pullRequest = true then changed st.s.pullRequest p
+      else st.s.pullRequest.approval, m0⟩
       (changeOn st ti p) := by
   unfold changeOn
   simp only [Id.run, id_pure, id_bind, id_run]
@@ -502,13 +503,13 @@ theorem changeOn_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : S
 
 /-- The gate's own event as the frame reads it: `changed` on the task's own pull request, else nothing. -/
 theorem pullRequestEvent_kept (s : State) (t : Core.Time) (p : PullRequestEvent) :
-    KeptAs ⟨if ownPullRequest s p.pullRequest = true then changed s.pullRequest p else s.pullRequest.approval,
+    KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true then changed s.pullRequest p else s.pullRequest.approval,
       s.pullRequest.mergerTold⟩ (pullRequestEvent s t p) := by
-  by_cases ho : ownPullRequest s p.pullRequest = true
+  by_cases ho : State.ownsPullRequest s p.pullRequest = true
   · have h := pullRequestEvent_frame s t p ho
     rw [gatePull_approval] at h
     simpa only [ho, ↓reduceIte] using h
-  · have hf : ownPullRequest s p.pullRequest = false := by simpa using ho
+  · have hf : State.ownsPullRequest s p.pullRequest = false := by simpa using ho
     have he : pullRequestEvent s t p = (s, []) := by
       unfold pullRequestEvent
       simp only [hf, Bool.not_false, ↓reduceIte, id_pure, id_run]
@@ -519,7 +520,7 @@ theorem pullRequestEvent_kept (s : State) (t : Core.Time) (p : PullRequestEvent)
 /-- The widened event of a change (any cause but a review, `roundEvent`): the gate's own event at implementing, else
 `changeOn` and the round's settle. -/
 theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
-    KeptAs ⟨if ownPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true then
+    KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (taskIndex s.tasks p.task).2 = true then
         changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩ (roundEvent s t p) := by
   have hcb : (p.cause == CauseReview) = false := by simpa using hc
   unfold roundEvent
@@ -539,7 +540,7 @@ theorem roundEvent_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc
 
 /-- The output of a change of a pull request as the frame reads it. -/
 theorem pullRequestStep_change (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : p.cause ≠ CauseReview) :
-    KeptAs ⟨if ownPullRequest s p.pullRequest = true ∧ (p.cause = "" ∨ (taskIndex s.tasks p.task).2 = true) then
+    KeptAs ⟨if State.ownsPullRequest s p.pullRequest = true ∧ (p.cause = "" ∨ (taskIndex s.tasks p.task).2 = true) then
         changed s.pullRequest p else s.pullRequest.approval, s.pullRequest.mergerTold⟩ (pullRequestStep s t p) := by
   unfold pullRequestStep
   by_cases hc0 : p.cause = ""

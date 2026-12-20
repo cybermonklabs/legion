@@ -355,13 +355,17 @@ def rerunStart (st : Stepping) (view : Task) (step : LineStep) (claim reason : S
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, points 1-3): the first stale step of the task at `ti` runs again in place while the
 task stands at its merge (`rerunStart`, on the task as it stood at that place). The task itself stays at its merge and
-waits for nothing: every task is kept as it stood. -/
+waits for nothing: every task is kept as it stood. The task's running agent is forgotten first, as a move's entry
+forgets it (`enter`): a rerun before this one ended, or this start replaces one that has not run, and the start
+remembers its own agent (`enterReady`) or holds for it, as the record reads the task then (the loader's rerun
+occupant). -/
 def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
   let t := st.s.tasks.getD ti default
   match t.reruns.head? with
   | none => st
   | some place =>
     if (stepAt t place).2 && standing t == Merging then
+      let st := forgetRunningAgent st t.id
       { rerunStart st { t with «at» := place } (stepAt t place).1 (claimOf st.s t place) (rerunWords t why) with
         s.tasks := st.s.tasks }
     else st
@@ -577,11 +581,14 @@ def clearReruns (st : Stepping) (ti : Nat) : Stepping :=
   { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with reruns := [] } }
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the stale step at `place` passed again in place at the merge. Its run ends
-passed, it leaves the task's reruns, and the next stale step runs, or with none left the merger is told (A8). -/
+passed, so the task no longer holds that step's agent (S3OnMain's finding of 2026-12-20 10:58Z: kept, two tasks'
+crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs,
+or with none left the merger is told (A8). -/
 def rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   if t.reruns.head? != some place then return st
   let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := t.reruns.drop 1 } }
+  let st := forgetRunningAgent st t.id
   let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
   return tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
 
@@ -1173,7 +1180,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if own' then return startApproval st d rv
   return st
 
-/-- A change of a pull request of the task, as the event carries it: the task's own (`ownPullRequest`, which the core
+/-- A change of a pull request of the task, as the event carries it: the task's own (`State.ownsPullRequest`, which the core
 derives from `State.PullRequest`; S1) takes the place of the state's, the fields the core alone writes kept (its
 approval, why it last reset, the merger's mark and the reviews it consumed, LEGION's Q5), its approval resets where
 the new head holds a new commit that is no merge of main (`resetOn`, R13 v117), and the merger is told what it now reads
@@ -1182,7 +1189,7 @@ among `Linked`, its decision kept and taken back where it no longer stands at th
 "Linked pull requests"; N5). -/
 def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.run do
   let pr := p.pullRequest
-  if ownPullRequest st.s pr then
+  if st.s.ownsPullRequest pr then
     let old := st.s.pullRequest
     let st := { st with s.pullRequest := { pr with approval := old.approval, resetWhy := old.resetWhy,
                                                    mergerTold := old.mergerTold, seenAt := old.seenAt,
@@ -1647,7 +1654,10 @@ def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
     else
       let t := s.tasks.getD ti default
       let (place, stands) := stepStanding t
-      if !stands || place != r.place then true
+      -- The run of the stale step that runs again in place while the task stands at its merge (its first rerun place)
+      -- is not over (Go `settle.go` runOver at CoreDeletions-2's fa84a527; S3OnMain's finding of 2026-12-20 11:25Z).
+      let rerun := stands && (stepAt t place).1.phase == Merging && t.reruns.head? == some r.place
+      if !stands || place != r.place && !rerun then true
       else s.lingers && ((stepAt t place).1.phase != Merging || s.mergeCannotLand)
 
 /-- Go's `endedInStep` (`settle.go`): an end_step of `r`'s task and place among the first `settled`

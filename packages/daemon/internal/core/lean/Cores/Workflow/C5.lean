@@ -3431,7 +3431,7 @@ theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied {
 
 /-- The pull request the step reads at a pull request event of the issue's own pull request whose cause is not
 `review`: the event's. -/
-theorem eventPull_own (he : e.kind = EventPullRequest) (ho : ownPullRequest s e.pullRequest.pullRequest = true)
+theorem eventPull_own (he : e.kind = EventPullRequest) (ho : State.ownsPullRequest s e.pullRequest.pullRequest = true)
     (hc : e.pullRequest.cause ≠ CauseReview) : EventPull s e = e.pullRequest.pullRequest := by
   simp [EventPull, he, ho, hc]
 

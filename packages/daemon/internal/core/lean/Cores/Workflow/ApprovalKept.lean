@@ -858,7 +858,7 @@ theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : 
 set to no where the event is a reset event (R13 v117, D7); the merger's mark is the state's, or a hold where the
 approval reads no. -/
 theorem pullRequestEvent_frame (s : State) (t : Core.Time) (p : PullRequestEvent)
-    (ho : ownPullRequest s p.pullRequest = true) :
+    (ho : State.ownsPullRequest s p.pullRequest = true) :
     KeptAs ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold⟩ (pullRequestEvent s t p) := by
   have h0 : Ak ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold⟩
       { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } := by
@@ -885,13 +885,13 @@ the task's own changes nothing. Restated from S1's "takes the task's own pull re
 let a gate event set yes and kept yes over a new commit. -/
 theorem pullRequestEvent_approval (s : State) (t : Core.Time) (p : PullRequestEvent) :
     (pullRequestEvent s t p).1.pullRequest.approval =
-      if ownPullRequest s p.pullRequest = true then (gatePull s.pullRequest p).approval
+      if State.ownsPullRequest s p.pullRequest = true then (gatePull s.pullRequest p).approval
       else s.pullRequest.approval := by
-  by_cases ho : ownPullRequest s p.pullRequest = true
+  by_cases ho : State.ownsPullRequest s p.pullRequest = true
   · rw [ite_eq_left ho]
     exact (pullRequestEvent_frame s t p ho).1
   · rw [ite_eq_right ho]
-    have hf : ownPullRequest s p.pullRequest = false := by simpa using ho
+    have hf : State.ownsPullRequest s p.pullRequest = false := by simpa using ho
     unfold pullRequestEvent
     simp only [hf, Bool.not_false, ↓reduceIte, id_pure, id_run]
 

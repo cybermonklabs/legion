@@ -72,7 +72,7 @@ def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
 
 /-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
 theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
-    (hn : ownPullRequest st.s p.pullRequest = false) :
+    (hn : State.ownsPullRequest st.s p.pullRequest = false) :
     changeOn st ti p = { st with s := { st.s with linked := linkedAfter st.s.linked p.pullRequest } } := by
   unfold changeOn linkedAfter
   simp only [hn, Bool.false_eq_true, ↓reduceIte]
@@ -81,7 +81,7 @@ theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
 
 /-- The copy meets `OwnOnly`. -/
 theorem own_only : OwnOnly step := fun s e hk hn => by
-  have hb : ownPullRequest s e.pullRequest.pullRequest = false := by
+  have hb : State.ownsPullRequest s e.pullRequest.pullRequest = false := by
     simpa [PullRequestRules.own_iff] using hn
   refine ⟨fun hc => ?_, fun hc hr => ?_, fun hrv => ?_⟩
   · rw [pull_request_event_rule s e hk hc]

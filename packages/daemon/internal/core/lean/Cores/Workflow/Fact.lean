@@ -111,9 +111,15 @@ instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone
 def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
 
 /-- The run `r` is over for the engine to end: it is of another generation, or no task of its id stands idle at its
-place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again). -/
+place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again).
+Since S3 a run is never over while its task stands idle at its merge with `r`'s place the first of its stale steps
+(the engine's `rerunsAt`, `workflow/steps.go`, read by `runOverByStanding`, `workflow/run_end.go`, at
+CoreDeletions-2's fa84a527): that step runs again in place there. Restated for S3 (old form: the first two
+disjuncts' clause alone). -/
 def RunOver (s : State) (r : OpenRun) : Prop :=
-  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task → Idle t → t.«at» = r.place → StartOwed s t
+  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task →
+    (Idle t → t.«at» = r.place → StartOwed s t) ∧
+    ¬ (Idle t ∧ (stepAt t t.«at»).1.phase = Merging ∧ t.reruns.head? = some r.place)
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged

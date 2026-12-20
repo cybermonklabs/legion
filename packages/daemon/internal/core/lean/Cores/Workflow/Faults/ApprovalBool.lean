@@ -39,7 +39,7 @@ def gatePullWith (reset : State → OwnEvent → Option (String × Bool)) (s : S
 /-- The copy's `pullRequestEvent`, the pull request it writes `gate`'s and the merger told by `tell`. -/
 def pullRequestEventWith (gate : State → PullRequestEvent → PullRequest) (tell : Stepping → Nat → Stepping)
     (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !ownPullRequest s p.pullRequest then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := gate s p }

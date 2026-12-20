@@ -144,19 +144,19 @@ def MergeOnlyOnYes (tell : Stepping → Nat → Stepping) : Prop :=
   ∀ st ti, (tell st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head →
     st.s.pullRequest.mergerTold ≠ "merge@" ++ st.s.pullRequest.head → MergeMay st ti
 
-/-- G2 (2) over a change of the task's own pull request (`ownPullRequest`): a change that is a reset event (`resetBy`:
-a new commit that is no merge of main at a new head, R13 v117 with the owner's answer to D7) leaves the approval reading
-no. Restated over `changeOn`'s event from S3's change from `old`, whose reset events (a change of base, a head back at
-the head Legion read up to) the owner's answer replaced. -/
+/-- G2 (2) over a change of the task's own pull request (`State.ownsPullRequest`): a change that is a reset event
+(`resetBy`: a new commit that is no merge of main at a new head, R13 v117 with the owner's answer to D7) leaves the
+approval reading no. Restated over `changeOn`'s event from S3's change from `old`, whose reset events (a change of
+base, a head back at the head Legion read up to) the owner's answer replaced. -/
 def ChangeResetReadsNo (chg : Stepping → Nat → PullRequestEvent → Stepping) : Prop :=
-  ∀ st ti p, ownPullRequest st.s p.pullRequest = true →
+  ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
     (resetBy (.change st.s.pullRequest p.pullRequest p.newWork)).isSome = true →
     (chg st ti p).s.pullRequest.approval.yes = false
 
 /-- G2 (3) over a change of the task's own pull request: a change that is no reset event (a merge of main, extra edits
 included; a change of base; R13 v117 with the owner's answer to D7) leaves the approval as it was. -/
 def ChangeKeeps (chg : Stepping → Nat → PullRequestEvent → Stepping) : Prop :=
-  ∀ st ti p, ownPullRequest st.s p.pullRequest = true →
+  ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
     resetBy (.change st.s.pullRequest p.pullRequest p.newWork) = none →
     (chg st ti p).s.pullRequest.approval = st.s.pullRequest.approval
 
@@ -353,7 +353,7 @@ theorem resetBy_change_head (old new new' : PullRequest) (w : Bool) (h : new'.he
 /-- `changeOn` on the task's own pull request: the event's pull request with the fields the core alone writes kept,
 its approval reset where the change is a reset event (`resetOn`), and the merger told what it reads (`tellMerger`). -/
 theorem changeOn_own (st : Stepping) (ti : Nat) (p : PullRequestEvent)
-    (ho : ownPullRequest st.s p.pullRequest = true) :
+    (ho : State.ownsPullRequest st.s p.pullRequest = true) :
     changeOn st ti p =
       tellMerger (resetOn { st with s.pullRequest := { p.pullRequest with
           approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
