@@ -111,6 +111,9 @@
       "_INBOX.>",
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles"
+    ],
+    "deny": [
+      "notifications.ci.>"
     ]
   }
 }
