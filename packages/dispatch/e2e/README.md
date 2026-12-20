@@ -563,6 +563,7 @@ The veth pair is there because Chromium reads `navigator.onLine` as false with n
 Each stack's Postgres is reached through a Unix socket, and Docker through its local Unix socket, which a network namespace does not change; a `DOCKER_HOST` on the host's TCP loopback would not reach the daemon from the namespace.
 Before the command the script prints the namespace it made, the caller's and each address in it, as lines that begin `own-network.sh:`, so a target's `test.log` shows, above its rows' results, the namespace they ran in.
 The script makes the namespace as the user who runs it, with util-linux's `unshare` (2.36 or later, for `--map-user`) and iproute2's `ip`, so the host must allow unprivileged user namespaces.
+The two targets declare that `ip` (the `ip` tool of `bazel/tools/defs.bzl`, Ubuntu 24.04's iproute2 that `bazel/deb` pins), which their wrapper puts first on `PATH`, so they need no host iproute2; a run by hand takes the host's.
 While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
 Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
 

@@ -21,7 +21,8 @@
 # .github/actions/setup-bazel). A second user namespace inside it maps this user's uid and gid
 # again, so the command runs as this user and not as the first namespace's root. Where the host
 # refuses an unprivileged user namespace, unshare fails, and so does this script: it never runs the
-# command in the caller's network namespace instead.
+# command in the caller's network namespace instead. ip is the first on PATH: the Bazel targets
+# that run this script declare iproute2's (bazel/tools/defs.bzl's ip tool), so no host one answers.
 #
 # Before the second user namespace, the script prints to stderr the network namespace it made for
 # the command, the caller's beside it, and each address in it, so a run's log, above the command's

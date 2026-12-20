@@ -22,6 +22,8 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for ip: `ip -V` names an iproute2 release, and `ip -o link show lo` lists the sandbox's
+#   loopback, so the declared ip and the libraries it was unpacked with answer netlink;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -112,6 +114,14 @@ case $tool in
     prints "$release" codex --version
     ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
+  ip)
+    declared ip >/dev/null
+    out=$(ip -V 2>&1) || fail "ip -V failed: $out"
+    [[ $out =~ iproute2-[0-9]+\.[0-9]+ ]] || fail "ip -V printed '$out', which names no iproute2 release"
+    links=$(ip -o link show lo 2>&1) || fail "ip -o link show lo failed: $links"
+    [[ $links == *" lo: "* ]] || fail "ip -o link show lo printed '$links', which names no lo"
+    echo "tools.test.sh $tool: ip -V printed: $out; ip -o link show lo printed: $links"
+    ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
   omp)

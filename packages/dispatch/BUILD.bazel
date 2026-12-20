@@ -2,7 +2,7 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_step_test", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
@@ -1165,8 +1165,11 @@ step_test(
 # e2e/test-results), so each writes under a directory of its own beneath it (--output, which
 # Playwright resolves from this package, the target's working directory). The
 # merge-group-placement tag keeps these comparisons in the merge group rather than pull requests.
+# The script runs the rows under e2e/own-network.sh, which makes their network namespace's veth
+# pair and addresses with the declared ip (bazel/tools/defs.bzl's ip tool, Ubuntu 24.04's iproute2
+# that bazel/deb pins), first on PATH, so no host iproute2 answers.
 [
-    step_test(
+    tool_step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
         timeout = "long",
         command = [_RUN_IDENTITY] + _BUILT + [
@@ -1195,6 +1198,7 @@ step_test(
             "requires-network",
             "x86_64",
         ],
+        tools = ["ip"],
     )
     for build, inherit in [
         ("first-rollout", []),

@@ -64,6 +64,10 @@ TOOLS = {
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
+    # Ubuntu 24.04's iproute2 ip with the libbpf, libelf, libmnl and libcap it links (bazel/deb, the
+    # iproute2 package): its wrapper's directory first on PATH, so `ip` answers with the pinned
+    # build, whose host libraries the repository's host-runtime.json keys.
+    "ip": struct(path = ["@iproute2//:ip"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.

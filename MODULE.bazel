@@ -672,3 +672,12 @@ deb_package(
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
 )
+
+# iproute2's ip, Ubuntu 24.04's build that the runner images install, with the libbpf, libelf,
+# libmnl and libcap it links, without a host apt install (bazel/tools/defs.bzl's ip tool): the
+# veth pair and addresses packages/dispatch/e2e/own-network.sh makes.
+deb_package(
+    name = "iproute2",
+    executables = {"ip": "bin/ip"},
+    package = "iproute2",
+)
