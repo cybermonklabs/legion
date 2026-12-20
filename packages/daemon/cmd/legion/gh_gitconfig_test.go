@@ -307,7 +307,10 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 // refused, naming the key and the file and never the value: git reads it before the command line,
 // and a URL-scoped one beats every entry there. A Legion clone's own helpers, actions/checkout's
 // extraheader, a key on the command line, a global file the environment never lets git read, and
-// a directory that is no repository pass. A configuration git cannot read is refused.
+// a directory that is no repository pass. A configuration git cannot read is refused. A sparse
+// checkout, whose settings git keeps in config.worktree under extensions.worktreeConfig, is refused
+// as any worktree configuration is, and the refusal names the route that keeps those settings:
+// running gh from a directory outside the repository, since unsetting the extension drops them.
 func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 	// Not parallel: it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {
@@ -342,6 +345,8 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 	if err := config.Close(); err != nil {
 		t.Fatal(err)
 	}
+	sparse := repositoryWith(t)
+	isolatedGit(t, sparse, "sparse-checkout", "set", "--no-cone", "/kept/")
 	for _, tc := range []struct {
 		name   string
 		dir    string
@@ -371,6 +376,7 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 		{name: "an include on linked worktrees", dir: repositoryWith(t, []string{"includeIf.gitdir:**/worktrees/**.path", included}), want: "sets includeif.gitdir:**/worktrees/**.path, an include"},
 		{name: "a configuration for each worktree", dir: repositoryWith(t, []string{"extensions.worktreeConfig", "true"}), want: "sets extensions.worktreeconfig, which gives each worktree"},
 		{name: "no configuration for each worktree", dir: repositoryWith(t, []string{"extensions.worktreeConfig", "false"})},
+		{name: "a sparse checkout, whose settings that configuration for each worktree holds", dir: sparse, want: "In a sparse checkout, whose settings (core.sparseCheckout) git keeps in config.worktree under it, unsetting it drops them: run gh from a directory outside the repository instead"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.dir)
