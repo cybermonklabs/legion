@@ -676,8 +676,9 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 // directory has drifted and is replaced by its next launch.
 //
 // Owner directories alone are compared, on both sides (ghOwnerDirs). A bundle this daemon
-// builds holds none but owner directories: a directory is an owner account, whose lease names
-// the bundle's repositories of that owner (appauth.GitHubCredential, INFRA-2543). A pod holding a
+// builds holds none but owner directories: a lease reaches every repository its installation
+// holds, so there is nothing narrower for a directory to stand for (appauth.GitHubCredential,
+// INFRA-2543). A pod holding a
 // `<owner>/<repo>` directory was launched before that change and has drifted on that alone — the
 // names ghOwnerDirs drops are the second reason below, which names the directory — since its gh
 // holds a token of that one repository where a new bundle holds the owner's installation-wide

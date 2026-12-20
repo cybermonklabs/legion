@@ -252,7 +252,7 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	if err != nil || !slices.Equal(withoutRepo.DirNames(), []string{"acme", "sjawhar"}) || withoutRepo.Default != "acme" {
 		t.Errorf("a role naming no repository = %q (default %q), %v; want both installed owners, defaulting to acme", withoutRepo.DirNames(), withoutRepo.Default, err)
 	}
-	const noOwner = "the review App for controller reaches no repository the bundle names: the App is installed on no account, so there is no GitHub owner to mint a lease for"
+	const noOwner = "the review App for controller: the App is installed on no account, so there is no GitHub owner to mint a lease for"
 	none := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners()), servesOneOf(), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())
 	if _, err := none(context.Background(), "", claim.RoleController, ghrepo.Repository{}); !errors.Is(err, runtime.ErrNoGitHubOwner) || err.Error() != noOwner {
 		t.Errorf("a bundle of an App installed on no account = %v, want runtime.ErrNoGitHubOwner saying %q", err, noOwner)
@@ -863,7 +863,7 @@ func TestControllerCredentialIsReadOnlyForEveryOwner(t *testing.T) {
 		!strings.Contains(err.Error(), `"not-installed"`) || len(minted) != 0 {
 		t.Errorf("the controller asking for an owner the App is not installed on = %v, minted %q; want ErrDefaultOwnerNotInstalled naming it and no mint", err, minted)
 	}
-	const noOwner = "the review App for controller reaches no repository the bundle names: the App is installed on no account, so there is no GitHub owner to mint a lease for"
+	const noOwner = "the review App for controller: the App is installed on no account, so there is no GitHub owner to mint a lease for"
 	none := ControllerCredential(sourceOf(ownerTokens{}, installedOnOwners()), servesOneOf(), ghrepo.Renames{}, nil, nil, quietBundleLog())
 	if _, err := none(context.Background(), ""); !errors.Is(err, runtime.ErrNoGitHubOwner) || err.Error() != noOwner {
 		t.Errorf("a controller bundle of an App installed on no account = %v, want runtime.ErrNoGitHubOwner saying %q", err, noOwner)

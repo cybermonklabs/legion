@@ -464,7 +464,7 @@ func (d dirLease) mint(ctx context.Context, tokens Tokens, role AppRole) (Lease,
 // leaves a non-default directory out; a default refusal or transient failure fails the bundle.
 func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.Role, read bool, dflt string, layout bundleLayout, left *LeftOut, log *slog.Logger) (ghconfig.Bundle, error) {
 	if len(layout.owners) == 0 {
-		return ghconfig.Bundle{}, fmt.Errorf("the %s App for %s reaches no repository the bundle names: %w", appRole, role, runtime.ErrNoGitHubOwner)
+		return ghconfig.Bundle{}, fmt.Errorf("the %s App for %s: %w", appRole, role, runtime.ErrNoGitHubOwner)
 	}
 	// The pairs are the layout's, whatever the mints answer: a pair whose `to` owner is left out
 	// of the bundle stays in the file and is refused where a request routes to that missing
