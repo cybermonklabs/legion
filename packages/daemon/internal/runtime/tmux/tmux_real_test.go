@@ -1542,7 +1542,15 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 	var obs runtime.Observation
 	var probeErr, suspendErr, releaseErr, reconcileErr error
 	hung.returning(t, r, "the probe on the hung server", func() { obs, probeErr = r.rt.Probe(ctx, loc) })
+	// A probe whose client the hung server never accepted did not reach it: its tmux failed first,
+	// as one that cannot load does, and Detail holds what it printed. Every wait below moves the
+	// clock only for a client the hung server holds, so none would end before the test binary's
+	// deadline; the row stops here and names tmux's own failure. A probe that reached the server and
+	// still reported the wrong thing is an ordinary failure, and the checks below still run.
 	if probeErr != nil || obs.Kind != runtime.Uncertain || !strings.Contains(obs.Detail, "cannot verify pane %1: list-panes -t %1 timed out") {
+		if hung.accepted() == 0 {
+			t.Fatalf("Probe on a hung server = %+v, %v; want uncertain naming the timeout, and the hung server accepted no client", obs, probeErr)
+		}
 		t.Errorf("Probe on a hung server = %+v, %v; want uncertain naming the timeout", obs, probeErr)
 	}
 	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Suspend(ctx, loc) })
@@ -1591,6 +1599,35 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 		if obs := report.obs; obs.Kind != runtime.Uncertain || obs.Locator.Incarnation != loc.Incarnation {
 			t.Errorf("sweep %d reported %+v, want uncertain", i, obs)
 		}
+	}
+}
+
+// The hung-server row ends at its probe, naming tmux's own failure, when its tmux fails before it
+// reaches the hung server, rather than waiting to the test binary's deadline less testwait's margin
+// for a client that never arrives. The child is this binary running that row with a tmux first on
+// PATH that answers -V and prints a loader's line, exit 1, to every other command, as the declared
+// tmux does where the host's libtinfo lacks a symbol version it needs.
+func TestTheHungServerRowEndsAtATmuxThatFailsBeforeReachingIt(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	const loader = "tmux: /lib/x86_64-linux-gnu/libtinfo.so.6: version `NCURSES6_TINFO_6.4.current' not found (required by tmux)"
+	script := "#!/bin/sh\nif [ \"$1\" = -V ]; then echo 'tmux 3.4'; exit 0; fi\ncat >&2 <<'EOF'\n" + loader + "\nEOF\nexit 1\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run", "^TestRealTmuxUncertainOnABrokenSocket$", "-test.count=1", "-test.timeout=60s")
+	child.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the hung-server row passed with a tmux that fails before reaching the server:\n%s", out)
+	}
+	if !strings.Contains(string(out), "Probe on a hung server") || !strings.Contains(string(out), loader) {
+		t.Fatalf("the hung-server row did not fail at its probe naming the loader's line %q:\n%s", loader, out)
+	}
+	// Past its probe the row reaches the sweeps, whose waits end only at the binary's deadline less
+	// testwait's margin and fail naming the sweep's report.
+	if regexp.MustCompile(`sweep \d+'s report`).Match(out) {
+		t.Fatalf("the hung-server row went on past its probe to wait for a sweep:\n%s", out)
 	}
 }
 
