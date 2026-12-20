@@ -173,7 +173,7 @@ func workflowRunsOfOneCommit(rawQuery string) bool {
 // workflowRunsOfCommit names the workflow-runs reads of commit (a sha, perhaps abbreviated) in
 // owner/repo. The web app joins a commit's check runs to those runs by check suite (newestCheckRuns
 // in GitHubLink.tsx), reading the check runs first, so after the check runs change, a workflow-runs
-// answer from before the change would key a new run's check as an App's.
+// answer from before the change would key a new run's check without its workflow.
 func workflowRunsOfCommit(owner, repo, commit string) func(path string) bool {
 	prefix := "/repos/" + owner + "/" + repo + "/actions/runs?"
 	return func(path string) bool {
