@@ -198,54 +198,82 @@ date +%%s%%N >> %[1]s
 
 // A blobless clone whose promisor takes the fetch and never answers: git's fetch of the file the
 // clone lacks has no bound of its own, so without one of the guard's the push would wait until a
-// signal. The read is stopped once it has made no progress for the guard's stall bound, before the
-// caller's deadline, and refuses the push as a setup failure that names the promisor, the bound,
-// the command that shows whether the promisor answers, and the read that waited. The push takes no
-// less than the bound, and ends within the bound and a margin for the stop after the promisor
-// started: the last progress, the batch's answer for the commit's own file, comes before git
-// starts the fetch. The stop ends the promisor's process group.
+// signal. The push names a rule file, so the guard first fetches the files it reads in one batch
+// (Guard.prefetch), and that fetch is the one that waits. It is stopped once it has made no
+// progress for the guard's stall bound, before the caller's deadline, and refuses the push as a
+// setup failure that names the promisor, the bound, the command that shows whether the promisor
+// answers, and the fetch that waited, before the shared check runs: the check would wait on the
+// same promisor. Where the batch fetch fails at once and the promisor then stalls, the read of the
+// records is the one that waits, and it is stopped and named the same way. Each push takes no less
+// than the bound, and ends within the bound and a margin for the stop after the promisor's
+// stalled call started: the last progress comes before git starts that fetch. The stop ends the
+// promisor's process group.
 func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T) {
 	t.Parallel()
 	const stall, margin = 30 * time.Second, 15 * time.Second
-	fixture, req, _ := bloblessPush(t, "one\n")
-	// The stand-in takes git's connection and answers nothing, reading none of git's request, as a
-	// promisor whose server hangs; its sleep is in the process group of the git the guard started,
-	// which a stop must end.
-	pids := filepath.Join(t.TempDir(), "sleep")
-	promisorThrough(t, fixture, req.Dir, "sleep 86400 &\necho $! >"+shQuote(pids)+"\nwait\n")
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	guard.pushReadStallBound = stall
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
-	began := time.Now()
-	err := guard.Push(ctx, req)
-	returned := time.Now()
-	if ctx.Err() != nil {
-		t.Fatalf("the caller's deadline stopped the push (%v), want the stall bound to: %v", ctx.Err(), err)
+	for _, row := range []struct {
+		name string
+		// failsFirst is whether the promisor fails its first call, the batch fetch, at once.
+		failsFirst bool
+		// read is what the stall names after its own sentence, up to the stopped git's time.
+		read  func(req PushRequest) string
+		check bool
+	}{
+		{name: "the batch fetch", read: func(PushRequest) string { return "from origin: git fetch ran " }},
+		{name: "the read of the records", failsFirst: true, check: true, read: func(req PushRequest) string {
+			return "the parent of commit " + short(req.Updates[0].LocalSHA) + "'s file notes.md could not be read: git cat-file ran "
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fixture, req, _ := bloblessPush(t, "one\n")
+			// The stand-in takes git's connection and answers nothing, reading none of git's
+			// request, as a promisor whose server hangs; its sleep is in the process group of the
+			// git the guard started, which a stop must end.
+			dir := t.TempDir()
+			pids, called, checked := filepath.Join(dir, "sleep"), filepath.Join(dir, "called"), filepath.Join(dir, "checked")
+			hangs := "sleep 86400 &\necho $! >" + shQuote(pids) + "\nwait\n"
+			if row.failsFirst {
+				hangs = "if [ ! -e " + shQuote(called) + " ]; then : >" + shQuote(called) + "; exit 1; fi\n" + hangs
+			}
+			promisorThrough(t, fixture, req.Dir, hangs)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), ": >"+shQuote(checked)+"\n"+passes), Public)
+			guard.pushReadStallBound = stall
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			t.Cleanup(cancel)
+			began := time.Now()
+			err := guard.Push(ctx, req)
+			returned := time.Now()
+			if ctx.Err() != nil {
+				t.Fatalf("the caller's deadline stopped the push (%v), want the stall bound to: %v", ctx.Err(), err)
+			}
+			failed := setupFailure(t, err)
+			if failed.Why != "what the push adds could not be read" || failed.Err == nil {
+				t.Fatalf("the setup failure says %q, want that what the push adds could not be read, and why", failed.Error())
+			}
+			said := failed.Err.Error()
+			stalled := "this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for " + spoken(stall) +
+				"; `git ls-remote origin` shows whether it answers, and the push can be made again once it does: "
+			stop := " and was stopped after " + spoken(stall) + " with no answer"
+			if !strings.HasPrefix(said, stalled+row.read(req)) || !strings.HasSuffix(said, stop) {
+				t.Errorf("the setup failure says %q, want %q, then the git that waited, %q, its time, and %q", failed.Error(), stalled, row.read(req), stop)
+			}
+			if _, statErr := os.Stat(checked); (statErr == nil) != row.check {
+				t.Errorf("the shared check ran: %v, want %v", statErr == nil, row.check)
+			}
+			if took := returned.Sub(began); took < stall {
+				t.Errorf("the push returned %s after it started, sooner than the stall bound of %s", took.Round(time.Millisecond), stall)
+			}
+			started, statErr := os.Stat(pids)
+			if statErr != nil {
+				t.Fatalf("the promisor's stand-in never wrote its sleep's pid, so the read never fetched: %v", statErr)
+			}
+			if waited := returned.Sub(started.ModTime()); waited > stall+margin {
+				t.Errorf("the push returned %s after the promisor's stand-in started, later than the stall bound of %s and %s for the stop", waited.Round(time.Millisecond), stall, margin)
+			}
+			sleepEnded(t, pids)
+		})
 	}
-	failed := setupFailure(t, err)
-	if failed.Why != "what the push adds could not be read" || failed.Err == nil {
-		t.Fatalf("the setup failure says %q, want that what the push adds could not be read, and why", failed.Error())
-	}
-	said := failed.Err.Error()
-	stalled := "this partial clone's promisor remote, origin, which git fetches each object the clone lacks from, sent nothing for " + spoken(stall) +
-		"; `git ls-remote origin` shows whether it answers, and the push can be made again once it does: "
-	read := "the parent of commit " + short(req.Updates[0].LocalSHA) + "'s file notes.md could not be read: git cat-file ran "
-	stop := " and was stopped after " + spoken(stall) + " with no answer"
-	if !strings.HasPrefix(said, stalled+read) || !strings.HasSuffix(said, stop) {
-		t.Errorf("the setup failure says %q, want %q, then the read that waited, %q, its time, and %q", failed.Error(), stalled, read, stop)
-	}
-	if took := returned.Sub(began); took < stall {
-		t.Errorf("the push returned %s after it started, sooner than the stall bound of %s", took.Round(time.Millisecond), stall)
-	}
-	started, statErr := os.Stat(pids)
-	if statErr != nil {
-		t.Fatalf("the promisor's stand-in never wrote its sleep's pid, so the read never fetched: %v", statErr)
-	}
-	if waited := returned.Sub(started.ModTime()); waited > stall+margin {
-		t.Errorf("the push returned %s after the promisor's stand-in started, later than the stall bound of %s and %s for the stop", waited.Round(time.Millisecond), stall, margin)
-	}
-	sleepEnded(t, pids)
 }
 
 // A stall names the remotes git fetches an object the clone lacks from, in the order git 2.47.3

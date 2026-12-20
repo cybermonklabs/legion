@@ -1,20 +1,22 @@
 kind: Fixed
 body: |-
-    The leak guard's own read of what a push adds no longer waits until a signal when a partial
-    clone's promisor remote takes git's fetch and never answers. That read lets git fetch each
-    object the clone lacks from the promisor, and the fetch has no bound of its own. The read is
-    now stopped once, for 2 minutes, no git of it has written output or exited, no record has
-    reached the rules, and no pack arriving from the promisor has been written or finished; a
-    slow fetch that is still receiving is not stopped. The push is refused as a setup failure,
-    exit 2, that names the promisor remote, the command that shows whether it answers, and the read
-    that waited, for example ``this partial clone's promisor remote, origin, which git fetches each
-    object the clone lacks from, sent nothing for 120 s; `git ls-remote origin` shows whether it
-    answers, and the push can be made again once it does: the parent of commit 1a2b3c4's file
-    notes.md could not be read: git cat-file ran 120 s and was stopped after 120 s with no
-    answer``. The guard's read of each commit's identities and message also no longer runs git's
-    rename detection, which in a partial clone fetched a moved file from the promisor that the read
-    does not need. A deployment that names a shared public leak check still runs that check first,
-    and it reads the same push with no bound.
+    The leak guard no longer waits until a signal when a partial clone's promisor remote takes
+    git's fetch and never answers. Its batch fetch of the files a push is read from, and its read of
+    the push's records, let git fetch each object the clone lacks from the promisor, and that fetch
+    has no bound of its own. Each is now stopped once, for 2 minutes, no git of it has written
+    output or exited, no record has reached the rules, and no pack arriving from the promisor has
+    been written or finished; a slow fetch that is still receiving is not stopped. The push is
+    refused as a setup failure, exit 2, that names the promisor remote, the command that shows
+    whether it answers, and the git that waited, for example ``this partial clone's promisor
+    remote, origin, which git fetches each object the clone lacks from, sent nothing for 120 s;
+    `git ls-remote origin` shows whether it answers, and the push can be made again once it does:
+    from origin: git fetch ran 120 s and was stopped after 120 s with no answer``. The batch fetch
+    still decides nothing otherwise, but a stalled one refuses the push before the shared public
+    leak check runs, since that check would wait on the same promisor. The guard's read of each
+    commit's identities and message also no longer runs git's rename detection, which in a partial
+    clone fetched a moved file from the promisor that the read does not need. A shared public leak
+    check still reads the push with no bound, and fetches with no bound any file the clone still
+    lacks.
 time: 2026-12-20T08:20:34Z
 custom:
     Issue: INFRA-6484

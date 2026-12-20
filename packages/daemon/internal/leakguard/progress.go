@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -14,9 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// pushReadStallBound is how long the read of what a push adds (Guard.pushRecords) goes on with no
-// progress before it is stopped and the push refused as a setup failure (Guard.readPush). Progress
-// is a git of the read writing to its standard output or exiting, a record reaching the rules, or a
+// pushReadStallBound is how long the read of what a push adds, its prefetch (Guard.prefetch) and
+// its records (Guard.pushRecords), goes on with no progress before it is stopped and the push
+// refused as a setup failure (Guard.watched). Progress is a git of the read writing to its
+// standard output or exiting, a record reaching the rules, or a
 // pack arriving in the repository being written or finishing (watchProgress). In a partial clone a
 // git of the read fetches each object the clone lacks from the clone's promisor remote, and that
 // fetch has no bound of its own over a file or ssh transport, nor over HTTPS unless
@@ -207,33 +207,42 @@ func stalledFor(err error) time.Duration {
 	return 0
 }
 
-// readPush is Guard.pushRecords under a watch (watchProgress) of pushReadStallBound, the packs
-// arriving in the repository counted as progress (packsArriving), and the time a record is with
-// the rules never counted as a stall (watch.busyWith). The repository's pack directory is read
-// once, before the watch starts, under ctx alone; a push of deletions alone reads nothing of the
-// repository, so it runs no git there and no watch. A read the watch ended fails with what its
-// failure says, after the stall said (stallWhy), whatever that failure is: a git the watch
-// stopped, or one started after the stop, which exec refuses to start. Any other failure, a stop
-// by the caller's deadline among them, is answered as it is.
-func (g *Guard) readPush(ctx context.Context, req PushRequest, not string, objects []string, parent parentHistory, emit func(Record) error) error {
-	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
-		return g.pushRecords(ctx, req, not, objects, parent, emit)
-	}
-	packs, err := g.git(ctx, req.Dir, "rev-parse", "--path-format=absolute", "--git-path", "objects/pack")
-	if err != nil {
-		return err
-	}
+// watched runs read, a read of what req adds, under a watch (watchProgress) of pushReadStallBound,
+// the packs arriving in the repository counted as progress (packsArriving): the prefetch of the
+// files the push is read from (Guard.prefetch) and the read of its records (Guard.readRecords).
+// The repository's pack directory is read once, before the watch starts, under ctx alone; a push of
+// deletions alone reads nothing of the repository, so it runs no git there. A read the watch ended
+// fails with what its failure says, after the stall said (stallWhy), whatever that failure is: a
+// git the watch stopped, or one started after the stop, which exec refuses to start. Any other
+// failure, a stop by the caller's deadline among them, is answered as it is.
+func (g *Guard) watched(ctx context.Context, req PushRequest, read func(context.Context) error) error {
 	bound := ownBound(g.pushReadStallBound, &pushReadStallBound)
-	read, stop := watchProgress(ctx, bound, packsArriving(strings.TrimSuffix(packs, "\n"), bound))
-	w := watchOf(read)
-	err = g.pushRecords(read, req, not, objects, parent, func(record Record) error {
-		return w.busyWith(func() error { return emit(record) })
-	})
+	var arriving func(time.Time) time.Time
+	if req.addsObjects() {
+		packs, err := g.git(ctx, req.Dir, "rev-parse", "--path-format=absolute", "--git-path", "objects/pack")
+		if err != nil {
+			return err
+		}
+		arriving = packsArriving(strings.TrimSuffix(packs, "\n"), bound)
+	}
+	reading, stop := watchProgress(ctx, bound, arriving)
+	err := read(reading)
 	stop()
-	if stalled := stalledBy(read); err != nil && stalled > 0 {
+	if stalled := stalledBy(reading); err != nil && stalled > 0 {
 		return fmt.Errorf("%s: %w", g.stallWhy(ctx, req.Dir, stalled), err)
 	}
 	return err
+}
+
+// readRecords is Guard.pushRecords under a watch (Guard.watched), the time a record is with the
+// rules never counted as a stall (watch.busyWith).
+func (g *Guard) readRecords(ctx context.Context, req PushRequest, read *pushRead, emit func(Record) error) error {
+	return g.watched(ctx, req, func(reading context.Context) error {
+		w := watchOf(reading)
+		return g.pushRecords(reading, req, read, func(record Record) error {
+			return w.busyWith(func() error { return emit(record) })
+		})
+	})
 }
 
 // packsArriving is, for the watch over the read of a push, packWatch.arriving over the pack
@@ -318,14 +327,16 @@ func (p *packWatch) arriving(now, progressed time.Time, written map[string]time.
 	return newest
 }
 
-// stallWhy is what a read of a push that its watch stopped says first (Guard.readPush): in a
+// stallWhy is what a read of a push that its watch stopped says first (Guard.watched): in a
 // partial clone, that the clone's promisor remote sent nothing for bound, since a read of the
 // repository's own objects reaches no other remote, git fetches each object the clone lacks from
 // it, and no pack arrived (packsArriving), and what to do: `git ls-remote <remote>` waits on the
 // same first answer the stalled fetch waited on, so it shows whether the remote answers, and the
-// push can be made again once it does. Elsewhere, that no git of the read answered for bound.
+// push can be made again once it does. Elsewhere, or where the configuration cannot be read
+// (Guard.promisorRemotes), that no git of the read answered for bound. ctx is the caller's, which
+// the watch's stop does not end.
 func (g *Guard) stallWhy(ctx context.Context, dir string, bound time.Duration) string {
-	remotes := g.promisorRemotes(ctx, dir)
+	remotes, _ := g.promisorRemotes(ctx, dir)
 	for i, remote := range remotes {
 		remotes[i] = shownText(remote)
 	}
@@ -336,46 +347,4 @@ func (g *Guard) stallWhy(ctx context.Context, dir string, bound time.Duration) s
 		return fmt.Sprintf("this partial clone's promisor remote, %s, which git fetches each object the clone lacks from, sent nothing for %s; `git ls-remote %s` shows whether it answers, and the push can be made again once it does", remotes[0], spoken(bound), remotes[0])
 	}
 	return fmt.Sprintf("this partial clone's promisor remotes, %s, which git fetches each object the clone lacks from, sent nothing for %s; the push can be made again once they answer", strings.Join(remotes, ", "), spoken(bound))
-}
-
-// promisorRemotes are the promisor remotes of the repository in dir, the remotes a git there
-// fetches an object the repository lacks from, in the order git asks them (git 2.47.3): each
-// remote whose remote.<name>.promisor git reads as true or that has a remote.<name>.partialCloneFilter,
-// in the configuration's order, then the one extensions.partialClone names, which git asks last
-// even where it is also such a remote. They are read with `git config` under ctx, the caller's,
-// which the watch's stop does not end, and under the guard's environment less GIT_CONFIG, as the
-// push reads its configuration (Guard.pushConfiguration). None, where the repository is no partial
-// clone or the reads fail: the caller then names no remote.
-func (g *Guard) promisorRemotes(ctx context.Context, dir string) []string {
-	config := func(args ...string) (string, error) {
-		return g.gitFed(ctx, child{dir: dir, inherit: withoutConfigFile}, nil, append([]string{"config"}, args...)...)
-	}
-	var remotes []string
-	// --type=bool-or-str has git read a promisor setting as it reads a boolean, a key with no value
-	// as true and an empty one as false, and leaves a filter as it is: any filter makes its remote
-	// a promisor. git exits 1 where no key matches.
-	if out, err := config("--null", "--type=bool-or-str", "--get-regexp", `^remote\..+\.(promisor|partialclonefilter)$`); err == nil {
-		for entry := range strings.SplitSeq(out, "\x00") {
-			key, value, _ := strings.Cut(entry, "\n")
-			rest, ok := strings.CutPrefix(key, "remote.")
-			if !ok {
-				continue
-			}
-			name, promisor := strings.CutSuffix(rest, ".promisor")
-			if !promisor {
-				if name, ok = strings.CutSuffix(rest, ".partialclonefilter"); !ok {
-					continue
-				}
-			}
-			if (!promisor || value == "true") && !slices.Contains(remotes, name) {
-				remotes = append(remotes, name)
-			}
-		}
-	}
-	if out, err := config("--get", "extensions.partialclone"); err == nil {
-		if named := strings.TrimSpace(out); named != "" {
-			remotes = append(slices.DeleteFunc(remotes, func(remote string) bool { return remote == named }), named)
-		}
-	}
-	return remotes
 }
