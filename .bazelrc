@@ -78,9 +78,11 @@ build:ci --rewind_lost_inputs
 build:ci --keep_going
 # The memory Bazel hands out to the local actions it runs at once. Bazel's default is 67% of the
 # machine's, and it counts only what each action reserves: a test that names no size reserves
-# 100 MB and another action 250 MB. So each non-exclusive test and build action that held 1,000 MB
-# or more in test legs of group runs 50592398535 and 50601219288 reserves its peak and a tenth more
-# (a resources:memory tag, or a resource_set: patches/rules_go-action-memory.patch, bazel/bun).
+# 100 MB and another action 250 MB. Non-exclusive tests and builds that held 1,000 MB or more in
+# group runs 50592398535 and 50601219288 reserve their own measured peak and a tenth more. A build
+# moved out of a test reserves its peak on the separate action (a resources:memory tag for tests,
+# or a resource_set for builds: patches/rules_go-action-memory.patch, bazel/bun,
+# packages/envoy/cmd/dispatch/checkout_builds.bzl).
 # The runner leaves at least 11,690 MB for actions: over those runs' 54 test legs, MemAvailable at
 # a leg's first machine line plus the processes then listed, less the largest Bazel server,
 # bazel-remote and runner seen later in the leg. The reservations still missed at most 2,060 MB at
