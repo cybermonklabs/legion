@@ -7,7 +7,7 @@
 // process turned the person trade off. With nobody signed in, both callers trade the machine.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import * as path from "node:path";
 import {
@@ -298,6 +298,50 @@ test("a client the factory failed to make is not kept: a store the person correc
   await rm(signInPath(signins, grace.person));
   await client.listAllIssues({});
   expect(broker.trades.map((trade) => trade.thumbprint)).toEqual([ada.thumbprint]);
+  expect(dispatch.asked.map((one) => one.authorization)).toEqual([
+    `DPoP ${broker.trades[0]?.token}`,
+  ]);
+});
+
+// A session started with the broker and the machine identity in its environment but not the
+// sign-in client, on a machine whose settings file names that client: its person's trade was
+// refused for want of a client at every try for the session's life, while `agent-secrets` in the
+// same session read the client from the file. The client is now read from the file, at each try
+// of a client the factory failed to make, so a running session takes a file written after its
+// start with no restart.
+test("a sign-in client the environment lacks is read from the machine's settings file, at the next call of a running process", async () => {
+  const broker = signInBroker();
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env: configured } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  const {
+    AGENT_SECRETS_SIGNIN_CLIENT_ID: clientId,
+    AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: secretFile,
+    ...env
+  } = configured;
+  const settings = path.join(env.HOME as string, ".config", "agent-secrets", "config");
+  const client = await dispatchOf(env, "ses_01a9");
+
+  expect(await refusalOf(client.listAllIssues({}))).toStartWith(
+    "a person is signed in on this machine, and "
+  );
+  expect(broker.trades).toHaveLength(0);
+
+  mkdirSync(path.dirname(settings), { recursive: true });
+  writeFileSync(
+    settings,
+    `AGENT_SECRETS_SIGNIN_CLIENT_ID=${clientId}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${secretFile}\n`,
+    { mode: 0o600 }
+  );
+  await client.listAllIssues({});
+  expect(
+    broker.trades.map((trade) => [
+      trade.form.get("subject_token_type"),
+      trade.form.get("session"),
+      trade.thumbprint,
+    ])
+  ).toEqual([[SUBJECT_TOKEN_TYPE_PERSON, "ses_01a9", record.thumbprint]]);
   expect(dispatch.asked.map((one) => one.authorization)).toEqual([
     `DPoP ${broker.trades[0]?.token}`,
   ]);
