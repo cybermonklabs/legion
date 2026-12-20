@@ -93,7 +93,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 
 	t.Run("one role message for each role the hook names", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := workBackEngine(50, oneFiring)
+		engine := workBackEngine(oneFiring)
 		seedWorkBackIssue(t, pool, "h0")
 
 		testerFails(t, pool, engine, "1")
@@ -117,7 +117,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 
 	t.Run("an issue whose reviewer has never started", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := workBackEngine(50, oneFiring)
+		engine := workBackEngine(oneFiring)
 		seedWorkBackIssue(t, pool, "h0")
 
 		// The move is the tester's, so no fact of this run writes the reviewer a phases row: the
@@ -142,7 +142,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 
 	t.Run("an issue with no pull request recorded", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := workBackEngine(50, oneFiring)
+		engine := workBackEngine(oneFiring)
 		// No pull request is recorded: a hook can fire on a move made before the implementer has
 		// opened one.
 		standsIn(t, pool, phase.Implementing, "in_progress")
@@ -168,7 +168,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		pool := migratedPool(t)
 		// Two hooks fire on the one move, each with words of its own, so a message is read
 		// against the hook that wrote it and not against the words Legion ships.
-		engine := workBackEngine(50,
+		engine := workBackEngine(
 			Hook{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
 			Hook{Name: "review-loop", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleReviewer}, Prompt: readTheThreads})
 		seedWorkBackIssue(t, pool, "h0")

@@ -13,6 +13,7 @@ import {
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectCreatedEventPayloadSchema,
   ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -429,6 +430,19 @@ test("the project event schema reads the project row a project.updated carries, 
     ...project,
     default_repo: "acme/widgets",
   });
+  // project.created's row carries the visibility after the create; older events, project.updated's
+  // row and the reads omit it, so the project row's schema refuses it.
+  for (const visibility of ["public", "private"] as const) {
+    expect(ProjectCreatedEventPayloadSchema.parse({ ...project, visibility })).toEqual({
+      ...project,
+      visibility,
+    });
+    expect(ProjectSchema.safeParse({ ...project, visibility }).success).toBe(false);
+  }
+  expect(ProjectCreatedEventPayloadSchema.parse(project)).toEqual(project);
+  expect(
+    ProjectCreatedEventPayloadSchema.safeParse({ ...project, visibility: "hidden" }).success
+  ).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {
