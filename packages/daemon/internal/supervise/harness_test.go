@@ -330,6 +330,25 @@ func (s *memStore) setIssueStatus(issue, status string) {
 	s.issueStatus[issue] = status
 }
 
+// AdmitTry answers the row the store holds of c's claim (TryFactsOf) and the status of the record
+// of c's issue it holds, "" for none, or the error a test injected (fail("AdmitTry")).
+func (s *memStore) AdmitTry(_ context.Context, c Claim) (TryFacts, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["AdmitTry"]; err != nil {
+		return TryFacts{}, err
+	}
+	facts := TryFactsOf(s.claims[c.Token])
+	facts.IssueStatus = s.issueStatus[c.Issue]
+	return facts, nil
+}
+
+// leftWorkflow is the harness's Deps.LeftWorkflow: the four statuses that take an issue out of
+// the workflow (record.OutOfWorkflowStatuses, which this package does not import).
+func leftWorkflow(status string) bool {
+	return slices.Contains([]string{"triage", "icebox", "backlog", "done"}, status)
+}
+
 // HoldSessions is the store's: the first claim to record a name holds it, all of one call's names
 // or none, a call whose new names take the claim past MaxHeldNamesPerClaim records none, and the
 // answer about a name never changes after. Every claim of a harness is of one project. A call on a
@@ -1172,6 +1191,8 @@ func newBareHarness(t *testing.T) *harness {
 		// one and none is nil, and a test that wants the lane bounded builds its own
 		// (NewRefreshGate, gatedHarness).
 		RefreshGate: NewRefreshGate(0),
+		// The launch gate reads the issue's status through it (admitTry).
+		LeftWorkflow: leftWorkflow,
 	}
 	return h
 }

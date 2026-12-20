@@ -4592,6 +4592,12 @@ func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this store keeps no issue record.
+func (s *outboxClaimStore) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, c.Token)
+	return supervise.TryFactsOf(row), err
+}
+
 func (s *outboxClaimStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

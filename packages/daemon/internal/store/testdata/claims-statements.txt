@@ -64,6 +64,7 @@ internal/store MarkClaimMessageTx 2 token
 internal/store PodRecords.ClaimBySession 1 session
 internal/store PodRecords.ClaimByToken 1 token
 internal/store ReadPhaseCompletion 1 token
+internal/store Store.AdmitTry 1 token
 internal/store Store.BuildClaimIndexes 1 index-build
 internal/store Store.ClaimActivity 1 token
 internal/store Store.ClaimByBootTokenHash 1 boot-hash

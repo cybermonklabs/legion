@@ -1263,6 +1263,30 @@ func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row in
 	return may, nil
 }
 
+// AdmitTry reads what supervise's launch gate weighs of c's row right before a try starts its
+// process (supervise.TryFacts): the row's state, its generation, the newest start row a stop ended
+// (claims.stopped_start_row), and the status of the record of c's issue, "" where no record holds
+// the issue. It is one read-only statement by the claim's token, and a claim no row holds answers
+// the zero facts, which the gate refuses.
+func (s *Store) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
+	var facts supervise.TryFacts
+	var state string
+	var generation int64
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select c.state, c.generation, c.stopped_start_row,
+			coalesce((select i.status from issues i where i.key = c.issue), '')
+			from claims c where c.token = $1`, string(c.Token)).Scan(&state, &generation, &facts.StoppedStartRow, &facts.IssueStatus)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.TryFacts{}, nil
+	}
+	if err != nil {
+		return supervise.TryFacts{}, fmt.Errorf("read the launch of claim %s: %w", c.Token, err)
+	}
+	facts.State, facts.Generation = supervise.ClaimState(state), uint64(generation)
+	return facts, nil
+}
+
 // StoredClaimMayRunIn is whether the stored claim of token stands in tree and may still hold a
 // process. Its caller can wait for the supervising machine rather than treating no machine as no
 // process. Unlike StoredClaimMayRun, it has no start-row term: no start of another tree runs

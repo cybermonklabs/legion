@@ -430,6 +430,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// The boot's proof that no process of a launch the previous daemon left unfinished runs,
 		// set by its orphan reconciliation (reconcileBootOrphans).
 		BootReconciled: sup.bootReconciled.Load,
+		// The statuses that take an issue out of the workflow, which the launch gate reads of the
+		// issue's record right before every start (supervise's admitTry).
+		LeftWorkflow: record.OutOfWorkflow,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,

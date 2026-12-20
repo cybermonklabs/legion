@@ -257,6 +257,12 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this fake keeps no issue record.
+func (s *relaunchingStore) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, c.Token)
+	return supervise.TryFactsOf(row), err
+}
+
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

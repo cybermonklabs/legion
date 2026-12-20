@@ -2385,6 +2385,12 @@ func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Cla
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this store keeps no issue record.
+func (s *supervisedSandboxStore) AdmitTry(ctx context.Context, c supervise.Claim) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, c.Token)
+	return supervise.TryFactsOf(row), err
+}
+
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim
 	if c.Token != token || !hold.Matches(c.Locator) ||

@@ -4769,6 +4769,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
 		}
+		// A stop written after this row was recorded on the claim ended the start where its launch
+		// was to be made (supervise's launch gate, ErrStartStopped): the row launches nothing and is
+		// finished, as StartedBy's own refusal of it finishes it.
+		if errors.Is(brought, supervise.ErrStartStopped) {
+			r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
+				"issue", issue.Key, "role", payload.Role, "error", brought)
+			return nil
+		}
 		if brought != nil {
 			return brought
 		}

@@ -17,6 +17,7 @@ go_library(
         "end.go",
         "endedwork.go",
         "gate.go",
+        "launchgate.go",
         "lifecycle.go",
         "machine.go",
         "outcome.go",

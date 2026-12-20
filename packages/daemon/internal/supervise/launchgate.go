@@ -1,0 +1,92 @@
+package supervise
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// TryFacts is what the launch gate reads of a claim's row right before a try of its launch starts
+// a process (Store.AdmitTry, admitTry): the row's state and generation, the newest start row a
+// stop ended (Claim.StoppedStartRow), and the status of the record of the claim's issue, "" where
+// no record holds the issue (an operator's spawn of an issue the workflow never made, the project
+// controller's claim).
+type TryFacts struct {
+	State           ClaimState
+	Generation      uint64
+	StoppedStartRow int64
+	IssueStatus     string
+}
+
+// TryFactsOf is what a row holding c answers, with no record of its issue: a store that keeps the
+// claim's own row and no issue records answers it (a store of claims alone, a test's).
+func TryFactsOf(c Claim) TryFacts {
+	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow}
+}
+
+// admitTry is the launch gate: every try of every launch passes it right before it starts its
+// process (launchTries, start), after the try's write, its backoff, the project's pause, its issue
+// pod's gate or that gate's grant, and the stop of the process it replaces. It reads the claim's
+// row once (Store.AdmitTry, on the claim-write bound) and lets the try start only where:
+//
+//   - the row is still launching at the try's generation: an end the store holds since the try was
+//     written, a stop during a pod-grant wait among them, leaves the row queued;
+//   - the launch is not of a workflow start (Claim.Start) whose start row (Claim.LastStartRow) a
+//     stop has ended (Claim.StoppedStartRow, as the row or memory holds it): a person's retry, a
+//     fresh session and an operator's spawn carry no start and are fenced by nothing, so a person
+//     can always start again what a stop ended (dispatch://INFRA-956 R3);
+//   - the claim's issue is in the workflow (Deps.LeftWorkflow over the status its record holds),
+//     or the claim holds a task of work its issue still holds (pendingWorkHolds).
+//
+// A try it refuses starts nothing and ends the claim's session (ended), queued: a fenced start
+// answers ErrStartStopped, which its outbox row finishes without acting on, and an issue that
+// left the workflow answers ErrStartLeft, as every start whose work its issue left does
+// (startLeft). A read that fails starts nothing either and is tried again at the probe interval,
+// unless the try's own context ended (relaunchAtProbe, as tryUnwritten does), and answers the
+// store's failure as one it did not answer (storeUnanswered).
+//
+// The latch of a launch the previous daemon left unfinished (Deps.BootReconciled) is not asked
+// here: the boot relaunches such a claim only once its reconciliation has set the latch, the
+// rebuild arms such a relaunch only with the latch set (rebuild), and the latch is never cleared.
+func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) {
+	reading, cancel := m.bounded(starting)
+	facts, err := m.deps.Store.AdmitTry(reading, m.current())
+	cancel()
+	if err != nil {
+		return false, m.tryUnread(starting, l, "supervise: the read of the claim's row before its start failed; the try starts nothing", err)
+	}
+	switch fence := max(facts.StoppedStartRow, m.claim.StoppedStartRow); {
+	case facts.State != StateLaunching || facts.Generation != m.claim.Generation:
+		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and the claim's session ends",
+			"generation", m.claim.Generation, "stored", facts.State, "storedGeneration", facts.Generation)
+		return false, m.ended(starting, daemonEnd, stopOwed)
+	case m.claim.Start != (StartWork{}) && fence > 0 && m.claim.LastStartRow <= fence:
+		m.log.Info("supervise: a stop ended the start row this launch serves; the try starts nothing and the claim's session ends",
+			"generation", m.claim.Generation, "startRow", m.claim.LastStartRow, "stoppedStartRow", fence)
+		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
+			m.claim.LastStartRow, m.claim.Token, fence, ErrStartStopped)
+		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
+	case facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
+		holds, err := m.pendingWorkHolds(starting)
+		if err != nil {
+			return false, m.tryUnread(starting, l, "supervise: the read of whether the task the claim holds is still its work failed, where its issue left the workflow; the try starts nothing", err)
+		}
+		if !holds {
+			return false, m.startLeft(starting, fmt.Errorf("launch of %s, whose issue %s left the workflow (%s): %w",
+				m.claim.Token, m.claim.Issue, facts.IssueStatus, ErrStartLeft))
+		}
+	}
+	return true, nil
+}
+
+// tryUnread ends a try whose gate could not read what it weighs (admitTry): nothing starts, the
+// claim stays launching with no process, and the launch is tried again at the probe interval
+// unless the try's own context ended, as a try whose write the store did not take is
+// (tryUnwritten). It answers err as one the store did not answer (storeUnanswered).
+func (m *Machine) tryUnread(starting context.Context, l launchTry, line string, err error) error {
+	if starting.Err() == nil {
+		m.log.Warn(line+"; trying the launch again at the probe interval", "generation", m.claim.Generation, "error", err)
+		m.relaunchAtProbe(l)
+	}
+	return storeUnanswered{err}
+}

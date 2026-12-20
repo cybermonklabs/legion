@@ -1165,6 +1165,9 @@ type Store interface {
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
 	CheckLaunch(ctx context.Context, c Claim) error
+	// AdmitTry reads what the launch gate weighs of c's row right before a try of its launch starts
+	// a process (admitTry): one read of the claim's row and its issue's record, and nothing written.
+	AdmitTry(ctx context.Context, c Claim) (TryFacts, error)
 	PutClaim(ctx context.Context, c Claim) error
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	// PutClaimAndDelivery writes both in one transaction: a confirmation records the claim and
@@ -1722,6 +1725,10 @@ type Deps struct {
 	// launches such a claim, and a rebuild over a row that names one arms no relaunch (rebuild).
 	// nil reads as set: a machine no boot holds back, a test's among them.
 	BootReconciled func() bool
+	// LeftWorkflow says whether an issue's record status takes the issue out of the workflow
+	// (record.OutOfWorkflow), which the launch gate reads of the status its store read answers
+	// (admitTry, TryFacts.IssueStatus). nil takes no status out: no issue's status holds a launch.
+	LeftWorkflow func(status string) bool
 }
 
 func (d Deps) check() error {
@@ -4997,6 +5004,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 						"generation", m.claim.Generation, "error", err)
 				}
 			}
+		}
+		// The launch gate reads the claim's row once more right before the start, after every wait
+		// above, and a try it refuses starts nothing and gives its issue pod's start on (admitTry).
+		if admitted, err := m.admitTry(starting, l); !admitted {
+			m.awaitsPod = nil
+			m.podStartFailed(hold)
+			return err
 		}
 		loc, way, specRepository, err := m.start(starting, token)
 		// The try settles the wait for a pod's round that this launch may retry: a refusal for
