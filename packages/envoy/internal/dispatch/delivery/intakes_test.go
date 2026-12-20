@@ -31,7 +31,10 @@ import (
 // The intakes run by the row's tuning, which holds production's values (tuningFor, newIntakeTuning),
 // and on a fake clock the row sets on it and moves (intakeTuning.clock, which startIntakes gives
 // both intakes): the job intake reads a run's jobs once its burst goes quiet, jobQuiet on that clock
-// after the event, and the row moves the clock there once the read is armed.
+// after the event, and the row moves the clock there once the read is armed. So this row does not
+// hold the tuning StartIntakes passes: TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning
+// runs StartIntakes itself and holds that the durable it creates carries production's ack wait and
+// max_ack_pending.
 func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -154,8 +157,15 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	}
 }
 
-// StartIntakes creates a push-bound delivery durable and stops both intakes after cancellation.
-func TestStartIntakesCreatesAndStopsTheDeliveryDurable(t *testing.T) {
+// TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning: StartIntakes runs both intakes by
+// production's tuning (newIntakeTuning), so the delivery durable its intake creates carries
+// production's ack wait, intakeMaxAckPending message timeouts (intakeMessageTimeout) plus
+// intakeAckLanding, and production's max_ack_pending, intakeMaxAckPending. The other rows run the
+// intakes through startIntakes, by a tuning of their own, so a StartIntakes that handed its intakes
+// another tuning would pass them, and fails here. StartIntakes' intakes run on the real clock, and
+// the row waits for no timer of theirs: it waits for the durable to be push-bound, reads it, then
+// ends ctx and waits for the intakes' stop to return.
+func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -176,6 +186,7 @@ func TestStartIntakesCreatesAndStopsTheDeliveryDurable(t *testing.T) {
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
 
+	var delivery *natsgo.ConsumerInfo
 	var state string
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -183,11 +194,18 @@ func TestStartIntakesCreatesAndStopsTheDeliveryDurable(t *testing.T) {
 			state = err.Error()
 			return false
 		}
-		state = fmt.Sprintf("push_bound=%t", info.PushBound)
+		delivery, state = info, fmt.Sprintf("push_bound=%t", info.PushBound)
 		return info.PushBound
 	}, func() string {
 		return "the delivery durable StartIntakes' intake creates is not push-bound: " + state
 	})
+	if got, want := delivery.Config.AckWait, time.Duration(intakeMaxAckPending)*intakeMessageTimeout+intakeAckLanding; got != want {
+		t.Errorf("the delivery durable StartIntakes created waits %s for an acknowledgement, want %s: production's tuning", got, want)
+	}
+	if got := delivery.Config.MaxAckPending; got != intakeMaxAckPending {
+		t.Errorf("the delivery durable StartIntakes created has max_ack_pending %d, want %d: production's tuning", got, intakeMaxAckPending)
+	}
+
 	cancel()
 	testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 }
