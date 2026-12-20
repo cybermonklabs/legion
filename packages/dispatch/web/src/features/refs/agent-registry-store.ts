@@ -89,9 +89,10 @@ class RegistryPage extends Subscribed {
   #stale = false;
   #telling = false;
   #awaiting = 0;
-  // Each view's chunk array, built once and kept until a cut changes one of its chunks, since
-  // `chunksOf` runs on each query cache event a settling reader follows (`useRegistrySettled`).
+  // Stable chunk arrays prevent external-store readers from seeing a change on every snapshot.
   #views = new Map<string, readonly (readonly string[])[]>();
+  // The views the cut before this one answered (`chunksOf`).
+  #earlierViews = new Map<string, readonly (readonly string[])[]>();
   // Readers of the polling mode must not subscribe to every change in page membership.
   readonly full = new ReaderCount();
   #statesReaders = 0;
@@ -183,7 +184,14 @@ class RegistryPage extends Subscribed {
     const view = ordered.join(",");
     let chunks = this.#views.get(view);
     if (chunks === undefined) {
-      chunks = ordered.map((index) => this.#chunks[index] ?? []);
+      const next = ordered.map((index) => this.#chunks[index] ?? []);
+      // A cut that left this reader's chunks as they were answers the array it answered before,
+      // so a name joining another chunk draws no reader of this one again.
+      const earlier = this.#earlierViews.get(view);
+      chunks =
+        earlier?.length === next.length && earlier.every((chunk, index) => chunk === next[index])
+          ? earlier
+          : next;
       this.#views.set(view, chunks);
     }
     return chunks;
@@ -239,11 +247,9 @@ class RegistryPage extends Subscribed {
     if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
     this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
+    this.#earlierViews = this.#views;
+    this.#views = new Map();
     this.#poll = { ...this.#poll, chunks };
-    for (const [view, held] of this.#views) {
-      const indices = view === "" ? [] : view.split(",").map(Number);
-      if (!held.every((chunk, at) => chunk === chunks[indices[at]])) this.#views.delete(view);
-    }
   }
 }
 
