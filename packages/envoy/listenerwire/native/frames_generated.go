@@ -67,6 +67,7 @@ const (
 	HeaderOriginSubject                          = "Envoy-Origin-Subject"
 	HeaderOriginProject                          = "Envoy-Origin-Project"
 	HeaderMailboxStreamID                        = "Envoy-Mailbox-Stream-Id"
+	HeaderMailboxPredecessor                     = "Envoy-Mailbox-Predecessor"
 	HeaderSourceStreamID                         = "Envoy-Source-Stream-Id"
 	HeaderSourceSeq                              = "Envoy-Source-Seq"
 	HeaderRolePredecessor                        = "Envoy-Role-Predecessor"
