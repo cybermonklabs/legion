@@ -32,6 +32,17 @@ func (s *Store) DayTreeChecks(ctx context.Context, repo string, day time.Time) (
 	})
 }
 
+func queueEntriesOf(rows []queueEntryRow) []mergebot.QueueEntry {
+	if rows == nil {
+		return nil
+	}
+	entries := make([]mergebot.QueueEntry, len(rows))
+	for i, r := range rows {
+		entries[i] = mergebot.QueueEntry{Number: r.Number, Head: r.Head, Position: r.Position}
+	}
+	return entries
+}
+
 // DayStagingLeft answers departures of stagings started on the day. The tell joins
 // on the full identity: another head, repository or staging is not this departure.
 func (s *Store) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {

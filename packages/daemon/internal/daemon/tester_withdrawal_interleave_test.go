@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // inFlightBoard is closeWaitBoard whose next upload, where during is set, waits for during to run
@@ -67,7 +68,7 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 			const reasonB = "tester-reason-B: fixed in the retro"
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			seeded := tc.issue
 			seeded.Key, seeded.Repo, seeded.DefaultBranch, seeded.GitHubRepo = key, "acme/widgets", "main", "acme/widgets"
 			seeded.Project, seeded.Tree, seeded.Title, seeded.Generation, seeded.Rank = "LEGION", key, "Workflow", 3, "U"
@@ -111,7 +112,7 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 				}
 			}
 			board := &inFlightBoard{closeWaitBoard: &closeWaitBoard{outboxDispatch: &outboxDispatch{}}}
-			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, dispatchProject: "LEGION", now: time.Now}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			drain := func() int {
 				t.Helper()
 				rows, err := runner.listDue(ctx, key, []record.OutboxKind{record.OutboxKindCloseWaitPublish}, time.Now().UTC())

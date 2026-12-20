@@ -19,7 +19,7 @@ import (
 
 // The stops of the deploys of the stored fields of priority_members, of the lock's order and of the
 // stored order. The runner commits each migration in its own transaction, in version order, and the
-// release before serves the whole time (cmd/dispatch/README.md, "Database migrations"), so the
+// release before serves the whole time (internal/dispatch/store/README.md), so the
 // schema after each migration's commit is one that writes run on until the next migration commits.
 // No such stop may let two transactions of one session deadlock on priority_members_lock and the
 // session's title row.
@@ -135,7 +135,8 @@ func (s deployStop) fireBehind(t *testing.T, ctx context.Context, holder, waiter
 // does, and then asserts priority on asserted, in tx. The event's insert comes before the assert,
 // whose twin marks the transaction: the order in which a title that took the lock at the insert
 // would take it shared. events_session_title is deferred, so at the commit it reads the mark the
-// later write set (cmd/dispatch/README.md, the paragraphs of the lock of priority_members).
+// later write set (store/migrations/20261206010101_priority_members_fields_trigger.up.sql,
+// the lock comment).
 func moveAppendAssert(t *testing.T, ctx context.Context, tx pgx.Tx, moved, asserted, priority string) {
 	t.Helper()
 	lockOrderExec(t, ctx, tx, "move the status of "+moved, `update issues set status = 'in_progress', updated_at = now() where key = $1`, moved)
