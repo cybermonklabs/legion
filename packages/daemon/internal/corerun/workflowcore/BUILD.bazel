@@ -41,6 +41,7 @@ go_test(
         "acceptance_handoff_test.go",
         "agent_snapshot_test.go",
         "agent_test.go",
+        "applied_report_test.go",
         "carriers_test.go",
         "close_holds_test.go",
         "closers_test.go",
