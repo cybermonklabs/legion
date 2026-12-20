@@ -4,7 +4,7 @@ import { actorText } from "../actor-text";
 
 describe("actorText", () => {
   test("a person's own write is the person, and their agent's write names the agent", () => {
-    const person: Actor = { kind: "user", id: "ana@example.com" };
+    const person: Actor = {   kind:"user",id: 'ana@example.com' };
     expect(actorText(person)).toBe("user ana@example.com");
     expect(actorText({ ...person, act: { session: "0123456789abcdef" } })).toBe(
       "user ana@example.com, acting through session 0123456789abcdef"
