@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,10 +61,12 @@ var mainIssueRows = []string{
 // and score: the related-item check's keyword stage (R1), the duplicate check's scores (R2), the
 // related-terms probe (R4) and the term statistics' items (R6). The rows hold a spec-only hit, a
 // title hit, a done issue, an issue of another project, a stale stored vector and a spec row near
-// the tsvector limit (crafted: a null spec row beside a whole row), and are compared in three
-// states: before the cutover, after it with one row narrowed and the rest whole, and after the
-// narrowing.
-func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing(t *testing.T) {
+// the tsvector limit (crafted: a null spec row beside a whole row), and are compared in four
+// states: before the cutover, after it with one row narrowed and the rest whole, after the
+// narrowing, and after issue-search-widen with a spec version its swap catches up, where main's
+// statements, a build before this one's, read the rows as they stand: each holds its whole vector,
+// the stale one as it was stored.
+func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -107,7 +110,7 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing
 	items := func(statement string) string {
 		return `select coalesce(search::text, '<null>') from (` + strings.ReplaceAll(statement, "{project}", "$1::text") + `) items`
 	}
-	compare := func(state string) {
+	compare := func(state string, mainRows []string) {
 		t.Helper()
 		for _, reader := range []struct {
 			name              string
@@ -132,10 +135,10 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing
 			var got, want []string
 			if reader.uncapped {
 				got = readStatementAnswer(t, ctx, database, reader.statement, reader.arguments, nil).uncapped
-				want = readStatementAnswer(t, ctx, database, reader.oracle, main, mainIssueRows).rows
+				want = readStatementAnswer(t, ctx, database, reader.oracle, main, mainRows).rows
 			} else {
 				got = documentSearchRows(t, ctx, database, reader.statement, reader.arguments, nil)
-				want = documentSearchRows(t, ctx, database, reader.oracle, main, mainIssueRows)
+				want = documentSearchRows(t, ctx, database, reader.oracle, main, mainRows)
 				slices.Sort(got)
 				slices.Sort(want)
 			}
@@ -148,7 +151,7 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing
 		}
 	}
 
-	compare("before the cutover")
+	compare("before the cutover", mainIssueRows)
 	noEarlier := func(context.Context, store.Queryer) (bool, error) { return false, nil }
 	for step := 0; ; step++ {
 		got, err := database.StepIssueSpecSearch(ctx, noEarlier)
@@ -164,7 +167,7 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing
 	}
 	exec("narrow EQL-1 alone, as a narrowing batch does", `update issues i set search = issue_head_vector(i.key, i.title)
 		from issue_spec_search s where s.issue_key = i.key and i.key = 'EQL-1' and i.search = issue_head_vector(i.key, i.title) || s.search`)
-	compare("after the cutover, EQL-1 narrowed and the rest whole")
+	compare("after the cutover, EQL-1 narrowed and the rest whole", mainIssueRows)
 	for step := 0; ; step++ {
 		got, err := database.StepIssueSpecSearch(ctx, noEarlier)
 		if err != nil {
@@ -198,5 +201,28 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsBeforeDuringAndAfterTheNarrowing
 	if !slices.Equal(whole, []string{"EQL-4", "EQL-5"}) {
 		t.Fatalf("after the narrowing %v are narrowed and %v whole; want the stale EQL-4 and the near-limit EQL-5 alone whole", narrowed, whole)
 	}
-	compare("after the narrowing")
+	compare("after the narrowing", mainIssueRows)
+	exec("save a spec version of EQL-2 the widen's swap catches up", `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, 2, 'The north wind blows.', '[]' from artifacts a where a.issue_key = 'EQL-2' and a.is_primary`)
+	for step := 0; ; step++ {
+		got, err := database.StepIssueSearchWiden(ctx)
+		if err != nil && !errors.Is(err, store.ErrIssueSpecSearchBusy) {
+			t.Fatalf("step the widen: %v", err)
+		}
+		if got.Done {
+			break
+		}
+		if step > 100 {
+			t.Fatal("the widen never ended")
+		}
+	}
+	var other []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(key order by key), '{}') from issues
+		where search is distinct from issue_search_vector(key, title, issue_embedding_spec(key))`).Scan(&other); err != nil {
+		t.Fatalf("compare the widened rows: %v", err)
+	}
+	if !slices.Equal(other, []string{"EQL-4"}) {
+		t.Errorf("after the widen %v hold a vector other than their whole one; want the stale EQL-4 alone, kept as stored", other)
+	}
+	compare("after the widen, its rows read as stored", nil)
 }

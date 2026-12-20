@@ -63,16 +63,27 @@ type owedIssueSearch struct {
 	lexemes   int64
 }
 
-// owedIssueSearchDue is the due owed writes, oldest first.
+// IssueSearchWholeRewriteBound is the single-row lexeme bound: the most spec lexemes of an issue
+// whose row the owed writes rewrite whole before the cutover, the largest count at which each issue
+// write of a whole row (title, status, assignee, rank, priority, parent) and the whole rewrite of
+// that row alone measured under 5 s cold, wall and charged at 0.687 ms a read (5,493 lexemes: the
+// title write 4.9 s charged; at 5,997 the title and parent writes passed 5.1 s). A wider issue stays
+// owed its whole rewrite, its row whole at the spec it last held, which a build before
+// 20261220105300 matches as it did, until the cutover settles the row to its head.
+const IssueSearchWholeRewriteBound = 5493
+
+// owedIssueSearchDue is the due owed writes, oldest first: before the cutover no whole rewrite of
+// an issue over the single-row bound, which waits for the cutover.
 const owedIssueSearchDue = `
 	select issue_key, part, lexemes from issue_search_owed
-	where next_attempt_at <= now()
+	where next_attempt_at <= now() and (part = 'spec' or lexemes <= $2 or issue_spec_search_cut())
 	order by next_attempt_at, issue_key, part
 	limit $1`
 
-// owedIssueSearchClaim takes the owed rows of the batch, with the owed_at each holds now.
+// owedIssueSearchClaim takes the owed rows of the batch, with the owed_at and the lexeme count each
+// holds now.
 const owedIssueSearchClaim = `
-	select o.issue_key, o.part, o.owed_at
+	select o.issue_key, o.part, o.owed_at, o.lexemes
 	from issue_search_owed o
 	join unnest($1::text[], $2::text[]) as c(issue_key, part) using (issue_key, part)
 	for update of o skip locked`
@@ -105,6 +116,13 @@ const issueSearchSettle = `
 	      where i.key = any($1::text[]) and (s.search is null or issue_search_whole(i.search))) v
 	where i.key = v.key and i.search is distinct from v.search`
 
+// issueSearchWidenWrite writes each issue's whole vector, from its current key, title and newest
+// spec, into search_whole, the column issue-search-widen rebuilds (StepIssueSearchWiden): the
+// catch-up of a spec version saved while it runs.
+const issueSearchWidenWrite = `
+	update issues set search_whole = issue_search_vector(key, title, issue_embedding_spec(key))
+	where key = any($1::text[])`
+
 // owedIssueSearchDone deletes the owed rows the batch wrote, each only at the owed_at its claim
 // read, so a version written since keeps its issue owed.
 const owedIssueSearchDone = `
@@ -113,8 +131,10 @@ const owedIssueSearchDone = `
 	where o.issue_key = c.issue_key and o.part = c.part and o.owed_at = c.owed_at`
 
 // WriteOwedIssueSearch writes one batch of the writes spec versions owe their issues
-// (issue_search_owed): before the cutover each 'issue' row's whole vector and each 'spec' row, after
-// it each spec row and its issue row's head. Each write computes from the issue's current key,
+// (issue_search_owed): before the cutover each 'issue' row's whole vector, where its spec holds no
+// more than the single-row bound's lexemes (IssueSearchWholeRewriteBound), and each 'spec' row;
+// after it each spec row and its issue row's head; and while issue-search-widen rebuilds the whole
+// vectors, each issue's search_whole too. Each write computes from the issue's current key,
 // title and newest spec, so repeated versions coalesce into one write and none written later is
 // lost. The batch holds its issues' owner locks before it begins (Pool.RunHolding), the locks every
 // writer of an issue or of its primary document takes, so it waits for them outside its
@@ -123,7 +143,7 @@ const owedIssueSearchDone = `
 // (ErrIssueSpecSearchBusy). A batch that dies rolls back whole and leaves its rows due.
 // It answers how many owed rows it wrote and whether more were due than it read.
 func (s *Store) WriteOwedIssueSearch(ctx context.Context) (written int, more bool, err error) {
-	rows, err := s.Pool.Query(ctx, owedIssueSearchDue, issueSpecSearchCandidates)
+	rows, err := s.Pool.Query(ctx, owedIssueSearchDue, issueSpecSearchCandidates, IssueSearchWholeRewriteBound)
 	if err != nil {
 		return 0, false, fmt.Errorf("read the due issue search writes: %w", err)
 	}
@@ -170,8 +190,7 @@ func (s *Store) WriteOwedIssueSearch(ctx context.Context) (written int, more boo
 // writeOwedIssueSearch is the transaction of WriteOwedIssueSearch over the owed rows keys and parts
 // name, pairwise.
 func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) (int, error) {
-	var cut bool
-	if err := tx.QueryRow(ctx, issueSpecSearchBounds+`, issue_spec_search_cut()`).Scan(nil, nil, nil, &cut); err != nil {
+	if _, err := tx.Exec(ctx, issueSpecSearchBounds); err != nil {
 		return 0, err
 	}
 	rows, err := tx.Query(ctx, owedIssueSearchClaim, keys, parts)
@@ -181,10 +200,11 @@ func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) 
 	type claim struct {
 		key, part string
 		owedAt    time.Time
+		lexemes   int64
 	}
 	claimed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
 		var c claim
-		return c, row.Scan(&c.key, &c.part, &c.owedAt)
+		return c, row.Scan(&c.key, &c.part, &c.owedAt, &c.lexemes)
 	})
 	if err != nil || len(claimed) == 0 {
 		return 0, err
@@ -193,8 +213,13 @@ func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) 
 	for i, c := range claimed {
 		claimedKeys[i] = c.key
 	}
+	// The cutover and the widen are read in the statement that takes its lock on issues: the widen's
+	// swap, which renames search_whole, locks issues whole, so it commits before this read or after
+	// this transaction.
 	var existing []string
-	if err := tx.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where key = any($1::text[])`, claimedKeys).Scan(&existing); err != nil {
+	var cut, widening bool
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(key), '{}'), issue_spec_search_cut(), issue_search_widening()
+		from issues where key = any($1::text[])`, claimedKeys).Scan(&existing, &cut, &widening); err != nil {
 		return 0, err
 	}
 	gone := map[string]bool{}
@@ -204,30 +229,34 @@ func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) 
 	for _, key := range existing {
 		delete(gone, key)
 	}
-	var whole, spec, settle []string
+	var whole, spec, settle, rebuilt []string
 	var doneKeys, doneParts []string
 	var doneAt []time.Time
 	for _, c := range claimed {
-		doneKeys, doneParts, doneAt = append(doneKeys, c.key), append(doneParts, c.part), append(doneAt, c.owedAt)
-		if gone[c.key] {
-			continue
-		}
-		switch {
-		case c.part == "spec":
-			spec = append(spec, c.key)
-			if cut {
+		if !gone[c.key] {
+			switch {
+			case c.part == "spec":
+				spec = append(spec, c.key)
+				if cut {
+					settle = append(settle, c.key)
+				}
+			case cut:
 				settle = append(settle, c.key)
+			case c.lexemes > IssueSearchWholeRewriteBound:
+				continue
+			default:
+				whole = append(whole, c.key)
 			}
-		case cut:
-			settle = append(settle, c.key)
-		default:
-			whole = append(whole, c.key)
+			if widening {
+				rebuilt = append(rebuilt, c.key)
+			}
 		}
+		doneKeys, doneParts, doneAt = append(doneKeys, c.key), append(doneParts, c.part), append(doneAt, c.owedAt)
 	}
 	for _, step := range []struct {
 		statement string
 		keys      []string
-	}{{issueSearchWholeRewrite, whole}, {issueSpecRowsWrite, spec}, {issueSearchSettle, settle}} {
+	}{{issueSearchWholeRewrite, whole}, {issueSpecRowsWrite, spec}, {issueSearchSettle, settle}, {issueSearchWidenWrite, rebuilt}} {
 		if len(step.keys) == 0 {
 			continue
 		}
@@ -374,110 +403,149 @@ func (s *Store) StepIssueSpecSearch(ctx context.Context, earlier func(context.Co
 
 // IssueSearchWidenStep is what one StepIssueSearchWiden did.
 type IssueSearchWidenStep struct {
-	// Refused is the step that refused the cutover. Owed is the narrowed issues an owing batch
-	// recorded owed their whole vector, Skipped the ones it left in its retry list because a writer
-	// held their owner. Written is the owed rows a batch of the owed writes wrote whole. Reset is
-	// the projects whose term snapshot the last step cleared, after which the widen is Done.
-	Refused       bool
-	Owed, Skipped int
-	Written       int
-	Reset         int64
-	Done          bool
+	// Started is the step that added search_whole. Rebuilt is the issues a rebuild batch wrote it
+	// for, Skipped the ones it left in its retry list because a writer held their owner. Indexed is
+	// the step that built search_whole's GIN. Waiting is a swap left for a later step because more
+	// spec lexemes are owed than its transaction catches up. Swapped is the step that made
+	// search_whole the issues' search column; Refused a step that refused the cutover, the swap or a
+	// widen before any cutover. Done is the widen's end, the step that dropped the old column or found
+	// nothing to do.
+	Started          bool
+	Rebuilt, Skipped int
+	Indexed, Waiting bool
+	Swapped, Refused bool
+	Done             bool
 }
 
-// issueSearchWidenState locks the state row without waiting and reads where the widen stands:
-// whether the cutover is refused and clear, and the owing pass's cursor, retry list and end.
+// issueSearchWidenState locks the state row without waiting and reads where the widen stands: the
+// cutover, its refusal, the rebuild (search_whole kept since widen_started_at; its cursor, retry list
+// and end), whether search_whole's GIN is built and valid (null where none stands), and whether the
+// swap left the old column to drop.
 const issueSearchWidenState = `
-	select cut_refused_at is not null and cut_at is null, widen_cursor, widen_retry, widened_at is not null
+	select cut_at is not null, cut_refused_at is not null, widen_started_at is not null, widen_cursor, widen_retry,
+		widened_at is not null, (select indisvalid from pg_index where indexrelid = to_regclass('issues_search_whole')),
+		exists (select from pg_attribute where attrelid = 'issues'::regclass and attname = 'search_narrow' and not attisdropped)
 	from issue_spec_search_state for no key update nowait`
 
-// issueSearchWidenRefuse refuses the cutover and clears it, so the issues trigger and the owed
-// writes write every issue row whole again and no step narrows one, and starts the owing pass and
-// the narrowing over.
-const issueSearchWidenRefuse = `
-	update issue_spec_search_state set cut_refused_at = coalesce(cut_refused_at, now()), cut_at = null,
-		narrow_cursor = '', narrow_retry = '{}', narrowed_at = null,
-		widen_cursor = '', widen_retry = '{}', widened_at = null`
+// issueSearchWidenFill writes the whole vector of each issue of the batch whose search_whole is
+// null: a row that holds weight C as it stands, which is what a build before 20261220105300 read
+// of it, else issue_search_vector from its current key, title and newest spec. One the issues
+// trigger or the owed writes wrote since the rebuild began is current.
+const issueSearchWidenFill = `
+	update issues set search_whole = case when issue_search_whole(search) then search
+		else issue_search_vector(key, title, issue_embedding_spec(key)) end
+	where key = any($1::text[]) and search_whole is null`
 
-// issueSearchWidenOwe records each issue of the batch whose row holds no weight C owed its whole
-// vector (part 'issue'), where its spec row holds a word or a spec version still owes it: the owed
-// writes, the cutover refused, rewrite it whole from its current key, title and newest spec. An
-// issue whose spec holds no word has a head that is its whole vector.
-const issueSearchWidenOwe = `
-	insert into issue_search_owed as o (issue_key, part, lexemes, owed_at, next_attempt_at)
-	select i.key, 'issue', coalesce(length(s.search), 0), now(), now()
-	from issues i left join issue_spec_search s on s.issue_key = i.key
-	where i.key = any($1::text[]) and not issue_search_whole(i.search)
-		and (length(s.search) > 0 or exists (select from issue_search_owed w where w.issue_key = i.key))
-	on conflict (issue_key, part) do update
-		set lexemes = excluded.lexemes,
-			owed_at = greatest(excluded.owed_at, o.owed_at + interval '1 microsecond'),
-			next_attempt_at = excluded.next_attempt_at`
+// issueSearchWidenCatchUp writes search_whole for each issue still owed a write of its spec: the
+// spec versions saved since the owed writes last ran.
+const issueSearchWidenCatchUp = `
+	update issues set search_whole = issue_search_vector(key, title, issue_embedding_spec(key))
+	where key in (select issue_key from issue_search_owed)`
+
+// issueSearchWidenSearchTriggers reads the definition of each trigger on issues whose column list
+// names search: a trigger's column list holds the column's number, so the swap drops each and
+// creates it again once search names the rebuilt column.
+const issueSearchWidenSearchTriggers = `
+	select t.tgname, pg_get_triggerdef(t.oid)
+	from pg_trigger t join pg_attribute a on a.attrelid = t.tgrelid and a.attname = 'search'
+	where t.tgrelid = 'issues'::regclass and not t.tgisinternal and a.attnum = any(t.tgattr::int2[])`
+
+// issueSearchWidenRefuse ends the rebuild and refuses the cutover and clears it, so the issues
+// trigger and the owed writes write every issue row whole again and no step narrows one; the
+// narrowing starts over at a later cutover.
+const issueSearchWidenRefuse = `
+	update issue_spec_search_state set cut_at = null, cut_refused_at = coalesce(cut_refused_at, now()),
+		widen_started_at = null, narrow_cursor = '', narrow_retry = '{}', narrowed_at = null`
+
+// issueSearchWidenIndexLock is the session lock one widen holds while it builds search_whole's GIN,
+// so a second run drops no index the first is building.
+const issueSearchWidenIndexLock = `hashtextextended('issue_search_widen_index', 0)`
 
 // issueSearchTermsReset clears the term snapshot of each project with an issue that has a spec row,
 // so the next term pass of either build counts the project in full. The cutover runs it: a pass
 // composes an issue's old vector from its head and its spec row only after the cutover, and a
 // window of queue rows written on both sides of it would hold an issue's first spec save before it
-// read as a narrowed head. The widen runs it last: a queue row of its whole rewrites describes a
-// narrowed issue's old vector as its head alone, which a build before 20261220105300, and this one
-// once the cutover is refused, reads as the issue's whole old vector.
+// read as a narrowed head. The widen's swap runs it: a queue row written before it describes an
+// issue's old vector as its head and its spec row's, which a build before 20261220105300, and this
+// one once the cutover is refused, reads as the issue's whole old vector.
 const issueSearchTermsReset = `
 	update search_term_totals t set snapshot = null
 	where t.snapshot is not null and exists (
 		select from issues i join issue_spec_search s on s.issue_key = i.key where i.project_key = t.project_key)`
 
 // StepIssueSearchWiden makes one step of the widen that envoy-dispatch issue-search-widen runs
-// before a rollback past the cutover to a build that reads issues.search alone: it refuses the
-// cutover and clears it; it records owed, in batches the narrowing's stored-bytes budget bounds,
-// each narrowed issue (the state row's widen cursor); the owed writes rewrite each whole
-// (WriteOwedIssueSearch, holding the issues' owners before each batch begins and bounded by the
-// lexeme budget); and once no issue is owed its whole vector it clears the term snapshot of each
-// project with a spec row. Each step is a transaction of its own bounded as the passes' are, so a
-// widen that dies leaves its committed steps and resumes where they end; it can be run again at
-// any time. A state row or a row of a batch held by another transaction answers
-// ErrIssueSpecSearchBusy. Done answers a step that found no issue owed and cleared the snapshots.
+// before a rollback past the cutover to a build that reads issues.search alone. It rebuilds each
+// issue's whole vector online in a new column, search_whole, with no index while it is filled: the
+// first step adds it and sets widen_started_at, from when the issues trigger writes it at each key
+// and title write and the owed writes at each spec version's (the catch-up); rebuild batches then
+// fill it above the state row's widen cursor, bounded by the fill's budget and trying each issue's
+// owner, as the fill's batches are; a step outside any transaction builds its GIN (create index
+// concurrently, under a session lock no second run takes); and the swap, one transaction that
+// locks issues whole, writes search_whole for each issue still owed a spec version (where their
+// spec lexemes are within the lexeme budget; else the step runs a batch of the owed writes and
+// leaves the swap for a later one: Waiting), makes it the search column and its GIN issues_search
+// (the triggers whose column list names search created again), refuses the cutover and clears it,
+// and clears the term snapshots
+// (issueSearchTermsReset). The last step drops the old column, search_narrow. Before any cutover,
+// with every row whole, the one step refuses the cutover. Each transaction is bounded as the
+// passes' are (1 ms lock_timeout, 5 s transaction_timeout), so a widen that dies leaves its
+// committed steps and resumes where they end. A lock another transaction holds answers
+// ErrIssueSpecSearchBusy, for the caller to try again.
 func (s *Store) StepIssueSearchWiden(ctx context.Context) (IssueSearchWidenStep, error) {
 	var step IssueSearchWidenStep
-	var widened bool
+	var index, invalid bool
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		step, widened = IssueSearchWidenStep{}, false
+		step, index, invalid = IssueSearchWidenStep{}, false, false
 		if _, err := tx.Exec(ctx, issueSpecSearchBounds); err != nil {
 			return err
 		}
-		var refused bool
+		var cut, refused, started, widened, narrowLeft bool
+		var valid *bool
 		var cursor string
 		var retry []string
-		if err := tx.QueryRow(ctx, issueSearchWidenState).Scan(&refused, &cursor, &retry, &widened); err != nil {
+		if err := tx.QueryRow(ctx, issueSearchWidenState).Scan(&cut, &refused, &started, &cursor, &retry, &widened,
+			&valid, &narrowLeft); err != nil {
 			return err
 		}
 		switch {
-		case !refused:
-			widened = false
-			step.Refused = true
-			_, err := tx.Exec(ctx, issueSearchWidenRefuse)
+		case narrowLeft:
+			step.Done = true
+			_, err := tx.Exec(ctx, `alter table issues drop column search_narrow`)
+			return err
+		case !started && !cut:
+			step.Refused, step.Done = !refused, true
+			_, err := tx.Exec(ctx, `update issue_spec_search_state set cut_refused_at = coalesce(cut_refused_at, now())`)
+			return err
+		case !started:
+			step.Started = true
+			if _, err := tx.Exec(ctx, `alter table issues add column if not exists search_whole tsvector`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update issue_spec_search_state
+				set widen_started_at = now(), widen_cursor = '', widen_retry = '{}', widened_at = null`)
 			return err
 		case !widened:
-			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecNarrowCandidates, IssueSpecSearchNarrowBudget,
-				issueSearchWidenOwe, cursor, retry, "widen")
-			step.Owed, step.Skipped = n, skipped
+			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecNarrowCandidates, issueSpecFillBudget,
+				issueSearchWidenFill, cursor, retry, "widen")
+			step.Rebuilt, step.Skipped = n, skipped
 			return err
-		}
-		var owed bool
-		if err := tx.QueryRow(ctx, `select exists (select from issue_search_owed where part = 'issue')`).Scan(&owed); err != nil {
-			return err
-		}
-		if owed {
+		case valid == nil || !*valid:
+			index, invalid = true, valid != nil
 			return nil
 		}
-		tag, err := tx.Exec(ctx, issueSearchTermsReset)
-		step.Reset, step.Done = tag.RowsAffected(), err == nil
+		waiting, err := issueSearchWidenSwap(ctx, tx)
+		step.Waiting, step.Swapped, step.Refused = waiting, err == nil && !waiting, err == nil && !waiting
 		return err
 	})
-	if err == nil && widened && !step.Done {
-		step.Written, _, err = s.WriteOwedIssueSearch(ctx)
-		if err != nil {
-			return IssueSearchWidenStep{}, err
-		}
+	switch {
+	case err == nil && index:
+		err = s.indexSearchWhole(ctx, invalid)
+		step.Indexed = err == nil
+	case err == nil && step.Waiting:
+		_, _, err = s.WriteOwedIssueSearch(ctx)
+	}
+	if errors.Is(err, ErrIssueSpecSearchBusy) {
+		return IssueSearchWidenStep{}, err
 	}
 	if IsLockNotAvailable(err) {
 		return IssueSearchWidenStep{}, fmt.Errorf("%w: %w", ErrIssueSpecSearchBusy, err)
@@ -486,6 +554,85 @@ func (s *Store) StepIssueSearchWiden(ctx context.Context) (IssueSearchWidenStep,
 		return IssueSearchWidenStep{}, fmt.Errorf("step the issue search widen: %w", err)
 	}
 	return step, nil
+}
+
+// issueSearchWidenSwap is the widen's swap in tx, which holds the state row (StepIssueSearchWiden).
+// It answers true, having changed nothing, where the spec lexemes still owed are more than the
+// lexeme budget its catch-up writes.
+func issueSearchWidenSwap(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var owed int64
+	if err := tx.QueryRow(ctx, `select coalesce(sum(lexemes), 0) from issue_search_owed`).Scan(&owed); err != nil {
+		return false, err
+	}
+	if owed > IssueSpecSearchLexemeBudget {
+		return true, nil
+	}
+	if _, err := tx.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, issueSearchWidenCatchUp); err != nil {
+		return false, err
+	}
+	rows, err := tx.Query(ctx, issueSearchWidenSearchTriggers)
+	if err != nil {
+		return false, err
+	}
+	type trigger struct{ name, definition string }
+	triggers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (trigger, error) {
+		var t trigger
+		return t, row.Scan(&t.name, &t.definition)
+	})
+	if err != nil {
+		return false, err
+	}
+	var statements []string
+	for _, t := range triggers {
+		statements = append(statements, `drop trigger `+pgx.Identifier{t.name}.Sanitize()+` on issues`)
+	}
+	statements = append(statements,
+		`alter table issues rename column search to search_narrow`,
+		`alter table issues rename column search_whole to search`,
+		`alter index issues_search rename to issues_search_narrow`,
+		`alter index issues_search_whole rename to issues_search`)
+	for _, t := range triggers {
+		statements = append(statements, t.definition)
+	}
+	statements = append(statements, issueSearchWidenRefuse, issueSearchTermsReset)
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// indexSearchWhole builds search_whole's GIN as issues_search's (fastupdate off) without blocking
+// a write of issues, first dropping the invalid one a build that died left, under a session lock
+// that keeps a second widen from dropping the index this one builds. Another widen holding the lock
+// answers ErrIssueSpecSearchBusy.
+func (s *Store) indexSearchWhole(ctx context.Context, invalid bool) error {
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	var locked bool
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(`+issueSearchWidenIndexLock+`)`).Scan(&locked); err != nil {
+		return err
+	}
+	if !locked {
+		return ErrIssueSpecSearchBusy
+	}
+	defer func() {
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock(`+issueSearchWidenIndexLock+`)`)
+	}()
+	if invalid {
+		if _, err := conn.Exec(ctx, `drop index concurrently if exists issues_search_whole`); err != nil {
+			return err
+		}
+	}
+	_, err = conn.Exec(ctx, `create index concurrently issues_search_whole on issues using gin (search_whole) with (fastupdate = off)`)
+	return err
 }
 
 // issueSpecSearchBatch is one fill, narrowing or widen batch in tx, which holds the state row: the
