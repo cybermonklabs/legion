@@ -67,11 +67,19 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 	if err := conn.QueryRow(ctx, `select l, count(*)::int from issues, unnest(labels) l group by l order by 2 desc, 1 limit 1`).Scan(&label, &labelCount); err != nil {
 		return nil, nil, fmt.Errorf("read the label most issues hold: %w", err)
 	}
-	var from time.Time
-	var kept int
-	if err := conn.QueryRow(ctx, `with t as (select percentile_disc(0.1) within group (order by updated_at) as f from issues)
-		select t.f, (select count(*)::int from issues where updated_at >= t.f) from t`).Scan(&from, &kept); err != nil {
-		return nil, nil, fmt.Errorf("read the updated_at that keeps nine tenths of issues: %w", err)
+	windows := map[string]string{}
+	for _, w := range []struct {
+		name string
+		at   float64
+	}{{"updated", 0.1}, {"updated50", 0.5}, {"updated10", 0.9}} {
+		var from time.Time
+		var kept int
+		if err := conn.QueryRow(ctx, `with t as (select percentile_disc($1) within group (order by updated_at) as f from issues)
+			select t.f, (select count(*)::int from issues where updated_at >= t.f) from t`, w.at).Scan(&from, &kept); err != nil {
+			return nil, nil, fmt.Errorf("read the updated_at at %v of issues: %w", w.at, err)
+		}
+		windows[w.name] = "updated_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))
+		notes = append(notes, fmt.Sprintf("%s: updated_from=%s keeps %d issues by SQL", w.name, from.UTC().Format(time.RFC3339Nano), kept))
 	}
 	raw, err := os.ReadFile(corpusPath)
 	if err != nil {
@@ -104,25 +112,18 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 			priority, most = v, page.Total
 		}
 	}
-	notes = append(notes,
-		fmt.Sprintf("label=%s is held by %d issues", label, labelCount),
-		fmt.Sprintf("advances=%s: the corpus counts %d issues", advances.ID, advances.Issues),
-		fmt.Sprintf("updated_from=%s keeps %d issues by SQL", from.UTC().Format(time.RFC3339Nano), kept))
-	updated := "updated_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))
+	notes = append(notes, fmt.Sprintf("label=%s is held by %d issues", label, labelCount), fmt.Sprintf("advances=%s: the corpus counts %d issues", advances.ID, advances.Issues))
+	_ = priority
+	labelQuery := "&label=" + url.QueryEscape(label)
+	// The window groups alone (INFRA-7641 measurement of the windowed form): each window, alone
+	// and with label=.
 	forms := []filterForm{
-		{"none", ""},
-		{"open", "open=true"},
-		{"label", "label=" + url.QueryEscape(label)},
-		{"priority", "priority=" + priority},
-		{"priority-none", "priority=none"},
-		{"priority-all", "priority=0&priority=1&priority=2&priority=3&priority=none"},
-		{"priority-levels", "priority=0&priority=1&priority=2&priority=3"},
-		{"advances", "advances=" + url.QueryEscape(advances.ID)},
-		{"advances-all", "advances=none&advances=any"},
-		{"advances-any", "advances=any"},
-		{"updated", updated},
-		{"updated-label", updated + "&label=" + url.QueryEscape(label)},
-		{"route-no-holder", "route_status=no_holder"},
+		{"updated", windows["updated"]},
+		{"updated-label", windows["updated"] + labelQuery},
+		{"updated50", windows["updated50"]},
+		{"updated50-label", windows["updated50"] + labelQuery},
+		{"updated10", windows["updated10"]},
+		{"updated10-label", windows["updated10"] + labelQuery},
 	}
 	return forms, notes, nil
 }
