@@ -611,7 +611,18 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", source.origin.URL(issue.repository)}, fetchRefs)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"})
+	// A virtual provision that stopped before its commit-history step (virtual.go) left its clone
+	// with a shallow boundary, and the release's read of a checkout on it would then fail on every
+	// commit of work it finds (historyWhole). That clone's fetch here makes its history whole, with
+	// no blob, as the virtual provision's own fetches take none. A clone no virtual provision made
+	// takes the fetch it always has.
+	if half, err := halfBuiltVirtualClone(ctx, run, gitDir, cloneDir); err != nil {
+		return 0, 0, nil, err
+	} else if half {
+		argv = append(argv, "--unshallow", "--filter=blob:none")
+	}
+	argv = slices.Concat(argv, []string{source.origin.URL(issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -641,6 +652,21 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
 }
 
+// halfBuiltVirtualClone is whether the clone whose git directory is gitDir is a virtual
+// provision's (remote.origin.promisor, which provisionVirtual sets and no other fill does) with a
+// shallow boundary still in it.
+func halfBuiltVirtualClone(ctx context.Context, run Runner, gitDir, cloneDir string) (bool, error) {
+	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
+		return false, err
+	}
+	read := []string{"git", "--git-dir=" + gitDir, "config", "--get", "remote.origin.promisor"}
+	result, err := runCommand(ctx, run, read, isolatedGitConfig, cloneDir)
+	if err := answered(read, result, err); err != nil {
+		return false, err
+	}
+	return result.ExitCode == 0 && strings.TrimSpace(result.Stdout) == "true", nil
+}
+
 // movedRemoteRefs is how many of origin's remote-tracking refs a fetch made, moved or deleted:
 // the count the fill's log line reports.
 func movedRemoteRefs(before, after map[string]string) int {
@@ -660,14 +686,21 @@ func movedRemoteRefs(before, after map[string]string) int {
 
 // issuePodDefaults reads GitHub's HEAD and keeps the admission-time default when GitHub still
 // advertises it. This lets an unpushed issue start at the branch it was admitted against. It
-// answers their branch names, HEAD's first.
+// answers their branch names, HEAD's first (issueDefaults).
 func issuePodDefaults(ctx context.Context, run Runner, request FetchRequest, gitDir, recordedDefault string, held *fetchCredential, deadline time.Time) ([]string, error) {
 	head, branches, err := remoteRefs(ctx, run, request, gitDir, held, deadline, "refs/heads/*")
 	if err != nil {
 		return nil, err
 	}
+	return issueDefaults(request.Repo, head, branches, recordedDefault)
+}
+
+// issueDefaults is the default branches an issue pod's clone takes from GitHub's HEAD, head, and
+// its branches: HEAD's branch first, then the recorded default where GitHub still has it and it is
+// not HEAD's.
+func issueDefaults(repository ghrepo.Repository, head string, branches map[string]string, recordedDefault string) ([]string, error) {
 	if head != "" && branches[head] == "" {
-		return nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, head)
+		return nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", repository, head)
 	}
 	defaults := []string{}
 	if head != "" {

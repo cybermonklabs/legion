@@ -5,6 +5,10 @@ vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issu
 A new issue writes no file, and no checkout walks the repository's tree.
 The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change of them applies to each issue's next pod.
 
+The loader refuses the block beside `microvm.keep_volume: true`. A virtual pod's edits that jj has not snapshotted are in vwsd's upper layer on `vws-disk`, which goes with the pod, so a kept volume would not keep them, while the daemon tells the issue's next pod it finds the work the last one left.
+The refusal lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox under `keep_volume`.
+The loader also refuses a `state_dir` at `/vws` or under it, where every workspace would be read as a virtual one.
+
 ## The pod
 
 A virtual-mode pod is the microVM issue pod of [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod), its template labelled `legion.dev/workspace: virtual`, with the differences below.
@@ -26,7 +30,8 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 ## Paths
 
 - Each workspace is at `/vws/workspaces/<owner>/<repo>/<issue key, lower-cased>`, and vwsd refuses to mount one anywhere else.
-- The clone it belongs to is on the issue volume, at `/legion/repos/github.com/<owner>/<repo>`, filled from GitHub, with no git worktree entry for the workspace. It holds no blob, and every commit of the default branch and the issue's branch but the trees of only the commits the workspace reads: the provision fetches those commits at depth one, then the commits behind them with no tree (`commit-history`), since the release's read of the workspace's work walks every commit `origin`'s refs reach in Git and fails on a clone that lacks one.
+- The clone it belongs to is on the issue volume, at `/legion/repos/github.com/<owner>/<repo>`, filled from GitHub, with no git worktree entry for the workspace. It holds no blob, and every commit of the default branches and the issue's family of branches but the trees of only the commits the workspace reads: the provision fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`), since the release's read of the workspace's work walks every commit `origin`'s refs reach in Git and fails on a clone that lacks one.
+- It takes its refs as a checkout's clone does: the default branches GitHub's HEAD and the recorded default name, working against the recorded one where GitHub still has it and else against GitHub's HEAD's, and each remote-tracking ref of the issue's family that GitHub deleted is taken away (`--prune`).
 - The overlay's options are `lowerdir=…,upperdir=…,workdir=…,redirect_dir=on,metacopy=off,index=off`.
 - Every file of the lower layer is owned by `1000:1000` and dated 2000-01-01 (946684800), and the kernel keeps its entries, attributes and misses for 24 hours.
 - `/vws/commits/<40-hex commit>` is a read-only view of the lower layer's root, in which a lookup of a default-branch commit's id loads that commit's tree.
@@ -55,7 +60,8 @@ vwsd serves two unix sockets, mode 0666, framed as `lattice.vws.v1` (`packages/d
 
 - `/vws/run/admin/admin.sock` answers `status`, `mount`, `unmount` and `move_base`, for `workspace-init` and the launcher.
   Every process of the pod runs as the one uid, so vwsd cannot tell a role from them by its peer.
-  So role-init puts an empty read-only filesystem over `/vws/run/admin` in each role's own mount namespace, where the role cannot take it away (`hideAdminSocket`, `internal/launcher/roleinit_linux.go`).
+  So every mount namespace built from a virtual-mode pod's cover has an empty read-only filesystem over `/vws/run/admin`, where nothing in it can take it away: each role's, which role-init builds, and each launcher child's that runs a tool over role-written files, the workspace read, the git lock sweep's pack and the trimmer's deleter (`RoleCover.AdminDir`, `hideAdminSocket`, `internal/launcher/roleinit_linux.go`).
+  A program a role's jj or git configuration names, which the launcher's read can run, so reaches no admin socket either.
   vwsd makes `/vws/run/admin` once and makes only the socket again when it restarts, so the cover holds across a restart; a cover over the socket file would go with the file.
 
 - `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and stays reachable from every role.
@@ -66,8 +72,10 @@ Where the launch names no session, the shim of a virtual-mode pod chooses one an
 
 ## When vwsd cannot mount
 
-A sidecar that is not ready, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+An issue volume that holds the issue's checkout, a sidecar that is not ready, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+A checkout on the volume may hold edits no jj command has snapshotted, which its own working copy alone holds, so the pod keeps it rather than forget its jj workspace.
 `workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
+A clone an earlier virtual provision left with a shallow boundary, one that stopped before `commit-history`, is made whole by the checkout's fetch, with no blob.
 The roles then work in the checkout through the link.
 
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).

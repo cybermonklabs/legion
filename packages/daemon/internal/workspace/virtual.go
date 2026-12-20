@@ -23,31 +23,36 @@ import (
 // (LocationIn, VirtualRoot by default), and jj's vws working copy writes into that mount only what
 // the issue's commit changes from F, so a new issue writes no file and no checkout walks the tree.
 // The clone beside it is blob-less, filled from GitHub with git (`git fetch` cannot be expressed
-// through jj's command line, which takes no filter): it holds every commit of the default branch
-// and the issue's branch, but the trees of only the commits the workspace reads. It begins each
-// step on request.Steps where it starts:
+// through jj's command line, which takes no filter): it holds every commit of the default branches
+// and the issue's family of branches, but the trees of only the commits the workspace reads. It
+// takes its refs as an issue pod's checkout does: the default branches GitHub's HEAD and the
+// recorded default name (advertise), and the issue's branch and its tasks', each ref of the family
+// GitHub deleted taken away. It begins each step on request.Steps where it starts:
 //
 //   - vws-status: the sidecar's state (vwsclient.Client.Status);
-//   - shallow-history: the default branch's head and the issue branch's own commits (shallowHistory);
+//   - shallow-history: the default branches' heads and the issue branch's own commits
+//     (shallowHistory);
 //   - fork-point: F (forkPoint), fetched at depth one;
 //   - jj-init: the clone's Jujutsu repository (initIssueJJ), or, for a clone a kept volume holds,
 //     jj-import and jj-track;
 //   - vws-mount: F's tree at the workspace (vwsclient.Client.Mount), with request.Listing;
 //   - workspace-registration: `jj workspace add --working-copy vws` (addWorkspace), with no
 //     sparse patterns, no git worktree entry and no worktree lock;
+//   - issue-refs: the issue's family of branches, with no tree, pruned and imported
+//     (fetchIssueRefs);
 //   - commit-history: the commits behind the depth-one fetches, with no tree (completeHistory);
 //   - configuration: Provision's, but for the worktree lock and a file monitor, which a virtual
 //     workspace runs none of.
 //
-// A sidecar that is not READY, a branch with no one fork point, and a mount vwsd refuses each give
-// the pod a checkout instead: it logs `virtual workspace unavailable (<reason>); checking
-// out`, runs Provision at the issue volume's workspace (Location), makes the virtual workspace's
-// path a symlink to that checkout, and logs `virtual-miss reason=<reason>`, so the pod counts as a
-// miss. A clone this provision made is taken away first, so the checkout's own fill makes the
-// clone a checkout needs. request.Source must be the issue pod's with a cache, which answers
-// independence queries and serves vwsd: a repository cache (ForIssuePod), or a git cache
-// (ForIssuePodFromGitCache), which answers them from the default branch's commits (gitCacheHeads)
-// and fills the checkout instead.
+// An issue volume that holds the issue's checkout, a sidecar that is not READY, a branch with no
+// one fork point, and a mount vwsd refuses each give the pod a checkout instead: it logs `virtual
+// workspace unavailable (<reason>); checking out`, runs Provision at the issue volume's workspace
+// (Location), makes the virtual workspace's path a symlink to that checkout, and logs
+// `virtual-miss reason=<reason>`, so the pod counts as a miss. A clone this provision made is
+// taken away first, so the checkout's own fill makes the clone a checkout needs. request.Source
+// must be the issue pod's with a cache, which answers independence queries and serves vwsd: a
+// repository cache (ForIssuePod), or a git cache (ForIssuePodFromGitCache), which answers them
+// from the default branch's commits (gitCacheHeads) and fills the checkout instead.
 func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client) (Workspace, error) {
 	workspace, err := LocationIn(cmp.Or(request.WorkspaceRoot, VirtualRoot), request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -70,6 +75,18 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 			return Workspace{}, err
 		}
+	}
+	// A volume that holds the issue's checkout keeps it: a pod that fell back, or a checkout pod
+	// before it, may have left edits there no jj command has snapshotted, which the checkout's
+	// own working copy alone holds. The checkout and the virtual workspace share the clone and the
+	// workspace's name, so going virtual would forget the checkout's workspace and leave those
+	// edits in no commit.
+	if checkout, err := Location(request.StateDir, request.Repo, request.Issue); err != nil {
+		return Workspace{}, err
+	} else if held, err := pathExists(filepath.Join(checkout.Dir, ".jj")); err != nil {
+		return Workspace{}, err
+	} else if held {
+		return checkOutInstead(ctx, run, request, workspace.Dir, "the issue volume holds the issue's checkout "+checkout.Dir)
 	}
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return Workspace{}, err
@@ -161,14 +178,18 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 			return "", err
 		}
 	}
-	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(request.DefaultBranch, workspace.Bookmark)); err != nil {
+	branches, err := fetch.advertise(ctx, run, filepath.Join(dir, ".git"))
+	if err != nil {
+		return "", err
+	}
+	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(fetch.defaults[0], workspace.Bookmark)); err != nil {
 		return "", err
 	}
 	if err := replaceCloneConfig(ctx, run, dir, [][2]string{{"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}}); err != nil {
 		return "", err
 	}
 	scratch := filepath.Join(opened.dir, "fork-point.git")
-	history, err := shallowHistory(ctx, run, fetch, dir, scratch, deepen)
+	history, err := shallowHistory(ctx, run, fetch, dir, scratch, deepen, branches)
 	if err != nil {
 		return "", err
 	}
@@ -184,15 +205,15 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 
 	if fresh {
 		gitDir := filepath.Join(dir, ".git")
-		if err := setIssueHeads(ctx, run, gitDir, []string{request.DefaultBranch}); err != nil {
+		if err := setIssueHeads(ctx, run, gitDir, fetch.defaults); err != nil {
 			return "", err
 		}
-		if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+request.DefaultBranch); err != nil {
+		if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+fetch.defaults[0]); err != nil {
 			return "", err
 		}
 		bound := programbound.Of(&CloneBound)
 		jj := cloneSteps{clock: issue.clock, deadline: issue.clock.Now().Add(bound), bound: bound, dir: filepath.Dir(dir), credential: opened}
-		if err := initIssueJJ(ctx, run, jj, steps, dir, []string{request.DefaultBranch}); err != nil {
+		if err := initIssueJJ(ctx, run, jj, steps, dir, fetch.defaults); err != nil {
 			return "", err
 		}
 		if err := os.Rename(dir, workspace.Clone); err != nil {
@@ -204,8 +225,10 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 			return "", err
 		}
 		steps.Begin("jj-track")
-		if _, err := runCheckedOnClone(ctx, run, workspace.Clone, "bookmark", "track", originRow(request.DefaultBranch)); err != nil {
-			return "", err
+		for _, branch := range fetch.defaults {
+			if _, err := runCheckedOnClone(ctx, run, workspace.Clone, "bookmark", "track", originRow(branch)); err != nil {
+				return "", err
+			}
 		}
 	}
 	issue.fetched = true
@@ -294,6 +317,11 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
 			return "", err
 		}
+	}
+
+	steps.Begin("issue-refs")
+	if err := fetchIssueRefs(ctx, run, fetch, workspace.Clone); err != nil {
+		return "", err
 	}
 
 	steps.Begin("commit-history")

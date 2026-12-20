@@ -17,21 +17,48 @@ import (
 
 // virtualFetch is what a virtual provision's transfers from GitHub and its asks of the pod's cache
 // share: the fetch's request, credential and deadline (FetchRequest, fetchCredential), the
-// repository's URL at the origin, its default branch and the issue's bookmark, and the cache: the
-// repository cache (cache), or a git cache (gitCache), read under the provisioning token (token)
-// into history, a bare repository of the default branch's commits, which hasHistory says is filled.
+// repository's URL at the origin, the default branch the provision works against and every default
+// branch the clone takes (advertise), the issue's bookmark, and the cache: the repository cache
+// (cache), or a git cache (gitCache), read under the provisioning token (token) into history, a
+// bare repository of the default branch's commits, which hasHistory says is filled.
 type virtualFetch struct {
 	request       FetchRequest
 	held          *fetchCredential
 	deadline      time.Time
 	url           string
 	defaultBranch string
+	defaults      []string
 	bookmark      string
 	cache         CacheStream
 	gitCache      GitCache
 	token         func() (string, error)
 	history       string
 	hasHistory    bool
+}
+
+// advertise reads every branch GitHub has, and from them the default branches the clone takes as
+// an issue pod's checkout takes them (issueDefaults: GitHub's HEAD's first, then the recorded
+// default where GitHub still has it), and the default branch the provision works against: the
+// recorded one where GitHub still has it, as a checkout starts a new issue there, else GitHub's
+// HEAD's, so a default branch renamed since the issue was admitted is followed as a checkout
+// follows it. It answers the branches, each ref's commit.
+func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string) (map[string]string, error) {
+	head, branches, err := remoteRefs(ctx, run, f.request, gitDir, f.held, f.deadline, "refs/heads/*")
+	if err != nil {
+		return nil, err
+	}
+	defaults, err := issueDefaults(f.request.Repo, head, branches, f.defaultBranch)
+	if err != nil {
+		return nil, err
+	}
+	if len(defaults) == 0 {
+		return nil, fmt.Errorf("GitHub names no default branch for %s", f.request.Repo)
+	}
+	if !slices.Contains(defaults, f.defaultBranch) {
+		f.defaultBranch = defaults[0]
+	}
+	f.defaults = defaults
+	return branches, nil
 }
 
 // transfer runs `git fetch <args…>` into gitDir as a transfer from GitHub (transferWithRetries), in
@@ -51,11 +78,12 @@ type virtualHistory struct {
 	onMain       bool
 }
 
-// shallowHistory is step 3 of a virtual provision: the default branch's head and the issue
-// branch's own commits, into the clone whose directory is dir, each with no blob. deepen gives the
-// default branch a depth of one and the issue branch the default branch's history as its shallow
-// boundary (--shallow-exclude); a clone that holds its whole history (one a checkout made on a kept
-// volume) takes the same refs with neither, which would cut its history short.
+// shallowHistory is step 3 of a virtual provision: the head of each default branch (advertise)
+// and the issue branch's own commits, into the clone whose directory is dir, each with no blob,
+// from branches, every branch GitHub has with its head. deepen gives the default branches a depth
+// of one and the issue branch the history of the default branch the provision works against as
+// its shallow boundary (--shallow-exclude); a clone that holds its whole history (one a checkout
+// made on a kept volume) takes the same refs with neither, which would cut its history short.
 //
 // The issue branch's own commits are fetched first, with no tree, into scratch, a bare repository
 // of their own that forkPoint reads: the clone may hold commits of the branch and of the default
@@ -63,14 +91,10 @@ type virtualHistory struct {
 // branch's history selects no commit of a branch that holds none of its own, so where that fetch
 // fails and the pod's cache holds the branch's head as a commit of the default branch (heads), the
 // branch is one of the default branch's commits and is fetched at depth one.
-func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scratch string, deepen bool) (virtualHistory, error) {
+func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scratch string, deepen bool, branches map[string]string) (virtualHistory, error) {
 	gitDir := filepath.Join(dir, ".git")
 	defaultRef, branchRef := "refs/heads/"+f.defaultBranch, "refs/heads/"+f.bookmark
-	_, refs, err := remoteRefs(ctx, run, f.request, gitDir, f.held, f.deadline, defaultRef, branchRef)
-	if err != nil {
-		return virtualHistory{}, err
-	}
-	history := virtualHistory{head: refs[defaultRef], branch: refs[branchRef]}
+	history := virtualHistory{head: branches[defaultRef], branch: branches[branchRef]}
 	if history.head == "" {
 		return virtualHistory{}, fmt.Errorf("GitHub has no branch %s of %s", f.defaultBranch, f.request.Repo)
 	}
@@ -79,7 +103,11 @@ func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scrat
 		depth = append(depth, "--depth=1")
 		exclude = append(exclude, "--shallow-exclude="+defaultRef)
 	}
-	if err := f.transfer(ctx, run, gitDir, dir, slices.Concat(depth, []string{f.url, "+" + defaultRef + ":refs/remotes/origin/" + f.defaultBranch})...); err != nil {
+	defaults := []string{f.url}
+	for _, branch := range f.defaults {
+		defaults = append(defaults, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	}
+	if err := f.transfer(ctx, run, gitDir, dir, slices.Concat(depth, defaults)...); err != nil {
 		return virtualHistory{}, err
 	}
 	if history.branch == "" {
@@ -233,28 +261,44 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
 	return f.transfer(ctx, run, gitDir, dir, append(args, f.url, commit)...)
 }
 
+// fetchIssueRefs is step issue-refs of a virtual provision: every branch of the issue's family on
+// GitHub, the issue's branch and its tasks' branches (issuePodRefspecs' wildcard, with the
+// exclusions that keep LEGION-10's from LEGION-1's), with no tree, into the clone whose directory
+// is dir, each remote-tracking ref of the family GitHub no longer has taken away (--prune), and
+// then imported into jj, as an issue pod's checkout fetches them (fetchIssuePod). The release's
+// read takes every origin ref's ancestry as pushed, so a task branch the clone lacks lists work
+// GitHub holds as unpushed, and a ref of a branch GitHub deleted hides work it no longer holds.
+func fetchIssueRefs(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
+	family := issuePodRefspecs(f.defaults[0], f.bookmark)[1:]
+	if err := f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--prune", "--filter=tree:0", f.url}, family)...); err != nil {
+		return err
+	}
+	_, err := runCheckedOnClone(ctx, run, dir, "git", "import")
+	return err
+}
+
 // completeHistory is step commit-history of a virtual provision: every commit behind the shallow
-// boundary of the clone whose directory is dir that origin's default branch and the issue's branch
-// reach in it, with no tree and no blob, so the clone holds every commit those refs reach and has
-// no .git/shallow. The work read walks that history in Git, and fails a shallow clone that lacks
-// part of it (ReadWork, historyWhole). The trees the workspace reads came with shallowHistory's and
-// fetchCommit's fetches; this adds commits alone, about 1.1 KB each (Legion's 7,464 commits of
-// origin/main measured 8.0 MB). It asks for the commits those two refs name, not for the refs, so
-// no ref moves past what jj imported. It fetches from the provision's own remote (f.url, the
-// request's GitOrigin), as every other fetch of the provision does, and names none of its own. A
-// clone with no .git/shallow holds that history already.
+// boundary of the clone whose directory is dir that origin's refs reach in it, with no tree and no
+// blob, so the clone holds every commit those refs reach and has no .git/shallow. The work read
+// walks that history in Git, and fails a shallow clone that lacks part of it (ReadWork,
+// historyWhole). The trees the workspace reads came with shallowHistory's and fetchCommit's
+// fetches; this adds commits alone, about 1.1 KB each (Legion's 7,464 commits of origin/main
+// measured 8.0 MB). It asks for the commits those refs name, not for the refs, so no ref moves
+// past what jj imported. It fetches from the provision's own remote (f.url, the request's
+// GitOrigin), as every other fetch of the provision does, and names none of its own. A clone with
+// no .git/shallow holds that history already.
 func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
 	gitDir := filepath.Join(dir, ".git")
 	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
 		return err
 	}
-	listed, err := CacheGit(ctx, run, gitDir, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+f.defaultBranch, "refs/remotes/origin/"+f.bookmark)
+	listed, err := CacheGit(ctx, run, gitDir, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/")
 	if err != nil {
 		return err
 	}
 	tips := OutputLines(listed.Stdout)
 	if len(tips) == 0 {
-		return fmt.Errorf("the shallow clone %s holds neither origin's %s nor its %s, whose history it would complete", dir, f.defaultBranch, f.bookmark)
+		return fmt.Errorf("the shallow clone %s holds no ref of origin, whose history it would complete", dir)
 	}
 	slices.Sort(tips)
 	return f.transfer(ctx, run, gitDir, dir, slices.Concat([]string{"--unshallow", "--filter=tree:0", f.url}, slices.Compact(tips))...)
