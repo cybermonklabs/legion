@@ -31,7 +31,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
-  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every staging run of the merge bot and every daily run.
+  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every staging run of the merge bot, every authorized train and every daily run.
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
   The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that tests runs it.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, but for a pull request's run that tests nothing, and in the `targets` job on a release or other named dispatch.

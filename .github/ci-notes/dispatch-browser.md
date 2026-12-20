@@ -197,8 +197,9 @@ The selection's spec files are written in one place, the `references)` arm of
 Where they run. Each is a target of its own, `//packages/dispatch:e2e_references_shard_<n>`,
 tagged `browser`, `exclusive`, `e2e-lane:references` and `e2e-shard:<n>`. A ready pull request
 selects these shards when the graph reaches them, as it does the pull-request lane's shards; a
-scheduled full run selects all three lanes. Merge groups and trains select the full lane instead of
-the pull-request and references shards, because its projects cover those rows. A manual-main full
+scheduled full run selects all three lanes. The merge bot's staging push and trains select the full
+lane instead of the pull-request and references shards, because its projects cover those rows, and
+so does a merge group after a rollback to GitHub's merge queue. A manual-main full
 dispatch also excludes those two lanes. A failed reference row fails its leg, and ci-ok's browser
 row accounting reads its rows under the `references` lane
 ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)). Their stacks make their buckets

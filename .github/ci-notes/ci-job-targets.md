@@ -74,7 +74,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 ## The pull-request gate
 
 A pull request's run of ci.yaml runs its test jobs only on a head that asks to merge: one where an approving review stands and the merge window does not hold the pull request.
-`gate`, `targets`, `pr-title` and `ci-ok` run on every push; entering the merge queue still needs a full green run, and the merge group still runs every required test, so no check the merge relies on is weaker.
+`gate`, `targets`, `pr-title` and `ci-ok` run on every push; a pull request still needs a full green run to enter a group, and the merge bot's staging run of each group still runs every required test (a merge group does so only after a rollback to GitHub's merge queue), so no check the merge relies on is weaker.
 It is two gates in one decision: the approval gate of INFRA-6469 (dispatch://INFRA-6469/ask/22e20d53-124b-4d57-930a-a5d3e84e8ab8, measured as 130,491 of the 330,821 runner-minutes a day of pull-request runs from 2026-12-10 to 12-16), and the merge window's hold of dispatch://INFRA-7964/spec#b-r-ci-gate, whose label `merge-window:held` Dispatch writes and whose switch it holds.
 
 The `gate` job runs on each pull_request run, a draft's too, and on no other route, beside `targets`, which does not wait for it (a runner wait of six minutes for the gate would otherwise come before the selection's); the test jobs need both.
@@ -133,7 +133,7 @@ Where a read fails, the run tests as with no gate, so a read failure costs runne
 ## Graph selection and partitioning
 
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
-A merge group, the train and the merge bot's staging push request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
+The merge bot's staging push, the train and, after a rollback to GitHub's merge queue, a merge group request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.

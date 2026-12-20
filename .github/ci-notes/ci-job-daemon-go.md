@@ -118,7 +118,7 @@ the two groups. INFRA-7828 cut its longest tests at their cause and split `daemo
 four eight-slot targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
 run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests:
 `daemon_group1_test` carries `daemon_test`'s `slow` tag and `daemon_group2_test` does not, so a
-test moved between them would change which runs, pull request or merge group, run it. The
+test moved between them would change which runs, pull request or `group` route, run it. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 
