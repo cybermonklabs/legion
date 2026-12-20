@@ -207,6 +207,10 @@ The pull-request and references browser shards are selected by graph reach on pu
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
+`ci-excluded` marks a test whose server no CI configuration starts, such as a corpus copy, a seeded measurement database or a server built without an extension: no route selects it (`left_out` in `targets.py`), so no CI run reports its skip as a pass, and it runs only by hand.
+Such a target also carries `manual`, so `//...` does not build it; `manual` alone does not leave CI's selection.
+Each package's base test skips the names it holds by `-test.skip`, so the moved tests run in that target alone (for example `loadtest_seed_db_test` and `api_corpus_measurement_test`).
+
 ## The check-state targets
 
 A check-state target is proved where it ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
