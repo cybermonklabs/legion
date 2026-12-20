@@ -137,7 +137,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	h.Evaluator.Worker = worker
 	p, q := fmt.Sprintf("%040x", 1), fmt.Sprintf("%040x", 2)
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueRank(2, "INFRA", "A"), atHead(p), approvedEarlier), pull(2, issueRank(1, "INFRA", "A"), atHead(q)))
+		s := window(pull(1, issueAt("INFRA", 30), atHead(p), approvedEarlier), pull(2, issueAt("INFRA", 20), atHead(q)))
 		s.DefaultBranch, s.BaseSHA, s.Unread = "", "", "GitHub not read yet"
 		return s, nil
 	}

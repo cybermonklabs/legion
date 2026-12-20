@@ -454,6 +454,15 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
 
+for marker in '[skip ci]' '[CI Skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
+  run_pr_text "fix(dispatch): keep the inbox order $marker" "Refs LEGION-7" "fix: keep the order"
+  check "a title holding $marker fails" "$(is "$status" 1)"
+  check "  and says GitHub starts no push run of it" \
+    "$(contains "$out" '^::error::PR title holds a CI skip marker')"
+done
+run_pr_text "fix(dispatch): skip ci in the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a title that names skipping without a marker passes" "$(is "$status" 0)"
+
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 jq --arg key "$key" '.title = "fix(dispatch): keep the inbox order (\($key)-7)"' "$work/pull" > "$work/pull.next"

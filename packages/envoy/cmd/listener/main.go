@@ -467,7 +467,7 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 // copied bucket found missing is neither (bucketsMissingError): no rebuild opens
 // it and no restart creates it, since no listener creates a bucket it copies, so
 // the listener serves on with the bucket's writes answering 503 until the
-// operator's `envoy-infra buckets` recreates it; a cache that reads such a bucket
+// operator's `envoy-infra buckets` creates it; a cache that reads such a bucket
 // is left out of the checks below for the same reason. A missing stream other than
 // a copied bucket's, the notification stream's, is terminal: the bus ensures that
 // stream again. A cache whose copy needs a read (kvCache.NeedsRead) is rebuilt as
@@ -1711,8 +1711,8 @@ func main() {
 	}
 	registerListGauges(met, &v1Deps)
 	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
-	// names and this gauge counts: no listener creates one, so it stays above 0 until the operator
-	// recreates the bucket.
+	// names and this gauge counts: no listener creates one, so it stays above 0 until
+	// `envoy-infra buckets create` makes the bucket.
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
@@ -1887,8 +1887,14 @@ func main() {
 		} else {
 			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
 		}
+		mergeBotApp := webhookCfg.GitHub.MergeBotAppID
+		if mergeBotApp != "" {
+			logger.Info(webhook.MergeBotAppEnvVar+" set: a merge-bot check run of this App is the merge bot's own, and re-arms no settlement of its head", slog.String("app_id", mergeBotApp))
+		} else {
+			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
+		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp))
+			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -2323,6 +2329,12 @@ func main() {
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	// ClickHouse's durable is created once here, by a listener whose user holds the session
+	// consumers' calls, as its consumer-grant answer reads (ensureClickHouseDurable): not by the
+	// listener beside envoy-dispatch, an edge listener or a host's.
+	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
+	ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
+	durableCancel()
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
