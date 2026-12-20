@@ -79,8 +79,8 @@ bun_test(
         # stated and pinned seeds and 278 in which a page reconnects, and this target those of seeds
         # 61 to 1,500, in a target of its own, so the target above runs no longer. Its 715 rows took
         # 197 s, in batches on a pod of 2.5 CPUs: more than half the moderate budget, so it takes
-        # the long one, 900 s. The saw generator's marker-off seeds run only in :bun_test, in no
-        # sweep.
+        # the long one, 900 s. The saw and break generators' marker-off seeds run only in :bun_test,
+        # in no sweep.
         (
             "bun_test_structural_carry_no_marker_sweep",
             "generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*no.surface.reads.worse.than.main.past.the.run.with.nothing.replaced$$",

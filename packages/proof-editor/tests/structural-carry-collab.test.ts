@@ -7098,6 +7098,14 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
    * 6864 and 7490 beyond them.
    */
   const PINNED: readonly number[] = [1038, 1040, 6864, 7490];
+  /**
+   * The marker-off mode: each reconnect reads its answer from a server process that writes no
+   * marker, with nothing before the answer and no drop, and no other delivery. Seeds :bun_test
+   * runs past its count in it (`seedRuns`): 1040, which reads worse than main where the carry plans
+   * for an element whose copy such an answer brought, and which `PINNED` holds as well. The mode
+   * runs only in :bun_test, in no sweep: its rows' names end otherwise than the sweep's filter takes.
+   */
+  const UNMARKED_PINNED: readonly number[] = [1040];
   const ANY_LETTER = "any letter";
   const ANY_RUN = "any run";
   /**
@@ -7204,15 +7212,29 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     return { clients, edits, order, relay, split, via, word, zAt: typed ? zAt : undefined };
   };
   /**
+   * What a control adds to a play: with `noZ`, a seed's Alice types no Z; `before` is what the room
+   * sends before a reconnect's answer, with no drop, where the row gives it, else as the seed
+   * chooses, and nothing for a written trace; `marker` and `carry` as `MarkerAndCarry` says, the
+   * carry turned off before Bob's edits.
+   */
+  interface BreakControls extends MarkerAndCarry {
+    readonly noZ?: boolean;
+    readonly before?: BeforeTheAnswer;
+  }
+  /**
    * Plays seed `run`, or a trace a row writes out, and judges it on every page and the server: the
    * oracle's failures, the oracle itself for any read (`judge`, which takes a text as `textOf`
-   * writes it), the scenario, the server's text, whether the frame that replaced Bob's element
-   * brought a struct its sender had collected, each break Bob inserted that the refused place (f)
-   * lets go, with the copy's place every way leaves it and the copy index of the next letter of
-   * his view, and the items of his that the second case lets come back. `without` takes a stated
-   * case away, a control; with `noZ`, a seed's Alice types no Z, another.
+   * writes it), the scenario, each surface's text and looks, the server's text, whether the frame
+   * that replaced Bob's element brought a struct its sender had collected, each break Bob inserted
+   * that the refused place (f) lets go, with the copy's place every way leaves it and the copy
+   * index of the next letter of his view, and the items of his that the second case lets come
+   * back. `without` takes a stated case away, a control; `controls` adds the test-only others.
    */
-  const judgeBreaks = async (run: number | BreakTrace, without?: BreakCase, noZ = false) => {
+  const judgeBreaks = async (
+    run: number | BreakTrace,
+    without?: BreakCase,
+    { before, carry = true, marker = true, noZ = false }: BreakControls = {}
+  ) => {
     const { clients, edits, order, relay, shown, split, via, word, zAt } =
       typeof run === "number" ? breakTraceOf(run, noZ) : run;
     if (shown !== undefined && order !== "the typing first") {
@@ -7229,13 +7251,23 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         throw new Error("the room judged no read");
       },
       late: [] as string[],
+      looks: [] as string[][],
       refused: [] as { readonly id: string; readonly place: number; readonly next: number }[],
       scenario: "",
       server: "",
+      texts: [] as string[],
     };
-    const beforeTheAnswer = typeof run === "number" ? beforeTheAnswerOf(run) : "nothing";
-    const dropsFirst = typeof run === "number" && dropsFirstOf(run);
-    const options = { beforeTheAnswer, carol: shown !== undefined, clients, dropsFirst, relay };
+    const beforeTheAnswer =
+      before ?? (typeof run === "number" ? beforeTheAnswerOf(run) : "nothing");
+    const dropsFirst = before === undefined && typeof run === "number" && dropsFirstOf(run);
+    const options = {
+      beforeTheAnswer,
+      carol: shown !== undefined,
+      clients,
+      dropsFirst,
+      relay,
+      ...(marker ? {} : { marker }),
+    };
     await withRoom(markdown, options, async (room) => {
       let written = undefined as BobsEdits | undefined;
       // Bob's view after his edits (`bobsBreakView`), the item of each token, and the source of
@@ -7255,6 +7287,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         members: membersOf(element, letterOf),
         roomDeleted: new Set(others.roomDeleted),
       }));
+      if (!carry) carryOff(room);
       const stale: readonly Step[] =
         shown?.stale === true
           ? [{ told: "Alice comes back online", write: (each) => each.reconnect(each.alice) }]
@@ -7766,9 +7799,10 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         typed ? `Alice types Z at ${zAt} and Tabs` : "Alice Tabs",
         ...told([...stale, ...(shown?.after ?? [])]),
       ].join("; ");
-      judged.failures = [...room.pages.map((page) => page.doc), room.server].flatMap((doc) =>
-        judge(textOf(elementById(doc, unitId)))
-      );
+      const surfaces = [...room.pages.map((page) => page.doc), room.server];
+      judged.texts = surfaces.map((doc) => textOf(elementById(doc, unitId)));
+      judged.looks = surfaces.map((doc) => liveTokens(doc, unitId).map(({ look }) => look));
+      judged.failures = judged.texts.flatMap(judge);
       judged.judge = judge;
       judged.scenario = `${JSON.stringify(unitText)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}; Bob ${edits.map(describeEdit).join(", ")}; ${typing}`;
       judged.server = textOf(elementById(room.server, unitId));
@@ -7781,6 +7815,29 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       expect(failures, scenario).toEqual([]);
     });
   }
+  // A seed in which no page reconnects reads no answer, so no marker changes it.
+  const unmarkedSeeds = seedRuns("STRUCTURAL_CARRY_BREAK", 150, [
+    ...PINNED,
+    ...UNMARKED_PINNED,
+  ]).filter((run) => breakTraceOf(run, false).via === "a reconnect");
+  for (const run of unmarkedSeeds) {
+    test(`seed ${run}, a reconnect whose answer ygo cuts into messages, with nothing before it, from a server process that writes no marker: no series runs, each message reads alone, and every surface reads as at main`, async () => {
+      const main = await judgeBreaks(run, undefined, { ...NO_MARKER, carry: false });
+      const { looks, scenario } = await judgeBreaks(run, undefined, NO_MARKER);
+      expect(looks, scenario).toEqual(main.looks);
+    });
+  }
+  test("seed 1040, a reconnect whose answer ygo cuts into messages, with nothing before it and no drop, from a server process that writes no marker, with the carry of a message read alone planned for an element whose copy an earlier message of that answer brought (a control): every surface reads bd<hardbreak>cd, where main reads b<hardbreak>cd, and the oracle fails it: d reads 2, not 1 to 1", async () => {
+    expect(breakTraceOf(1040, false).via).toBe("a reconnect");
+    const main = await judgeBreaks(1040, undefined, { ...NO_MARKER, carry: false });
+    expect(main.texts).toEqual(Array(3).fill("b<hardbreak>cd"));
+    expect(main.failures, main.scenario).toEqual([]);
+    await withoutTheUnmarkedRule(async () => {
+      const lifted = await judgeBreaks(1040, undefined, NO_MARKER);
+      expect(lifted.texts).toEqual(Array(3).fill("bd<hardbreak>cd"));
+      expect(lifted.failures).toEqual(Array(3).fill("bd<hardbreak>cd: d reads 2, not 1 to 1"));
+    });
+  });
 
   test("the eleventh case by a way of the copy: in seed 325, bc and df, Bob deletes f, the break and the d the merge wrote again, then puts a break at the end; a way of Alice's copy into his element puts her copy of the seed's break on his, and d comes back; without the case the oracle fails it", async () => {
     const { failures, scenario, server } = await judgeBreaks(325);
@@ -8222,7 +8279,9 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       expect(failures, scenario).toEqual([]);
       expect(server.includes(letter)).toBe(true);
       expect((await judgeBreaks(run, "the neighbours")).failures).not.toEqual([]);
-      expect((await judgeBreaks(run, undefined, true)).server.includes(letter)).toBe(false);
+      expect((await judgeBreaks(run, undefined, { noZ: true })).server.includes(letter)).toBe(
+        false
+      );
     }
   });
 });
