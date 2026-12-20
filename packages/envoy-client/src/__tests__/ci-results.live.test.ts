@@ -11,7 +11,7 @@ import {
 } from "@legion/contracts";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import {
   type CIResultsStack,
@@ -25,6 +25,7 @@ import {
   writeProbeSpec,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
+import { killGroup } from "../process-group";
 
 // The v-recorder path over its whole length: a CI job's own GitHub token, traded by the real
 // `agent-secrets result-grant` at the real secrets broker (./cmd/cipherd) under a real result
@@ -119,43 +120,34 @@ const REFUSAL_LINE = "broker: answer refused";
 /** The proxy password's user name, which the proxy does not read (cmd/cipher's airlockProxyUser). */
 const PROXY_USER = "agent-secrets";
 
-/** A command {@link start} started: its own process, what it printed and how it ended, and the
- *  stop that ends it. */
+/** A command {@link start} started: its own process, and what it printed and how it ended. */
 interface Started {
   readonly child: Subprocess;
   readonly ran: Promise<Ran>;
-  /** Kills every process of the command's group, then resolves with its own process's exit status
-   *  once that process has ended: not once its pipes close, which a process it started that left
-   *  the group can hold. */
-  stop(): Promise<number>;
 }
 
 /** `argv` started with `env` and nothing of this process's own but PATH, with the CLI's state in
- *  a directory of the file's own. It leads a process group of its own (`detached` is setsid), so
- *  that `stop` reaches each process it started too: A4's gated step runs each write of the CLI as
- *  a child of its shell. */
-function start(argv: readonly string[], env: Readonly<Record<string, string>>): Started {
+ *  a directory of the file's own. `detached` makes it lead a process group of its own (setsid),
+ *  which `killGroup` ends whole: A4's gated shell runs its first write as its child and then
+ *  replaces itself with the second (exec), so only a kill of the group reaches a first write that
+ *  is still running. */
+function start(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  { detached = false }: { readonly detached?: boolean } = {}
+): Started {
   const child = Bun.spawn([...argv], {
     env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
     stdout: "pipe",
     stderr: "pipe",
-    detached: true,
+    detached,
   });
   const ran = Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ]).then(([stdout, stderr, code]) => ({ code, stdout, stderr }));
-  const stop = async (): Promise<number> => {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      // ESRCH: no process of the group is left.
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
-    return await child.exited;
-  };
-  return { child, ran, stop };
+  return { child, ran };
 }
 
 /** `argv` run to its end as {@link start} starts it. */
@@ -165,41 +157,42 @@ function exec(argv: readonly string[], env: Readonly<Record<string, string>>): P
 
 /**
  * What `reads` returns, read between the gated step's start and the release of its gate, once
- * `go` is written and the step's own process has ended. A read that throws stops the step and
- * then throws the read's own error: the step can still be in its first write, where `go` releases
- * nothing, and a wait for it to end by itself would last until Bun's timeout. Where `go` cannot be
- * written the step is stopped too, and that error is thrown. A stop that fails is logged, so the
- * error thrown is still the one that made the row stop the step.
+ * `go` is written and the step's own process has ended. Every way out kills the step's process
+ * group and waits for the step's exit: after a failed read the step can still be in its first
+ * write, where `go` releases nothing, and a write the CLI waits on can outlast the row. Each wait
+ * for the step ends at the row's deadline. The error thrown is the first one the row met; the
+ * wait after the group's kill is only logged when a failure came first, since a wait that gave up
+ * at the deadline leaves it none of the deadline.
  */
 async function readBeforeRelease<T>(
   step: Started,
   go: string,
   reads: () => Promise<T>
 ): Promise<T> {
+  // Nothing reads the step's output before the release, nor at all after a failed read, so a pipe
+  // read that fails would otherwise be an unhandled rejection.
   void step.ran.catch((error: unknown) => {
     console.error("the gated step's output could not be read:", error);
   });
-  const read = await reads().then(
-    (value) => ({ value }),
-    (error: unknown) => ({ error })
-  );
-  if ("error" in read) {
-    await step.stop().catch((error: unknown) => {
-      console.error("the gated step could not be stopped:", error);
-    });
-    throw read.error;
-  }
+  let released = false;
   try {
+    const value = await reads();
     writeFileSync(go, "");
-  } catch (error) {
-    await step.stop().catch((stopError: unknown) => {
-      console.error("the gated step could not be stopped:", stopError);
-    });
-    throw error;
+    // The step's end, whatever its exit status: the second write exits 1 where the grant has ended.
+    await settled("the gated step to end after its gate's release", step.child.exited);
+    released = true;
+    return value;
+  } finally {
+    killGroup(step.child.pid);
+    const stopped = settled("the gated step's group to end after its stop", step.child.exited);
+    if (released) {
+      await stopped;
+    } else {
+      await stopped.catch((error: unknown) => {
+        console.error("the gated step's group did not end after its stop:", error);
+      });
+    }
   }
-  // The step's end, whatever its exit status: the second write exits 1 where the grant has ended.
-  await step.child.exited;
-  return read.value;
 }
 
 /** The argv of the real CLI's `dispatch result --project` for `check` at `at`, with the observed
@@ -1018,7 +1011,8 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
         gate,
         ...resultArgv(live.project, at, PROBE_CHECK, []),
       ]),
-      env
+      env,
+      { detached: true }
     );
     const { first, storedFirst, ends, mark } = await readBeforeRelease(step, go, async () => {
       // A step that ended without the marker never writes it, so its end ends the wait.
@@ -1049,7 +1043,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       );
       return { first, storedFirst, ends, mark: live.logMark() };
     });
-    const ran = await step.ran;
+    const ran = await settled("the gated step's output after its end", step.ran);
     const said = `${ran.stdout}${ran.stderr}`;
     const refusals = await until("a broker to log its refusal of the write after the grant", () => {
       const lines = live
