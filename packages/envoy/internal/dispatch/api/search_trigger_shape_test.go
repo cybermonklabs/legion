@@ -240,9 +240,10 @@ func normalisedCall(argument string) bool {
 }
 
 var (
-	// assignTarget is a trigger's write of the vector or the title lexemes, and returnNew its
-	// return of the row: neither reads a column. rowRead is any other mention of the row.
-	assignTarget = regexp.MustCompile(`(?i)\bnew\s*\.\s*(search|title_lexemes)\s*:=`)
+	// assignTarget is a trigger's write of the vector (search, and search_whole while
+	// issue-search-widen rebuilds it) or the title lexemes, and returnNew its return of the row:
+	// neither reads a column. rowRead is any other mention of the row.
+	assignTarget = regexp.MustCompile(`(?i)\bnew\s*\.\s*(search|search_whole|title_lexemes)\s*:=`)
 	returnNew    = regexp.MustCompile(`(?i)\breturn\s+new\b`)
 	rowRead      = regexp.MustCompile(`(?i)new(\s*\.\s*\w+)?`)
 	// callName is any call in masked code, an identifier holding letters, digits, _, $ and any
@@ -261,9 +262,9 @@ var (
 var argumentCalls = []string{"coalesce", "ask_search_suffix", "issue_embedding_spec"}
 
 // rowColumnsRead are the columns of `new` a search trigger may read outside the normalising
-// functions: the vector it writes, the artifact_id it looks a row up by, and the number it
-// compares versions by. None is text the parser reads.
-var rowColumnsRead = []string{"new.search", "new.artifact_id", "new.number"}
+// functions: the vector it writes, the key it looks an issue's spec row up by, the artifact_id it
+// looks a row up by, and the number it compares versions by. None is text the parser reads.
+var rowColumnsRead = []string{"new.search", "new.key", "new.artifact_id", "new.number"}
 
 // markdownOutsideNormaliser reports whether code, as maskSQL leaves it, reads a markdown column
 // other than inside search_document_text or in a null test through an alias (markdownNullTest).
@@ -274,7 +275,7 @@ func markdownOutsideNormaliser(code string) bool {
 // rawRowReads answers each read of the row in code, as maskSQL leaves it, that is not inside a
 // normalising function, a write of the vector, the row's return, or a column of rowColumnsRead.
 func rawRowReads(code string) []string {
-	rest := withoutCalls(code, "search_document_text", "search_text", "issue_search_vector", "title_lexemes", "issue_embedding_spec")
+	rest := withoutCalls(code, "search_document_text", "search_text", "issue_search_vector", "issue_head_vector", "title_lexemes", "issue_embedding_spec")
 	rest = returnNew.ReplaceAllString(assignTarget.ReplaceAllString(rest, "assigned :="), "return")
 	var reads []string
 	for _, at := range rowRead.FindAllStringIndex(rest, -1) {
@@ -312,19 +313,19 @@ func callsIn(code string) []string {
 // and the rest of pg_catalog's text-search functions that take text. The test reads the source
 // of every trigger function in the database that calls one of them, a normaliser or a vector
 // function, as maskSQL leaves it: code alone, comments of either kind and string literals of
-// every kind taken out. The set must be the six it knows, so a new one is read here before it
+// every kind taken out. The set must be the five it knows, so a new one is read here before it
 // merges. In each: no call of an entry point, quoted or qualified; each argument of search_vector
 // a literal or wholly one normalising call; inside the argument of each normaliser and vector
 // function no subquery and no call but coalesce, ask_search_suffix and issue_embedding_spec;
 // markdown only inside search_document_text, or in a null test through an alias, which reads no
 // text (markdownOutsideNormaliser); and once those calls are removed, no read through `new` -
-// new.x, (new).x, row_to_json(new) - but the vector it writes, the artifact_id it looks a row up by
-// and the number it compares versions by (rawRowReads). It reads search_document_text's own body
-// too, which must be one search_text call, and each parameter of the two vector functions those
-// triggers call, which must appear only inside its normaliser. A read of the row through another
-// name, such as a variable assigned from new, is beyond it, and so is text @@ query, an operator;
-// a raw read of new for either still fails here. TestTheSearchTriggerShapeReadsTheRowsItAllows
-// holds the two allowances to exactly that.
+// new.x, (new).x, row_to_json(new) - but the vectors it writes, the key it looks an issue's spec
+// row up by, the artifact_id it looks a row up by and the number it compares versions by
+// (rawRowReads). It reads search_document_text's own body too, which must be one search_text call,
+// and each parameter of the three vector functions those triggers call, which must appear only
+// inside its normaliser. A read of the row through another name, such as a variable assigned from
+// new, is beyond it, and so is text @@ query, an operator; a raw read of new for either still fails
+// here. TestTheSearchTriggerShapeReadsTheRowsItAllows holds the three allowances to exactly that.
 func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -333,7 +334,7 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	for _, entry := range parserEntries(t, ctx, database) {
 		entries[entry.name] = true
 	}
-	normalisers := []string{"search_vector", "issue_search_vector", "title_lexemes", "search_text", "search_document_text"}
+	normalisers := []string{"search_vector", "issue_search_vector", "issue_head_vector", "title_lexemes", "search_text", "search_document_text"}
 	rows, err := database.Pool.Query(ctx, `
 		select distinct p.proname::text, p.prosrc
 		  from pg_trigger t join pg_proc p on p.oid = t.tgfoid
@@ -359,7 +360,7 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the trigger functions: %v", err)
 	}
-	want := []string{"artifact_versions_issues_search", "artifact_versions_search", "asks_search", "comments_search", "issues_search", "messages_search"}
+	want := []string{"artifact_versions_search", "asks_search", "comments_search", "issues_search", "messages_search"}
 	if got := slices.Sorted(maps.Keys(triggers)); !slices.Equal(got, want) {
 		t.Fatalf("of the %d trigger functions in the database, those that reach the parser are %v, want %v: read a new one here", read, got, want)
 	}
@@ -379,6 +380,7 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	}
 	vectorFunctions := map[string]map[string]string{
 		"issue_search_vector": {"p_spec": "search_document_text", "p_key": "search_text", "p_title": "search_text"},
+		"issue_head_vector":   {"p_key": "search_text", "p_title": "search_text"},
 		"title_lexemes":       {"title": "search_text"},
 	}
 	for name, parameters := range vectorFunctions {
@@ -396,7 +398,7 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 				t.Errorf("%s calls the parser itself (%s): it must build its vector through search_vector or a vector function", name, call)
 			}
 		}
-		for _, wrapper := range []string{"search_text", "search_document_text", "issue_search_vector", "title_lexemes"} {
+		for _, wrapper := range []string{"search_text", "search_document_text", "issue_search_vector", "issue_head_vector", "title_lexemes"} {
 			_, args := sqlCalls(code, wrapper)
 			for _, arguments := range args {
 				argument := strings.Join(arguments, ", ")
@@ -427,10 +429,11 @@ func TestEverySearchTriggerHandsTheParserOnlyNormalisedText(t *testing.T) {
 	}
 }
 
-// The two allowances of TestEverySearchTriggerHandsTheParserOnlyNormalisedText's rules are a
-// markdown column's null test through an alias, and new.number. Neither lets the parser see raw
-// text: markdown handed to anything but search_document_text, a bare markdown, and a read of any
-// other column of new still fail.
+// The three allowances of TestEverySearchTriggerHandsTheParserOnlyNormalisedText's rules are a
+// markdown column's null test through an alias, new.number and new.key, and a write of
+// search_whole and the arguments of issue_head_vector read nothing raw either. None lets the
+// parser see raw text: markdown handed to anything but search_document_text, a bare markdown, and
+// a read of any other column of new still fail.
 func TestTheSearchTriggerShapeReadsTheRowsItAllows(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -442,12 +445,15 @@ func TestTheSearchTriggerShapeReadsTheRowsItAllows(t *testing.T) {
 		{"an is-null test of an alias's markdown", "where v . markdown is null", false, false},
 		{"markdown inside search_document_text", "search_vector('', search_document_text(new.markdown))", false, false},
 		{"a comparison of new.number", "where v.artifact_id = new.artifact_id and v.number > new.number", false, false},
+		{"a lookup of a spec row by new.key", "select 1 from issue_spec_search s where s.issue_key = new.key and s.search is null", false, false},
+		{"the head vector written to search_whole", "new.search_whole := issue_head_vector(new.key, new.title)", false, false},
 		{"markdown handed to to_tsvector", "to_tsvector('english', v.markdown)", true, false},
 		{"markdown handed to search_text", "search_vector('', search_text(v.markdown))", true, false},
 		{"markdown compared, not null-tested", "where v.markdown is not distinct from ''", true, false},
 		{"a bare markdown", "select markdown from artifact_versions", true, false},
 		{"new.markdown outside a normaliser", "if new.markdown is not null then", false, true},
 		{"another column of new", "where v.created_at > new.created_at", false, true},
+		{"new.title outside a normaliser", "where s.title = new.title", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			code := maskSQL(test.code)

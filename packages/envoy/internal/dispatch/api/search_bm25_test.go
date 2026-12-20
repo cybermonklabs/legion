@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -377,8 +378,9 @@ func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 // gave the issue a place the first query does not (readSearchQuery).
 func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "RDASH", "red pump", "the red ferry leaves at dawn")
+	storetest.WriteOwedIssueSearch(t, database)
 	answers := map[string]displaymodel.SearchResponse{}
 	for _, q := range []string{`"red ferry"`, `"red -ferry"`} {
 		answers[q] = searchResponse(t, handler, url.Values{"q": {q}, "kind": {"issue"}, "keywords_only": {"true"}}.Encode())
@@ -705,11 +707,12 @@ func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 // above the issue. The comment, which holds the word in four words, keeps its place above both.
 func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "RISSUE", "Navigation instruments",
 		"# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n")
 	other := createInteractionIssue(t, handler, "RISSUEB", "Other work", "")
 	comment := searchComment(t, handler, other.Key, "alice", "Move the astrolabe diagram.")
+	storetest.WriteOwedIssueSearch(t, database)
 	for _, mode := range []string{"true", "false"} {
 		body := searchResponse(t, handler, url.Values{"q": {"astrolabe"}, "keywords_only": {mode}}.Encode())
 		place := func(match func(displaymodel.SearchResult) bool) int { return slices.IndexFunc(body.Results, match) }

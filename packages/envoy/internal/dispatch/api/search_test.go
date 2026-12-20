@@ -307,9 +307,11 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 		}
 		return versions, versions >= 2
 	})
+	storetest.WriteOwedIssueSearch(t, database)
 
-	// The issue carries its primary document's words too (20261105145242), so neither it nor the
-	// document may answer the word the edit replaced, and both answer the word that replaced it.
+	// The issue carries its primary document's words too (20261105145242), written by the owed
+	// write the version leaves (20261220105300), so neither it nor the document may answer the word
+	// the edit replaced, and both answer the word that replaced it.
 	old := searchResponse(t, handler, "q=astrolabe")
 	for _, result := range old.Results {
 		if result.ID == issue.PrimaryArtifactID || result.ID == issue.Key {

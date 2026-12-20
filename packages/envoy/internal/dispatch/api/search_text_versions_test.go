@@ -71,11 +71,14 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history := &keywordHistory{t: t, database: database}
 
 	// An issue with its primary document, then the changes of the issue's text: a second version
-	// of the document and a title, and an issue.updated that changes only the status.
+	// of the document and a title, and an issue.updated that changes only the status. A version
+	// leaves its issue's search column to the owed write, which runs before each such time is kept.
 	issue := createInteractionIssue(t, handler, "TEST", "Rotate the signing keys",
 		"# Rotation\n\nThe verifiers read the old key until Monday.\n")
+	storetest.WriteOwedIssueSearch(t, database)
 	history.keep("the issue is created with its primary document")
 	agentEdit(t, handler, issue.PrimaryArtifactID, 2, replaceOp("until Monday.", "until Tuesday, when the auditors sign."))
+	storetest.WriteOwedIssueSearch(t, database)
 	history.keep("a second version of the issue's primary document")
 	wantStatus(t, "retitle the issue", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
 		map[string]any{"title": "Rotate the signing keys before the audit"}, "alice"), http.StatusOK)

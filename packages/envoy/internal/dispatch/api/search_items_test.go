@@ -254,7 +254,10 @@ func reserveSearchItemNode(ctx context.Context, tx pgx.Tx, kind, id string) erro
 // up a wait on any lock after 2 s: so a write returns only if nothing in it, no trigger included,
 // touches the table. It answers how many queue rows the write left for key, counted while the lock
 // still holds: a worker batch that took them waits on the table too, so it has committed nothing.
-func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItemKey, write func(context.Context, pgx.Tx) error) int64 {
+// Where owed is set it runs the owed writes (storetest.WriteOwedIssueSearch) after the write and
+// before the count, beside the lock too: a spec version leaves its issue's search write owed, and
+// that write queues the issue's row.
+func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItemKey, owed bool, write func(context.Context, pgx.Tx) error) int64 {
 	t.Helper()
 	ctx := context.Background()
 	var before int64
@@ -279,6 +282,9 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	}); err != nil {
 		t.Fatalf("the write of %s %s failed while another transaction held search_items, so it waits on the table "+
 			"inside the person's transaction: %v", key.kind, key.id, err)
+	}
+	if owed {
+		storetest.WriteOwedIssueSearch(t, database)
 	}
 	var queued int64
 	if err := database.Pool.QueryRow(ctx,
@@ -313,7 +319,8 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 //
 // Each write runs while another transaction holds the table in access exclusive mode, under a
 // 2 s lock_timeout, so a write that touched the table would fail rather than return; each but the
-// visibility write leaves a queue row for its item, and the visibility write leaves none. Then,
+// visibility write leaves a queue row for its item (an issue's spec version through the owed write
+// it leaves, run beside the lock), and the visibility write leaves none. Then,
 // with the real worker loop running, each insert, change and deletion reaches the table as the
 // design gives the row, read from the live tables apart from the store's own read
 // (searchtest.ExpectedItemsQuery). After the change of who may see an item its row is as it was, it
@@ -349,6 +356,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		key          searchItemKey
 		write, holds string
 		name         string
+		owed         bool
 		apply        func(context.Context, pgx.Tx) error
 	}{
 		{key: issue, write: "insert", holds: "zephyr",
@@ -356,7 +364,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 				insertSearchDocument(spec, issue.id, "spec", "spec.md", "The first spec.")...)...)},
 		{key: issue, write: "title", holds: "quokka", name: "srch 2 issue quokka",
 			apply: statements(searchItemsSQL(`update issues set title = 'Issue quokka' where key = $1`, issue.id))},
-		{key: issue, write: "spec version", holds: "narwhal",
+		{key: issue, write: "spec version", holds: "narwhal", owed: true,
 			apply: statements(insertSearchVersion(spec, 2, "The spec now names the narwhal."))},
 		{key: issue, write: "visibility"},
 		{key: issue, write: "delete",
@@ -402,7 +410,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 				followVisibilityOffTheTable(t, database, row.key)
 				return
 			}
-			if queued := writeBesideALockedTable(t, database, row.key, row.apply); queued == 0 {
+			if queued := writeBesideALockedTable(t, database, row.key, row.owed, row.apply); queued == 0 {
 				t.Errorf("the write queued no row for %s %s, so no worker batch would write it", row.key.kind, row.key.id)
 			}
 			state, held := awaitSearchItem(t, database, row.key)
@@ -453,7 +461,7 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	if !searchItemVisibleTo(t, database, key, searchItemsReader) {
 		t.Fatalf("%s %s's row is hidden from %s before its node is reserved, so the reads below prove nothing", key.kind, key.id, searchItemsReader.ID)
 	}
-	if queued := writeBesideALockedTable(t, database, key, func(ctx context.Context, tx pgx.Tx) error {
+	if queued := writeBesideALockedTable(t, database, key, false, func(ctx context.Context, tx pgx.Tx) error {
 		return reserveSearchItemNode(ctx, tx, before.nodeKind, before.nodeID)
 	}); queued != 0 {
 		t.Errorf("reserving %s %s's node for its author queued %d rows; a change of who may see an item writes nothing to the table", key.kind, key.id, queued)
