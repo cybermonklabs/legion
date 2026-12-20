@@ -12,9 +12,11 @@
 # agentmodels_omp_test.go the plugin-pack wrapper's -test.run lacks; rule 4 fails naming a test
 # daemon_test's -test.skip takes that no part runs, and one that the only part running it also
 # skips, which passes while that part does not skip it; rule 1 fails naming a name a wrapper's
-# -test.run holds that no test file declares, under the wrapper's public label; rule 3 fails
-# naming the !race file's test once its only plain part is a race build, the tagged wrapper
-# covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
+# -test.run holds that no test file declares, under the wrapper's public label; a benchmark
+# part's -test.run ^$ passes while its -test.bench names benchmarks of the package, read up to a
+# sub-benchmark's /, and fails with no -test.bench, or with one naming a name no benchmark has (a
+# test's among them); rule 3 fails naming the !race file's test once its only plain part is a race
+# build, the tagged wrapper covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
 # with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
 # reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
 # TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
@@ -56,6 +58,8 @@ printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestPlain
   > "$root/$dir/plain_norace_test.go"
 printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmoke(t *testing.T) {}\n' \
   > "$root/$dir/smoke_test.go"
+# The package's one benchmark, which the benchmark parts' cases name.
+printf 'package daemon\n\nimport "testing"\n\nfunc BenchmarkKeystroke(b *testing.B) {}\n' > "$root/$dir/bench_test.go"
 
 # The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
 # $STUB_QUERY; each query's text is logged; STUB_FAIL makes it fail with that ERROR: line.
@@ -267,6 +271,41 @@ check "exits 1" "$(is "$status" 1)"
 check "names the name under the wrapper's public label" \
   "$(contains "$out" "^$pkg:daemon_group1_test: its -test.run names TestRenamed, which no _test.go file of $dir")"
 check "names no inner test" "$(is "$(contains "$out" "_inner")" false)"
+
+echo "case: rule 1 passes a benchmark part's -test.run ^\$, which names no test, and fails one with no -test.bench"
+defaults
+extra="$(part daemon_bench_test auto '^$$' -test.bench . -test.benchtime 1x)
+$(part daemon_bench_one_test auto '^$$' -test.bench '^(BenchmarkKeystroke)$$' -test.benchtime 1x)
+$(part daemon_bench_sub_test auto '^$$' -test.bench Keystroke/enter -test.benchtime 1x)
+"
+run_check bench
+check "exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(part daemon_bench_test auto '^$$')
+"
+run_check bench_none
+check "the control: exits 1 once the part gives no -test.bench" "$(is "$status" 1)"
+check "names the part, which runs nothing" \
+  "$(contains "$out" "^$pkg:daemon_bench_test: its -test.run ^\\\$ runs no test, and it gives no -test.bench, so it runs nothing")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=
+
+echo "case: rule 1 fails naming a name of a part's -test.bench no benchmark of its package has"
+defaults
+extra="$(part daemon_bench_test auto '^$$' -test.bench '^(BenchmarkKeystroke|BenchmarkGone)$$' -test.benchtime 1x)
+$(part daemon_bench_one_test auto '^$$' -test.bench TestA -test.benchtime 1x)
+$(part daemon_bench_sub_test auto '^$$' -test.bench 'BenchmarkKeystroke|BenchmarkGone/enter' -test.benchtime 1x)
+"
+run_check bench_gone
+check "exits 1" "$(is "$status" 1)"
+check "names the benchmark no file declares, not the one it does" \
+  "$(contains "$out" "^$pkg:daemon_bench_test: its -test.bench names BenchmarkGone, which no _test.go file of $dir")"
+check "names a test's name, which is no benchmark" \
+  "$(contains "$out" "^$pkg:daemon_bench_one_test: its -test.bench names TestA, which no _test.go file of $dir")"
+check "names the alternative before a sub-benchmark's / that no file declares" \
+  "$(contains "$out" "^$pkg:daemon_bench_sub_test: its -test.bench names BenchmarkGone, which no _test.go file of $dir")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+extra=
 
 echo "case: rule 3 fails naming a !race test once no plain target runs it"
 defaults
