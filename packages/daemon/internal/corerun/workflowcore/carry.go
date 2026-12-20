@@ -90,7 +90,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
-		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe, 0)
+		handoff, from, err := c.reportOf(ctx, tx, on, f.Owe)
 		if err != nil {
 			return err
 		}
@@ -246,7 +246,7 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	}
 	// A move out of an owner's acceptance carries the accepted step's report: the core names the
 	// place of the step the sign-off accepted on the start it emits (Owe.Accepted).
-	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o, o.Accepted); err != nil {
+	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
 		return start{}, err
 	}
 	switch {
@@ -281,9 +281,9 @@ func holdEnd(o workflow.Owe) bool {
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
-// phase of the place it enters again; else the row of o's report (handoffOf), accepted being the
-// place of the step an owner's sign-off accepted (Owe.Accepted), 0 for a start that is no sign-off's.
-func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, accepted int64) (record.PhaseRow, phase.Phase, error) {
+// phase of the place it enters again; else the row of o's report (handoffOf), read at o.Accepted, the
+// place of the step an owner's sign-off accepted, 0 for a start that is no sign-off's.
+func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
@@ -296,7 +296,7 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe, 
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 	}
-	return c.handoffOf(ctx, tx, on, o.Report, accepted)
+	return c.handoffOf(ctx, tx, on, o.Report, o.Accepted)
 }
 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
@@ -457,7 +457,7 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
 // the reviewer's row). The report an owner's sign-off carries on, of the step it accepted at
 // accepted (Owe.Accepted, 0 for a start that is no sign-off's), is that step's row as the record held
-// it before Save wrote the step that made the move (BeforeSave), whether or not its work
+// it before Save wrote the step that made the move (keepAcceptedRows), whether or not its work
 // stands, as the engine's own sign-off read it before its move (phaseRowOn): the start after the
 // sign-off, the retro among them, shares a role with that step on the default line, so the entry's
 // row Save writes may stand where that row stood. A report the record does not hold is an error.
@@ -511,7 +511,7 @@ func carries(row record.PhaseRow, h workflow.Handoff) bool {
 }
 
 // acceptedRowOf is the row of the step an owner's sign-off of task accepted, as Save found it
-// before its writes (BeforeSave), false where it kept none.
+// before its writes (keepAcceptedRows), false where it kept none.
 func acceptedRowOf(ctx context.Context, task string) (record.PhaseRow, bool) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {

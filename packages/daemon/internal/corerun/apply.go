@@ -195,11 +195,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := mintedInOrder(h.minted, views, minted); err != nil {
 		return Result[F]{}, err
 	}
-	if c, ok := r.core.(BeforeSaver[F]); ok {
-		if err := c.BeforeSave(ctx, tx, subject, effects); err != nil {
-			return Result[F]{}, fmt.Errorf("read before saving the next state: %w", err)
-		}
-	}
 	if err := r.core.SaveAt(ctx, tx, subject, at, was, next); err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)
 	}

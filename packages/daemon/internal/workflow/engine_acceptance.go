@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
+// endChildrenFirst is what close_root's refusals over children, while an issue
 // beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
 // Dispatch child is open (acceptanceHolds), tell the architect to do: wait for its status write to
 // be taken, end a child by that write (record.EndChildRule), and ask the person about a child that
@@ -24,7 +24,7 @@ func endChildrenFirst(hold string) string {
 // endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
 // ending a child (record.StatusNotTakenYet, record.EndChildRule), which the architect's refusals
 // over children still in the workflow and the retro-held notice carry. endChildrenFirst puts it
-// before its sentence on asking the person (sign_off's and close_root's refusals,
+// before its sentence on asking the person (close_root's refusals,
 // acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal) and
 // retroHeldNotice end with it. The notices over open children end a child by childrenLeave
 // instead.
@@ -45,8 +45,8 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // otherProjectChild is what each text that tells a parent's architect to release and run each
 // open Dispatch child says of a child of another project, which counts as an open child of the
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
-// notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
-// the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
+// notices (childrenLeave), the close's refusal over an open Dispatch child and
+// the retro-held notice of a parent such a child holds (acceptanceHolds),
 // the WAITING_ON_CHILDREN refusal (waitingRefusal).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
@@ -85,19 +85,14 @@ func (h acceptanceHold) holding() string {
 }
 
 // The sentences that more than one text of the holds acceptanceHeld answers says
-// (acceptanceHolds): beneathAccepted, what a parent with issues beneath it is accepted after;
-// restingAfter, a format of the issue's key, the start of why a resting root holds the issue,
-// which restingAcceptedAfter (the sign-off's refusal and the retro-held notice) and the close's
-// refusal end each in its own words; restingTreeMover, who moves a resting root; and
-// childrenAcceptedAfter and ownTreeChildMover, what the sign-off's refusal over an open Dispatch
-// child and the retro-held notice of a parent such a child holds tell the owner.
+// (acceptanceHolds), whose two readers are close_root's refusal and the retro-held notice:
+// restingAfter, a format of the issue's key, the start of why a resting root holds the issue, which
+// each of the two ends in its own words; restingTreeMover, who moves a resting root; and
+// ownTreeChildMover, who moves a child that runs as a tree of its own.
 const (
-	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying"
-	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
-	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
-	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
-	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
+	restingAfter      = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
+	restingTreeMover  = "Each is a tree of its own: its own architect, or a person, moves it."
+	ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
@@ -115,30 +110,30 @@ const (
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
 // clause every text that names the hold's issues reads before them (acceptanceHold.holding).
-// refusals is the refusal text of each act the hold refuses (acceptanceHold.refusal): a format of
-// the issue's key (%[1]s) and the names the hold carries (%[2]s); the two holds over children end
-// with endChildrenFirst's words, which carry no formatting verb. retro is what the retro-held notice
-// of a parent the hold holds before its retro tells the owner to do about its issues
-// (retroHeldNotice), a format of the parent's key (%[1]s) that the notice's own format carries,
-// and childRules says that notice ends with the rules for ending a child (endChildWords).
+// close is close_root's refusal text for the hold (acceptanceHold.refusal): a format of the
+// issue's key (%[1]s) and the names the hold carries (%[2]s); the two holds over children end with
+// endChildrenFirst's words, which carry no formatting verb. retro is what the retro-held notice of a
+// parent the hold holds before its retro tells the owner to do about its issues (retroHeldNotice),
+// a format of the parent's key (%[1]s) that the notice's own format carries, and childRules says
+// that notice ends with the rules for ending a child (endChildWords).
 type holdTexts struct {
 	holding    string
-	refusals   map[architectAct]string
+	close      string
 	retro      string
 	childRules bool
 }
 
-// refusal is the refusal of act on the issue key that h makes, and false where h holds nothing:
-// the hold's own code with that act's text (acceptanceHolds). A hold the table names no text of for
-// act refuses it all the same, with its code and the issues it names, so no hold lets a close
+// refusal is close_root's refusal of the issue key that h makes, and false where h holds nothing:
+// the hold's own code with its close text (acceptanceHolds). A hold the table names no close text
+// of refuses the close all the same, with its code and the issues it names, so no hold lets a close
 // through for want of its words.
-func (h acceptanceHold) refusal(act architectAct, key string) (intake.Result, bool) {
+func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 	if h.code == "" {
 		return intake.Result{}, false
 	}
-	text, ok := acceptanceHolds[h.code].refusals[act]
-	if !ok {
-		return refused(h.code, fmt.Sprintf("%s is held by %s, which names %s, so this %s changed nothing", key, h.code, h.names, act)), true
+	text := acceptanceHolds[h.code].close
+	if text == "" {
+		return refused(h.code, fmt.Sprintf("%s is held by %s, which names %s, so this %s changed nothing", key, h.code, h.names, actCloseRoot)), true
 	}
 	return refused(h.code, fmt.Sprintf(text, key, h.names)), true
 }
@@ -268,11 +263,6 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	w := s.walk
-	accepted, err := acceptedRoleOn(s.issue, w)
-	if err != nil {
-		return intake.Result{}, err
-	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
@@ -290,18 +280,10 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// The core's sign_off event writes the acceptance's sign-off (the adapter's Save, through
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
 	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
-	// parent's release; and it moves the task where its sign-off pass moves it.
-	if refusal, err := e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
-	}
-	if !w.TaskAttestations {
-		return intake.Result{}, nil
-	}
-	report, err := e.phaseRowOn(ctx, tx, s.issue, w, accepted)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+	// parent's release. The core moves the task on: its sign-off pass on a plan that does not attest,
+	// and its attestation settle, which the fact's close runs, on a plan that does.
+	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
+	return intake.Result{Refusal: refusal}, err
 }
 
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call

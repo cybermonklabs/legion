@@ -21,8 +21,7 @@ func endChildrenFirst(hold string) string {
 }
 
 // heldAcceptanceBack is the words of the start a held acceptance of t goes back to once no child
-// under it is open (the engine's heldAcceptanceBack): the first step after the implementer's, where
-// that is not the acceptance.
+// under it is open: the first step after the implementer's, where that is not the acceptance.
 func heldAcceptanceBack(t Task) string {
 	if back, _ := stepAt(t, childrenReturnPlace(t)); back.Phase != Accepting {
 		return ", a held acceptance as " + string(back.Phase)
@@ -30,8 +29,8 @@ func heldAcceptanceBack(t Task) string {
 	return ""
 }
 
-// signOffHoldWords is the sign-off's refusal of the hold code (acceptanceHolds' sign_off texts),
-// naming names, back the words of heldAcceptanceBack.
+// signOffHoldWords is the sign-off's refusal of the hold code, naming names, back the words of
+// heldAcceptanceBack.
 func signOffHoldWords(code, issue, names, back string) string {
 	switch code {
 	case signOffChildInWorkflow:

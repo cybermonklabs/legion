@@ -170,53 +170,6 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
 }
 
-// BeforeSave keeps, for each start of the step that names the place of the step an owner's sign-off
-// accepted (Owe.Accepted, the core's own mark: INFRA-6532 S4), the record row of that step as it
-// stands before Save writes any row (acceptedRowOf): the start after the sign-off is told that row,
-// as the engine's own sign-off told the row it read before its move (phaseRowOn), and the entry's
-// row Save writes may stand where that row stood, the retro sharing the implementer's role. Nothing
-// where ctx holds no queue or no start names an accepted place.
-func (c Core) BeforeSave(ctx context.Context, tx pgx.Tx, subject string, effects []workflow.Effect) error {
-	q, ok := ctx.Value(startsKey{}).(*starts)
-	if !ok {
-		return nil
-	}
-	var issue *record.Issue
-	var lines []line
-	var phases []record.PhaseRow
-	for _, f := range effects {
-		if (f.Kind != workflow.EffectOweTask && f.Kind != workflow.EffectAwaitAgent) || f.Owe.Accepted == 0 {
-			continue
-		}
-		if issue == nil {
-			var err error
-			if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
-				return err
-			}
-			if issue == nil {
-				return fmt.Errorf("keep the accepted row of %s: the record holds no such issue", subject)
-			}
-			stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-			if err != nil {
-				return err
-			}
-			lines = linesOf(stored)
-			if phases, err = c.store.Phases(ctx, tx, issue.Key); err != nil {
-				return err
-			}
-		}
-		l, ok := lineOf(lines, f.Owe.Task)
-		if !ok || !l.planned || f.Owe.Accepted > int64(len(l.phases)) {
-			continue
-		}
-		if q.accepted == nil {
-			q.accepted = map[string]record.PhaseRow{}
-		}
-		q.accepted[f.Owe.Task] = recordRowOf(phases, issue.Key, l, f.Owe.Accepted, l.role(f.Owe.Accepted))
-	}
-	return nil
-}
-
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
 // whose move puts the issue where it stands, "" for none: its place and state, a hold for its
 // children before its retro with the marks of the holds told for the

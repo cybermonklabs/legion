@@ -546,7 +546,7 @@ func TestEveryAcceptanceHoldRefusesTheClose(t *testing.T) {
 		}
 	}
 	for code, texts := range acceptanceHolds {
-		if texts.refusals[actCloseRoot] == "" {
+		if texts.close == "" {
 			t.Errorf("the hold %s has no refusal text for %s", code, actCloseRoot)
 		}
 		if texts.holding == "" || texts.retro == "" {
@@ -554,11 +554,11 @@ func TestEveryAcceptanceHoldRefusesTheClose(t *testing.T) {
 		}
 	}
 	unnamed := acceptanceHold{code: "SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", names: "LEGION-9"}
-	result, refuses := unnamed.refusal(actCloseRoot, "LEGION-8")
+	result, refuses := unnamed.refusal("LEGION-8")
 	if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
 		t.Errorf("%s under a hold the table does not name = %t, %+v; want it refused with %s, naming LEGION-9", actCloseRoot, refuses, result.Refusal, unnamed.code)
 	}
-	if result, refuses := (acceptanceHold{}).refusal(actCloseRoot, "LEGION-8"); refuses || result.Refusal != nil {
+	if result, refuses := (acceptanceHold{}).refusal("LEGION-8"); refuses || result.Refusal != nil {
 		t.Errorf("the close under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
 	}
 }

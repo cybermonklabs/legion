@@ -141,19 +141,10 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
-	return next, effects, nil
-}
-
-// BeforeSave hands the workflow core its part of the composed step's effects before SaveAt saves
-// (Core.BeforeSave).
-func (c composedCore) BeforeSave(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
-	own := make([]workflow.Effect, 0, len(effects))
-	for _, e := range effects {
-		if e.Part == composed.PartWorkflow && e.Issue == subject {
-			own = append(own, e.Workflow)
-		}
+	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+		return composed.WorkflowState{}, nil, err
 	}
-	return c.Core.BeforeSave(ctx, tx, subject, own)
+	return next, effects, nil
 }
 
 // SaveAt persists the project table, the issue state, the live projection of each obligation and

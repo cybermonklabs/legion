@@ -89,13 +89,6 @@ type Core[S, E, F any] interface {
 	SettleFact(ctx context.Context, tx pgx.Tx) error
 }
 
-// BeforeSaver is a Core that reads, in tx, what the step's effects need from the core's tables as
-// they stand before SaveAt writes the step: the runner hands it the step's effects right before it
-// saves.
-type BeforeSaver[F any] interface {
-	BeforeSave(ctx context.Context, tx pgx.Tx, subject string, effects []F) error
-}
-
 // Point is one point of an obligation the core asked for, as the outbox row that carries it holds
 // it whole (record.CorePoint, which the outbox's core-point lane runs at the point's time): the
 // Dispatch project whose obligation table holds the obligation, the issue the point is of, the id
