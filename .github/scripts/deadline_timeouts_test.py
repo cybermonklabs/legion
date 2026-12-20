@@ -33,11 +33,18 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
 
-    def run_check(self, rules=None, argv=None):
+    # A ci-leg.sh whose prepare step builds one image with its own --test_timeout, as the real one does.
+    CI_LEG = ('SMOKE_IMAGE_TARGET=//a:image\n'
+              '    build_image IMAGE "tag" "$readers" \\\n'
+              '      --nocache_test_results --test_timeout=1200 --test_env=IMAGE "$SMOKE_IMAGE_TARGET"\n')
+
+    def run_check(self, rules=None, argv=None, ci_leg=CI_LEG):
+        leg = self.root / "ci-leg.sh"
+        leg.write_text(ci_leg)
         if argv is None:
             answer = self.root / "rules.jsonl"
             answer.write_text("".join(json.dumps(r) + "\n" for r in rules))
-            argv = ["--rules", str(answer)]
+            argv = ["--rules", str(answer), "--ci-leg", str(leg)]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             status = deadline_timeouts.main(argv)
@@ -106,18 +113,39 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertIn("each of the 1 tests with a deadline", out)
 
-    def test_a_macro_fixture_tagged_deadline_cut_is_not_read(self):
+    def test_only_the_named_cut_fixture_is_not_read(self):
+        fixture = "//bazel/go/testdata/wrapped:cut_deadline_test"
         status, out, _ = self.run_check([
-            rule("//a:cut_fixture_test", deadline=120, timeout="short", tags=["deadline-cut"]),
+            rule(fixture, deadline=120, timeout="short"),
             rule("//a:held_test", deadline=120, timeout="moderate"),
         ])
         self.assertEqual(status, 0, out)
-        self.assertIn("each of the 1 tests with a deadline runs under a timeout that holds it; 1 deadline-cut "
-                      "fixture(s) not read", out)
-        status, _, err = self.run_check([rule("//a:cut_fixture_test", deadline=120, timeout="short",
+        self.assertIn("each of the 1 tests with a deadline runs under a timeout that holds it; 1 cut fixture(s) "
+                      "not read", out)
+        # A tag claims nothing: another target with a deadline its timeout cuts still fails.
+        status, out, _ = self.run_check([rule("//a:claims_test", deadline=120, timeout="short",
                                               tags=["deadline-cut"])])
+        self.assertEqual(status, 1, out)
+        self.assertIn("//a:claims_test: its deadline of 120 s is longer than its timeout short (60 s)", out)
+        status, _, err = self.run_check([rule(fixture, deadline=120, timeout="short")])
         self.assertEqual(status, 2)
         self.assertIn("UNKNOWN", err)
+
+    def test_an_image_step_target_is_held_to_its_steps_test_timeout(self):
+        # Its eternal holds 1500 s, but the image step runs it under --test_timeout=1200.
+        status, out, _ = self.run_check([rule("//a:image", deadline=1500, timeout="eternal")])
+        self.assertEqual(status, 1, out)
+        self.assertIn("//a:image: its deadline of 1500 s is longer than the --test_timeout=1200 its image step in "
+                      "ci-leg.sh runs it under", out)
+        # Its short would cut 1200 s, but the step's own 1200 s hold it.
+        status, out, _ = self.run_check([rule("//a:image", deadline=1200, timeout="short")])
+        self.assertEqual(status, 0, out)
+
+    def test_a_ci_leg_with_no_image_step_bound_is_unreadable(self):
+        status, _, err = self.run_check([rule("//a:held_test", deadline=60, timeout="short")],
+                                        ci_leg="SMOKE_IMAGE_TARGET=//a:image\n")
+        self.assertEqual(status, 2)
+        self.assertIn("builds no image with one --test_timeout value", err)
 
     def test_an_unreadable_deadline_fails_as_unreadable(self):
         for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):
@@ -144,7 +172,7 @@ class DeadlineTimeoutsTest(unittest.TestCase):
     def test_usage(self):
         status, _, err = self.run_check(argv=["--bogus"])
         self.assertEqual(status, 2)
-        self.assertIn("usage: deadline_timeouts.py [--rules FILE]", err)
+        self.assertIn("usage: deadline_timeouts.py [--rules FILE] [--ci-leg FILE]", err)
 
 
 if __name__ == "__main__":
