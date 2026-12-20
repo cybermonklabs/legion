@@ -1,21 +1,28 @@
 kind: Changed
 body: |-
-  A listener bound off loopback that takes broker tokens (`ENVOY_AGENT_SECRETS_URL` and the
-  settings beside it) and no other credential now starts without `ENVOY_API_ALLOW_UNAUTHENTICATED`,
-  and then requires a broker token: every `/v1` request that presents none the listener verifies
-  gets `401`, whatever its `Authorization` header or `Host`, through the main port and the PROXY
-  port alike, as a request through a trusted proxy already did. Its boot line reads
-  `listener API hosts: any (a credential is required…)`. Before, such a listener refused to start,
-  so no running listener changes: one with the flag still serves a request with no credential as
-  `credential="none"`, and one on loopback still serves its own machine. Removing the flag from the
-  clustered hub's session listener is what closes its tailnet entrance, once
+  A listener bound off loopback whose only credential is the broker token
+  (`ENVOY_AGENT_SECRETS_URL` and the settings beside it) now starts without
+  `ENVOY_API_ALLOW_UNAUTHENTICATED`, and then requires a broker token. It serves no `/v1` request
+  that presents none it verifies, whatever its `Authorization` header or `Host`, through the main
+  port and the PROXY port alike, as it already refused one through a trusted proxy: such a request
+  gets `401` (or `415` first, where its body is not JSON). Each such `401` from a peer outside
+  `ENVOY_TRUSTED_PROXY_RANGES` is counted in the new `envoy_listener_direct_refusals_total{path}`
+  and logged as `listener: request refused without a broker token`, at most once a minute for each
+  caller address, with the route, what the request `presented`, the address and the `user_agent`.
+  Its boot line reads `listener API hosts: any (a credential is required…)`. Before, such a
+  listener refused to start, so no running listener changes: one with the flag still serves a
+  request with no credential as `credential="none"`, one on loopback still serves its own machine,
+  and a listener with a bearer or edge projects beside its broker settings is as it was. Removing
+  the flag from the clustered hub's session listener is what closes its tailnet entrance, once
   `envoy_listener_requests_total{credential="none"}` stops rising.
 
   The warnings for an admission on the shared token, on no credential or on an unverified broker
   token are now once a minute for each credential and caller address, not once a minute for each
   credential, so every caller is named, however seldom it calls. Each line also names the
   caller's `user_agent`, its first 256 bytes, beside the route, the address and the admissions
-  from that address it `held` since its last line.
+  from that address it `held` since its last line. An address quiet for two minutes after its last
+  line gets one more line, marked `idle: true`, that reports what it held, and is then forgotten,
+  so the listener keeps no state for a caller that left.
 
   The boot line `listener API hosts:` says `a credential is required` where it said `a bearer is
   required`.

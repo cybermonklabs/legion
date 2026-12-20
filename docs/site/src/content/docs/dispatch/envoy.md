@@ -1059,9 +1059,10 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 A listener on anything but loopback refuses to start without `ENVOY_API_TOKEN`, the OIDC pair, the
 Google pair or the broker-token settings, unless `ENVOY_API_ALLOW_UNAUTHENTICATED=1` says that
 something else fences its port, as the clustered hub's NetworkPolicy fences its listener's port.
-Such a listener with the broker-token settings and without the flag requires a broker token: it
-answers `401` to every `/v1` request that presents no broker token it verifies, whatever its
-`Authorization` header or `Host`. With the flag it serves those requests, counted as `none`.
+Such a listener whose only credential is the broker token and that has no flag requires a broker
+token: it serves no `/v1` request that presents no broker token it verifies, whatever its
+`Authorization` header or `Host`; such a request gets `401`, or `415` first where its body is not
+JSON. With the flag it serves those requests, counted as `none`.
 A listener that requires no credential serves `/v1` only to a request whose `Host` is `localhost`,
 a loopback address or a name in `ENVOY_ALLOWED_HOSTS`, and answers any other `Host` with a JSON
 `421`, so a page that rebinds its own name to the listener's address cannot use the API.
@@ -1080,7 +1081,12 @@ A request admitted on the shared token, with no credential or on an unverified b
 logs a warning, at most once a minute for each credential and caller address, naming the route,
 the caller's address and its `user_agent`, and how many admissions from that address it held back
 since its last line, so every caller that still uses one of them can be found and moved to a
-credential the listener verifies.
+credential the listener verifies. An address quiet for two minutes after its last line gets one
+more line, marked `idle`, that reports what it held, and is forgotten.
+A listener that requires a broker token counts each request it refuses for want of one from a peer
+outside `ENVOY_TRUSTED_PROXY_RANGES` in `envoy_listener_direct_refusals_total`, by `path`, and
+names its caller in the same way, once a minute, as `listener: request refused without a broker
+token`; a refusal through a trusted proxy is counted in `envoy_listener_proxy_refusals_total`.
 
 Raising a bucket to `ENVOY_NATS_REPLICAS` copies is an update of the bucket's stream, so the
 listener's NATS user needs `$JS.API.STREAM.UPDATE.KV_<bucket>` for each of its buckets beside the

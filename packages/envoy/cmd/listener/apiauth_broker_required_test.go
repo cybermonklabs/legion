@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A listener that takes broker tokens requires one, from a caller that presents no other credential
-// it takes, only where it is bound off loopback and ENVOY_API_ALLOW_UNAUTHENTICATED is not 1: the
-// flag keeps it serving the callers that hold none yet, and on loopback it serves its own machine as
-// before. A listener that takes no broker token requires none. Each listener that requires one
-// passes the start check without the flag, and every other passes or fails it as before.
+// A listener whose only credential is the broker token requires one only where it is bound off
+// loopback and ENVOY_API_ALLOW_UNAUTHENTICATED is not 1: the flag keeps it serving the callers that
+// hold none yet, and on loopback it serves its own machine as before. A listener that takes no
+// broker token requires none, and one with a bearer or edge projects beside it already requires a
+// credential, which this leaves as it was. Each listener that requires one passes the start check
+// without the flag, and every other passes or fails it as before.
 func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 	t.Parallel()
 	brokers := newBrokerTokens(listenerBrokerConfig{
@@ -27,30 +28,35 @@ func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 		AccountTokenFile: "/var/run/secrets/broker/token",
 		Origin:           "http://hub.example:9020",
 	})
+	onlyBrokers := listenerAPIAuth{brokers: brokers}
 	for _, row := range []struct {
-		name, host, allow string
-		brokers           *brokerTokens
-		want, wantStart   bool
+		name, host, allow    string
+		auth                 listenerAPIAuth
+		want, wantCredential bool
+		wantStart            bool
 	}{
-		{name: "every IPv4 interface", host: "0.0.0.0", brokers: brokers, want: true, wantStart: true},
-		{name: "every IPv6 interface", host: "::", brokers: brokers, want: true, wantStart: true},
-		{name: "one address off loopback", host: "10.0.0.5", brokers: brokers, want: true, wantStart: true},
-		{name: "the flag", host: "0.0.0.0", allow: "1", brokers: brokers, wantStart: true},
-		{name: "a flag value other than 1", host: "0.0.0.0", allow: "true", brokers: brokers, want: true, wantStart: true},
-		{name: "loopback IPv4", host: "127.0.0.1", brokers: brokers, wantStart: true},
-		{name: "localhost", host: "localhost", brokers: brokers, wantStart: true},
+		{name: "every IPv4 interface", host: "0.0.0.0", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
+		{name: "every IPv6 interface", host: "::", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
+		{name: "one address off loopback", host: "10.0.0.5", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
+		{name: "the flag", host: "0.0.0.0", allow: "1", auth: onlyBrokers, wantStart: true},
+		{name: "a flag value other than 1", host: "0.0.0.0", allow: "true", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
+		{name: "loopback IPv4", host: "127.0.0.1", auth: onlyBrokers, wantStart: true},
+		{name: "localhost", host: "localhost", auth: onlyBrokers, wantStart: true},
+		{name: "beside the shared token", host: "0.0.0.0", auth: listenerAPIAuth{brokers: brokers, token: "expected-token"}, wantCredential: true, wantStart: true},
+		{name: "as an edge listener", host: "0.0.0.0", auth: listenerAPIAuth{brokers: brokers, edgeProjects: []string{"PRIV"}}, wantCredential: true, wantStart: true},
 		{name: "no broker settings off loopback", host: "0.0.0.0"},
 		{name: "no broker settings with the flag", host: "0.0.0.0", allow: "1", wantStart: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cfg := config.Service{ListenHost: row.host}
-			got := listenerRequiresBrokerToken(cfg, row.brokers, row.allow)
+			got := listenerRequiresBrokerToken(cfg, row.auth, row.allow)
 			if got != row.want {
-				t.Fatalf("listenerRequiresBrokerToken(%q, brokers set: %t, %q) = %t, want %t", row.host, row.brokers != nil, row.allow, got, row.want)
+				t.Fatalf("listenerRequiresBrokerToken(%q, %q) = %t, want %t", row.host, row.allow, got, row.want)
 			}
-			auth := listenerAPIAuth{brokers: row.brokers, brokerRequired: got}
-			if auth.requiresCredential() != row.want {
-				t.Fatalf("requiresCredential = %t, want %t", auth.requiresCredential(), row.want)
+			auth := row.auth
+			auth.brokerRequired = got
+			if auth.requiresCredential() != row.wantCredential {
+				t.Fatalf("requiresCredential = %t, want %t", auth.requiresCredential(), row.wantCredential)
 			}
 			if err := validateListenerAPIAuth(cfg, auth, row.allow); (err == nil) != row.wantStart {
 				t.Fatalf("validateListenerAPIAuth = %v, want a start: %t", err, row.wantStart)

@@ -1598,12 +1598,12 @@ func main() {
 		accounts:       oidcAccounts,
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
-		brokerRequired: listenerRequiresBrokerToken(cfg, brokerTokenAuth, allowUnauthenticated),
 		edgeProjects:   cfg.EdgeProjects,
 		trustedProxies: trustedProxies,
 		allowedHosts:   cfg.AllowedHosts,
 		logger:         logger,
 	}
+	apiAuthConfig.brokerRequired = listenerRequiresBrokerToken(cfg, apiAuthConfig, allowUnauthenticated)
 	if err := validateListenerAPIAuth(cfg, apiAuthConfig, allowUnauthenticated); err != nil {
 		log.Fatal(err)
 	}
@@ -1770,6 +1770,7 @@ func main() {
 	// Serve /v1/* on the listener port for local plugin registration.
 	apiAuthConfig.requests = newListenerRequests(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
+	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
 	v1Handler := v1API(apiAuthConfig, v1Gate)
