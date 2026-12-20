@@ -75,6 +75,7 @@ import {
   FOCUS_VARIANTS,
   GONE_SESSION,
   HandOnPickerOpen,
+  heldRead,
   holdsItsLine,
   idlePriorityWrite,
   isDashboardColour,
@@ -1247,9 +1248,10 @@ const claimsAtFixedInstants: Mount = {
 const githubUnread: Mount = {
   name: "GitHubLink, an issue whose read is still out and a pull request Dispatch holds no token for",
   node: () => {
+    const unread = "https://github.com/owner/repository/issues/8";
     stubs.githubRest.mockImplementation((path) => {
       if (path === "repos/owner/repository/issues/8") {
-        return new Promise<Response>(() => undefined);
+        return heldRead(["github-link", unread], new Promise<Response>(() => undefined));
       }
       if (path === "repos/acme/private/pulls/9") {
         return Promise.reject(
@@ -1260,7 +1262,7 @@ const githubUnread: Mount = {
     });
     return (
       <>
-        <GitHubLink link={{ url: "https://github.com/owner/repository/issues/8" }} />
+        <GitHubLink link={{ url: unread }} />
         <GitHubLink link={{ url: "https://github.com/acme/private/pull/9" }} />
       </>
     );

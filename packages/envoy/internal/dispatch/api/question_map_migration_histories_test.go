@@ -23,6 +23,11 @@ const (
 	qmRevisionVersion       = 20261203165018
 	qmRevisionUpFile        = "20261203165018_question_map_revisions.up.sql"
 	qmRevisionFirstChecksum = "e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63"
+	// qmRevisionReleasedChecksum is the text of 20261203165018_question_map_revisions.up.sql that
+	// legion-envoy-v40.30.0 holds: the earliest text of its chain whose statements the head's file
+	// has, which the runner records as applied where it applies the head's file (store's
+	// earlierTexts, pgmigrate.Migration.AppliedChecksum).
+	qmRevisionReleasedChecksum = "9cd32f9ab126753aadae7ab10dc3938d17d174a1ed950ec4823321b1abd0b783"
 )
 
 // Both database histories keep the question-map answers and their conditional reads. The head's
@@ -219,13 +224,18 @@ func qmRecordedMigrations(t *testing.T, database *store.Store) []pgmigrate.Recor
 	return recorded
 }
 
+// qmRequireMigrationIdentities requires the boot to have recorded every embedded migration, and the
+// question revision migration's row to record its first identity and the text the database holds:
+// the first text where the database ran it, and otherwise the text the runner records of the
+// head's file (pgmigrate.Migration.AppliedChecksum), which is the released text, not the head
+// file's own, since the head's file is a comment edit of it.
 func qmRequireMigrationIdentities(t *testing.T, database *store.Store, firstText bool) {
 	t.Helper()
 	recorded := map[int]pgmigrate.Recorded{}
 	for _, row := range qmRecordedMigrations(t, database) {
 		recorded[row.Version] = row
 	}
-	migrations, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
+	migrations, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +245,10 @@ func qmRequireMigrationIdentities(t *testing.T, database *store.Store, firstText
 			t.Errorf("boot left embedded migration %s unrecorded", migration.Name)
 		}
 		if migration.Version == qmRevisionVersion {
-			applied = migration.Checksum
+			applied = migration.AppliedChecksum()
+			if applied != qmRevisionReleasedChecksum || applied == migration.Checksum {
+				t.Errorf("the runner records %s as applied of %s, want the released text %s, not the file's own %s", applied, migration.Name, qmRevisionReleasedChecksum, migration.Checksum)
+			}
 		}
 	}
 	if applied == "" {

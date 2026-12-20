@@ -379,8 +379,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * A break in that reading's frame removes chips until all remaining chips fit.
  * The count includes every chip removed, and no reading follows. This ends the chain when only
  * the drawn fit narrows the box, as when it brings in a classic scrollbar.
+ *
+ * Exported for the label grid of `IssueHeader.test.tsx`, which draws it alone in the line's box
+ * for each of its states.
  */
-function HeaderLabels({
+export function HeaderLabels({
   labels,
   onOpenAll,
 }: {

@@ -1384,6 +1384,7 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		Status:     "completed",
 		Conclusion: "failure",
 		ObservedAt: "2026-09-07T03:00:00Z",
+		StartedAt:  "2026-09-07T02:59:00Z",
 	}); obs != want {
 		t.Fatalf("observation = %+v, want %+v", obs, want)
 	}

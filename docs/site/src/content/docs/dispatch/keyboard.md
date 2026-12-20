@@ -219,23 +219,49 @@ While a dialog is open, only its own keys work.
 
 ## Writing
 
-These keys belong to the message boxes rather than to a page. `?` lists the list keys of the last
-two rows under **Writing**, and none of the other keys in this table. The live view's message box
-is the exception to the `Enter` row only: there `Enter` sends, as at the agent's terminal,
-`Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
+These keys belong to the message boxes rather than to a page. `?` lists, under **Writing**, the
+keys that send and start a new line, the `/` and `!` that the live view's message box reads, the
+`@`, `#` and `[[` that open the reference picker, the two `Enter` rows for a list item, and the
+list keys of the last two rows.
+
+Two boxes send on `Enter`: the live view's message box, as at the agent's terminal, and the box at
+the bottom of the new issue page, where `Enter` also saves a comment being edited.
+**New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
+`Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
+`Ctrl+Enter` sends there, as in every box but an ask's option label and its option description.
+
+Every other box starts a new line on `Enter`. That includes each box of the default issue page,
+such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
+plain new line, in a list item too.
+
+An ask's option label is one line: `Enter`, `Shift+Enter` and `Ctrl+Enter` add the next option
+there. `Ctrl+Enter` in an option's description does nothing.
+
+To open the reference picker, type `@`, `#` or `[[` at the start of a word: at the start of the
+text, or after a space, a tab, a line break, an opening bracket or a quote mark. The message boxes
+of an issue's Threads have no reference picker.
+The `@` of an email address and the `#` of `issue#5` open nothing.
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send |
-| `Enter` | New line |
-| `Enter` in the live view's message box | Send |
-| `Shift+Enter` in the live view's message box | New line |
-| After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
+| `Ctrl+Enter` | Send, add the next option in an ask's option label, or nothing in an option's description |
+| `Enter` in every other box, including each box of the default issue page | New line, or the next option in an ask's option label |
+| `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
+| `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
+| `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
+| `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
+| `@` at the start of a word | List agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `#` at the start of a word | List issues in the reference picker. Pick one to insert a link to it. |
+| `[[` at the start of a word | List issues, documents, asks, comments, messages, components, agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `Enter` in a list item's line, with the cursor in or after its words | End the line at the cursor and start a new item below it, holding the rest of the line, with the line's indent and quote marks, and the line's outer markers written as spaces of their width. The new item repeats the line's last marker: a number counts on by one, padded with zeros to at least its old number of digits (`007.` gives `008.`, `9.` gives `10.`), and a task gets an empty box. With the cursor in the indent or the marker, with a selection, where the number would pass nine digits, or where the new item would pass the box's length limit, `Enter` starts a plain new line. |
+| `Enter` at the end of a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it that starts with the same quote marks. Words typed there start a paragraph after the list. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
 | `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
 | `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
 
-These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+The `Tab` and `Shift+Tab` list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+The two `Enter` rows for a list item are those of the message boxes, where the newline key reads only the cursor's line, as GitHub's and Slack's comment boxes do.
 A new numbered sublist starts at 1.
-Outside a list, `Tab` and `Shift+Tab` move focus as before.
+One undo takes back one list key, and the cursor or selection goes back where it was before the key.
+Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.
