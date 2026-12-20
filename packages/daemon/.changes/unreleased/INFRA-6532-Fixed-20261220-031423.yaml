@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The workflow core's attestation settle repeats its pass until a pass emits no effect and makes no task
+    done, at most one pass more than the plan has tasks. One pass could end with a task that its own moves
+    made finishable, rejoinable or releasable still in place, and on a quiet issue no later fact settled
+    it, so the task had no next move. Such a task is now settled in the same settle, which can add the
+    ancestry read of a task the settle moved to passed in the same step.
+time: 2026-12-20T03:14:23Z
+custom:
+    Issue: INFRA-6532
