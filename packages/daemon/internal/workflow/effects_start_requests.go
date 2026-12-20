@@ -564,5 +564,11 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	if err := endWaitForStart(ctx, tx, store, issue, payload, at); err != nil {
 		return err
 	}
-	return store.EnqueueStart(ctx, tx, row)
+	if err := store.EnqueueStart(ctx, tx, row); err != nil {
+		return err
+	}
+	if payload.NeedsSlot {
+		noteSlotStart(ctx, issue.Key)
+	}
+	return nil
 }
