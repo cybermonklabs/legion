@@ -1,0 +1,377 @@
+package gateway
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+)
+
+// A prompt commits its input, streams the turn's reply, and answers when the turn that took the
+// input ends, with the turn's code. A client that opted in gets the turn's end as a Legion
+// notification and a stock client gets none; neither gets its own prompt back. A prompt with no
+// delivery id gets one.
+func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	init := c.initialize()
+	var ext ExtensionSet
+	var steering struct{ Supported bool }
+	if err := init.AgentCapabilities.Meta.Get(Namespace, &ext); err != nil || !init.AgentCapabilities.LoadSession || !slices.Contains(ext.Prompt, "deliveryId") || init.Meta.Get("steering", &steering) != nil || !steering.Supported {
+		t.Fatalf("initialize answered %+v, _meta %v (extensions %+v, %v); want loadSession, the Legion extensions and steering", init.AgentCapabilities, init.Meta, ext, err)
+	}
+	sid := c.newSession()
+	plain := r.dialTCP()
+	plain.initializePlain()
+	if _, err := plain.conn.LoadSession(plain.ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+
+	p := c.prompt(sid, "hello", "d-1")
+	seq := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, seq)
+	r.reply(sid, 1, 1, "hi there")
+	if p.answered() {
+		t.Fatal("the prompt answered before its turn ended")
+	}
+	endSeq := r.endTurn(sid, 1, event.CodeDone, seq)
+
+	resp, end := p.wait(t)
+	if resp.StopReason != acp.StopReasonEndTurn || end.Code != "done" || end.Turn != 1 || end.Seq != endSeq || end.InputSeq != seq {
+		t.Fatalf("prompt answered %s with %+v; want end_turn, turn 1 done at seq %d for input %d", resp.StopReason, end, endSeq, seq)
+	}
+	c.waitUntil("the reply and the turn's end", func() bool {
+		return slices.Equal(c.texts(sid, "agent"), []string{"hi there"}) && len(c.turnEnds()) == 1
+	})
+	if got := c.texts(sid, "user"); len(got) != 0 {
+		t.Fatalf("the client got its own prompt back: %q", got)
+	}
+	plain.waitUntil("the other client's prompt and the reply", func() bool {
+		return slices.Equal(plain.texts(sid, "user"), []string{"hello"}) && slices.Equal(plain.texts(sid, "agent"), []string{"hi there"})
+	})
+
+	unnamed := plain.prompt(sid, "no id", "")
+	in := r.waitEvent(sid, event.KindInput, func(ev event.Event) bool {
+		body, err := event.Decode[event.Input](ev.Body)
+		return err == nil && body.Items[0].Content[0].Text == "no id"
+	})
+	if body, _ := event.Decode[event.Input](in.Body); body.DeliveryID == "" || !body.Wake || body.Source != event.SourceACP {
+		t.Fatalf("a prompt with no Legion _meta committed %+v; want an assigned delivery id, wake and source acp", body)
+	}
+	r.startTurn(sid, 2, in.Seq)
+	r.endTurn(sid, 2, event.CodeDone, in.Seq)
+	if _, end := unnamed.wait(t); end.Turn != 2 {
+		t.Fatalf("the unnamed prompt answered turn %d, want 2", end.Turn)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := len(plain.turnEnds()); n != 0 {
+		t.Fatalf("a client that did not opt in got %d Legion notifications", n)
+	}
+}
+
+// The same delivery sent twice while its turn runs, from two connections, is one entry in the
+// log, and both prompts answer at the end of the one turn that took it; sent again after that
+// turn ended, it answers at once with the same end.
+func TestARepeatedDeliveryIsOneInputAndBothPromptsAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first, second := r.dialStdio(), r.dialTCP()
+	first.initialize()
+	second.initialize()
+	sid := first.newSession()
+
+	p1 := first.prompt(sid, "do it", "same")
+	seq := r.waitInput(sid, "same")
+	r.startTurn(sid, 1, seq)
+	p2 := second.prompt(sid, "do it", "same")
+	time.Sleep(50 * time.Millisecond)
+	if n := r.inputs(sid, "same"); n != 1 {
+		t.Fatalf("the log holds %d inputs of the delivery, want 1", n)
+	}
+	r.reply(sid, 1, 1, "done")
+	r.endTurn(sid, 1, event.CodeDone, seq)
+
+	_, end1 := p1.wait(t)
+	_, end2 := p2.wait(t)
+	if end1.Turn != 1 || end2.Turn != 1 || end1.InputSeq != seq || end2.InputSeq != seq {
+		t.Fatalf("the prompts answered %+v and %+v; want both turn 1 for input %d", end1, end2, seq)
+	}
+	if n := r.inputs(sid, "same"); n != 1 {
+		t.Fatalf("the log holds %d inputs of the delivery, want 1", n)
+	}
+
+	late := r.dialStdio()
+	late.initialize()
+	_, end3 := late.prompt(sid, "do it", "same").wait(t)
+	if end3.Turn != 1 || end3.InputSeq != seq || r.inputs(sid, "same") != 1 {
+		t.Fatalf("the delivery sent after its turn answered %+v with %d inputs logged; want turn 1 for input %d and one input", end3, r.inputs(sid, "same"), seq)
+	}
+}
+
+// A prompt sent while a turn runs answers at the end of the turn that took it: the running one
+// when it joined, the next one when the running turn ended without it.
+func TestAPromptDuringATurnAnswersAtTheTurnThatTookIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+
+	p1 := c.prompt(sid, "first", "d-1")
+	s1 := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, s1)
+	p2 := c.prompt(sid, "joins", "d-2")
+	s2 := r.waitInput(sid, "d-2")
+	r.endTurn(sid, 1, event.CodeDone, s1, s2)
+	if _, end := p1.wait(t); end.Turn != 1 {
+		t.Fatalf("the first prompt answered turn %d, want 1", end.Turn)
+	}
+	if _, end := p2.wait(t); end.Turn != 1 {
+		t.Fatalf("the prompt that joined turn 1 answered turn %d", end.Turn)
+	}
+
+	p3 := c.prompt(sid, "second", "d-3")
+	s3 := r.waitInput(sid, "d-3")
+	r.startTurn(sid, 2, s3)
+	p4 := c.prompt(sid, "too late", "d-4")
+	s4 := r.waitInput(sid, "d-4")
+	r.endTurn(sid, 2, event.CodeDone, s3)
+	if _, end := p3.wait(t); end.Turn != 2 {
+		t.Fatalf("the third prompt answered turn %d, want 2", end.Turn)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if p4.answered() {
+		_, end := p4.wait(t)
+		t.Fatalf("the prompt turn 2 did not take answered at turn %d", end.Turn)
+	}
+	r.startTurn(sid, 3, s4)
+	r.endTurn(sid, 3, event.CodeDone, s4)
+	if _, end := p4.wait(t); end.Turn != 3 {
+		t.Fatalf("the fourth prompt answered turn %d, want 3", end.Turn)
+	}
+}
+
+// session/cancel appends a cancel request, and the prompt answers cancelled when the driver ends
+// the turn so, rather than failing when the SDK cancels the request.
+func TestCancelEndsThePromptCancelled(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+
+	p := c.prompt(sid, "long job", "d-1")
+	seq := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, seq)
+	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitEvent(sid, event.KindCancelRequested, nil)
+	r.write(sid, mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: 1}))
+	r.endTurn(sid, 1, event.CodeCancelled, seq)
+	resp, end := p.wait(t)
+	if resp.StopReason != acp.StopReasonCancelled || end.Code != "cancelled" {
+		t.Fatalf("the cancelled prompt answered %s (%+v), want cancelled", resp.StopReason, end)
+	}
+}
+
+// session/load replays from the newest checkpoint: its window items, then the events after it,
+// never what the checkpoint covers; with afterSeq it replays only the events after that seq.
+func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	writer := r.dialStdio()
+	writer.initialize()
+	sid := writer.newSession()
+
+	old := writer.prompt(sid, "old question", "d-1")
+	s1 := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, s1)
+	r.reply(sid, 1, 1, "old answer")
+	covers := r.endTurn(sid, 1, event.CodeDone, s1)
+	old.wait(t)
+	r.write(sid, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSoft, CoversToSeq: covers,
+		WindowItems: []event.Item{event.Text(event.RoleUser, "summary of the old exchange")},
+	}))
+	recent := writer.prompt(sid, "new question", "d-2")
+	s2 := r.waitInput(sid, "d-2")
+	r.startTurn(sid, 2, s2)
+	r.reply(sid, 2, 1, "new answer")
+	head := r.endTurn(sid, 2, event.CodeDone, s2)
+	recent.wait(t)
+
+	reader := r.dialTCP()
+	reader.initialize()
+	resp, err := reader.conn.LoadSession(reader.ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result LoadSessionResult
+	if err := getMeta(resp.Meta, &result); err != nil || !result.FromCheckpoint || result.HeadSeq != head {
+		t.Fatalf("load answered %+v (%v); want it from the checkpoint to seq %d", result, err, head)
+	}
+	if got, want := reader.texts(sid, "user"), []string{"summary of the old exchange", "new question"}; !slices.Equal(got, want) {
+		t.Fatalf("the replay showed the user %q, want %q", got, want)
+	}
+	if got, want := reader.texts(sid, "agent"), []string{"new answer"}; !slices.Equal(got, want) {
+		t.Fatalf("the replay showed the agent %q, want %q", got, want)
+	}
+	if n := len(reader.turnEnds()); n != 0 {
+		t.Fatalf("the replay notified %d turn ends again", n)
+	}
+
+	again := r.dialStdio()
+	again.initialize()
+	after := head - 1
+	req := acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}}
+	if err := setMeta(&req.Meta, LoadSessionMeta{AfterSeq: &after}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.conn.LoadSession(again.ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.notifications(); len(got) != 0 {
+		t.Fatalf("a load after seq %d replayed %d updates, want none (only a turn's end follows)", after, len(got))
+	}
+}
+
+// The submit method answers once the input is committed, with the seq the log gave it, the first
+// seq for a repeat, and the turn running when it committed; _session/steering commits the same
+// way, or nothing when no turn runs and the client asked to send a prompt itself.
+func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialTCP()
+	c.initialize()
+	sid := c.newSession()
+
+	submit := func(deliveryID string) SubmitResult {
+		t.Helper()
+		raw, err := c.conn.CallExtension(c.ctx, MethodSubmit, SubmitParams{SessionID: sid.String(), DeliveryID: deliveryID, Prompt: []acp.ContentBlock{acp.TextBlock("note")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res SubmitResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	first := submit("s-1")
+	if first.Dup || first.JoinedTurn != 0 || first.Seq != r.waitInput(sid, "s-1") {
+		t.Fatalf("submit answered %+v; want the committed seq, no repeat and no running turn", first)
+	}
+	if again := submit("s-1"); !again.Dup || again.Seq != first.Seq {
+		t.Fatalf("the repeat answered %+v; want dup and seq %d", again, first.Seq)
+	}
+	r.startTurn(sid, 1, first.Seq)
+	if during := submit("s-2"); during.Dup || during.JoinedTurn != 1 {
+		t.Fatalf("a submit during turn 1 answered %+v; want joined turn 1", during)
+	}
+
+	raw, err := c.conn.CallExtension(c.ctx, MethodState, SessionParams{SessionID: sid.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state StateResult
+	if err := json.Unmarshal(raw, &state); err != nil || state.OpenTurn != 1 || state.Agent != "default" {
+		t.Fatalf("state answered %+v (%v); want turn 1 open on the default agent", state, err)
+	}
+	raw, err = c.conn.CallExtension(c.ctx, MethodHistory, HistoryParams{SessionID: sid.String(), From: 1, To: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history HistoryResult
+	if err := json.Unmarshal(raw, &history); err != nil || len(history.Events) != 3 || history.Events[1].Kind != "turn_started" {
+		t.Fatalf("history answered %+v (%v); want the input, the turn's start and the second input", history, err)
+	}
+
+	steer := func(sid string, promptRequired bool) SteeringResult {
+		t.Helper()
+		p := SteeringParams{SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("steer")}}
+		if promptRequired {
+			p.Meta = acp.Meta{"steering": json.RawMessage(`{"idleBehavior":"promptRequired"}`)}
+		}
+		raw, err := c.conn.CallExtension(c.ctx, MethodSteering, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res SteeringResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := steer(sid.String(), true); res.Outcome != "injected" {
+		t.Fatalf("steering during turn 1 answered %+v, want injected", res)
+	}
+	idle := c.newSession()
+	if res := steer(idle.String(), true); res.Outcome != "promptRequired" || res.Reason != "noRunningTurn" {
+		t.Fatalf("steering an idle session that asked for a prompt answered %+v, want promptRequired", res)
+	}
+	if evs, err := r.log.Range(r.ctx, idle, 1, 100); err != nil || len(evs) != 0 {
+		t.Fatalf("a promptRequired steer committed %d events (%v), want none", len(evs), err)
+	}
+	if res := steer(idle.String(), false); res.Outcome != "startedNewTurn" {
+		t.Fatalf("steering an idle session answered %+v, want startedNewTurn", res)
+	}
+	if in, err := event.Decode[event.Input](r.waitEvent(idle, event.KindInput, nil).Body); err != nil || !in.Wake {
+		t.Fatalf("the steer committed %+v (%v), want a wake input", in, err)
+	}
+}
+
+// A driver in the same process streams token deltas before the reply commits, and the client
+// gets the reply's text once; the reply's tool calls show as the driver plans, starts and
+// finishes them.
+func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+
+	p := c.prompt(sid, "list files", "d-1")
+	seq := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, seq)
+	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "Let me "})
+	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "look."})
+	r.reply(sid, 1, 1, "Let me look.")
+	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
+	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "call-1", ExecutorID: "local", PID: 7, PGID: 7}))
+	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
+	r.endTurn(sid, 1, event.CodeDone, seq)
+	p.wait(t)
+
+	c.waitUntil("the tool call's result", func() bool {
+		for _, n := range c.notifications() {
+			if u := n.Update.ToolCallUpdate; u != nil {
+				if status, _ := u.Status.Value(); status == acp.ToolCallStatusCompleted {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	if got, want := c.texts(sid, "agent"), []string{"Let me ", "look."}; !slices.Equal(got, want) {
+		t.Fatalf("the client got the agent's text %q, want the two deltas %q and nothing more", got, want)
+	}
+	var kinds []string
+	for _, n := range c.notifications() {
+		switch {
+		case n.Update.ToolCall != nil:
+			kinds = append(kinds, "tool_call:"+string(n.Update.ToolCall.Status))
+		case n.Update.ToolCallUpdate != nil:
+			status, _ := n.Update.ToolCallUpdate.Status.Value()
+			kinds = append(kinds, "update:"+string(status))
+		}
+	}
+	if want := []string{"tool_call:pending", "update:in_progress", "update:completed"}; !slices.Equal(kinds, want) {
+		t.Fatalf("the tool call showed as %q, want %q", kinds, want)
+	}
+}

@@ -37,6 +37,7 @@ go_library(
         "git_reader.go",
         "gitcredential.go",
         "gitcredential_fork.go",
+        "harness.go",
         "intake.go",
         "jj.go",
         "jj_dryrun.go",
