@@ -110,6 +110,7 @@ exports_files(
         "gofmt-check.sh",
         "leg_selection.py",
         "postgres-service-settings.sh",
+        "prove-carry-native-clock.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-lib.sh",
