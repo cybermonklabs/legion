@@ -20,7 +20,7 @@
 #   3. in a shallow clone, as actions/checkout leaves a leg's checkout, it fetches nothing: it exits
 #      1 naming LEGION_CONTRACT_ORDER, passes on the order script's reason, and the clone stays
 #      shallow;
-#   4. once that clone holds HEAD's whole history, fetched by the command `ci-leg.sh prepare` runs,
+#   4. once that clone holds HEAD's whole history, fetched as a leg's history step fetches it,
 #      it sets the same stamp;
 #   5. in a clone without refs/remotes/origin/main, the order script fails, and the script exits 1
 #      naming LEGION_CONTRACT_ORDER;
@@ -176,7 +176,7 @@ check "passes on the order script's reason: the clone is shallow" "$(holds "$err
 check "the clone stays shallow" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)" "no longer shallow"
 check "the command does not run" "$(is "$(ran shallow)" false)" "docker ran"
 
-echo "case 4: the same clone, after ci-leg.sh prepare's fetch of HEAD's whole history"
+echo "case 4: the same clone, after a leg's history step fetched HEAD's whole history"
 git -C "$dir" fetch -q --no-tags --filter=blob:none --unshallow origin "$change"
 run fetched "$dir" -- "${build[@]}"
 check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"

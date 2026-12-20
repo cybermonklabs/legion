@@ -415,7 +415,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
 			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
-				worker.Pass, worker.Rounds, worker.BackwardMoves = planned.Counts.Pass, planned.Counts.Rounds, planned.Counts.BackwardMoves
+				worker.Pass, worker.BackwardMoves = planned.Counts.Pass, planned.Counts.BackwardMoves
 				view.Workers[claim.RoleImplementer] = worker
 			}
 		}
@@ -690,6 +690,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Part: entry.Part.String(), Kind: entry.Kind.String(),
 			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
+			WaitingOn: entry.WaitingOn,
 		}
 		if entry.Band != "" {
 			view.WaitingLine.PartLength = parts[standsIn]
@@ -1114,7 +1115,7 @@ func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimV
 	for role, worker := range l.workers {
 		shown := api.PhaseView{Claim: views[worker.claim.Token]}
 		if row := worker.row; row != nil {
-			shown.HandoffCommit, shown.Pass, shown.Rounds, shown.BackwardMoves = row.HandoffCommit, row.Pass, row.Rounds, row.BackwardMoves
+			shown.HandoffCommit, shown.Pass, shown.BackwardMoves = row.HandoffCommit, row.Pass, row.BackwardMoves
 			if row.HandoffRecord != "" {
 				shown.HandoffRecord = &api.HandoffRecordView{ID: row.HandoffRecord, Version: row.HandoffVersion}
 			}
@@ -1521,7 +1522,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
-		Counts: api.TaskCountsView{Pass: task.Counts.Pass, Rounds: task.Counts.Rounds},
+		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
 	}
 	if view.Needs == nil {
 		view.Needs = []string{}

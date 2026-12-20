@@ -81,31 +81,17 @@ const (
 	// on its home process too; the y-protocols client then sees its own state removed and
 	// announces itself again, which is how it comes back everywhere.
 	awarenessExpiry = 30 * time.Second
-	// maxAwarenessClientsPerRoom is the last-resort cap on the client entries a room of this
-	// process holds - the ones present and the tombstones of the ones that left - which ygo
-	// enforces on every room's awareness (Server.MaxAwarenessClientsPerRoom in docs/service.go,
-	// which it forwards to awareness.Awareness.SetMaxClients): past it a client id the room has
-	// not seen before is refused, whether it arrives in a browser's frame or in another
-	// process's notification (awareness/awareness.go:707-726). A refused client is a reader
-	// nobody sees - neither the room's own readers nor, since the relay sends what the room
-	// took, the readers of any other process - so the bound has to stand above every client
-	// real readers can put in a room, and it is derived from the two caps that bound them:
-	// this process's sockets, every one it admits (maxRoomConnections) holding the clients a
-	// socket may hold (maxAwarenessClientsPerSocket, awareness_limit.go), and the clients
-	// another process relays, which that process's own sockets are held to in the same way
-	// before they cross (received). They share this bound: four thousand entries is every
-	// connection this process admits, all of them on one document, each holding the four clients
-	// a socket may hold, of which only one is a client of that tab's own (awareness_limit.go),
-	// and a process refuses the socket after that whatever its rooms hold
-	// (Service.canAddConnection). Relayed clients reach it no sooner:
-	// a document would have to hold four thousand tabs at once - every socket of four
-	// processes at their connection caps - against the handful any document of this service
-	// has. What stops one tab from spending the room's bound on invented ids is the socket's
-	// own bound, applied before ygo reads its frame; this one is what is left if any other
-	// path ever reaches a room's awareness. A client that leaves gives its entry back at once
-	// rather than two expiries later (reclaimAwarenessSlots), so it counts the clients a room
-	// holds now, and it is what bounds a room's entries where the byte bound does not - a
-	// client id costs an entry whether its state is cursor-sized or null.
+	// maxAwarenessClientsPerRoom bounds a room's entry count where the byte bound does not:
+	// a client id costs an entry whether its state is cursor-sized or null. Local clients,
+	// relayed clients and tombstones share this fixed 4,000-entry budget, derived from the
+	// default socket cap and per-socket client limit. It does not grow with
+	// Deps.MaxDocConnections or the number of processes. When full, it can refuse new client
+	// ids even for legitimate readers (Server.MaxAwarenessClientsPerRoom,
+	// awareness.Awareness.SetMaxClients).
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four; it does not replace the room's retained-entry cap.
+	// Reclaiming departed clients' entries (reclaimAwarenessSlots) avoids retaining their
+	// tombstones for two expiries.
 	maxAwarenessClientsPerRoom = maxRoomConnections * maxAwarenessClientsPerSocket
 	// awarenessTombstoneAge is the age reclaimAwarenessSlots frees a room's tombstones from. ygo
 	// takes an age and refuses a non-positive one (awareness/awareness.go:1071-1074), so the

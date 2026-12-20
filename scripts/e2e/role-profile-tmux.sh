@@ -24,7 +24,7 @@
 #   its settings name, which the stand-in answers as any other.
 # - LEGION_E2E_REPOSITORY (default octocat/Hello-World) is the issues' repository, whose default
 #   branch and head `git ls-remote` reads.
-# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
+# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh builds the
 #   pinned one.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   transcripts, build logs, captured requests, each leg's daemon log, scratch repository copies

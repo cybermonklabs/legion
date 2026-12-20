@@ -178,20 +178,15 @@ func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
 // roleInitHelperLaunch is roleInitLaunch for a test binary: it re-enters self as role-init, with
 // the flags the launcher would pass on the command line carried in roleInitEnv, and extra in its
 // environment besides. Each role-init it starts is a child of t, which ends before t's own
-// deadline (reentry).
-//
-// A binary built with -race sleeps atexit_sleep_ms (1 s by default) before it exits, so a role-init
-// re-entered from a race build would end its namespace a second after its shim, which `legion
-// launcher role-init` never does, and every stop a test times would carry that second. The helper
-// turns the sleep off, keeping whatever else GORACE asks for.
+// deadline (reentry), and exits without the race runtime's sleep, as `legion launcher role-init`
+// does (childRaceOptions), so a stop a test times carries no second of it.
 func roleInitHelperLaunch(t *testing.T, self string, extra ...string) func(RoleInitConfig) ([]string, []string, error) {
 	return func(cfg RoleInitConfig) ([]string, []string, error) {
 		body, err := json.Marshal(cfg)
 		if err != nil {
 			return nil, nil, err
 		}
-		gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
-		env := append([]string{roleInitEnv + "=" + string(body), "GORACE=" + gorace}, extra...)
+		env := append([]string{roleInitEnv + "=" + string(body)}, extra...)
 		return append([]string{self}, reentry(t, "TestRoleInitHelper")...), env, nil
 	}
 }

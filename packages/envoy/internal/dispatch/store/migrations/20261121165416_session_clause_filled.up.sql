@@ -19,7 +19,8 @@
 -- marker and answers as before (R9). Every other arm is the function as migration 20261120020130
 -- wrote it, each table named by its schema and no search_path set.
 --
--- This replaces a function. It neither reads, rewrites nor refuses any row. The census answers 0.
+-- This replaces a function. It neither reads, rewrites nor refuses any row.
+-- replaces: 20261121165416_session_clause_filled.up.sql sha256:fd71ab1abb0fabb8a226d69989eee2dfce42d56fb7ba044568d6db82467e1bae
 -- The release before this one passes the marker only for an open viewer and true for every other;
 -- under it this function answers a restricted viewer as the function it replaces did, so rollback
 -- is an image rollback alone.

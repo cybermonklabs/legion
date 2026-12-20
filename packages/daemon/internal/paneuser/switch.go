@@ -456,6 +456,16 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
 	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
+	// A helper whose request was written and whose every line was taken (answerErr == nil) exits
+	// on its own time, which a loaded machine can make longer than the stop's delay: this call
+	// waits for that exit until its context ends — the op's bound, or the caller's own end where
+	// that comes first — and finish then gives it the delay. Any other helper gets the delay alone.
+	if answerErr == nil {
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		}
+	}
 	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
 	var cause error
 	switch {

@@ -4,6 +4,8 @@
  *  walked route loads is a chunk the walk never asks the other build's process for, so the walk
  *  holds one row for each path of each page entry, and `e2e/__tests__/two-builds-routes.test.ts`
  *  holds `walkRoutes` to `ROUTES`.
+ *  Redirects are walked at their old addresses, with the page their destination renders, so
+ *  a tab of either build still lands a link kept from before.
  *
  *  This module imports only `web/src/route-data.ts`, which imports nothing, so the bun tests and
  *  the visual review import it without Playwright or the app. */
@@ -15,12 +17,20 @@ export interface WalkRoute {
   readonly page: string;
 }
 
-/** One row for each path of each entry of `ROUTES` but the redirect, which renders no page of its
- *  own. The live route renders nothing of its own either: the walk still loads the live view's
- *  chunk, which `MountedLiveViews` imports as the address brings that view up. */
-export const walkRoutes = ROUTES.flatMap((route) =>
-  "redirectTo" in route ? [] : route.paths.map((path) => ({ page: route.component, path }))
-) satisfies readonly WalkRoute[];
+/** One row for each path of ROUTES, with a redirect's destination page. The live route renders
+ *  nothing of its own: the walk still loads the live view's chunk, which MountedLiveViews imports
+ *  as the address brings that view up. */
+export const walkRoutes = ROUTES.flatMap((route) => {
+  let page: string = route.component;
+  if ("redirectTo" in route) {
+    const destination = ROUTES.find((entry) =>
+      entry.paths.some((pattern) => pattern === route.redirectTo.split("?")[0])
+    );
+    if (destination === undefined) throw new Error(`No destination page for ${route.id}`);
+    page = destination.component;
+  }
+  return route.paths.map((path) => ({ page, path }));
+}) satisfies readonly WalkRoute[];
 
 /** Every path of the router, the redirect's included, as a union of its literal paths. */
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];

@@ -31,6 +31,7 @@ import (
 // client's own exit 3 as a timeout. In the second the client exits 0 well inside its timeout; a
 // runTmux that took exec.ErrWaitDelay for a failure would report that success as an error.
 func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *testing.T) {
+	t.Parallel()
 	for name, testCase := range map[string]struct {
 		exit    int
 		timeout time.Duration
@@ -69,6 +70,7 @@ func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *test
 // message forms. A live run that its timeout kills, and the result it answers, is the clock row's
 // (TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNone).
 func TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit(t *testing.T) {
+	t.Parallel()
 	timedOut := result{exitCode: -1, timedOut: time.Second}
 	if got := "tmux new-session" + failed(timedOut); got != "tmux new-session timed out after 1s" {
 		t.Errorf("failed = %q, want the timeout and no exit", got)
@@ -101,6 +103,7 @@ func TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit(t *testing.T) {
 // far as anything of its own, and a start error is a deadline that came before the client started,
 // which says nothing about who ends a running client, so that run is run again.
 func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNone(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	started := filepath.Join(dir, "started")
 	client := fakeTmuxClient(t, dir, "echo $$ >"+shellprefix.Literal(started)+"; exec sleep 300")
@@ -231,6 +234,7 @@ func passDeadline[T any](t *testing.T, fake *clocktest.Fake, deadline time.Time,
 // reads it as main read its -1 exit; a message about it names the signal and keeps what the client
 // printed (failed, exited), where it said `failed (exit -1)`.
 func TestRunTmuxReadsAClientASignalEndedAsAFailedRunNamingTheSignal(t *testing.T) {
+	t.Parallel()
 	client := fakeTmuxClient(t, t.TempDir(), "echo 'no server running on /tmp/tmux-1000/legion-test' >&2; kill -KILL $$")
 	r := &Runtime{tmuxPath: client, commandTimeout: time.Minute, clock: clock.Real(), environ: []string{"PATH=" + os.Getenv("PATH")}}
 
@@ -251,6 +255,7 @@ func TestRunTmuxReadsAClientASignalEndedAsAFailedRunNamingTheSignal(t *testing.T
 // waits through any listing that proves nothing, and ends once tmux says the pane is gone: the
 // stand-in client dies of SIGKILL the first time and answers `can't find pane` after that.
 func TestAStopsWaitOutlivesAListingASignalEnded(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	seen := filepath.Join(dir, "seen")
 	client := fakeTmuxClient(t, dir, "if [ -e "+shellprefix.Literal(seen)+" ]; then echo \"can't find pane: %1\" >&2; exit 1; fi\n: >"+shellprefix.Literal(seen)+"; kill -KILL $$")
@@ -273,6 +278,7 @@ func TestAStopsWaitOutlivesAListingASignalEnded(t *testing.T) {
 // the fake standing still, and a bound read from the wall clock would leave the wait reading until
 // the row gives up by name, or, under -timeout 0, for ever.
 func TestAPaneStillTheServersForkIsGivenUpOnWhenTheCommandTimeoutRunsOut(t *testing.T) {
+	t.Parallel()
 	const bound = 100 * 365 * 24 * time.Hour
 	fake := clocktest.New(time.Now())
 	var reads atomic.Int64
@@ -308,6 +314,7 @@ func TestAPaneStillTheServersForkIsGivenUpOnWhenTheCommandTimeoutRunsOut(t *test
 // A kill of a pane whose process was never recorded that its timeout ended says so, rather than
 // that tmux exited -1 with nothing on stderr.
 func TestKillUnrecordedNamesItsTimeoutNotAnExit(t *testing.T) {
+	t.Parallel()
 	r := &Runtime{socket: "legion-test", run: func(context.Context, []string) (result, error) {
 		return result{exitCode: -1, timedOut: 10 * time.Second}, nil
 	}}
@@ -325,6 +332,7 @@ func TestKillUnrecordedNamesItsTimeoutNotAnExit(t *testing.T) {
 // opened the agent's window, where it left that window running; splitWindow keeps the pane it
 // split when select-layout fails, so the launch records it.
 func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) {
+	t.Parallel()
 	// calls records each tmux command a run makes, the target of a kill-window beside its verb.
 	// dies names the command that fails: a verb, or `kill-window <target>`; exits says whether it
 	// exits 1 rather than dying of a signal.

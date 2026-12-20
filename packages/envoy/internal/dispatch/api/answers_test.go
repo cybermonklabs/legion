@@ -503,6 +503,9 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	f.require(t, "", 4, 3, 2, 1, 0)
 	v1 := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
 	v2 := dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
+	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
+		t.Fatalf("unfiltered answers: v1=%d %s v2=%d %s", v1.Code, v1.Body, v2.Code, v2.Body)
+	}
 	var old struct {
 		Items []map[string]any `json:"items"`
 		Total int              `json:"total"`
@@ -517,9 +520,18 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
 		t.Fatal(err)
 	}
+	v1Only := []string{"project", "root", "event_id", "through_token", "waiting_on_person"}
+	for _, row := range old.Items {
+		for _, property := range v1Only {
+			if _, exists := row[property]; exists {
+				t.Fatalf("frozen v2 answer carries v1-only %s: %s", property, v2.Body)
+			}
+		}
+	}
 	for _, row := range current.Rows {
-		delete(row, "project")
-		delete(row, "root")
+		for _, property := range v1Only {
+			delete(row, property)
+		}
 	}
 	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
 		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)

@@ -513,14 +513,15 @@ func printsSome(message, secret string) bool {
 // so `<seed>:1055` and `<seed>.example.test:1055` are host:port, and a connect through either
 // would print the value in its dial error, which names the address an operator set. The seed counts
 // as the whole value, as a host, as one label of a longer name, inside a longer label, split across
-// labels by '.', '-' or '_', in lower case, and of any type (bus.HoldsSeed). The check decodes
-// rather than matching a shape: a 58-letter base32 label that is a user seed with one character
-// changed, which its checksum catches, is still a proxy address, whole or split across labels, and
-// a connect through it dials and fails after the bus's ten attempts, whose waits run on a dial
-// clock of the row's own that the row moves past each wait (WithDialClock, connectOnClock). A seed
-// row's connects run on a dial clock of its own that it never moves, where a connect that dialled
-// would wait after its failed dial for good, so "at once" is a connect that returns while that
-// clock stands. The rows run in parallel.
+// labels by '.', '-' or '_', in lower case, and of any type, classical or post-quantum
+// (bus.HoldsSeed). The check decodes rather than matching a shape: a 58-letter base32 label that
+// is a user seed with one character changed, which its checksum catches, and nkeys' own
+// post-quantum seed vector with its unused last bit set, which no nkeys reads, are still proxy
+// addresses, whole or split across labels, and a connect through one dials and fails after the
+// bus's ten attempts, whose waits run on a dial clock of the row's own that the row moves past each
+// wait (WithDialClock, connectOnClock). A seed row's connects run on a dial clock of its own that
+// it never moves, where a connect that dialled would wait after its failed dial for good, so "at
+// once" is a connect that returns while that clock stands. The rows run in parallel.
 func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	t.Parallel()
 	seedOf := func(create func() (nkeys.KeyPair, error)) string {
@@ -536,6 +537,11 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 		return string(seed)
 	}
 	user, account := seedOf(nkeys.CreateUser), seedOf(nkeys.CreateAccount)
+	// Post-quantum seeds, 61 letters, which nkeys v0.5.1 makes and FromSeed reads.
+	pqUser := seedOf(func() (nkeys.KeyPair, error) { return nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44) })
+	pqAccount := seedOf(func() (nkeys.KeyPair, error) {
+		return nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, nkeys.AlgMLDSA87)
+	})
 	lower := strings.ToLower
 
 	for _, row := range []struct{ name, value, seed string }{
@@ -552,6 +558,9 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 		{"split by an underscore", user[:40] + "_" + user[40:] + ":1055", user},
 		{"an account seed split across labels", account[:30] + "." + account[30:] + ":1055", account},
 		{"lower case, split across labels", "sidecar." + lower(user[:25]) + "." + lower(user[25:]) + ".example.test:1055", user},
+		{"a post-quantum user seed as the host", pqUser + ":1055", pqUser},
+		{"a post-quantum user seed as a lower-case label", "sidecar." + lower(pqUser) + ".example.test:1055", pqUser},
+		{"a post-quantum account seed split across labels", pqAccount[:30] + "." + pqAccount[30:] + ":1055", pqAccount},
 	} {
 		t.Run("seed/"+row.name, func(t *testing.T) {
 			t.Parallel()
@@ -594,9 +603,16 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	if _, _, err := nkeys.DecodeSeed([]byte(label)); err == nil {
 		t.Fatalf("the control label %s decodes as a seed", label)
 	}
+	// nkeys' own vector of a post-quantum seed with the unused last bit set, which no nkeys reads
+	// (testvectors/nkeys_pq_vectors.json, non-canonical-trailing-pad-bits-seed).
+	const pqLabel = "SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR3"
+	if _, _, _, err := nkeys.DecodeSeedWithAlg([]byte(pqLabel)); err == nil {
+		t.Fatalf("the control label %s decodes as a seed", pqLabel)
+	}
 	for _, row := range []struct{ name, value string }{
 		{"a label that is not a seed", label + ".example.test:1055"},
 		{"a label that is not a seed, split across labels", label[:29] + "." + label[29:] + ".example.test:1055"},
+		{"a post-quantum seed's spelling that no nkeys reads", pqLabel + ".example.test:1055"},
 	} {
 		t.Run("control/"+row.name, func(t *testing.T) {
 			t.Parallel()

@@ -256,6 +256,9 @@ type rigConfig struct {
 	// storeCheck, when set (WithStoreCheck), runs once the broker's store is open and before its
 	// first read; its error stops the rig.
 	storeCheck func(ctx context.Context) error
+	// observe, when set (WithObserver), sees each call the Rig's own address takes before the
+	// broker answers it.
+	observe func(*http.Request)
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -351,6 +354,13 @@ func WithPoolMaxConns(n int) Option {
 // upstream; none by default.
 func WithMinters(minters map[string]requests.Minter) Option {
 	return func(c *rigConfig) { c.minters = minters }
+}
+
+// WithObserver calls observe with each call the Rig's own address takes, before the broker answers
+// it, so a test counts the calls a client made of a route: a refusal the broker answers writes
+// nothing to its store for the test to read.
+func WithObserver(observe func(*http.Request)) Option {
+	return func(c *rigConfig) { c.observe = observe }
 }
 
 // WithDispatchAccess wires the rig's broker to Dispatch at baseURL as cmd/cipherd wires one whose
@@ -551,7 +561,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	cur := policytest.Metered(t, loader, registry)
 
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
+	var handler http.Handler = mux
+	if config.observe != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config.observe(r)
+			mux.ServeHTTP(w, r)
+		})
+	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
 	var edgeMux *http.ServeMux
@@ -620,7 +637,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		PodOperators: podOperators, Subjects: identities, Issuers: booted.Issuers,
+		Persons: enr, Subjects: identities, Issuers: booted.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints
@@ -780,12 +797,24 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
+	return bootIdentities(t, env)
+}
+
+// bootIdentities is every identity provider env configures, built through identity/boot as
+// cmd/cipherd builds them, on t's context. A cluster issuer the boot cannot read is read again in
+// the background until that context ends (kubernetes' issuerReads.run), so the reads are told to
+// stop when t ends, as its cleanups begin. Booted on a context that outlived t, such a read went on
+// against the closed issuer's address, and so to whatever server a later test of the binary
+// started on that port, which counted a GET /.well-known/openid-configuration no request of its
+// own had made (INFRA-6469).
+func bootIdentities(t testing.TB, env map[string]string) identityboot.Boot {
+	t.Helper()
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env),
 		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
-	return identities
+	return b
 }
 
 // Identities is a broker's identity registry with no issuer and no entry, built through
@@ -794,13 +823,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 // (Subjects) of another package's rig need, so such a rig names no provider package itself.
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, nil), func(ctx context.Context, url string) (*oidc.Keys, error) {
-		return oidc.NewKeys(ctx, url)
-	})
-	if err != nil {
-		t.Fatalf("identityboot.Open: %v", err)
-	}
-	return identities.Registry
+	return bootIdentities(t, nil).Registry
 }
 
 // ClusterCallers is what the identity registry hands the broker's API for a cluster whose
@@ -823,13 +846,7 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 // issuer signs, held to audience.
 func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
-		"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience,
-	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
-	if err != nil {
-		t.Fatalf("identityboot.Open: %v", err)
-	}
-	return b
+	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience})
 }
 
 // identitySettings is every identity provider's settings read from env, as the broker reads them

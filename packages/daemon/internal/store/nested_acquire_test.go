@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
@@ -48,11 +49,11 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 
 	// The negative control the incident's check names: the same requests, made by a caller that
 	// holds none of this pool's connections, are served.
-	served(t, pool, WithTransactionTracking(context.Background()), "a caller holding no connection")
+	served(t, pool, poolguard.WithTransactionTracking(context.Background()), "a caller holding no connection")
 
 	// The caller's context is marked as the daemon's sequential flows mark theirs: an API route
 	// where the mux is built, the boot for its own steps.
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 
 	var inner error
 	var took time.Duration
@@ -69,10 +70,10 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 		took = time.Since(started)
 		return inner
 	})
-	if !errors.Is(inner, ErrNestedAcquire) {
-		t.Fatalf("the transaction asked for inside the held one = %v after %s, want %v", inner, took.Truncate(time.Millisecond), ErrNestedAcquire)
+	if !errors.Is(inner, poolguard.ErrNestedAcquire) {
+		t.Fatalf("the transaction asked for inside the held one = %v after %s, want %v", inner, took.Truncate(time.Millisecond), poolguard.ErrNestedAcquire)
 	}
-	if !errors.Is(outer, ErrNestedAcquire) {
+	if !errors.Is(outer, poolguard.ErrNestedAcquire) {
 		t.Fatalf("the holding transaction ended with %v, want the refusal its body returned", outer)
 	}
 	refusalsLogged(t, logged, 1)
@@ -99,8 +100,8 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	if second != nil {
 		second.Close()
 	}
-	if !errors.Is(err, ErrNestedAcquire) {
-		t.Fatalf("the query asked for under the caller's open cursor = %v after %s, want %v", err, took.Truncate(time.Millisecond), ErrNestedAcquire)
+	if !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Fatalf("the query asked for under the caller's open cursor = %v after %s, want %v", err, took.Truncate(time.Millisecond), poolguard.ErrNestedAcquire)
 	}
 	refusalsLogged(t, logged, 2)
 
@@ -124,7 +125,7 @@ func TestASecondPooledConnectionUnderAHeldOneIsRefused(t *testing.T) {
 	rows.Close()
 	served(t, pool, ctx, "the caller whose cursor was closed")
 
-	served(t, pool, WithTransactionTracking(context.Background()), "a caller holding no connection")
+	served(t, pool, poolguard.WithTransactionTracking(context.Background()), "a caller holding no connection")
 	// None of the served calls logged a refusal.
 	refusalsLogged(t, logged, 2)
 }

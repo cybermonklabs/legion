@@ -18,6 +18,12 @@
     },
     "phase": {
       "type": "string"
+    },
+    "step_session": {
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [

@@ -16,6 +16,7 @@ go_library(
     ],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",

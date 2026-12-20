@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -162,7 +164,7 @@ func newRig(t *testing.T) *rig {
 			t.Errorf("shut down the document service: %v", err)
 		}
 	})
-	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	if err := people.Record(context.Background(), "alice"); err != nil {
 		t.Fatalf("record alice: %v", err)
 	}
@@ -186,6 +188,16 @@ func newRig(t *testing.T) *rig {
 		EnvoyAccountTokenFile: accountToken,
 		Docs:                  documents,
 		Events:                broker,
+		// A clock whose timers never fire, whose Now is the wall clock's: each listener lookup a
+		// comment's creation makes is answered as the stand-in answers it, however loaded the
+		// machine. On the real clock a lookup still unanswered at its bound (250 ms) leaves the
+		// mention unresolved, and comment_mentions then names no resolved session.
+		Clock: clocktest.Held(),
+		// A take-over's backoff is a timer on that clock, so a send that waited one would wait for
+		// good: a window shorter than the first backoff (250 ms) starts no retry, and a send that
+		// fails in a way a later try could outlast settles at once, so the test fails on its row
+		// rather than at its binary's timeout.
+		ListenerTakeoverWindow: time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)

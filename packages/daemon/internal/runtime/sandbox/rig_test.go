@@ -314,6 +314,12 @@ func servesOneOf(repos func() []ghrepo.Repository) func(ghrepo.Repository) bool 
 	}
 }
 
+// claimsOfListed records repos for every claim, as the daemon's reader of a claim's repositories
+// does for a claim whose tree works every repository the rig serves (appauth.ClaimRepositories).
+func claimsOfListed(repos func() []ghrepo.Repository) appauth.ClaimRepositories {
+	return func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) { return repos(), nil }
+}
+
 // servingRenamed is a daemon serving repos with the smoke pair configured, whose live records
 // name repos, built as the daemon builds its own answers (daemon's sandboxRuntime): the
 // directories it serves, the gh bundles it renders and the provisioning tokens it mints read one
@@ -331,10 +337,10 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, nil)
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, appauth.RoleApps{}, claimsOfListed(listed), nil)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, listed, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
+			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
 		}
 	}
 }
@@ -713,9 +719,11 @@ type rig struct {
 	resumesBySession bool
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
-	// such launcher answers a workspace-work request with, its ID set to the request's.
-	readsWorkspace  bool
-	workspaceAnswer shimwire.WorkspaceWorkResult
+	// such launcher answers a workspace-work request with, its ID set to the request's; where
+	// workspaceReading is set (withWorkspaceReading), it answers what that reads for the request.
+	readsWorkspace   bool
+	workspaceAnswer  shimwire.WorkspaceWorkResult
+	workspaceReading func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	// heldStops, when set, holds every fake launcher's answer to a stop until it is closed
 	// (withHeldStops), as a launcher whose child takes its grace to exit holds it.
 	heldStops <-chan struct{}
@@ -827,6 +835,13 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // of a pod no role process reads through (R6 of #5285).
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
+}
+
+// withWorkspaceReading is withWorkspaceRead whose launcher answers each workspace-work request
+// with what read answers for it: a read of a real workspace, which leaves out the request's merged
+// heads.
+func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
+	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceReading = true, read }
 }
 
 // withHeldStops has every fake launcher of this rig receive a stop and answer it only once release
@@ -1968,6 +1983,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 			case shimwire.WorkspaceWork:
 				answer := g.workspaceAnswer
+				if g.workspaceReading != nil {
+					answer = g.workspaceReading(command)
+				}
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)
 			}

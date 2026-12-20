@@ -17,12 +17,13 @@ type fixtureCase struct {
 func checkFixture(t *testing.T, sub string, tc fixtureCase) {
 	t.Helper()
 	args := []string{sub, "--from-file", filepath.Join("testdata", sub, tc.name+".json")}
-	if strings.HasPrefix(tc.name, "control-") {
-		args = append(args, "--last-group-differs")
-	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
+	checkResult(t, tc, code, stdout.String()+stderr.String())
+}
+
+func checkResult(t *testing.T, tc fixtureCase, code int, text string) {
+	t.Helper()
 	if code != tc.code {
 		t.Fatalf("exit = %d, want %d: %s", code, tc.code, text)
 	}
@@ -52,9 +53,9 @@ func TestEveryLiveReadThatFindsNothingIsUnknown(t *testing.T) {
 
 func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
-	for _, sub := range []string{"staging", "github-groups", "required-set", "writer", "goal"} {
+	for _, sub := range []string{"staging", "required-set", "writer", "goal"} {
 		t.Run(sub, func(t *testing.T) {
-			names := map[string]string{"staging": "synthetic-pass", "github-groups": "all-merge", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
+			names := map[string]string{"staging": "synthetic-pass", "required-set": "cutover", "writer": "day-pass", "goal": "week-pass"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}, &stdout, &stderr)
@@ -78,7 +79,7 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit=%d, want 0: %s", code, text)
 			}
-			for _, want := range []string{"usage:", "staging", "github-groups", "required-set", "writer", "goal"} {
+			for _, want := range []string{"usage:", "staging", "required-set", "writer", "goal"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("help omits %q: %s", want, text)
 				}
@@ -96,10 +97,9 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 		name  string
 		facts []string
 	}{
-		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
-		{"github-groups", []string{"earlier groups", "scratch", "trees", "merge times"}},
-		{"required-set", []string{"ruleset", "pr-title", "legion-verdict", "merge-bot", "private-names"}},
-		{"writer", []string{"queue", "journal", "bypass", "timelines"}},
+		{"staging", []string{"staging", "SHA", ".github/workflows/ci.yaml", "actor", "jobs", "cache", "native", "invocation"}},
+		{"required-set", []string{"ruleset", "pr-title", "merge-bot", "Legion verification", "App", "ci-ok", "ci.yaml", "merge_group", "bypass", "RepositoryRole 5", "pull_request", "merge_queue", "workflows", "classic branch protection", "git blob"}},
+		{"writer", []string{"queue", "journal", "bypass", "RepositoryRole 5", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

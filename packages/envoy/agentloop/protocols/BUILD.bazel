@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "protocols",
+    srcs = ["protocols.go"],
+    importpath = "github.com/sjawhar/envoy/agentloop/protocols",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/anthropicsdk",
+        "//packages/envoy/agentloop/responsessdk",
+    ],
+)
+
+go_test(
+    name = "protocols_test",
+    srcs = ["protocols_test.go"],
+    embed = [":protocols"],
+    deps = ["//packages/envoy/agentloop"],
+)

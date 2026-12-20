@@ -71,9 +71,11 @@ func heldBoundsListenerBinary(t testing.TB) string {
 // sendRequestBudgetBuild at processStoreRequestWait, whose scaled request wait
 // (listenerRequestWaitOptions) every bus client takes: a JetStream request the server does not
 // answer, a durable bind's lookup among them, waits past every guard that runs the rows, rather
-// than ending at the bus's 10 s. It leaves storeRequestWaitBuild unset, so a bucket read and a store
-// wait keep their production bounds, and one the server answers late still ends at its bound
-// before a shutdown's drain finds it in flight. Tests must not decide their verdict by any of its
+// than ending at the bus's 10 s. It leaves storeRequestWaitBuild unset, so a bound the bus arms
+// itself keeps its production value, and one the server answers late still ends at its bound
+// before a shutdown's drain finds it in flight; a bucket call whose context names no deadline
+// waits that scaled request wait, since it is the jetstream handle's default too
+// (bus.WithJetStreamDefaultTimeout). Tests must not decide their verdict by any of its
 // values.
 func heldRequestWaitListenerBinary(t testing.TB) string {
 	t.Helper()

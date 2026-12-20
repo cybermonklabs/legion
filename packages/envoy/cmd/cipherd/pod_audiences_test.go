@@ -197,7 +197,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
-	settings := rig.env(rig.access, nats, []string{
+	settings := rig.env(rig.access, rig.repositories, nats, []string{
 		// After the rig's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_SERVICE_LOGINS=" + registrarService + "=" + registrarAccount,
@@ -236,7 +236,8 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	}
 
 	// launcher is the daemon's launcher credential as M1's latest token login left it: a login
-	// moves the account's one credential to its own key, so only the latest key proves it.
+	// from a token bound to no pod moves the account's one such credential to its own key, so
+	// only the latest key proves it.
 	var launcher podclient.Launcher
 	// enrolled is the pod M1 enrolled with a token of each listed audience, which M2 renews.
 	enrolled := map[string]podclient.Pod{}
