@@ -414,10 +414,10 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 }
 
 // A git hook can name another repository through each of these variables, and the guard must read
-// the checkout it runs in whichever one the hook sets. The other repository holds the base
-// alone, so each case's change is visible only in the checkout: its directory would read the
-// checkout's README as missing, its work tree would hide the README edit, and its index would hide
-// the staged migration.
+// the checkout it runs in whichever one the hook sets. The other repository holds the base alone
+// and none of the checkout's changes: under its directory git takes the current directory,
+// packages/envoy, as the work tree and reads the README as missing; under its work tree the
+// README edit is hidden; and under its index the staged migration is hidden.
 func TestReadsItsOwnCheckoutUnderEachRepositoryVariable(t *testing.T) {
 	const migration = "999997_readme_guard_staged.up.sql"
 	for _, c := range []struct {
