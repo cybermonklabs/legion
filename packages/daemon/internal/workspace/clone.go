@@ -442,7 +442,8 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	request, held := issuePodFetch(source)
 	began := issue.clock.Now()
 	// temporary is not yet a repository: git lists a remote from it as from none.
-	listing, err := remoteRefs(ctx, run, request, temporary, held, began.Add(request.bound()))
+	_, _ = request, held
+	listing, err := steps.listRemote(ctx, run, temporary, source.origin.URL(issue.repository))
 	if err != nil {
 		return err
 	}
