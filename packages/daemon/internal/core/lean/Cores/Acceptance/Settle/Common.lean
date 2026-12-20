@@ -154,6 +154,7 @@ def LeftByRule (s : State) (t : Task) : Prop :=
   ¬ RejoinsIdle s t ∧ ¬ WaitingParts s t ∧ (¬ SettledParts s t ∨ ReviewRefuses s t)
 
 instance (s : State) (t : Task) : Decidable (SettledParts s t) := by unfold SettledParts; infer_instance
+instance (t : Task) : Decidable (LeftParts t) := by unfold LeftParts; infer_instance
 instance (s : State) (t : Task) : Decidable (WaitingParts s t) := by unfold WaitingParts; infer_instance
 instance (s : State) (t : Task) : Decidable (ReviewRefuses s t) := by unfold ReviewRefuses; infer_instance
 instance (s : State) (t : Task) : Decidable (LeftByRule s t) := by unfold LeftByRule; infer_instance
@@ -180,7 +181,8 @@ theorem left_by_rule {s : State} {t : Task} (h : LeftByRule s t) (x : State) :
   refine ⟨?_, ?_⟩
   · rintro (c | ⟨a, b, c⟩)
     · exact hi c
-    · exact hw ⟨a, settledParts_of b, c.imp_right fun ⟨_, r⟩ => r.imp_left fun w => rowRejects_parts w.1⟩
+    · exact hw ⟨a, settledParts_of b,
+        c.imp_right fun ⟨_, r⟩ => r.imp (fun w => rowRejects_parts w.1) (Or.imp_right leftParts_of)⟩
   · rintro ⟨w, -, l⟩
     rcases hm with hm | ⟨p, na, o, f, n⟩
     · exact hm (settledParts_of w)
