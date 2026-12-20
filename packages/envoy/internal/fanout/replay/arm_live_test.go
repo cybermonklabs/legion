@@ -99,6 +99,8 @@ type arm interface {
 	settled(term int) (uint64, bool)
 	// armTerm is the arm's term of model term, 0 before the replay acquired it.
 	armTerm(term int) uint64
+	// connections are the arm's storage connections, each through a proxy that records what it sent.
+	connections() []connection
 }
 
 // holder names model term's replica.
@@ -379,6 +381,8 @@ func (a *scanArm) armTerm(term int) uint64 {
 	return 0
 }
 
+func (a *scanArm) connections() []connection { return values(a.conns) }
+
 // routerArm drives the read-once router arm: one router, activated in setup, routes every source
 // to the owner of partition 0, a router.Owner each model term's acquisition makes, whose Run serves
 // its routes. A model copy step completes when the owner has confirmed the router's route, and a
@@ -652,8 +656,7 @@ func (a *routerArm) checkAbsence(term int) error {
 }
 
 func (a *routerArm) hold() {
-	a.rconn.proxy.Cut()
-	for _, c := range a.conns {
+	for _, c := range a.connections() {
 		c.proxy.Cut()
 	}
 }
@@ -671,7 +674,7 @@ func (a *routerArm) heal() {
 	if checkpoint, identity := a.storedCheckpoint(); identity == info.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey] && checkpoint < a.committed {
 		a.routed, a.committed = checkpoint, checkpoint
 	}
-	for _, c := range append([]connection{a.rconn}, values(a.conns)...) {
+	for _, c := range a.connections() {
 		before := c.conn.Stats().Reconnects
 		c.proxy.Restore()
 		testwait.Until(a.w.t, "a held storage connection to reconnect", func() (uint64, bool) {
@@ -722,4 +725,8 @@ func (a *routerArm) armTerm(term int) uint64 {
 		return acq.Term()
 	}
 	return 0
+}
+
+func (a *routerArm) connections() []connection {
+	return append([]connection{a.rconn}, values(a.conns)...)
 }

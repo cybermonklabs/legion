@@ -5,9 +5,13 @@ package replay_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -95,7 +99,7 @@ func mailboxOf(t testing.TB, c string) string {
 	return subject
 }
 
-// world is one trace's rig: a cluster with fan-out's stores, envoy_context_records and its source,
+// world is one trace's world on its rig: fan-out's stores, envoy_context_records and its source,
 // the arm's durable as provisioning makes it, the catch-up stand-in that writes contexts' heads,
 // the test writer of sources and a stand-in of Cipher.
 type world struct {
@@ -115,15 +119,18 @@ type world struct {
 	durable jetstream.ConsumerConfig
 }
 
-// startWorld starts a trace's rig for an arm whose durable is durable, with the reader durables of
-// its one partition on envoy_presence and envoy_session_positions.
-func startWorld(t *testing.T, durable jetstream.ConsumerConfig) *world {
+// startWorld makes a trace's world on r, which holds no stream, for an arm whose durable is
+// durable, with the reader durables of its one partition on envoy_presence and
+// envoy_session_positions.
+func startWorld(t *testing.T, r *rig, durable jetstream.ConsumerConfig) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{durable.Durable}, Partitions: 1})
-	ops := rig.ConnectOperators(t, 0)
-	fanouttest.Stores(t, ops, fanouttest.Options{Partitions: 1})
+	ops := r.ConnectOperators(t, 0)
+	r.streams = []string{store.ContextRecordsStream}
+	for _, s := range fanouttest.Stores(t, ops, fanouttest.Options{Partitions: 1}) {
+		r.streams = append(r.streams, s.Name())
+	}
 	w := &world{
-		t: t, rig: rig, ops: ops, writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		t: t, rig: r.Rig, ops: ops, writer: jetStream(t, r.Connect(t, 2, r.Writer)),
 		heads: fanouttest.ContextHeads(t, ops), contexts: map[string]*fanouttest.HeadContext{},
 		cipher: startCipher(t), durable: durable,
 	}
@@ -131,6 +138,193 @@ func startWorld(t *testing.T, durable jetstream.ConsumerConfig) *world {
 		t.Fatalf("create the arm's durable %s: %v", durable.Durable, err)
 	}
 	return w
+}
+
+// rig is a cluster that replays one trace at a time (rigs.take).
+type rig struct {
+	*fanouttest.Rig
+	// streams are the streams the last world on the rig made (startWorld): fan-out's stores and
+	// envoy_context_records, every stream a trace writes, the restores' included, so their
+	// accounts are each account a trace can leave a stream in.
+	streams []string
+}
+
+// rigs are the rigs of an arm's test. A cluster's start is most of a short trace's time, so the
+// rig of a trace that passed serves a later one, emptied (rig.empty) to hold what a new rig holds.
+type rigs struct {
+	// owner is the test the rigs end with, which starts each, so a rig outlives the trace that
+	// needed it: a failed start fails the owner, from that trace's goroutine.
+	owner   *testing.T
+	durable string
+	mu      sync.Mutex
+	idle    []*rig
+}
+
+// newRigs are rigs that end with owner, for an arm whose durable is durable.
+func newRigs(owner *testing.T, durable jetstream.ConsumerConfig) *rigs {
+	return &rigs{owner: owner, durable: durable.Durable}
+}
+
+// take hands t a rig no other trace holds, emptied, and takes it back once t has ended, unless t
+// failed, which can leave a rig in any state.
+func (p *rigs) take(t *testing.T) *rig {
+	t.Helper()
+	p.mu.Lock()
+	var r *rig
+	if n := len(p.idle); n > 0 {
+		r, p.idle = p.idle[n-1], p.idle[:n-1]
+	}
+	p.mu.Unlock()
+	if r == nil {
+		r = &rig{Rig: fanouttest.StartRig(p.owner, fanouttest.RigConfig{Durables: []string{p.durable}, Partitions: 1})}
+	} else {
+		r.empty(t)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.idle = append(p.idle, r)
+	})
+	return r
+}
+
+// empty deletes every stream of each account the last world made a stream in, with the
+// consumers, sources and recovery records each held. It fails t unless r then holds what a new rig
+// holds before its stores: no client connection on any member, so no owner, router, watcher or
+// proxy of an earlier trace is left to act, and, once every member has applied the deletes, no
+// stream in those accounts.
+func (r *rig) empty(t *testing.T) {
+	t.Helper()
+	for i, server := range r.Servers {
+		testwait.Until(t, fmt.Sprintf("member %d to hold no client connection of the trace before", i), func() (int, bool) {
+			connz, err := server.Connz()
+			if err != nil {
+				t.Fatalf("list member %d's client connections: %v", i, err)
+			}
+			return connz.Total, connz.Total == 0
+		})
+	}
+	ops := r.ConnectOperators(t, 0)
+	ctx := testnats.Context(t)
+	accounts := r.accounts(ops)
+	for _, js := range accounts {
+		for _, stream := range streamNames(t, js) {
+			if err := js.DeleteStream(ctx, stream); err != nil {
+				t.Fatalf("delete %s, which the trace before left: %v", stream, err)
+			}
+		}
+	}
+	r.AwaitMetaApplied(t)
+	for _, js := range accounts {
+		if left := streamNames(t, js); len(left) > 0 {
+			t.Fatalf("a store account still holds %v once every member applied their deletes", left)
+		}
+	}
+}
+
+// accounts are the JetStream of ops in each account a stream of r's last world is in.
+func (r *rig) accounts(ops fanouttest.Operators) []jetstream.JetStream {
+	var out []jetstream.JetStream
+	for _, stream := range r.streams {
+		if js := ops.JetStream(stream); !slices.Contains(out, js) {
+			out = append(out, js)
+		}
+	}
+	return out
+}
+
+// streamNames are the names of the streams of js's account, in name order.
+func streamNames(t *testing.T, js jetstream.JetStream) []string {
+	t.Helper()
+	names := js.StreamNames(testnats.Context(t))
+	var out []string
+	for name := range names.Name() {
+		out = append(out, name)
+	}
+	if err := names.Err(); err != nil {
+		t.Fatalf("list the streams of a store account: %v", err)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// inventory is every stream of each account a stream of w is in, on r, and each stream's
+// consumers, each with its configuration and state, in name order: what w holds when it starts.
+// Each world draws its stream identities anew, so each reads as <identity>.
+func inventory(t *testing.T, w *world, r *rig) string {
+	t.Helper()
+	ctx := testnats.Context(t)
+	var b strings.Builder
+	for _, js := range r.accounts(w.ops) {
+		for _, name := range streamNames(t, js) {
+			s, err := js.Stream(ctx, name)
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			info := s.CachedInfo()
+			cfg := info.Config
+			cfg.Metadata = maps.Clone(cfg.Metadata)
+			if _, ok := cfg.Metadata[bus.StreamIDMetadataKey]; ok {
+				cfg.Metadata[bus.StreamIDMetadataKey] = "<identity>"
+			}
+			config, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := info.State
+			fmt.Fprintf(&b, "stream %s %s\n  messages %d, first %d, last %d, deleted %d, subjects %d, consumers %d\n",
+				name, config, st.Msgs, st.FirstSeq, st.LastSeq, st.NumDeleted, st.NumSubjects, st.Consumers)
+			consumers := s.ListConsumers(ctx)
+			var lines []string
+			for c := range consumers.Info() {
+				config, err := json.Marshal(c.Config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines = append(lines, fmt.Sprintf("  consumer %s %s\n    delivered %d/%d, acknowledged %d/%d, pending %d, waiting %d, unacknowledged %d, redelivered %d\n",
+					c.Name, config, c.Delivered.Consumer, c.Delivered.Stream, c.AckFloor.Consumer, c.AckFloor.Stream,
+					c.NumPending, c.NumWaiting, c.NumAckPending, c.NumRedelivered))
+			}
+			if err := consumers.Err(); err != nil {
+				t.Fatalf("list %s's consumers: %v", name, err)
+			}
+			slices.Sort(lines)
+			b.WriteString(strings.Join(lines, ""))
+		}
+	}
+	return b.String()
+}
+
+// A rig a trace used starts the next trace's world as a new rig does: after a trace that restored
+// both streams, restarted the owner and held its connections, the world made on the emptied rig
+// holds the streams and consumers, each configured and in the state, of a world on a new rig.
+func TestARigATraceUsedStartsTheNextWorldAsANewRigDoes(t *testing.T) {
+	trace := traces(t, "restartTrace")[0]
+	for _, kind := range []string{"scan", "router"} {
+		t.Run(kind, func(t *testing.T) {
+			rigs := newRigs(t, durableOf(kind))
+			var used *rig
+			if !t.Run("trace", func(t *testing.T) {
+				used = rigs.take(t)
+				replayStates(t, kind, trace.Name, traceStates(t, trace), used)
+			}) {
+				return
+			}
+			again := rigs.take(t)
+			if again != used {
+				t.Fatal("the trace's rig did not serve again once the trace passed")
+			}
+			reused := inventory(t, startWorld(t, again, durableOf(kind)), again)
+			other := newRigs(t, durableOf(kind)).take(t)
+			fresh := inventory(t, startWorld(t, other, durableOf(kind)), other)
+			if reused != fresh {
+				t.Fatalf("the world on the rig the trace used starts as\n%s\nand on a new rig as\n%s", reused, fresh)
+			}
+		})
+	}
 }
 
 func jetStream(t testing.TB, conn *natsgo.Conn) jetstream.JetStream {

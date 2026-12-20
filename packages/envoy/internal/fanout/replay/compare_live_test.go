@@ -332,7 +332,7 @@ func (r *replay) modelView(st modelState) view {
 
 // armView is the arm's state as the comparison weighs it in the model's terms, beside the model's
 // state st, with each context's mailbox as mailboxes holds it: after a commit step its
-// acknowledgement floor is waited for up to st's.
+// acknowledgement floor is read once the server has taken the acknowledgements the arm sent.
 func (r *replay) armView(st modelState, mailboxes map[string][]mailboxMessage) view {
 	v := view{revisions: map[int]bool{}, roles: map[int]string{}, mailboxes: map[string][]entry{}}
 	identity := r.identity()
@@ -355,13 +355,9 @@ func (r *replay) armView(st modelState, mailboxes map[string][]mailboxMessage) v
 		}
 		v.checkpoint = live(st, r.modelAt(cp.SourceStreamID, cp.SourceSeq))
 	}
-	want := uint64(0)
-	if p := live(st, st.fanout.acked); p > 0 {
-		want, _ = r.seqIn(p, identity)
-	}
 	floor := r.w.ackFloor()
 	if st.action == "commitStep" {
-		floor = r.awaitAck(want)
+		floor = r.awaitAck()
 	}
 	v.acked = r.modelAt(identity, floor)
 	v.ackedOwn = st.action == "commitStep" && floor != r.floor

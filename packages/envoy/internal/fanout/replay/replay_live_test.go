@@ -12,9 +12,12 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/router"
@@ -127,18 +130,21 @@ func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
 	all := traces(t, "restartTrace")
 	for _, kind := range []string{"scan", "router"} {
 		t.Run(kind, func(t *testing.T) {
+			rigs := newRigs(t, durableOf(kind))
 			for _, trace := range all {
-				replayStates(t, kind, trace.Name, traceStates(t, trace))
+				replayStates(t, kind, trace.Name, traceStates(t, trace), rigs.take(t))
 			}
 		})
 	}
 }
 
-// Each trace owns its cluster, connections and clocks. Go's -parallel bounds generation and
-// replays together; neither a slow freshness epoch nor a cluster start orders another trace.
+// Each trace owns its connections and clocks, and a rig no other trace holds while it runs. Go's
+// -parallel bounds generation and replays together, so the arm's test starts at most that many
+// rigs; neither a slow freshness epoch nor a cluster start orders another trace.
 func replayAll(t *testing.T, kind string) {
 	start := time.Now()
 	modules := append(slices.Clone(rowModules), traceModules...)
+	rigs := newRigs(t, durableOf(kind))
 	var ran atomic.Int64
 	t.Cleanup(func() {
 		t.Logf("replayed %d traces against the %s arm in %s", ran.Load(), kind, time.Since(start).Round(time.Millisecond))
@@ -155,12 +161,20 @@ func replayAll(t *testing.T, kind string) {
 					states := traceStates(t, trace)
 					ran.Add(1)
 					began := time.Now()
-					replayStates(t, kind, trace.Name, states)
+					replayStates(t, kind, trace.Name, states, rigs.take(t))
 					t.Logf("replayed %d states of %s in %s", len(states), trace.Name, time.Since(began).Round(time.Millisecond))
 				})
 			}
 		})
 	}
+}
+
+// durableOf is the durable on ENVOY_NOTIFICATIONS of the arm of kind, as provisioning makes it.
+func durableOf(kind string) jetstream.ConsumerConfig {
+	if kind == "router" {
+		return router.ConsumerConfig()
+	}
+	return scan.ConsumerConfig(0)
 }
 
 // position is a record of ENVOY_NOTIFICATIONS: its stream's identity and its sequence there.
@@ -237,18 +251,14 @@ func traceStates(t *testing.T, trace modelreplay.Trace) []modelState {
 	return states
 }
 
-// replayStates replays the trace name's states against the arm of kind.
-func replayStates(t *testing.T, kind, name string, states []modelState) {
+// replayStates replays the trace name's states against the arm of kind, on rg.
+func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig) {
 	if states[0].action != "init" {
 		t.Fatalf("%s starts with %s, not init", name, states[0].action)
 	}
-	durable := scan.ConsumerConfig(0)
-	if kind == "router" {
-		durable = router.ConsumerConfig()
-	}
 	started := time.Now()
-	w := startWorld(t, durable)
-	t.Logf("started the trace's cluster and stores in %s", time.Since(started).Round(time.Millisecond))
+	w := startWorld(t, rg, durableOf(kind))
+	t.Logf("made the trace's stores in %s", time.Since(started).Round(time.Millisecond))
 	r := &replay{
 		t: t, w: w, kind: kind, name: name, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
@@ -583,14 +593,49 @@ func (r *replay) modelOf(identity string, seq uint64) int {
 	return 0
 }
 
-// awaitAck waits briefly for the arm's durable's acknowledgement floor to reach seq: an
-// acknowledgement is a publish the server takes after the commit step that sent it returned.
-func (r *replay) awaitAck(seq uint64) uint64 {
+// awaitAck is the arm's durable's acknowledgement floor after a commit step, once the server has
+// taken each acknowledgement of the durable the arm sent: an acknowledgement is a publish the
+// server takes after the step that sent it returned, and once a connection's flush is answered its
+// proxy holds the subject of every publish it sent before. With none sent the floor is read at
+// once; one the server does not apply, as a hand-back of a delivery its subject cannot tell from an
+// acknowledgement, is waited for briefly.
+func (r *replay) awaitAck() uint64 {
+	r.t.Helper()
+	sent := uint64(0)
+	for _, c := range r.arm.connections() {
+		ctx, cancel := stepContext(r.t)
+		err := c.conn.FlushWithContext(ctx)
+		cancel()
+		if err != nil {
+			r.t.Fatalf("flush a storage connection of the arm: %v", err)
+		}
+		for _, subject := range c.proxy.TakeSubjects(r.t) {
+			if seq, ok := acknowledgedSource(subject, r.w.durable.Durable); ok {
+				sent = max(sent, seq)
+			}
+		}
+	}
 	floor := r.w.ackFloor()
 	deadline := time.Now().Add(2 * time.Second)
-	for floor < seq && time.Now().Before(deadline) {
+	for floor < sent && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 		floor = r.w.ackFloor()
 	}
 	return floor
+}
+
+// acknowledgedSource is the stream sequence an acknowledgement subject of consumer names, and
+// whether subject is one: nats-server's $JS.ACK.<stream>.<consumer>.<delivered>.<stream seq>.…, or
+// the form with the domain and the account's hash before the stream.
+func acknowledgedSource(subject, consumer string) (uint64, bool) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) < 2 || tokens[0] != "$JS" || tokens[1] != "ACK" {
+		return 0, false
+	}
+	i := slices.Index(tokens, consumer)
+	if i < 0 || i+2 >= len(tokens) {
+		return 0, false
+	}
+	seq, err := strconv.ParseUint(tokens[i+2], 10, 64)
+	return seq, err == nil
 }

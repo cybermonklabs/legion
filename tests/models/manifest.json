@@ -433,7 +433,11 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 2, "heap": "2G" },
+          "legs": [
+            { "name": "quint", "stages": ["typecheck", "test", "simulate", "exhaustive"] },
+            { "name": "replay", "stages": ["go-tests"] }
+          ]
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
