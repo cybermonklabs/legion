@@ -563,7 +563,7 @@ theorem step_jhOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup)
     exact jhOut_of (KeepsJH.closeOwed (KeepsJH.refl { s, effects := [], «at» := 0 } hN (hS 0))) (anchor_refl (hS 0)) _
   by_cases h3 : (e.kind == EventPullRequest) = true
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    exact jhOut_pullRequestEvent _ _ _ hN (hS _) hK.2.2.2.2.1
+    exact jhOut_pullRequestEvent _ _ _ hN (hS _) hK.2.2.2.1
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact jhOut_agentAvailable _ _ _ _ hN (hS _) (hS 0)
@@ -755,10 +755,9 @@ theorem HCoreJ.out_of {x : Stepping} {s : State} (h : HCoreJ x s) {out : State �
     have hr' : Reads x.s.attests (x.s.tasks.getD i default) := by rw [h.1, h.2.1]; exact hr
     obtain ⟨k1, k2⟩ := h2 hr'
     refine ⟨fun hnu => k1 (fun hU => hnu (unjoined_transfer h.2.1.symm hsh.symm hU)), fun hj => ?_⟩
-    obtain ⟨a1, a2, a3, a4⟩ := k2 hj
-    rw [h.1] at a1 a2 a4
-    rw [h.2.2.1, h.1] at a3
-    exact ⟨a1, a2, a3, a4⟩
+    obtain ⟨a1, a2⟩ := k2 hj
+    rw [h.1] at a1 a2
+    exact ⟨a1, a2⟩
   · rcases hR r hr with ⟨r0, hr0, he⟩ | hH
     · exact Or.inl ⟨r0, by rw [← h.2.2.1]; exact hr0, he⟩
     · exact Or.inr fun u hu hid hrd => hH u hu hid (by rw [h.2.1]; exact hrd)

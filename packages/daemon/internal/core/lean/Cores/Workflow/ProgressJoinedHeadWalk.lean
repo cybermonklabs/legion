@@ -1530,7 +1530,7 @@ theorem hasHead_of_current {a y z : Stepping} (hz : KeepsJH a z) (hy : KeepsJH a
   · rw [hw.2] at hw'; exact absurd hw' (by decide)
   · refine joinedCurrent_head hc (joinIds_of_attested hz.shapes himp hai) ?_ ?_
     · rw [← hk']; exact h2.1 hj
-    · rw [← hk', (h3 hj).1]; exact h4.1 hj
+    · rw [← hk', h3 hj]; exact h4.1 hj
   · rw [hw.2] at hw'; exact absurd hw' (by decide)
   · rw [hw.1] at hd; exact absurd hd (by decide)
   · rw [hw.1] at hd; exact absurd hd (by decide)
@@ -1768,30 +1768,18 @@ theorem hasHead_report {s : State} {r : Report} (hK : Progress.JoinedHead.Joined
   rcases hK.2.1 _ hmem hr with h | ⟨hw, -⟩ | ⟨hw, -, -, hai⟩ | hU | hd | hd
   · exact h hj
   · exact hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hc, hw⟩))))))))) 
-  · refine hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))
-    unfold AttestationRefused AttestRules.attestCode
+  · refine hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl fun hcode => ?_)))))
+    have ha := (attested_ok hai).2
+    have hpl := hK.2.2.2.2.2 _ hmem _ (SelfCovStep.stepAt_mem_of_attests ha) ha
     have hsp : isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
-      refine Progress.Heads.isStepPlace_eq.2 ⟨hok, ?_⟩
-      exact attests_stepPlaced (hK.2.2.2.2.2 _ hmem) hok (attested_attests hai)
-    simp only [hc, hr.1, hsp, hl, hw, true_and, and_true, Bool.false_eq_true, and_false, if_false,
-      ne_eq, not_true_eq_false]
-    split
-    · exact fun h0 => absurd h0.symm (by decide)
-    · split
-      · rename_i hn
-        exact hn
-      · split
-        · exact fun h0 => absurd h0.symm (by decide)
-        · split
-          · exact fun h0 => absurd h0.symm (by decide)
-          · split
-            · rename_i hcase
-              rcases hcase with ⟨he, -⟩ | hlate
-              · exact absurd he hai
-              · rw [hl] at hlate; exact absurd hlate (by decide)
-            · rw [if_pos (by rw [hw]; decide)]
-              exact fun h0 => absurd h0.symm (by decide)
-  · rw [hst] at hU; exact Progress.Heads.ne_zero_of_stepOk hok hU.2.2
+      rw [Progress.Heads.isStepPlace_eq, hok, hpl]
+      rfl
+    rw [hc, hl] at hcode
+    rcases Progress.Heads.code_cases hcode with hn | he | hwe
+    · exact hn ⟨hr.1, hsp⟩
+    · exact hai he
+    · rw [hw] at hwe; exact absurd hwe (by decide)
+  · exact Progress.Heads.ne_zero_of_stepOk hok hU.2.2
   · rw [hst] at hd; exact absurd hd (by decide)
   · rw [hst] at hd; exact absurd hd (by decide)
 
@@ -1831,10 +1819,12 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
   have hpass : (Case.task s r).state ≠ TaskPassed := hT.1.1.1.2.2.2
   have hti' : Case.index s r < (Workflow.takenSt s t r).s.tasks.length := by rw [hlen]; exact hti
   have hH : ∀ P : Phase, Case.stands s r = P → P ≠ Admitted → P ≠ Held → P ≠ AwaitingChildren → P ≠ Verifying →
-      P ≠ Done → Case.current s r = true → HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
-    fun P hP h1 h2 h3 h4 h5 hc =>
+      P ≠ Done → Case.current s r = true →
+      lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false →
+      HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
+    fun P hP h1 h2 h3 h4 h5 hc hlf =>
     have hs := Progress.Heads.standing_run hP hpass h1 h2 h3 h4 h5
-    hHb (hasHead_report hK hT hR hc hs.1 hs.2.1)
+    hHb (hasHead_report hK hT hc hs.1 hs.2.1 (by simp only [Case.late, hlf, Bool.and_false]))
   cases hc : Case.current s r with
   | false =>
     rw [afterTaken_left hc]
@@ -1860,14 +1850,14 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
       simpa only [Bool.or_eq_true, beq_iff_eq] using hp
     have hHT : HasHead (Workflow.takenSt s t r).s (Case.index s r) := by
       rcases hP with h | h
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     exact KeepsJH.readStep (KeepsJH.rateStep (KeepsJH.moveOn hx hHT))
   have hp' := Bool.eq_false_iff.mpr hp
   by_cases hi : (Case.stands s r == Implementing) = true
   · rw [afterTaken_implementing hc hl hp' hi]
     have hHT : HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
-      hH _ (by simpa only [beq_iff_eq] using hi) (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      hH _ (by simpa only [beq_iff_eq] using hi) (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     exact KeepsJH.readStep (KeepsJH.rateStep (kj_ite (KeepsJH.tellPullRequestAtAnotherHead hx)
       (kj_ite (KeepsJH.moveOn hx hHT) hx)))
   have hi' := Bool.eq_false_iff.mpr hi
@@ -1877,8 +1867,8 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
       have hP : Case.stands s r = Testing ∨ Case.stands s r = StepPhase := by
         simpa only [Bool.or_eq_true, beq_iff_eq] using ht
       rcases hP with h | h
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     have hxs : KeepsJH (Workflow.takenSt s t r) (Workflow.stepTaken s t r) := KeepsJH.stepTaken hx
     have hti'' : Case.index s r < (Workflow.stepTaken s t r).s.tasks.length := by rw [hxs.2.1]; exact hti'
     exact KeepsJH.readStep (KeepsJH.rateStep
@@ -1887,7 +1877,7 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
   by_cases hv : (Case.stands s r == Reviewing) = true
   · rw [afterTaken_reviewing hc hl hp' hi' ht' hv]
     have hHT : HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
-      hH _ (by simpa only [beq_iff_eq] using hv) (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      hH _ (by simpa only [beq_iff_eq] using hv) (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     exact KeepsJH.readStep (KeepsJH.rateStep (KeepsJH.settleRound hx hti' hHT))
   · rw [afterTaken_other hc hl hp' hi' ht' (Bool.eq_false_iff.mpr hv)]
     exact KeepsJH.readStep (KeepsJH.rateStep hx)
@@ -1941,7 +1931,7 @@ theorem KeepsJH.engineWait {a st : Stepping} {ti : Nat} (h : KeepsJH a st)
     have hT := h.task ti
     rcases hf with hH | ⟨hf, hai⟩
     · exact hT.headed rfl rfl hH
-    · refine hT.keep rfl rfl (fun hr hnu => (hT.2 hr).1 fun hU => hnu ?_) (fun hd => hd) rfl rfl
+    · refine hT.keep rfl rfl (fun hr hnu => (hT.2 hr).1 fun hU => hnu ?_) rfl
       have hai' := attested_of_keeps h hr.1 (T' := { st.s.tasks.getD ti default with wait := WaitAttestation }) rfl hai
       rcases hU with ⟨-, hs⟩ | ⟨-, hs, -⟩ | ⟨hs, -, -⟩ | hs | hs
       · exact Or.inr (Or.inl ⟨rfl, hs, hf, hai'⟩)
@@ -2299,11 +2289,9 @@ theorem KeepsJH.engineReturnAttested {a st : Stepping} {ti : Nat} {row : Row} (h
   · have hl : (z.s.tasks.getD ti default).line = (st.s.tasks.getD ti default).line :=
       (shape_eq ((hz.task ti).1.trans (h.task ti).1.symm)).2.2
     split
-    · refine JHWalk.opt_pure (KeepsJH.engineRejoinAttester hz (fun hr hj r hr' he hp => ?_) (Or.inr ?_))
-      · rw [firstAttesting_line hl] at hp
-        exact (((h.task ti).2 hr).2.2.1 hj).2.1 r hr' he (Int64.le_trans hp hfa)
-      · rw [stepAt_line hl, firstAttesting_line hl]
-        exact firstAttesting_on hpos hLn
+    · exact JHWalk.opt_pure (KeepsJH.engineRejoinAttester hz (Or.inr (by
+        rw [stepAt_line hl, firstAttesting_line hl]
+        exact firstAttesting_on hpos hLn)))
     · exact JHWalk.opt_pure hz
 
 /-- The review handler's gate on the task at `ti` (its contract `AttestsAnInput`): on a plan that attests, it implements
