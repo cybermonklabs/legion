@@ -2,10 +2,12 @@
 // Dispatch's own routes gave (`packages/contracts/fixtures/approval-readers`, which
 // `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
 // captures), and `ADDED` is the members a later Dispatch may add that a test lays over them.
-// `deployedApprovalReaders` scans a package's deployed sources against the inventory's
-// `deployed_sources` in `packages/contracts/testdata/approval-readers.json`: it finds files with
-// no entry and anchors whose text is empty or absent. Other packages' tests take it as
-// `@legion/envoy-client/test/approval-readers`.
+// `deployedApprovalReaders` is the inventory's completeness scan of one package's deployed
+// sources: the test of each package that holds a tree of the inventory's `deployed_sources`
+// (`packages/contracts/testdata/approval-readers.json`) runs it over that package, in the CI job
+// that already runs for those sources, and fails on a file it finds that no entry anchors and on
+// an anchor of a file under those trees whose text is empty or not in that file. The other
+// packages' tests take it as `@legion/envoy-client/test/approval-readers`.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 
@@ -52,9 +54,8 @@ interface Inventory {
 
 /** What the scan of one package found, each file relative to `packages/`. */
 export interface DeployedApprovalReaders {
-  /** Each file whose text names a contract parser of the three shapes. */
-  readonly readers: readonly string[];
-  /** Each of those files that no entry of the inventory anchors. */
+  /** Each file whose text names a contract parser of the three shapes and that no entry of the
+   *  inventory anchors. */
   readonly unregistered: readonly string[];
   /** Each anchor of a file under the package's trees whose text is empty or not in that file, or
    *  whose file is gone, as `<entry id>: <file>: <text as JSON>`. */
@@ -108,5 +109,5 @@ export function deployedApprovalReaders(packageDir: string): DeployedApprovalRea
       })
       .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
   );
-  return { readers, unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
+  return { unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
 }
