@@ -66,6 +66,11 @@ two_tree_seed_prepare() {
   mkdir -p "$seed_dir" "$dest" || return 1
   if grep -qFx 'func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {' "$source/packages/daemon/internal/workflow/engine.go"; then
     awk '
+      $0 == "\t\"github.com/sjawhar/legion/daemon/internal/plan\"" {
+        print
+        print "\t\"github.com/sjawhar/legion/daemon/internal/platform/pg\""
+        next
+      }
       $0 == "\t\"github.com/sjawhar/legion/daemon/internal/workflow\"" {
         print
         print "\t\"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest\""
@@ -73,6 +78,10 @@ two_tree_seed_prepare() {
       }
       $0 == "\tengine := workflow.New(records, workflow.Config{Project: input.Project}, nil)" {
         print "\tengine := workflow.New(records, workflow.Config{Project: input.Project}, nil, workflowtest.Core)"
+        next
+      }
+      $0 == "\tif err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {" {
+        print "\tif err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {"
         next
       }
       { print }

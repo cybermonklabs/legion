@@ -9,6 +9,8 @@ Any other commit takes adapter 324 below daemon API contract 358 and adapter 358
 A commit with no such number fails the run with `release-owned-seed-prerequisite`, naming the commit.
 The helper reads the selected source's `workflow.New` declaration: its three-argument form keeps the common template unchanged.
 Its four-argument `CoreDoor` form needs `workflowtest.Core`, since the constructor calls that adapter immediately; the helper adds that import and argument before hashing the generated source.
+The core takes the fact lock, which requires a connection counted in the facts class.
+For that form, the helper imports `platform/pg` and starts the seed transaction with `pg.InClass(ctx, pg.ClassFacts)` before hashing the generated source.
 Any other constructor signature fails with `release-owned-seed-prerequisite` rather than selecting an incompatible seed.
 
 The program reads one private JSON input file that the driver writes and removes:
