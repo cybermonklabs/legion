@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -177,11 +178,42 @@ func newAnswerer(cfg answererConfig, pacer *modelpace.Pacer) (*going.Answerer, e
 		slog.Warn("dispatch: no text model configured, so this server cannot answer questions", "setting", "DISPATCH_ANSWERER")
 		return nil, nil
 	}
-	chat := going.HTTPConfig{
-		Place:      cfg.Place,
-		Endpoint:   cfg.Endpoint,
-		APIVersion: cfg.APIVersion,
-		Model:      cfg.Model,
+	parsed, err := url.Parse(cfg.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("the chat endpoint: %w", err)
+	}
+	model, err := chatModel(cfg)
+	if err != nil {
+		return nil, err
+	}
+	share, err := cfg.share()
+	if err != nil {
+		return nil, err
+	}
+	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, Pace: pacer.Join(share)})
+	if err != nil {
+		return nil, err
+	}
+	// The identity is "<place>:<endpoint host>/<model>", as embed.AzureClient's is: the place
+	// belongs in it, so the line says which service of which resource answers questions here.
+	// It carries no credential.
+	identity := cfg.Place + ":" + strings.ToLower(parsed.Host) + "/" + cfg.Model
+	slog.Info("dispatch: answers questions with a configured text model", "place", cfg.Place, "identity", identity)
+	return answerer, nil
+}
+
+// chatModel is the chat model cfg names, as the server's answerer calls it. It reads no token
+// file and calls nothing; its endpoint's Token does, at each call.
+func chatModel(cfg answererConfig) (agentloop.Model, error) {
+	// Both places speak the Chat Completions shape: agentloop's openai-chat provider appends
+	// /chat/completions to the endpoint, and its transport adds the endpoint's query to every
+	// call and puts the token on every attempt.
+	model := agentloop.Model{
+		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: cfg.Endpoint},
+		ID:       cfg.Model,
+	}
+	if cfg.APIVersion != "" {
+		model.Endpoint.Query = url.Values{"api-version": {cfg.APIVersion}}
 	}
 	switch cfg.Place {
 	case placeAnswererAzure:
@@ -195,31 +227,16 @@ func newAnswerer(cfg answererConfig, pacer *modelpace.Pacer) (*going.Answerer, e
 			Scope:     cfg.Scope,
 		})
 		if err != nil {
-			return nil, err
+			return agentloop.Model{}, err
 		}
-		chat.Tokens = tokens
+		model.Endpoint.Token = tokens.Token
 	case placeAnswererEndpoint:
 		// The endpoint form's bearer is whatever DISPATCH_CHAT_TOKEN_FILE holds at the moment
 		// of the call: the source reads it then, so a token rewritten under this process is
 		// the one the next call presents.
-		chat.Tokens = going.FileTokenSource{Path: cfg.TokenFile}
+		model.Endpoint.Token = going.FileTokenSource{Path: cfg.TokenFile}.Token
 	}
-	client, err := going.NewHTTPClient(chat)
-	if err != nil {
-		return nil, err
-	}
-	share, err := cfg.share()
-	if err != nil {
-		return nil, err
-	}
-	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: client, Pace: pacer.Join(share)})
-	if err != nil {
-		return nil, err
-	}
-	// The identity is read from the client just built, which is the thing that knows it: the
-	// pacing an answerer wraps a client in says nothing about which model answers.
-	slog.Info("dispatch: answers questions with a configured text model", "place", cfg.Place, "identity", client.Identity())
-	return answerer, nil
+	return model, nil
 }
 
 // share is what the answerer asks of its deployment on the pacer, which newAnswerer joins the

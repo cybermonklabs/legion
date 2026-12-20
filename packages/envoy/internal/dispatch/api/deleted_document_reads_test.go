@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -931,78 +929,53 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	}
 }
 
-// wordEmbedder embeds every text that holds word near the query word's own vector, and every
-// other text far from it, so the meaning arm finds exactly the texts that hold word.
-type wordEmbedder struct {
-	fakeEmbedder
-	word string
-}
-
-func (e *wordEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
-	out := make([][]float32, len(texts))
-	for index, text := range texts {
-		out[index] = defaultVector()
-		if strings.Contains(text, e.word) {
-			out[index] = queryVector()
-		}
-	}
-	return out, nil
-}
-
-// hasDocumentHit reports whether the search response holds a hit of the document id, of the
-// meaning arm where meaning holds (a hit naming a block of it), of either arm otherwise.
-func hasDocumentHit(response displaymodel.SearchResponse, id string, meaning bool) bool {
+// hasDocumentHit reports whether the search response holds a hit of the document id.
+func hasDocumentHit(response displaymodel.SearchResponse, id string) bool {
 	return slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {
-		return result.Kind == "document" && result.ID == id && (!meaning || result.BlockID != nil)
+		return result.Kind == "document" && result.ID == id
 	})
 }
 
-// TestTheSearchArmsLeaveOutADeletedDocument: a document found by the keyword arm and by the
-// meaning arm is found by neither once a database holds it marked deleted, with nothing written to
-// the index in between. The keyword arm is read at the present, at /api/v1 and /api/v2. The
-// meaning arm is read at a past time, at a cut taken after the last write: "Meaning search of the
-// present reads no comment or document window" (every meaning statement of the present leaves the
-// document arm out, searchMeaningUnindexedKinds), and "A search at a past time (`as_of`) still
-// reads comment and document windows by meaning" (cmd/dispatch/README.md). So only a meaning search
-// at a cut can find the document or leave it out: at a cut after the mark its document arm reads
-// the mark from the artifact_deletions shadow (searchAsOfMeaningBody's document_row) and leaves the
-// document out. Only /api/v1 searches at a cut: /api/v2 declares no as_of (400 QUERY_KEY_UNKNOWN).
+// TestTheSearchArmsLeaveOutADeletedDocument: a document found by the keyword arm is found by no
+// search once a database holds it marked deleted, with nothing written to the index in between.
+// The keyword arm is read at the present, at /api/v1 and /api/v2, and at a past time, at a cut
+// taken after the last write, where both statements' document keyword legs read the mark from the
+// artifact_deletions shadow (searchAsOfDocumentLegs): the meaning statement, which a search of
+// every kind runs, and the keyword statement, which a search of documents alone runs. Only /api/v1
+// searches at a cut: /api/v2 declares no as_of (400 QUERY_KEY_UNKNOWN).
 func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
-	const meaningWord = "wibbleflorp"
-	embedder := &wordEmbedder{word: meaningWord}
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	// The margin goes on the store the server reads before the first request reads it, so each
 	// search at a cut waits that much less on the database's clock (fillTextVersionsPast).
 	database.TextVersionsReachMargin = asOfReachMargin
 	issue := createInteractionIssue(t, handler, "DELS", "Searches of a deleted document", "The spec.\n")
 	document := uploadSearchDocument(t, handler, issue.Key, "field-notes.md",
-		"# Field notes\n\nThe "+deletedSearchWord+" counted the burrows.\n\nA "+meaningWord+" of the ridge.\n")
-	windowOwedOwners(t, deps)
-	processAllPending(t, database, embedder)
+		"# Field notes\n\nThe "+deletedSearchWord+" counted the burrows.\n")
 
-	// meaningAtACut is the meaning search at a cut taken once every write so far has settled, read
-	// once the keyword table's fill, which a search at a cut reads, has reached the cut.
-	meaningAtACut := func(when string) displaymodel.SearchResponse {
+	// atACut is the search of kinds at a cut taken once every write so far has settled, read once
+	// the keyword table's fill, which a search at a cut reads, has reached the cut.
+	atACut := func(when string, kinds ...string) displaymodel.SearchResponse {
 		t.Helper()
 		settleServed(t, served)
 		cut := databaseCut(t, database)
 		fillTextVersionsPast(t, database, cut)
-		answer := searchResponse(t, handler, url.Values{"q": {meaningWord}, asOfParameter: {cut.String()}}.Encode())
+		answer := searchResponse(t, handler, url.Values{"q": {deletedSearchWord}, "kind": kinds, asOfParameter: {cut.String()}}.Encode())
 		if answer.Degraded != "" {
-			t.Fatalf("%s the search at the cut %s answered degraded %q: its meaning arms did not run", when, cut, answer.Degraded)
+			t.Fatalf("%s the search of %v at the cut %s answered degraded %q", when, kinds, cut, answer.Degraded)
 		}
 		return answer
 	}
 	find := func(when string, want bool) {
 		t.Helper()
 		keyword := searchResponse(t, handler, "q="+deletedSearchWord+"&keywords_only=true")
-		if hasDocumentHit(keyword, document.ID, false) != want {
+		if hasDocumentHit(keyword, document.ID) != want {
 			t.Errorf("%s the keyword arm finds the document %t, want %t: %+v", when, !want, want, keyword.Results)
 		}
-		meaning := meaningAtACut(when)
-		if hasDocumentHit(meaning, document.ID, true) != want {
-			t.Errorf("%s the meaning arm at a cut after it finds the document %t, want %t: %+v", when, !want, want, meaning.Results)
+		for _, kinds := range [][]string{nil, {"document"}} {
+			if answer := atACut(when, kinds...); hasDocumentHit(answer, document.ID) != want {
+				t.Errorf("%s the search of %v at a cut after it finds the document %t, want %t: %+v", when, kinds, !want, want, answer.Results)
+			}
 		}
 		v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q="+deletedSearchWord, nil, "alice")
 		if v2.Code != http.StatusOK || documentHit(v2.Body.Bytes(), deletedSubject{artifact: document}) != want {

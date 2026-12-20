@@ -83,9 +83,9 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 			seedGatedTree(t, pool)
 			seedLiveAncestor(t, pool)
 			seedJoinedDefaultPlan(t, pool, gatedRoot, 1)
-			complete := func(id string, fact intake.HandoffComplete) {
+			completes := func(id string, fact intake.HandoffComplete) {
 				t.Helper()
-				if result := apply(id, fact); result.Refusal != nil {
+				if result := complete(t, pool, engine, id, fact); result.Refusal != nil {
 					t.Fatalf("the %s's completion was refused: %+v", fact.Role, *result.Refusal)
 				}
 			}
@@ -109,14 +109,14 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 				t.Fatalf("the resume task of the planning phase = %q, want it to open with %q", got, want)
 			}
 
-			complete("plan", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RolePlanner)),
+			completes("plan", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RolePlanner)),
 				HandoffRecord: "plan-1", HandoffVersion: 1})
 			implementer := phaseStartTask(t, pool, claim.RoleImplementer, phase.Implementing)
 			assertViewSentence(t, "the implementer's task", implementer, tc.view)
 
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: gatedRoot, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + gatedRoot, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-			complete("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleImplementer)),
+			completes("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleImplementer)),
 				Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 			tester := phaseStartTask(t, pool, claim.RoleTester, phase.Testing)
 			assertViewSentence(t, "the tester's task", tester, tc.view)

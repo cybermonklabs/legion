@@ -16,7 +16,7 @@ import (
 const sealedGithubTokenPrefix = "gh1:"
 
 // githubTokenKeyInfo is the HKDF info the GitHub token key is derived with: a purpose of its own,
-// so the key differs from the refresh-token seal's (refreshTokenKeyInfo) and from every other key
+// so the key differs from the refresh-token seal's (peoplestore's refreshTokenKeyInfo) and from every other key
 // derived from the same signing key, and neither seal opens the other's values.
 const githubTokenKeyInfo = "dispatch github account tokens v1"
 
@@ -43,7 +43,7 @@ func (kind githubTokenKind) String() string {
 	return fmt.Sprintf("githubTokenKind(%d)", int(kind))
 }
 
-// githubTokenSeal seals the tokens of a linked GitHub account, as refreshTokenSeal seals the
+// githubTokenSeal seals the tokens of a linked GitHub account, as peoplestore's refreshTokenSeal seals the
 // sign-in pool's refresh tokens: AES-256-GCM under a key HKDF derives from each session signing key
 // (DISPATCH_SIGNING_KEY), with a fresh random nonce for each seal. It seals under the current key
 // and opens under any key of the set, trying each in turn, so a value sealed before a rotation
@@ -54,7 +54,7 @@ type githubTokenSeal struct {
 	aeads []cipher.AEAD
 }
 
-// newGithubTokenSeal is the seal under keys. It panics for an empty set, as newRefreshTokenSeal
+// newGithubTokenSeal is the seal under keys. It panics for an empty set, as peoplestore's newRefreshTokenSeal
 // does: an empty set would seal under nothing.
 func newGithubTokenSeal(keys auth.SigningKeys) githubTokenSeal {
 	if keys.Empty() {

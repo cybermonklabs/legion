@@ -2253,6 +2253,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_decode's callers name only pg_url_split_password or key (pg-url.sh:114, :167-168); its printf -v at :199 fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
+        refused: [
+          'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
+        ],
+      },
+      {
         why: "in_workspace's literal program (issue-pod-start-kind.sh:160) changes to the workspace, shifts its path, then execs the caller's command. Its callers run true (:293) or read_in_workspace (:165), which receives jj/git metadata queries (:300-307, :322) and sh -c programs counting tracked and present files (:309-311). Those inspected calls supply metadata commands and paths, not secret-named settings; the reader combines argument taints rather than reconstructing the command forwarded through $@.",
         refused: [
           'scripts/e2e/issue-pod-start-kind.sh:160: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2268,6 +2274,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "build-tmux.sh:200 gives run a build-step label, sh and build.sh from the GNU make source tree. run shifts the label (:111) and runs the remaining arguments (:112). The reader combines its arguments rather than binding a shell's script operand; these words name the build script, not a secret setting.",
         refused: [
           'scripts/e2e/lib/build-tmux.sh:112: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "checkpoint's callers (hnsw-freeze.sh:80, :123, :132, :152, :167, :209) pass closed evidence files (stage records, identities, hashes and proof results) and their names. checkpoint constructs name from cf-$mode and that evidence name (:41), then launches RT_STORE put with only PATH and TMPDIR in its environment (:44). The $1 and $name words are file/name inputs, not shell source or secret-named settings; these exceptions cover only that forwarding site.",
+        refused: [
+          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "run_stage shifts its label and log (hnsw-freeze.sh:70) before forwarding the remaining arguments (:72). Its inspected callers run go build/clean, rm, freeze-test, or the local fetch_baseline/archive_baseline functions (:97-101, :129-130, :147-163, :195-203). Those literal commands take build options, scratch/evidence paths, proof modes and commit identities, not secret-named settings; DATABASE_URL stays in the environment. This exception covers the forwarding site, not arbitrary shell programs.",
+        refused: [
+          'scripts/e2e/lib/hnsw-freeze.sh:72: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -2530,12 +2549,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/lib/process-tree.sh:57: ps "$3=": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
-          ...[78, 679, 726].map(
-            (line) =>
-              "scripts/e2e/lib/process-tree.sh:" +
-              line +
-              ': "${fields[0]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
-          ),
+          'scripts/e2e/lib/process-tree.sh:787: "${fields[0]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:729: "${fields[20]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/process-tree.sh:726: "${fields[19]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/process-tree.sh:690: "${fields[1]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/process-tree.sh:730: "${fields[23]:-0}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
@@ -2649,14 +2664,18 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // One script runs text no reading of this tree can know, by design: plan-pointer-drive.sh reads a
-  // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
-  // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
-  // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
+  // Two sources no reading of this tree can follow, by design. plan-pointer-drive.sh reads a
+  // stand-in's recorded arguments back with eval. dispatch-spec-job-container.sh is the body a
+  // Job's container runs with `bash -c` (dispatch-spec-job.sh writes it into the manifest), from
+  // the root of the tree the Job checked out, so the ci-tools.sh it sources by a relative path is
+  // that tree's, and the script has no file of its own there to name it by. The scan refuses each
+  // by name, and those refusals, exactly as the scan writes them but for their lines
+  // (withoutLines), are all it may refuse: a new refusal anywhere, in those scripts too, fails this
+  // row, and so does either one once it no longer occurs.
+  test("every library a script of scripts/e2e sources can be read, but for the two sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
+        "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );

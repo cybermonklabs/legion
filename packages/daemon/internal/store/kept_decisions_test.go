@@ -222,9 +222,9 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 		t.Fatalf("queue the new tree's task: %v", err)
 	}
 
-	// The old tree's task is taken back under a new id after its process died.
+	// The old tree's task is taken back under its id after its process died.
 	takenBack := oldTask
-	takenBack.ID = "outbox:1-interrupted"
+	takenBack.Interrupted = true
 	if err := r.store.PutDelivery(r.ctx, oldArchitect.Token, takenBack); err != nil {
 		t.Fatalf("take the old task back: %v", err)
 	}

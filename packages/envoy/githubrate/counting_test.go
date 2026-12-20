@@ -109,8 +109,9 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "2xx"},
 	)
 	wantCounts(t, "the App's calls after them", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
-	_, _, appPoints := counter.OwnWithPoints("app-4242")
+	_, _, appPoints, appBound := counter.OwnWithPoints("app-4242")
 	wantCounts(t, "the App's GraphQL points", appPoints, map[string]int{})
+	wantCounts(t, "the App's GraphQL point bound", appBound, map[string]int{})
 	core, _ := counter.Own("101")
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{"api": 1})
 
@@ -187,7 +188,7 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	}
 	// spent is the GraphQL points installation's own calls cost in its window.
 	spent := func(installation string) map[string]int {
-		_, _, cost := counter.OwnWithPoints(installation)
+		_, _, cost, _ := counter.OwnWithPoints(installation)
 		return cost
 	}
 

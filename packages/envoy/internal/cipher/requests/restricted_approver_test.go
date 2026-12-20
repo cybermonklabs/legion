@@ -673,7 +673,7 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 	ctx := context.Background()
 	m, approvalSession, approvalKey := newPersonPodFixture(t)
 	retag(t, m, policytest.Secret("GUEST_KEY", guestMember, policy.TierHuman, "guest-v1"))
-	m.PodOperators[guestPod.account] = guestPod.person
+	m.Persons.PodOperators[guestPod.account] = guestPod.person
 	servicePod, serviceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-service-"+t.Name())
 	_, serviceGrant := grantOf(t, m, servicePod, serviceKey, "no issue named", "SERVICE_KEY")
 	type theirs struct{ own, podApproved, podAutomatic, approved string }
@@ -698,8 +698,8 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 		_, g.approved = approvedGrant(t, m, testAudience, approvalSession, approvalKey, p.person, secret)
 		grants[p.person] = g
 	}
-	delete(m.PodOperators, guestPod.account)
-	delete(m.PodOperators, alicesPod.account)
+	delete(m.Persons.PodOperators, guestPod.account)
+	delete(m.Persons.PodOperators, alicesPod.account)
 	dispatch := projectaccesstest.NewServer(t, nil, approverKinds())
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
@@ -19,6 +20,11 @@ const (
 	ReviewBaseEnv    = "LEGION_REVIEW_BASE"
 	ReviewGitExecEnv = "LEGION_REVIEW_GIT"
 )
+
+// reviewFetchRefs names checked snapshots in the read's own Git directory.
+const reviewFetchRefs = "refs/legion/fetch/"
+
+var errIncompleteReviewSnapshot = errors.New("incomplete review snapshot")
 
 // ReviewOrigin holds the forge URL and the read credential used to fill missing review objects.
 type ReviewOrigin struct {
@@ -140,40 +146,105 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			have = id
 		}
 	}
+	refetched := false
 	if n != 0 {
 		targets := missing[:n]
 		refetch := false
-		havePinned := have != ""
-		if !havePinned {
-			have = reviewNegotiationTip(filepath.Dir(store.objects))
+		// A writable clone's refs alone do not prove its snapshots are still present.
+		tip, err := store.markFetchBase(ctx, "tip", reviewNegotiationTip(filepath.Dir(store.objects)))
+		if err != nil {
+			return err
 		}
-		// A complete local endpoint can reduce the transfer. Negotiation
-		// does not establish evidence for the review.
-		if have != "" {
-			result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", have, "--")
+		if have == "" {
+			have = tip
+		} else if have != tip {
+			checked, err := store.markFetchBase(ctx, "have", have)
 			if err != nil {
 				return err
 			}
-			if result.ExitCode != 0 {
-				have = ""
-				if havePinned {
-					targets, refetch = tips, true
-				}
+			if checked == "" {
+				have, targets, refetch = "", tips, true
 			}
 		}
+		refetched = refetch
 		if err := store.fetchCommits(ctx, origin, targets, have, refetch); err != nil {
-			return err
+			// A negotiated fetch can fail if a snapshot's ancestor is missing. Do not retry
+			// credential failures, commands without an exit status, or timeouts.
+			var rejected *reviewNegotiatedFetchError
+			if !errors.As(err, &rejected) || ctx.Err() != nil {
+				return err
+			}
+			// Git keeps a pack refused by its connectivity check. Retry only if the
+			// requested commits arrived, not for an unrelated failure that brought nothing.
+			for _, id := range targets {
+				result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
+				if checkErr != nil || result.ExitCode != 0 {
+					return err
+				}
+			}
+			if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
+				return err
+			}
+			refetched = true
 		}
 	}
-	_, err := store.mergeBase(ctx, base, head)
-	if n == 0 && errors.Is(err, errIncompleteReviewWalk) && ctx.Err() == nil {
+	err := store.verifyReviewSnapshots(ctx, base, head)
+	if !refetched && (errors.Is(err, errIncompleteReviewWalk) || errors.Is(err, errIncompleteReviewSnapshot)) && ctx.Err() == nil {
+		if n == 0 {
+			if _, err := store.markFetchBase(ctx, "tip", reviewNegotiationTip(filepath.Dir(store.objects))); err != nil {
+				return err
+			}
+		}
 		if err := store.fetchCommits(ctx, origin, tips, "", true); err != nil {
 			return err
 		}
-		_, err = store.mergeBase(ctx, base, head)
+		err = store.verifyReviewSnapshots(ctx, base, head)
 	}
 	return err
 }
+
+// verifyReviewSnapshots checks the recorded snapshots, their ancestry, and the merge-base snapshot
+// needed for a review diff.
+func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
+	started := time.Now()
+	mergeBase, err := store.mergeBase(ctx, base, head)
+	fmt.Fprintf(os.Stderr, "review preparation: merge-base took %s\n", time.Since(started))
+	if err != nil {
+		return err
+	}
+	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", "--no-walk", base, head, mergeBase, "--")
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("%w: %s", errIncompleteReviewSnapshot, strings.TrimSpace(result.Stderr))
+	}
+	return nil
+}
+
+// markFetchBase checks a snapshot without walking its history before using it as a fetch boundary.
+// It returns an empty ID if the commit or an object in its tree is missing.
+func (store *reviewObjectStore) markFetchBase(ctx context.Context, name, id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--quiet", "--objects", "--no-walk", id, "--")
+	if err != nil || result.ExitCode != 0 {
+		return "", err
+	}
+	result, err = store.gitRun(ctx, store.objects, "", "update-ref", reviewFetchRefs+name, id)
+	if err != nil || result.ExitCode != 0 {
+		return "", err
+	}
+	return id, nil
+}
+
+// reviewNegotiatedFetchError is a negotiated Git fetch that exited unsuccessfully, rather than
+// a credential failure or a command that timed out or could not return an exit status.
+type reviewNegotiatedFetchError struct{ err error }
+
+func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
+func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
 
 // fetchCommits fetches ids from origin into the shared object store, through the reader's own Git
 // command line and environment (reviewGit, env) and the read credential's variables, reaching
@@ -208,10 +279,14 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	args = append(args, "--", origin.URL)
 	args = append(args, ids...)
 	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
-	result, err := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
+	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
 	result.Stderr = cred.scrub(result.Stderr)
-	if _, err := checkedResult(args, result, err); err != nil {
-		return fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))
+	if _, err := checkedResult(args, result, runErr); err != nil {
+		fetchErr := fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))
+		if have != "" && !refetch && runErr == nil && !result.TimedOut && result.ExitCode != 0 {
+			return &reviewNegotiatedFetchError{fetchErr}
+		}
+		return fetchErr
 	}
 	return nil
 }

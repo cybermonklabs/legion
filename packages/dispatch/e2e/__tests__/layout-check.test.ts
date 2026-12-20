@@ -82,6 +82,9 @@ describe("the layout rows' budget and required groups", () => {
     expect(layoutRowTimeoutMs({ states: [state, state, state] })).toBe(120_000);
     // Five widths and no state: 5 readings, which keep Playwright's 60 s.
     expect(layoutRowTimeoutMs({})).toBe(60_000);
+    // A route held to the column rule is read at 2560 and 3840 px too: seven widths and two
+    // states, 21 readings, 126 s.
+    expect(layoutRowTimeoutMs({ fillsWidth: true, states: [state, state] })).toBe(126_000);
   });
 
   // A state draws on the page its route loads, so a state reading requires the route's groups as

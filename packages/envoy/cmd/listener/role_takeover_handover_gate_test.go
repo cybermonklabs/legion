@@ -1140,7 +1140,7 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 	}
 	rig.deps.known.StopWatch()
 	rig.deps.known = known
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

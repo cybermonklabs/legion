@@ -16,7 +16,9 @@ import (
 
 func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 	t.Parallel()
-	for _, which := range []string{"no entry", "entry without task", "started", "empty token", "missing record", "cleared issue", "cleared tree"} {
+	// No case sends an empty claim: the route's completion carries its grant's claim (api's
+	// handoff.go), which is never empty.
+	for _, which := range []string{"no entry", "entry without task", "started", "no report", "cleared issue", "cleared tree"} {
 		t.Run(which, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
@@ -24,7 +26,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			seedAt(t, pool, issue, issue.Phase)
 			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
 			// The tester's run of its step raised entry 1 with its task, the durable start
-			// (ranUnreported), but where the case names no entry or no task.
+			// (the workflow core's ranUnreported), but where the case names no entry or no task.
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
 			switch which {
 			case "no entry":
@@ -47,25 +49,22 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 				}
 			}
 			fact := intake.HandoffComplete{Generation: issue.Generation, Issue: issue.Key, Role: claim.RoleTester, Claim: token, Summary: "tests pass", Verdict: "pass", Commit: "c0ffee", HandoffRecord: "test-late-1", HandoffVersion: 1}
-			if which == "empty token" {
-				fact.Claim = ""
-			}
-			if which == "missing record" {
+			if which == "no report" {
 				fact.HandoffRecord, fact.HandoffVersion = "", 0
 			}
 			before := reportedOf(t, pool, engine, issue.Key, claim.RoleTester, false)
-			apply := applyFacts(t, pool, engine)
-			result := apply("first", fact)
+			result := complete(t, pool, engine, "first", fact)
 			want := "HANDOFF_NOT_CURRENT_PHASE"
 			if which == "started" {
 				want = ""
 			}
-			if which == "missing record" {
-				want = "HANDOFF_RECORD_REQUIRED"
+			status := 409
+			if which == "no report" {
+				want, status = "HANDOFF_REPORT_REQUIRED", 400
 			}
 			if want != "" {
-				if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != want {
-					t.Fatalf("result = %+v, want 409 %s", result.Refusal, want)
+				if result.Refusal == nil || result.Refusal.Status != status || result.Refusal.Code != want {
+					t.Fatalf("result = %+v, want %d %s", result.Refusal, status, want)
 				}
 				if after := reportedOf(t, pool, engine, issue.Key, claim.RoleTester, false); !reflect.DeepEqual(after, before) {
 					t.Fatalf("refused report changed records:\nbefore %+v\nafter %+v", before, after)
@@ -79,7 +78,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 					t.Fatalf("late report = %+v", after)
 				}
 				fact.HandoffRecord = "test-late-2"
-				if again := apply("second", fact); again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+				if again := complete(t, pool, engine, "second", fact); again.Refusal == nil || again.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 					t.Fatalf("second report = %+v, want refused", again.Refusal)
 				}
 			}
@@ -88,45 +87,9 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 				// the new run, on the run it starts.
 				raised := entryOf(t, pool, issue.Key, claim.RoleTester).Entry.Entry + 1
 				seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: raised, Task: "test the new run"}, stepClock)
-				if next := apply("new-start", fact); next.Refusal != nil {
+				if next := complete(t, pool, engine, "new-start", fact); next.Refusal != nil {
 					t.Fatalf("new generation's started step refused: %+v", next.Refusal)
 				}
-			}
-		})
-	}
-}
-
-func TestAStoppedStepsLateReportNeedsItsStartedRun(t *testing.T) {
-	t.Parallel()
-	for _, started := range []bool{true, false} {
-		name := "started"
-		if !started {
-			name = "no task"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			token := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
-			if !started {
-				// The run of the tester's entry holds no task of it: no step of it was started.
-				if _, err := pool.Exec(t.Context(), `update step_starts set entry_task = '' where issue = $1 and role = $2 and entry > 0`,
-					root.Key, string(claim.RoleTester)); err != nil {
-					t.Fatalf("empty the task of the tester's entry: %v", err)
-				}
-			}
-			before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-			result := applyFacts(t, pool, engine)("late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token, Summary: "tests pass", Verdict: "pass", Commit: "c0ffee", HandoffRecord: "test-late-1", HandoffVersion: 1})
-			want := "HANDOFF_NOT_CURRENT_PHASE"
-			if started {
-				want = "TASK_STOPPED"
-				before.row.LastHandoff = "test-late-1"
-			}
-			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != want {
-				t.Fatalf("result = %+v, want 409 %s", result.Refusal, want)
-			}
-			if after := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true); !reflect.DeepEqual(after, before) {
-				t.Fatalf("late refusal changed records:\nwant %+v\ngot %+v", before, after)
 			}
 		})
 	}

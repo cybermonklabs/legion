@@ -55,10 +55,10 @@ import (
 // LEGION-294's own collector reads).
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the same shape
-// this codebase's own issueKeyPattern uses elsewhere (packages/envoy/internal/dispatch/api/server.go,
-// packages/envoy/internal/dispatch/text/refs.go) -- duplicated here rather than imported because
-// both are unexported in their own packages and this package does not depend on either.
+// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the shape of the
+// shared rule text.IssueKeyShape (packages/envoy/internal/dispatch/text/refs.go) between word
+// bounds: a number from 1 up with no leading zero. It is written out here because this package
+// does not depend on text.
 var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
 // intakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
@@ -66,9 +66,26 @@ var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
 const intakeCaller = "webhook_intake"
 
-// Intake wires the NATS consumer to the database, the GitHub App client, the event broker the
-// issue.deployed events go through (RecordDeployedEvents) and the importer a push of a branch is
-// handed to (PushImports). StartIntakes builds it, and only with the App configured.
+// Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
+// before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
+// .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
+// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review of a repository in
+// the merge window alone; and .merge_group of one in the window or in DISPATCH_MERGE_GROUP_CANCELS.
+// Other subjects, including jobs and tag pushes, are acknowledged without decode. A renamed
+// repository's duplicate envelope is dropped if its subject and payload name different
+// repositories.
+//
+// A PR runs under its subject's repository and number; a branch push runs under its subject's
+// repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
+// so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
+// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
+// without changing last_event_at or writing issue.deployed. A failed hand-off
+// (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
+// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
+// architecture.Run's pass reads the source once its latest successful sync is older than
+// architecture's syncCover (architecture.Importer.ListDue).
+//
+// StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
@@ -76,6 +93,10 @@ type Intake struct {
 	// windowRepos is the merge window's repositories, whose envelopes route also records for the
 	// window (recordWindowFields); StartIntakes sets it, and empty records none.
 	windowRepos []string
+	// windowCI is the process's reader of the listener's CI record bucket, from which the merge
+	// window's journal takes a check run's completed_at (RecordWindowEvents); StartIntakes sets it
+	// beside windowRepos.
+	windowCI CIRecords
 	// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), whose
 	// repositories' merge group events route records for the cancel (recordMergeGroupCancel);
 	// StartIntakes sets it, and empty records none.
@@ -89,6 +110,10 @@ type Intake struct {
 	settings *SettingsCache
 	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
+	// headCommits is the commit messages the head writes read, by pull request, which an `edited`
+	// envelope at the same head and base takes in place of a read of GitHub
+	// (recordPullRequestHead).
+	headCommits headCommitMessages
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool and its App client,
 	// and its page reads wait between their tries on the intake's clock (the tuning's), as every
@@ -238,12 +263,20 @@ func (in *Intake) Run(ctx context.Context) {
 // is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
 // group are answered not handled. A window write that fails is logged and changes neither answer,
 // so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
-// facts within five minutes.
+// facts within five minutes. After the facts, so a pass the journal's row wakes reads them, the
+// envelope's GitHub events are journalled (RecordWindowEvents), with the base branch the facts
+// held before the envelope's (windowFormerBase) and, for a queue move, GitHub's time of it read
+// through the intake's App client; a journal write or read that fails is logged the same way, and
+// nothing writes its rows again.
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
 // route takes the envelope and not its payload alone. That record is no delivery fact either, and
-// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
+// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back. A
+// workflow run of a workflow the cancel's entries name, on a merge queue branch, is recorded for
+// the cancel too (recordMergeGroupCancelRun), after the run's own handler: a record that fails is
+// logged and changes neither answer, since a run with no row costs the cancel at most its cancel of
+// that run, and that run is then left to CI.
 //
 // A GitHub authority event (contracts.IsGitHubAuthorityKind: a repository's lifecycle or
 // visibility, an installation's removal or suspension, an authorization's revocation) is handed to
@@ -306,13 +339,20 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
+		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
 		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
+		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
+			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
+		}
 	}
-	if kind == "merge_group" && len(in.cancels) != 0 {
+	switch {
+	case kind == "merge_group" && len(in.cancels) != 0:
 		err = in.recordMergeGroupCancel(ctx, envelope, payload)
+	case kind == "workflow" && len(in.cancels) != 0:
+		in.recordMergeGroupCancelRun(ctx, payload)
 	}
 	return handled, err
 }
@@ -415,6 +455,10 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
 // number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
 // int, which is 32 bits wide on a 32-bit platform.
+// This hand-off ships with its CI reconcile recovery: the next watermark-based listing reads
+// a run created since the watermark, and the resumable sweep reads a later attempt of an older
+// run (cireconcile.Reconciler.readCIResultsRuns). No such envelope is acknowledged without that
+// recovery in the same release.
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
 	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
 		return false, nil
@@ -467,10 +511,9 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays. The
-// subscription's callback reads each message's subject first (intakeKey) and acknowledges every
-// message intakeKey does not want; the handler decides what to do with the rest (route), and
-// fetches nothing for the ones this slice does not want.
+// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays.
+// The subscription callback uses intakeKey to identify wanted messages and acknowledges messages
+// with unhandled subjects without decoding them. route decides what to do with the rest.
 //
 // One subject rather than the set this once carried -- the wildcard pull-request subject
 // notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>
@@ -644,14 +687,14 @@ func consumerGenerationMetadata() map[string]string {
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
 // opens again one decided failed or handed_off (cancel.RecordEvent).
 //
-// That hand-back is this process's own answer to the durable, and it is made only while the
-// hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
-// has lapsed reaches the durable a take-over created again or kept under the same name, where it
-// would move the new holder's pending entry for that message and have it delivered a second time.
-// Withheld, the message is not lost: it stays outstanding, and the next take-over hands it to the
-// new holder once. Outside any stop, the hand-back is published;
-// on a reconnecting link between attempts it is refused at once, and while an
-// attempt holds nats.go's lock it waits until the attempt ends (intakeDelivery.handBackOwn).
+// That hand-back is this process's own answer: handBackOwn admits it only while the hold
+// covers the delivery subject and before stopping. If a stop starts between the checks,
+// mayHandBack requires that NATS took the drain on a live link and that the bus reads the
+// connection as up (natsConnected, bus.ConnectionUp).
+// A withheld message remains outstanding for take-over, which keeps the durable or creates it at its ack floor.
+// Outside stop the publish is attempted; a reconnecting link between attempts refuses it
+// without buffering, logs at INFO and leaves it for intakeTuning.ackWait. A reconnect attempt
+// holding nats.go's lock can delay the publish until the attempt ends.
 //
 // It is handed back a bounded number of times and then acknowledged, with an Error naming the
 // envelope and the deliveries it spent (headWriteMaxDeliveries): a message handed back with a
@@ -1170,7 +1213,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
 }
 
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull
@@ -1219,7 +1262,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes.
+// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
+// intake's memo of its last commit read answers (headCommitMessages.commitReads).
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

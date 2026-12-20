@@ -26,8 +26,9 @@ const maxQueuedConditionalEdits = 32
 // locks' (copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock
 // gate's (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks'
 // (the api package's testHookLockNamespace), a person's marks' (the api package's
-// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies) and the
-// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies), none of them this
+// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
+// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the HNSW
+// freeze backend's work guard (hnswfreeze.WorkNamespace, "FRZE", key zero), none of them this
 // one.
 const conditionalEditQueueLockNamespace int32 = 0x51554555
 

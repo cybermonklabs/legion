@@ -18,6 +18,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { blockSchemaRead, caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
@@ -66,13 +67,14 @@ import {
 } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
+  checkoutParser,
   dispatchIssue,
   parserCheckoutKey,
   repositoryParser,
   send,
 } from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
-import { checkoutServed } from "./served-checkout";
+import { checkoutServed, REPOSITORY_BUILD } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
@@ -83,8 +85,9 @@ const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
 /** The module declaration shared by the planted Dispatch modules. */
 const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
-/** The tests' parser, built from this repository's envoy module, or opened where a build is kept
- *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
+/** The tests' parser: the build the run names (SKILL_SCENARIOS_DISPATCH_BLOCKS, or Bazel's
+ *  :repository_parsers, which //packages/pi-legion:bun_test names), else built from this
+ *  repository's envoy module or opened where a build is kept (repositoryParser). */
 const built = repositoryParser();
 
 /** Git as the served-checkout rows run it in `cwd`: hooks off, file transport only, and a fixture
@@ -244,8 +247,10 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
 // The module declares what the ask-state, coverage and block-id glues read, which have no form for
 // a package that declares none of it, so the selector chooses a form of each and Go runs. The
-// control is this repository's envoy module, which the tests build the program in and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists.
+// control is this repository's envoy module, which the tests' parser is built from and which
+// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
+// test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
+// (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -269,13 +274,35 @@ test(
       )
     );
     const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+    const stamp =
+      prebuiltProgram("SKILL_SCENARIOS_REPOSITORY_PARSERS") === undefined
+        ? head.stdout.toString().trim()
+        : REPOSITORY_BUILD;
     expect([built.commit, built.glue, built.docsGlue]).toEqual([
-      head.stdout.toString().trim(),
+      stamp,
       "writeHandlerError(w, r, err)",
       "SeedRendering and ReplacementRendering",
     ]);
   }, PARSER_BUILD)
 );
+
+// Catches: the test's own build of the tests' parser (repositoryParser where the run names no
+// build) made from another module than this repository's packages/envoy, or at or named as another
+// commit than this repository's HEAD, so it answers as another commit's parser. The build stands
+// in for go's: it notes the module and the commit it is handed, and writes a program that names
+// that commit, the glues' forms and the declarations, as `dispatch-blocks built` does, which the
+// kept build opens. The control on the real build is the row above, where the test builds it.
+test("the checkout's own build of the tests' parser is of packages/envoy at this repository's commit, and names it", () => {
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+  const asked: [string, string][] = [];
+  const parser = checkoutParser(fresh(), (module, commit, binary) => {
+    asked.push([module, commit]);
+    const names = { commit, glue: built.glue, docsGlue: built.docsGlue, declares: built.declares };
+    writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(names)}'\n`, { mode: 0o755 });
+  });
+  expect(asked).toEqual([[ENVOY_MODULE, head.stdout.toString().trim()]]);
+  expect(parser.commit).toBe(head.stdout.toString().trim());
+});
 
 // Catches: a glue's form chosen by anything but the declaration of writeHandlerError the module's
 // api package holds, so a module that declares it without the request gets the call with the

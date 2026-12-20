@@ -61,7 +61,7 @@ func TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume(t *testing.T) {
 		t.Parallel()
 		pool := isolatedOutboxPool(t)
 		st := outboxTreeStore(t, pool, "LEGION-208")
-		r := &outbox{trees: st, project: "legion", now: time.Now, log: quietLogger()}
+		r := &outbox{trees: st, project: "legion", now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 		at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 		own := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 		numbered := secondAgentToken(t, "LEGION-208", claim.RoleImplementer)

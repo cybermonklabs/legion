@@ -87,7 +87,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence,
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeAgentBusy,
-			ConnSequence: conn.Sequence()}
+			ConnSequence: conn.Sequence(), Request: frame.ID}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -104,7 +104,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		conn := h.conn()
 		p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: ompBusySentence})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeUnrecognised,
-			ConnSequence: conn.Sequence()}
+			ConnSequence: conn.Sequence(), Request: frame.ID}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -127,7 +127,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		replacement.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy",
 			Code: shimwire.CodeSessionBusy})
 		want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "busy",
-			Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replaced.Sequence()}
+			Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replaced.Sequence(), Request: frame.ID}
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -148,11 +148,11 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 		p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false})
 		p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true})
 		for _, want := range []Event{
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "the command ran locally", Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun},
-			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Code: shimwire.CodeSessionBusy, Outcome: runtime.OutcomeAgentBusy, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence, Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Error: "the command ran locally", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", Outcome: runtime.OutcomeNoTurnRun, Generation: testGeneration},
+			PromptResult{Claim: testClaim, DeliveryID: "delivery-1", AgentInvoked: true, Generation: testGeneration},
 		} {
 			if got := h.next(); got != want {
 				t.Fatalf("event = %#v, want %#v", got, want)
