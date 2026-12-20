@@ -255,12 +255,14 @@ def lower (calls : List Call) : Nat → Int64 → Int64
   | 0, b => b
   | n + 1, b => if lowerPass calls b == b then b else lower calls n (lowerPass calls b)
 
-/-- The oldest input of the model call that is open, `0` where none is: its reply is not in the log
-yet, so a checkpoint that covered the input would leave the next window with an input the reply
-after it answers. -/
+/-- The oldest input of the model call that is open whose reply is not in the log, `0` where none
+is: a checkpoint that covered such an input would leave the next window with an input the reply
+after it answers. The inputs that started the turn count only until its first recorded reply,
+which held them; after that they stay in `started` for the turn's end alone. -/
 def unanswered (s : State) : Int64 :=
   if s.calling then
-    (s.started ++ s.joined).foldl (fun oldest q => if oldest == 0 || q < oldest then q else oldest) 0
+    (if s.step ≤ 1 then s.started ++ s.joined else s.joined).foldl
+      (fun oldest q => if oldest == 0 || q < oldest then q else oldest) 0
   else 0
 
 /-- The newest seq that splits no call and covers no input the open model call's reply has not

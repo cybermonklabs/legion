@@ -496,15 +496,20 @@ func validBoundary(calls []Call, b int64) bool {
 	return true
 }
 
-// unanswered is the oldest input of the model call that is open, 0 where none is: its reply is not
-// in the log yet, so a checkpoint that covered the input would leave the next window with an input
-// the reply after it answers.
+// unanswered is the oldest input of the model call that is open whose reply is not in the log, 0
+// where none is: a checkpoint that covered such an input would leave the next window with an input
+// the reply after it answers. The inputs that started the turn count only until its first recorded
+// reply, which held them; after that they stay in Started for the turn's end alone.
 func unanswered(s State) int64 {
 	if !s.Calling {
 		return 0
 	}
+	held := s.Joined
+	if s.Step <= 1 {
+		held = concatInts(s.Started, s.Joined)
+	}
 	oldest := int64(0)
-	for _, q := range concatInts(s.Started, s.Joined) {
+	for _, q := range held {
 		if oldest == 0 || q < oldest {
 			oldest = q
 		}

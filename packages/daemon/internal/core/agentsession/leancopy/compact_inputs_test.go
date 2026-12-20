@@ -32,16 +32,17 @@ func coversUnanswered(step stepFn, name string, r run) (checked int, faults []st
 		if te, ok := e.(agentsession.TurnEnded); ok && te.Turn == s.Turn && s.Phase != agentsession.Idle {
 			open, calling = nil, false
 		}
+		if calling && !next.Calling {
+			// A stop aborts the call that is open: no reply comes, and the turn's end lists the
+			// inputs it took, so a checkpoint may cover them.
+			open, calling = nil, false
+		}
 		for _, effect := range effects {
 			switch eff := effect.(type) {
 			case agentsession.StartTurn:
 				open, waiting, calling = eff.Inputs, nil, false
 			case agentsession.CallModel:
 				open, waiting, calling = append(open, waiting...), nil, true
-			case agentsession.EndTurn:
-				// The turn's end aborts the call that is open: its reply never comes, and the end
-				// lists the inputs it took, so a checkpoint may cover them.
-				open, calling = nil, false
 			case agentsession.Compact:
 				if !calling {
 					continue
@@ -119,4 +120,64 @@ func TestCompactKeepsOpenCallsInputs(t *testing.T) {
 	}
 	t.Logf("checked %d inputs of open model calls against the checkpoints asked for; the planted core covered one %d times, first: %s",
 		checked, plantedFaults, first)
+}
+
+// stepStartedStaysUnanswered plants the rule ReviewA2's R4-2 found: the inputs that started a turn
+// count as unanswered for the whole turn, not only until its first recorded reply. A compaction
+// asked for while any later model call is open is then skipped, so a long turn never compacts.
+func stepStartedStaysUnanswered(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
+	next, effects := agentsession.Step(s, e)
+	if !s.Calling {
+		return next, effects
+	}
+	for i, effect := range effects {
+		c, ok := effect.(agentsession.Compact)
+		if !ok {
+			continue
+		}
+		for _, q := range s.Started {
+			if q <= c.CoversTo {
+				effects[i] = agentsession.CompactSkipped{Reason: "nothing_to_compact"}
+				break
+			}
+		}
+	}
+	return next, effects
+}
+
+// compactsTo is the CoversTo of the checkpoint the run's last event asks for, and -1 where it asks
+// for none.
+func compactsTo(step stepFn, r run) int64 {
+	s := r.start
+	var covers int64 = -1
+	for _, e := range r.events {
+		next, effects := step(s, e)
+		covers = -1
+		for _, effect := range effects {
+			if c, ok := effect.(agentsession.Compact); ok {
+				covers = c.CoversTo
+			}
+		}
+		s = next
+	}
+	return covers
+}
+
+// A long turn still compacts while its model call is open: the inputs that started it stop being
+// unanswered at its first recorded reply. The same check fails on the core that counts them for
+// the whole turn, which skips the compaction and leaves the turn no way to compact at all.
+func TestLongTurnCompacts(t *testing.T) {
+	r, ok := schedules(t)["long-turn-compacts.sched"]
+	if !ok {
+		t.Fatal("UNKNOWN: the saved schedule long-turn-compacts.sched is missing, so the check saw nothing")
+	}
+	const want = 14
+	if got := compactsTo(agentsession.Step, r); got != want {
+		t.Errorf("the last context_full asks for a checkpoint covering %d, want %d", got, want)
+	}
+	if got := compactsTo(stepStartedStaysUnanswered, r); got == want {
+		t.Fatal("the planted core whose starting inputs stay unanswered passes the check")
+	} else {
+		t.Logf("the compaction covers %d; the planted core asks for %d instead", want, got)
+	}
 }
