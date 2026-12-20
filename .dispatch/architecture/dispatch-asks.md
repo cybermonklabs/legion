@@ -5,6 +5,7 @@ depends_on: {dispatch-documents: build, dispatch-issues: build, dispatch-graph: 
 paths:
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow
+  - packages/envoy/internal/dispatch/model/asks_model.go
   - packages/envoy/dispatchwire/asks
   - packages/envoy/dispatchwire/events/asks.go
 ---
