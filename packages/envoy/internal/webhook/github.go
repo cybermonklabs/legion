@@ -178,7 +178,22 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
-		// A pull request's CI events only update durable state. The summary loop publishes one
+		// One line for each topic the publisher put an envelope on, its copy under a renamed
+		// repository's former name included: which App's webhook delivered which event under which
+		// key, and whether the stream stored it or already held that key, read from the stream's
+		// acknowledgement with whether it answers a resend, so the copies two Apps deliver of one
+		// event can be told apart and counted. A topic published before a later one failed is
+		// logged too.
+		publishedLine := func(key, group string) func(topic string, duplicate, resent bool) {
+			return func(topic string, duplicate, resent bool) {
+				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
+					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, group)
+			}
+		}
+		copyInput := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
+		// A pull request's CI events update durable state, and are published on GitHub's lane only
+		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
+		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
@@ -217,9 +232,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(o)
 				recorded++
 			}
+			copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, body, targetType, targetID, publishedLine)
+			if !ok {
+				return
+			}
 			effect := "ignored"
-			if recorded > 0 {
+			switch {
+			case recorded > 0:
 				effect = "ci-recorded"
+			case copied:
+				effect = "published"
 			}
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
@@ -242,36 +264,30 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			// One line for each topic the publisher put the envelope on, its copy under a renamed
-			// repository's former name included: which App's webhook delivered which event under
-			// which key, and whether the stream stored it or already held that key, read from the
-			// stream's acknowledgement with whether it answers a resend, so the copies two Apps
-			// deliver of one event can be told apart and counted. A topic published before a later
-			// one failed is logged too.
 			group := ""
 			if event == "merge_group" {
 				group = mergeGroupFields(item.Payload)
 			}
-			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
-				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
-					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
-			})
-			if err != nil {
+			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, group)); err != nil {
 				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
 		}
-		// The GitHub lane goes first, so a CI-lane failure never holds back an envelope the GitHub
-		// lane's readers take: GitHub's redelivery keeps the delivery's GUID, so its republish there
-		// is a duplicate the stream drops, and the CI lane then stores the delivery. The CI-record
-		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
-		// and check_suite alone.
+		copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, body, targetType, targetID, publishedLine)
+		if !ok {
+			return
+		}
+		// GitHub's lane goes first, the delivery's copy among it, so a CI-lane failure never holds
+		// back an envelope the GitHub lane's readers take: GitHub's redelivery keeps the delivery's
+		// GUID, so its republish there is a duplicate the stream drops, and the CI lane then stores
+		// the delivery. The CI-record branch above never takes a CI-lane event:
+		// contracts.GithubCIObservations reads check_run and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
 			return
 		}
 		effect := "ignored"
-		if len(items) > 0 || laneStored {
+		if len(items) > 0 || copied || laneStored {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)

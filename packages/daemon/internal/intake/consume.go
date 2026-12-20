@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1932,13 +1933,17 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 // no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
+// githubFilters are the GitHub consumer's filters of repositories: for each, every kind of GitHub's
+// lane under the repository's prefix but the copies of CI deliveries
+// (subjectforms.GithubFiltersWithoutCI), which carry each CI delivery's body whole and of which no
+// fact of the daemon reads one.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
 	}
-	filters := make([]string, 0, len(repositories))
+	var filters []string
 	for _, repo := range repositories {
-		filters = append(filters, GitHubRepositoryPrefix(repo)+".>")
+		filters = append(filters, subjectforms.GithubFiltersWithoutCI(GitHubRepositoryPrefix(repo))...)
 	}
 	return filters
 }

@@ -53,9 +53,9 @@ const (
 	// dispatchSessionUser is the NATS user of the session the agent stream checks play, holding
 	// SessionPermissions alone, as a deployment's sessions hold it.
 	dispatchSessionUser = "example-session"
-	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
-	// negative control removes.
-	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+	// deliveryCreate is the delivery durable's consumer create, the permission the negative control
+	// removes: the durable has several filter subjects, so its create names none in its subject.
+	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events"
 	// refusedPassesStarved is how many refused creates of the events intake's durable, usually one
 	// per pass and passes durableBindInterval (2 s) apart, the server may log while an intake the
 	// grant allows still has not bound its durable beside it. Counted from the intakes' start, 20 of
@@ -146,7 +146,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				// pass of that intake, so the bound is in passes of the intake that could starve them,
 				// as one lease held over every durable once did, not in seconds alone. Then the
 				// delivery durable reads missing at each read until refusedPassesMissing refusals.
-				want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
+				want := deliveryCreate
 				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, want)
 				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, want)
 				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, want)

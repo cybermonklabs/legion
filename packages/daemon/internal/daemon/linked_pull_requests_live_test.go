@@ -331,7 +331,8 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	if got := linkedRow(t, r.st.Pool(), linkedDeploy, linked); got == nil || !got.Linked {
 		t.Errorf("%s#%d is %+v, want a pull request %s links", linkedDeploy, linked, got, r.key)
 	}
-	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".>"
+	prefix := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".")
+	subject := prefix + ".pr.>"
 	var heard []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		heard = r.githubFilterSubjects()

@@ -25,6 +25,10 @@ const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
 // CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
 const CILaneEnvVar = "ENVOY_CI_LANE"
 
+// CICopiesEnvVar turns on the GitHub route's copies of CI deliveries on GitHub's lane
+// (GitHubWebhook.CICopies).
+const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
+
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
@@ -53,6 +57,8 @@ type GitHubWebhook struct {
 	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
 	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
 	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
+	// It is also the one App whose webhook may deliver a `status` the listener publishes on
+	// GitHub's lane (WithStatusApp); empty, it publishes no status.
 	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
 	// MergeBotAppID is the merge bot's App id, trimmed, from ENVOY_MERGE_BOT_APP_ID: the App that
@@ -75,6 +81,12 @@ type GitHubWebhook struct {
 	// route takes workflow_job as any other event it does not record and publishes workflow_run on
 	// the GitHub lane alone; any other value refuses the start.
 	CILane bool
+	// CICopies is CICopiesEnvVar set to "on": the route publishes the copy of each CI delivery on
+	// GitHub's lane, GitHub's body whole on notifications.github.<owner>.<repo>.ci.<event>.<action>
+	// (WithCICopies). Unset or blank, it publishes none, and each delivery publishes what it did
+	// before; any other value refuses the start. It is turned on only once every durable consumer
+	// that covers the copies has a running reader, since a durable nobody reads holds them.
+	CICopies bool
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -176,13 +188,13 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
-	var ciLane bool
-	switch value := strings.TrimSpace(os.Getenv(CILaneEnvVar)); value {
-	case "":
-	case "on":
-		ciLane = true
-	default:
-		return fmt.Errorf("%s %q is neither on nor unset", CILaneEnvVar, value)
+	ciLane, err := onOrUnset(CILaneEnvVar)
+	if err != nil {
+		return err
+	}
+	ciCopies, err := onOrUnset(CICopiesEnvVar)
+	if err != nil {
+		return err
 	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
@@ -192,8 +204,22 @@ func loadGitHub(cfg *WebhookConfig) error {
 		MergeBotAppID:     mergeBotAppID,
 		RepositoryRenames: renames,
 		CILane:            ciLane,
+		CICopies:          ciCopies,
 	}
 	return nil
+}
+
+// onOrUnset reads the switch name: true for "on", false where it is unset or blank, and an error
+// for any other value, which refuses the start.
+func onOrUnset(name string) (bool, error) {
+	switch value := strings.TrimSpace(os.Getenv(name)); value {
+	case "":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s %q is neither on nor unset", name, value)
+	}
 }
 
 // loadSlack reads the slack provider's configuration, its required variable already checked.

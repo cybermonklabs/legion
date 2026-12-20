@@ -317,6 +317,16 @@ function parseIdentity(data: string) {
  * point passes it). Until the old form is refused only.
  */
 function reaches(topic: string, forms: readonly string[]): boolean {
+  const ciSubject = forms.some((form) => {
+    const tokens = form.split(".");
+    return (
+      tokens.length >= 6 &&
+      tokens[0] === "notifications" &&
+      tokens[1] === "github" &&
+      tokens[4] === "ci"
+    );
+  });
+  if (ciSubject && topic.split(".")[4] !== "ci") return false;
   const patterns = topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
   return forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)));
 }

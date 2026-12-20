@@ -61,7 +61,19 @@ notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
+notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 ```
+
+With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
+subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
+(its state in place of the action), and a pull request's `enqueued` and `dequeued`. Its payload is
+GitHub's body byte for byte; a body past the bus's maximum payload is a marker naming the delivery
+and its object instead. A `status` is published only when the listener's own App delivered it
+(`ENVOY_MERGE_WINDOW_APP_ID`). Dispatch's delivery intake and the Legion daemon do not read these
+copies. A session following `notifications.github.<owner>.<repo>.>` does not receive them: name
+`notifications.github.<owner>.<repo>.ci.>` to follow them.
+The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
+`github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
 
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies

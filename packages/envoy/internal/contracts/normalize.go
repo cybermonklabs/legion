@@ -455,7 +455,8 @@ func TerminalStatusState(state string) bool {
 //
 // Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
 // GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// carries no pull request, and the listener records none; it publishes a status's copy alone
+// (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -755,8 +756,8 @@ var githubEventKinds = map[string]string{
 	"issues":                        "issue",
 	"sub_issues":                    "sub_issue",
 	"push":                          "push",
-	"check_run":                     "ci",
-	"check_suite":                   "ci",
+	"check_run":                     GithubCIKind,
+	"check_suite":                   GithubCIKind,
 	"workflow_run":                  "workflow",
 	"issue_comment":                 "comment",
 	"pull_request_review":           "review",
@@ -796,6 +797,21 @@ func githubTopicKinds() []string {
 	}
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
+}
+
+// GithubFiltersWithoutCI are the filter subjects of a reader of every GitHub subject under prefix
+// but the CI copies (GithubCIKind): prefix.<kind> and prefix.<kind>.> for each other kind of
+// GithubTopicKinds, in its order. prefix is a repository's (GithubRepositoryPrefix), or
+// GithubTopicPrefix followed by `*.*` for every repository's. A reader that filters on prefix.>
+// instead is handed the body of every CI delivery whole, the busiest kinds of GitHub's lane.
+func GithubFiltersWithoutCI(prefix string) []string {
+	filters := make([]string, 0, 2*len(GithubTopicKinds))
+	for _, kind := range GithubTopicKinds {
+		if kind != GithubCIKind {
+			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		}
+	}
+	return filters
 }
 
 // GithubPRNumber returns a non-negative integer encoded as a JSON number or decimal-digit string.

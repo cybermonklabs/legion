@@ -179,9 +179,10 @@ func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverS
 		natsgo.DeliverSubject(deliverSubject),
 		natsgo.SkipConsumerLookup(),
 	}
-	// The subject must be the consumer's own filter subject: nats.go checks a bound
-	// subscription's subject against it, and refuses an empty one ("subject does not match
-	// consumer").
+	// The subject is the consumer's own one filter subject, which nats.go checks a bound
+	// subscription's subject against when it looks the durable up ("subject does not match
+	// consumer"). A durable of several filter subjects, the delivery durable's
+	// (githubIntakeSubjects), has none, and its subscription names none either.
 	return client.Subscribe(wanted.FilterSubject, deliver, options...)
 }
 
