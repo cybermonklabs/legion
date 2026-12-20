@@ -80,7 +80,7 @@ export function judgeCommand(request: JudgeRequest): JudgeCommand {
   };
 }
 
-/** The judge's home, under the runner's state directory. */
+/** The judge's home, under the state directory of the judge's caller. */
 export function judgeHomeOf(state: string): string {
   return join(state, "judge-home");
 }
@@ -89,8 +89,8 @@ export function judgeHomeOf(state: string): string {
  * Where each judgement's packet directory is made, and where the settings check runs: under the
  * judge's home. omp's upward walk for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md stops at
  * the nearest non-empty `.omp`, which above a packet here is the home's own, never the operator's
- * `~/.omp`. The packets still stay in the state directory, the one place a reader of the runner
- * needs, and `report`, which reads only that directory, still runs with no omp on PATH.
+ * `~/.omp`. The packets still stay in the state directory, the one place a reader of the judge
+ * runs needs.
  */
 export function packetsRootOf(state: string): string {
   return join(judgeHomeOf(state), "packets");
