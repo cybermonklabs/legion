@@ -1866,7 +1866,8 @@ theorem ok_moot_waitAgent {st q : Stepping} {m : Owed → Bool} {t : Task} {step
   simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
   let o : Owe := { (default : Owe) with
     claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed }
+    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+    groupReports := start.groupReports }
   let held : Effect := { (default : Effect) with
     id := mid.s.lastEffect + 1, kind := EffectAwaitAgent, owe := o,
     agentWait := { generation := mid.s.generation, since := since, agent := (agentOfStep step start.claim).planned,

@@ -321,6 +321,27 @@ theorem grouped_congr {u t : Task} (hl : u.line = t.line) (ha : u.«at» = t.«a
   unfold grouped
   rw [wholeGroupOf_congr hl ha]
 
+theorem groupBackLoop_alone {t : Task} (h : (stepAt t t.«at»).1.together = false) :
+    ∀ n, groupBackLoop t n t.«at» = t.«at»
+  | 0 => rfl
+  | n + 1 => by simp [groupBackLoop, h]
+
+theorem groupAfterLoop_alone {t : Task} (h : (stepAt t (t.«at» + 1)).1.together = false) :
+    ∀ n, groupAfterLoop t n (t.«at» + 1) = []
+  | 0 => rfl
+  | n + 1 => by simp [groupAfterLoop, h]
+
+/-- A task whose step is not joined to the one before it, and whose next step is not joined to it, stands in no
+group. -/
+theorem grouped_alone {t : Task} (h1 : (stepAt t t.«at»).1.together = false)
+    (h2 : (stepAt t (t.«at» + 1)).1.together = false) : grouped t = false := by
+  have hs : groupStart t = t.«at» := groupBackLoop_alone h1 _
+  unfold grouped wholeGroupOf
+  rw [hs, groupOf_congr (u := memberView t t.«at») (t := t) rfl rfl]
+  unfold groupOf groupAfter
+  rw [groupAfterLoop_alone h2]
+  split <;> simp
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»

@@ -302,6 +302,32 @@ theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (st
     refine opensIn_takeMerge _ _ _ _ _ ?_
     opens_in
 
+theorem opensIn_enterMember {issue owner : String} (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
+    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (h : OpensIn issue owner st) :
+    OpensIn issue owner (enterMember st t p mb c reason told fa fd) := by
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  opens_in
+  all_goals
+    refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+    opens_in
+
+theorem opensIn_enterMembers {issue owner : String} (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), OpensIn issue owner st →
+      OpensIn issue owner (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | p :: ps, st, told, h => by
+    simp only [enterMembers]
+    exact opensIn_enterMembers t mb c reason ps _ default
+      (opensIn_enterMember st t p mb c reason told false default h)
+
+theorem opensIn_enterGroup {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
+    OpensIn issue owner (enterGroup st t mb c reason ended) := by
+  unfold enterGroup
+  dsimp only
+  exact opensIn_enterMembers _ mb c reason _ _ _ h
+
 /-- Entering a task keeps the issue and its Owner, and keeps every `owe_task` and `await_agent` followed at once
 by its open as doc.go words it. -/
 theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
@@ -313,8 +339,9 @@ theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bo
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_in
-  refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
-  opens_in
+  all_goals first
+    | (refine opensIn_enterGroup _ _ _ _ _ _ ?_; opens_in)
+    | (refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_; opens_in)
 
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by its open as doc.go words it. -/
 theorem opensRight_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
