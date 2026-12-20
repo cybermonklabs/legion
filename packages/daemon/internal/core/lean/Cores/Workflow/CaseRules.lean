@@ -16,9 +16,12 @@ read the rule rather than the copy.
 - Rule 14b (doc.go:490-494): the late review reads T's own run and row. The copy follows it since LEGION's ruling of
   2026-12-15 (`lateReviewReport_rule`, `other_task_never_late`); `Faults/LateReviewAnyTask.lean` plants the reading it
   had before, which let another task's reviewer row decide a report on T.
-- Rule 12 (doc.go:471-472): no task stops, so no report is late to a stopped step. The copy has no such reading at this
+- Rule 12 (doc.go): no task stops, so no report is late to a stopped step. The copy has no such reading at this
   base, and the `lateRest` of `ProofsBase.lean` (its `TaskStopped` and `TASK_STOPPED`) has no counterpart to prove;
-  its parts that rules 10 and 13 still read (`stoodAt`, `stepOfRole`, `isStepPlace`, `ranUnreported`) are here.
+  its parts that rules 10 and 13 still read (`stoodAt`, `stepOfRole`, `isStepPlace`, `ranUnreported`) are here. The
+  daemon's completion route keeps that contract: it refuses the report of the step a stop ended 409 `TASK_STOPPED`
+  before the core sees it, and `TestAReportOfTheStepAStopEndedIsRefusedTaskStopped/the_stopped_step's_report`
+  (`api/handoff_stopped_task_test.go`) fails when that refusal is removed.
 - Where doc.go names no value, the readings take the copy's and say so in their docstrings: phase(T) of a running task
   at no place of its line is admitted, a task state doc.go does not name is done, and of runs of equal entries the
   first in Runs' order is taken.
