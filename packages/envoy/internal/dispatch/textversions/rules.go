@@ -496,8 +496,8 @@ type decided struct {
 	Cut      int
 	Bytes    int64
 	// Entries is the entries of the keyword index the versions write, as keywordEntries and the
-	// primary document versions' stored vectors count them (decider.entries): the count
-	// batchEntries bounds.
+	// lexemes of the primary document versions' vectors (specEntriesSQL) count them
+	// (decider.entries): the count batchEntries bounds.
 	Entries int64
 }
 
@@ -909,17 +909,17 @@ func (v *version) spec() (specVersion, bool) {
 }
 
 // specText is what a batch measures of a version of a primary document (readSpecVersions): the
-// bytes of its markdown and the lexemes of its vector (specEntriesSQL), 0 where no such version
-// is or it holds none, and when it was made, nil where no such version is.
+// bytes of its markdown and the lexemes of the vector the insert makes of it (specEntriesSQL), 0
+// where no such version is or it holds none, and when it was made, nil where no such version is.
 type specText struct {
 	bytes, entries int64
 	made           *time.Time
 }
 
 // specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
-// numbers): the bytes of its markdown, read from the column's own length without reading the
-// markdown, the lexemes of its vector (specEntriesSQL), and when it was made. A version that is
-// not there is answered with 0 bytes, 0 entries and a null time.
+// numbers): the bytes of its markdown, read from the column's own length, the lexemes of the
+// vector the insert makes of it (specEntriesSQL), and when it was made. A version that is not
+// there is answered with 0 bytes, 0 entries and a null time.
 const specVersionsQuery = `
 	select s.artifact_id, s.number, coalesce(octet_length(v.markdown), 0), coalesce(` + specEntriesSQL + `, 0), v.created_at
 	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
@@ -927,13 +927,13 @@ const specVersionsQuery = `
 
 // specEntriesSQL is the lexemes of the primary document version v, which the spec's part of an
 // issue's vector holds (issue_search_vector, 20261121060636), the count decider.entries adds for
-// an issue's version: the length of the version's own vector, artifact_versions.search, which
-// its trigger makes of the same text (artifact_versions_search), and which the spec vector pass
-// recomposes an issue version from (20261202072449). length reads the vector whole, a fraction
-// of the markdown the insert reads and parses besides. A version whose markdown has no vector,
-// written past that trigger, counts the vector the trigger would make; one with no markdown,
-// null, which the readers take as none.
-const specEntriesSQL = `coalesce(length(v.search), length(search_vector('', search_document_text(v.markdown))))`
+// an issue's version: the length of the vector search_vector makes of the version's markdown
+// through search_document_text, which is the spec's part of the vector the insert writes,
+// Postgres's bound on one vector included. It does not read the version's stored
+// artifact_versions.search: a version stored before migration 20261121060636 keeps the vector its
+// trigger made then, which can hold fewer lexemes than the insert writes. A version with no
+// markdown counts null, which the readers take as none.
+const specEntriesSQL = `length(search_vector('', search_document_text(v.markdown)))`
 
 // readSpecVersions measures specs in tx, in one statement (specVersionsQuery): each of them is in
 // the map.

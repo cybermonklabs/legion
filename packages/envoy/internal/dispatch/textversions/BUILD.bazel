@@ -45,6 +45,7 @@ go_test(
         "bodies_test.go",
         "corrections_test.go",
         "entries_test.go",
+        "entry_count_lexemes_test.go",
         "fill_test.go",
         "hold_test.go",
         "inventory_test.go",
