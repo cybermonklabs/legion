@@ -23,8 +23,8 @@ import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { citesFromIssueConversation } from "../refs/referenced-by-keys";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
-import { citesFromIssueConversation } from "../refs/referenced-by-sources";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { referencedByControlName } from "./details-names";
@@ -191,7 +191,7 @@ function expectExcerpt(
   }
 }
 
-test("with page false an issue's own comment that references it is listed, and with page true it, a block of it, an own ask and an own message are left out while another issue's comment is kept", async () => {
+test("with page false the list reads the header surface and draws an issue's own comment that references it, and with page true it reads the details surface and draws the one source that answers, another issue's comment", async () => {
   // Each surface answers the rows the server lists of it (`answerPages`). The count is the new
   // page's, of its one row.
   const reads = answerPages(READ.edges ?? [], 1);
@@ -224,18 +224,6 @@ test("with page false an issue's own comment that references it is listed, and w
       ).toHaveLength(1)
     );
     expect(reads.page.mock.calls.map(([read]) => read.surface)).toEqual(["header", "details"]);
-    expect(pageList.textContent, "the page lists the issue's own comment").not.toContain(
-      "own comment cites it"
-    );
-    expect(pageList.textContent, "the page lists a block of the issue's own comment").not.toContain(
-      "A block of"
-    );
-    expect(pageList.textContent, "the page lists the issue's own ask").not.toContain(
-      "own ask cites it"
-    );
-    expect(pageList.textContent, "the page lists the issue's own message").not.toContain(
-      "own message cites it"
-    );
     const sources = pageList.querySelectorAll<HTMLElement>(":scope > ul > li");
     expect(sources).toHaveLength(1);
     const kept = within(sources[0] as HTMLElement);

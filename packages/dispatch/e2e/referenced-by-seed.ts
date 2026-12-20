@@ -43,9 +43,10 @@
  *  asserts rather than on an import. */
 import type { GraphReferences } from "../web/src/api/types";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
-import { isBlockItemKind } from "../web/src/features/refs/block-reference";
 import {
   blockItem,
+  citesFromIssueConversation,
+  edgesBySource,
   referencedByRowKey,
   sourceKey,
 } from "../web/src/features/refs/referenced-by-keys";
@@ -207,21 +208,13 @@ export function surfaceRows(
   issue: string,
   surface: ListSurface
 ): WholeEdge[] {
-  const sources = new Map<string, WholeEdge[]>();
-  for (const edge of edges) {
-    if (!SEEDED_EDGE_KINDS.includes(edge.kind) || !SEEDED_NODE_KINDS.includes(edge.node.kind)) {
-      continue;
-    }
-    // The new page's Details leaves out a row whose citing item is an ask, comment or message of
-    // the issue itself (`listedEdges`, `ReferencedBy.tsx`).
-    const item = blockItem(edge.node) ?? edge.node;
-    if (surface === "details" && isBlockItemKind(item.kind) && edge.node.issue_key === issue) {
-      continue;
-    }
-    const source = sourceKey(edge);
-    sources.set(source, [...(sources.get(source) ?? []), edge]);
-  }
-  return [...sources.values()].flat();
+  const listed = edges.filter(
+    (edge) =>
+      SEEDED_EDGE_KINDS.includes(edge.kind) &&
+      SEEDED_NODE_KINDS.includes(edge.node.kind) &&
+      !(surface === "details" && citesFromIssueConversation(edge, issue))
+  );
+  return [...edgesBySource(listed).values()].flatMap((group) => group.edges);
 }
 
 /** Today's whole read of what references `reference`, as `login` reads it, with the trees of its

@@ -59,12 +59,12 @@
 import { parseArgs } from "node:util";
 
 import type { GraphEdge } from "../web/src/api/types";
-import { sourceKey } from "../web/src/features/refs/referenced-by-keys";
-import { drawnKinds, drawsEdge } from "../web/src/features/refs/referenced-by-kinds";
 import {
   citesFromIssueConversation,
   edgesBySource,
-} from "../web/src/features/refs/referenced-by-sources";
+  sourceKey,
+} from "../web/src/features/refs/referenced-by-keys";
+import { drawnKinds, drawsEdge } from "../web/src/features/refs/referenced-by-kinds";
 import { issueProject } from "../web/src/lib/issue-key";
 import { median } from "./shard-split";
 import { parseServerLine } from "./tools/excerpt-log-lines";

@@ -27,9 +27,9 @@ import (
 // The cases below hold the paged Referenced by list (referenced_by.go) to today's whole read of
 // an issue's links, refs.Edges for Query{Direction: "in", Kind: "issue"}, as the web draws it:
 // the edges listedEdges keeps (packages/dispatch/web/src/features/refs/ReferencedBy.tsx;
-// drawsEdge, referenced-by-kinds.ts; citesFromIssueConversation, referenced-by-sources.ts) and
+// drawsEdge, referenced-by-kinds.ts; citesFromIssueConversation, referenced-by-keys.ts) and
 // the sources groupBySource makes of them (ReferencedBy.tsx; edgesBySource and sourceKey,
-// referenced-by-sources.ts), each source in the place of its newest row and its rows in today's
+// referenced-by-keys.ts), each source in the place of its newest row and its rows in today's
 // order, less the rows the reader's access rule withholds. referencedByOracle below is that
 // reading written out on its own, from the web's code, apart from the code under test.
 
@@ -375,7 +375,7 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 
 // The source key of each shape of link production's read of an issue answered
 // (testdata/referenced-by-source-shapes.json), read from the resolved node by sourceKey's rule
-// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts), matches the fixture's
+// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts), matches the fixture's
 // recorded web key (`key`) and the oracle's key, and the key the candidate read gives a link from
 // its ids names the same grouping: two shapes share a resolved key exactly where they share a
 // candidate key. The document attached to the issue and its block are one source by both.
@@ -943,7 +943,7 @@ func referencedByOracle(t *testing.T, q store.Queryer, who model.Actor, query Re
 }
 
 // oracleSourceKey is sourceKey's key of a row's node
-// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): its document, else the
+// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts): its document, else the
 // reference of the ask, comment or message a block of one belongs to, else its own reference,
 // else its kind and id. An empty field is one the JSON leaves out, which `??` reads past.
 func oracleSourceKey(node model.GraphNode) string {
@@ -959,7 +959,7 @@ func oracleSourceKey(node model.GraphNode) string {
 }
 
 // oracleBlockItem is blockItem
-// (packages/dispatch/web/src/features/refs/referenced-by-sources.ts): the parent of a block node
+// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts): the parent of a block node
 // that names no document and whose parent is an ask, a comment or a message, else nil.
 func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 	if node.Kind == "block" && node.Document == "" && node.Parent != nil &&

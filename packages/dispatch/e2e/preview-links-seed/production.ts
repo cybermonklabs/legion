@@ -3,7 +3,7 @@
  *  this pod's own credential through `dispatch api`. */
 import type { GraphEdge } from "../../web/src/api/types";
 import { type BlockItemKind, isBlockItemKind } from "../../web/src/features/refs/block-reference";
-import { edgesBySource } from "../../web/src/features/refs/referenced-by-sources";
+import { edgesBySource } from "../../web/src/features/refs/referenced-by-keys";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { parseReferencesAnswer, sourceProject } from "../referenced-by-reading";
 import { UsageError } from "./usage-error";

@@ -151,21 +151,22 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 
 // getReferenceRowCountV2 answers GET /api/v2/reference-row-count (and its /api/v1 path): how many
 // rows the surface's list holds (refs.ReferencedByCount), in one statement that counts them from
-// each link's ids with every check the pages make, and reads no node of a row. The issue's node is
-// read first, on the pool, as the whole read reads it, and the count in a read of its own, one
-// pipeline that sets jit off as the pages' read does and plans the count generically.
+// each link's ids with every check the pages make, and reads no node of a row. The issue is read and
+// tested first, on the pool, as the pages read it (refs.ReferencedByIssue), and the count in a read
+// of its own, one pipeline that sets jit off as the pages' read does and plans the count
+// generically.
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
 	listing, who, ok := s.referencedByListing(w, r, v2Query[referencedByCountV2Query](r).referencedByFilter)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	node, _, err := refs.Node(ctx, s.deps.Store.Pool, who, "issue", listing.Issue, true)
+	_, found, err := refs.ReferencedByIssue(ctx, s.deps.Store.Pool, who, listing)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !referencedByIssueReadable(listing, node) {
+	if !found {
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
@@ -197,13 +198,6 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 		return refs.ReferencedByQuery{}, model.Actor{}, false
 	}
 	return listing, actor.Recorded(), true
-}
-
-// referencedByIssueReadable is whether node, the issue listing names as refs.Node read it, stands
-// and is of a project listing's viewer reads: an issue of a project the caller may not read is
-// answered as one that does not exist (referencedByIssueMissing).
-func referencedByIssueReadable(listing refs.ReferencedByQuery, node model.GraphNode) bool {
-	return node.Kind != "" && viewerReads(listing.Viewer, node.Project)
 }
 
 // referencedByIssueMissing is the 404 of an issue the list cannot be read of, the one the whole

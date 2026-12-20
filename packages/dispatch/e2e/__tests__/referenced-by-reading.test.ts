@@ -209,7 +209,7 @@ describe("the access-log parser", () => {
     expect(parseAccessLogLine(line('"tab\\there \\u00e9\\x41"'))?.user_agent).toBe("tab\there éA");
   });
 
-  test("skips a line whose message only starts with the request line's, and a line that is none", () => {
+  test("skips a line whose message only starts with the request line's, a line that is none, a line whose status is no number and a line whose quote never closes", () => {
     expect(
       parseAccessLogLine(
         'time=2026-11-30T15:56:07.768Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=1 user_agent=agent/1 path=/api/v1/whoami'
@@ -218,7 +218,7 @@ describe("the access-log parser", () => {
     expect(parseAccessLogLine("PREVIEW-TUPLES ACME-12 4890")).toBeUndefined();
     expect(
       parseAccessLogLine(
-        'time=2026-11-30T15:56:07.768Z msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent=a status=two hundred'
+        'time=2026-11-30T15:56:07.768Z msg="dispatch: request" method=GET route=/api/v1/references path=/api/v1/references user_agent=a status=two elapsed_ms=49 bytes=18779 db_ms=48 db_calls=15 db_wait_ms=0 roster_wait_ms=0'
       )
     ).toBeUndefined();
     expect(

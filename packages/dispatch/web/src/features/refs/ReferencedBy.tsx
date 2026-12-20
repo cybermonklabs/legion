@@ -27,7 +27,12 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
-import { blockItem, referencedByRowKey } from "./referenced-by-keys";
+import {
+  blockItem,
+  citesFromIssueConversation,
+  edgesBySource,
+  referencedByRowKey,
+} from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
 import {
   heldReferencedByRows,
@@ -37,7 +42,6 @@ import {
   referencedByPagesQuery,
   useListedCount,
 } from "./referenced-by-pages";
-import { citesFromIssueConversation, edgesBySource } from "./referenced-by-sources";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";

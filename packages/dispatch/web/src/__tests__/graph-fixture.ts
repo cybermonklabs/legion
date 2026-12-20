@@ -1,9 +1,9 @@
 import type { GraphEdge, GraphReferences } from "../api/types";
+import { edgesBySource } from "../features/refs/referenced-by-keys";
 import {
   REFERENCED_BY_PAGE_ROWS,
   type ReferencedByPage,
 } from "../features/refs/referenced-by-pages";
-import { edgesBySource } from "../features/refs/referenced-by-sources";
 
 /** One node of the reference graph, as `GET /api/v1/references` answers with it. */
 export type GraphNode = GraphReferences["node"];

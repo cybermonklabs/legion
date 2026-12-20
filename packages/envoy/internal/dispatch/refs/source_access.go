@@ -1,9 +1,11 @@
 package refs
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -149,5 +151,177 @@ func storeSourceReadable(kind string) sourceAccessRule {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
 			and (source_node.project_key is null or ` + access.ProjectClause("source_node.project_key", viewer()) + `) offset 0)`
+	}
+}
+
+// sourceNodeTest is the test of a source kind nodeRegistry resolves (nodeKind.countTest) that its
+// loader answers a node for a row's source, e.other_id, for the credential bound at seen: an exists
+// over the kind's own table by the conditions the loader reads its rows by (resolveNodesWith), and
+// each join the loader makes that finds a row for every row it starts from, a foreign key's (a
+// document block's document, an item block's item) or a left join's. Of the visibility predicate
+// the loader binds whole, the test binds what the whole read's statement spares through the gate
+// (authorOnlyGate, loaderVisible): the statement binds the rest over the same row of graph_nodes
+// (gatedEnd). own answers "" on today's page and on the new page the placeholder of the issue's
+// key, and the test of an ask, a comment or a message, or of a block of one, then also requires
+// that item to belong to no issue or to another (listedEdges). A kind whose entry carries no test
+// is no row of the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry
+// resolves whose entry carries none, and writes a source of each kind that names no node.
+//
+// viewer is nil or answers the placeholder of the reader's access argument, and then the test
+// also holds the source to the access rule, calling viewer only where it writes the argument, as
+// own is called: the rule of a page reads no viewer, and Postgres refuses a statement that binds an
+// argument no parameter reads. A document, a document's block, an item and an item's block are
+// held to it over the rows the test reads already, in the same exists, as their access rules
+// (nodeKind.access) hold them with access's own clauses: a block's node id names one row of its
+// table (its document's or its item's id, '#' and its block id), so the one row passing both tests
+// is each row passing its own. Measured on a preview seeded to production's links, the count read
+// each of those rows twice with the two tests apart, 25 ms of its 133. Every other kind is held to
+// its access rule beside its test (accessOf).
+type sourceNodeTest func(own func() string, seen string, viewer func() string) string
+
+// referencedByIssueTest is the test of an issue (loadIssueNodes).
+func referencedByIssueTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)` +
+		accessOf(graphstore.KindIssue, viewer)
+}
+
+// referencedByArtifactTest is the test of a document (loadArtifactNodes), by uuid, as the from
+// side of an edge names a document, whose predicate reads the store's row by its ref_key.
+func referencedByArtifactTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) +
+		documentAccess("x", viewer) + `)`
+}
+
+// referencedByComponentTest is the test of a component (loadComponentNodes).
+func referencedByComponentTest(_ func() string, seen string, viewer func() string) string {
+	return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
+		loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", viewer)
+}
+
+// referencedByBlockTest is the test of a document's block (loadBlockNodes): a current block of a
+// document its delete has not marked.
+func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
+	document := ""
+	if viewer != nil {
+		document = ` join artifacts source_document on source_document.id = x.artifact_id`
+	}
+	return `exists (select 1 from document_blocks x` + document + ` where x.node_id = e.other_id
+			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)` +
+		loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
+}
+
+// referencedByResultTest is the test of a result, which none passes: loadResultNodes resolves a
+// result only for a read that opts in (WithResultNodes), which neither this list nor its count is.
+func referencedByResultTest(func() string, string, func() string) string { return `false` }
+
+// accessOf is ` and ` the access rule of kind's source, e.other_id, for the viewer whose
+// placeholder viewer answers (nodeKind.access), and "" where viewer is nil.
+func accessOf(kind string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
+	return ` and ` + nodeRegistry[kind].access("e.other_id", viewer)
+}
+
+// documentAccess is ` and ` access's clause over the artifacts row alias names, the last condition
+// of the exists that reads it, which `offset 0` ends so it stays a probe of the row's key for each
+// row, as the access rules' probes stay (sourceAccessRule); "" where viewer is nil.
+func documentAccess(alias string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
+	return ` and ` + access.DocumentClause(alias, viewer()) + ` offset 0`
+}
+
+// loaderVisible is ` and ` the predicate of kind at address, for the credential bound at seen,
+// where the whole read's statement spares it through the gate (endGateKeeps), and "" where the
+// statement binds it. The gate spares the predicate of a kind the store reserves for nobody, which
+// holds of every row a writer stores; a node's loader binds it whole all the same, so a row no
+// writer stores, a node of such a kind reserved for its author, is no node of the pages, and the
+// count must leave it out too. It reads the store's small index of the rows a predicate can refuse
+// (unhiddenKind), not each source's row.
+func loaderVisible(kind, address, seen string) string {
+	if endGateKeeps(kind) {
+		return ""
+	}
+	return ` and ` + unhiddenKind(kind, address, seen)
+}
+
+// endGateKeeps is whether the whole read's statement binds kind's predicate over a source of that
+// kind (gatedEnd). Its gate decides by the kind as the graph addresses the source
+// (authorOnlyGate), which for a source the count tests as kind is kind itself, so it spares a
+// document's block, which gateKeeps keeps since the store keys a lens's finding as a block. It
+// keeps the predicate of a kind the store admits `author` for, and of a standing kind or one the
+// registry does not hold, as gateKeeps does.
+func endGateKeeps(kind string) bool {
+	if !rowAloneRefuses(kind) {
+		return true
+	}
+	admitted, _ := storeAdmitsAuthor()
+	return slices.Contains(admitted, kind)
+}
+
+// referencedByItemTest is the test of an ask, a comment or a message of kind: the item, by the
+// uuid its edges name it by, and where viewer names the reader's access argument, readable by it
+// (itemReadable) in the same exists.
+func referencedByItemTest(kind ItemKind) sourceNodeTest {
+	tables, _ := kind.tables()
+	return func(own func() string, seen string, viewer func() string) string {
+		owners, rule := "", ""
+		if viewer != nil {
+			owners, rule = itemReadable(kind, "x", viewer())
+			rule = ` and ` + rule + ` offset 0`
+		}
+		test := `exists (select 1 from ` + tables.items + ` x` + owners + ` where x.id::text = e.other_id` + loaderVisible(string(kind), "x.id::text", seen)
+		if issue := own(); issue != "" {
+			test += ` and x.issue_key is distinct from ` + issue
+		}
+		return test + rule + `)`
+	}
+}
+
+// referencedByItemBlockTest is the test of a block of an item of kind: a block its item holds now,
+// and of a message only where the message has an issue, since a direct message has no address and
+// loadMessageBlockNodes resolves none of its blocks; where viewer names the reader's access
+// argument, its item readable by it (itemReadable) in the same exists.
+func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
+	tables, _ := kind.tables()
+	return func(own func() string, seen string, viewer func() string) string {
+		where := ""
+		if kind == ItemMessage {
+			where = ` and t.issue_key is not null`
+		}
+		issue := own()
+		if issue != "" {
+			where += ` and t.issue_key is distinct from ` + issue
+		}
+		join, rule := "", ""
+		if viewer != nil {
+			var owners string
+			owners, rule = itemReadable(kind, "t", viewer())
+			join, rule = owners, ` and `+rule+` offset 0`
+		}
+		if where != "" || rule != "" {
+			join = ` join ` + tables.items + ` t on t.id = x.` + tables.item + join
+		}
+		return `exists (select 1 from ` + tables.blocks + ` x` + join + ` where x.node_id = e.other_id and ` +
+			`x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) + rule + `)`
+	}
+}
+
+// referencedByStoreNodeTest is the test of a node of kind the store holds itself: its row, under
+// the kind the store keys it by (StoredKindOf: a finding of a lens is a block whose id names its
+// lens), not gone, and visible by the predicate over that row where the gate spares it.
+func referencedByStoreNodeTest(kind string) sourceNodeTest {
+	return func(_ func() string, seen string, viewer func() string) string {
+		test := `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
+			graphstore.StateGone + `'`
+		if kind == graphstore.KindLensBlock {
+			test += ` and ` + graphstore.FindingIDSQL(`x.id`)
+		}
+		if !gateKeeps(kind) {
+			test += ` and ` + VisibleKindRow(kind, "x", seen)
+		}
+		return test + `)` + accessOf(kind, viewer)
 	}
 }

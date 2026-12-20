@@ -710,6 +710,13 @@ func graphReads(ctx context.Context, database *store.Store, linked, listed strin
 		var document string
 		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
 			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: model.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}, Viewer: viewer}
+			record("ReferencedByIssue", "ReferencedByIssue of "+listed+" on the "+string(surface), func() error {
+				_, found, err := ReferencedByIssue(ctx, recorder, who, query)
+				if err == nil && !found {
+					err = fmt.Errorf("the read finds no issue %s", listed)
+				}
+				return err
+			})
 			record("ReferencedByRows", "ReferencedByRows of "+listed+" on the "+string(surface), func() error {
 				page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
 				if err == nil && len(page.Edges) != rows {
