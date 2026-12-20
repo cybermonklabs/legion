@@ -6,7 +6,7 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
-index a491bdd55a9..1ba5722fb31 100644
+index aad0c4d098c..80b13cbe094 100644
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
 @@ -578,7 +578,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
@@ -20,5 +20,5 @@ index a491bdd55a9..1ba5722fb31 100644
 +	pathNamed := first == "repos" || first == "orgs" || first == "users" || (info.host == gitHubGitHost && rest != "")
 +	if holdsPlaceholder && routed != nil && pathNamed {
  		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
- 		// line every call writes, marked owner_lookup (ownerLookupFields).
+ 		// line every call writes, marked owner_lookup (ownerLookupFields), naming the call's caller.
  		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
