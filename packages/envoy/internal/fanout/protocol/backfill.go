@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -213,10 +214,10 @@ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, re
 	src := item.src
 	// retained reports whether the records stored from before ahead of src may still be kept: a
 	// "no message" proves nothing, so only the first sequence's stored time after them, or their
-	// age past the stream's by fan-out's clock and its skew bound, proves them gone.
+	// age past the stream's by fan-out's clock and the shared skew bound, proves them gone.
 	retained := func(before time.Duration) bool {
 		from := src.StoredAt.Add(-before)
-		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + read.ClockSkew)))
+		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + contracts.ClockSkewBound)))
 		return !read.FirstStoredAt.After(from) && !aged
 	}
 	setBefore := func(seq uint64) ([]string, bool) {

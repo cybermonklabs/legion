@@ -1,0 +1,29 @@
+Control backfill-retention-ignores-age of fanout-v-engine: a backfilled repository's record is
+taken as gone only where the first sequence's stored time is after it, never by its own stored time's
+age by fan-out's clock, so a record past the stream's age and the skew bound, which an older first
+stored time does not prove gone, is never withheld as not retained.
+It must fail TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound, its row past the bound:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -5,7 +5,6 @@
+ 	"slices"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -217,8 +216,9 @@
+ 	// age past the stream's by fan-out's clock and the shared skew bound, proves them gone.
+ 	retained := func(before time.Duration) bool {
+ 		from := src.StoredAt.Add(-before)
+-		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + contracts.ClockSkewBound)))
+-		return !read.FirstStoredAt.After(from) && !aged
++		// Control backfill-retention-ignores-age: a record is taken as gone only where the first
++		// sequence's stored time is after it, never by its age by fan-out's clock.
++		return !read.FirstStoredAt.After(from)
+ 	}
+ 	setBefore := func(seq uint64) ([]string, bool) {
+ 		var set []string

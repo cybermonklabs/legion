@@ -330,10 +330,10 @@ func TestTheBackfillRefusesARetainedReadOutOfOrder(t *testing.T) {
 
 // (dl10) A backfilled repository's event whose set's record the authority read does not hold, while
 // the read's first stored time is older and so proves nothing, is withheld as not retained only once
-// that record is more than the stream's age and the clock-skew bound old by fan-out's clock: inside
-// the bound it has no set and is withheld not_in_project, with no repository_withheld marker.
+// that record is more than the stream's age and the shared clock-skew bound
+// (contracts.ClockSkewBound) old by fan-out's clock: inside the bound it has no set and is withheld
+// not_in_project, with no repository_withheld marker.
 func TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound(t *testing.T) {
-	const skew = 5 * time.Minute
 	from := at(50).Add(-protocol.AuthorityRewriteInterval)
 	rows := []struct {
 		name   string
@@ -341,8 +341,8 @@ func TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound(t *testing.
 		want   protocol.WithheldReason
 		marked int
 	}{
-		{"the record a minute inside the bound: no set", from.Add(protocol.RetentionAge + skew - time.Minute), protocol.WithheldNotInProject, 0},
-		{"the record a minute past the bound: not retained", from.Add(protocol.RetentionAge + skew + time.Minute), protocol.WithheldAuthorityNotRetained, 1},
+		{"the record a minute inside the bound: no set", from.Add(protocol.RetentionAge + contracts.ClockSkewBound - time.Minute), protocol.WithheldNotInProject, 0},
+		{"the record a minute past the bound: not retained", from.Add(protocol.RetentionAge + contracts.ClockSkewBound + time.Minute), protocol.WithheldAuthorityNotRetained, 1},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -358,7 +358,7 @@ func TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound(t *testing.
 				if _, err := p.Resume(protocol.Read{Sources: []protocol.Source{push}, FirstSeq: 1, FirstStoredAt: older}); err != nil {
 					t.Fatalf("Resume the backfill: %v", err)
 				}
-				result, err := p.Resume(protocol.Read{Sources: []protocol.Source{pass}, FirstSeq: 1, FirstStoredAt: older, ReadAt: row.readAt, ClockSkew: skew})
+				result, err := p.Resume(protocol.Read{Sources: []protocol.Source{pass}, FirstSeq: 1, FirstStoredAt: older, ReadAt: row.readAt})
 				if err != nil || result.Pending != nil {
 					t.Fatalf("Resume the authority read: %+v, %v", result.Pending, err)
 				}

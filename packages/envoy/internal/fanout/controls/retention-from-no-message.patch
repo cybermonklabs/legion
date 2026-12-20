@@ -1,0 +1,19 @@
+Control retention-from-no-message of fanout-v-engine: the recovery reads the source after its start,
+and takes a "no message" for it as retention past every source the stream holds.
+It must fail TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -243,6 +243,11 @@
+ 		restored = true
+ 		rec.Restores = append(rec.Restores, link)
+ 	}
++	// Control retention-from-no-message: a "no message" for the source after the start is taken as
++	// retention past every source the stream holds.
++	if _, err := w.client.NextBySubject(ctx, bus.Stream, ">", rec.After.Seq+1); errors.Is(err, bus.ErrNoMessage) {
++		floor = max(floor, tail.LastSequence)
++	}
+ 	if rec.After.Seq < floor {
+ 		rec.Gaps = append(rec.Gaps, Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: source.Identity, Seq: rec.After.Seq + 1}})
+ 		rec.After.Seq = floor

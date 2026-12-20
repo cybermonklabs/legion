@@ -5,9 +5,9 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 
 --- a/packages/envoy/internal/fanout/protocol/backfill.go
 +++ b/packages/envoy/internal/fanout/protocol/backfill.go
-@@ -211,6 +211,16 @@
- // while the read holds no first pass after a source that needs one.
- func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, firstStoredAt time.Time) (githubDecision, bool) {
+@@ -212,6 +212,16 @@
+ // the read holds no first pass after a source that needs one.
+ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, read Read) (githubDecision, bool) {
  	src := item.src
 +	// Control backfill-today-authority: a backfilled repository's event is decided by the authority
 +	// in force at the registration, not at its own position.
@@ -19,6 +19,6 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 +		admitted, reason, marked := p.authorityFor(p.held.context, src, p.setInForce(item.repository), fresh)
 +		return githubDecision{admitted: admitted, reason: reason, marked: marked}, true
 +	}
- 	retained := func(before time.Duration) bool { return !firstStoredAt.After(src.StoredAt.Add(-before)) }
- 	setBefore := func(seq uint64) ([]string, bool) {
- 		var set []string
+ 	// retained reports whether the records stored from before ahead of src may still be kept: a
+ 	// "no message" proves nothing, so only the first sequence's stored time after them, or their
+ 	// age past the stream's by fan-out's clock and the shared skew bound, proves them gone.

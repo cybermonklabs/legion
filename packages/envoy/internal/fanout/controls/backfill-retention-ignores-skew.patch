@@ -6,9 +6,13 @@ It must fail TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound:
 
 --- a/packages/envoy/internal/fanout/protocol/backfill.go
 +++ b/packages/envoy/internal/fanout/protocol/backfill.go
-@@ -218,3 +218,4 @@
+@@ -7,3 +7,2 @@
+ 
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/listenerwire"
+@@ -219,3 +218,4 @@
  		from := src.StoredAt.Add(-before)
--		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + read.ClockSkew)))
+-		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + contracts.ClockSkewBound)))
 +		// Control backfill-retention-ignores-skew: a record is aged out past the stream's age alone.
 +		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-RetentionAge))
  		return !read.FirstStoredAt.After(from) && !aged

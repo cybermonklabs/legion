@@ -154,16 +154,16 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 // authority change and pass record stored at or after pending.Since through the first pass record
 // after pending.Through, read through the one filter of both (protocol.AuthorityRecords), so the
 // read ends at that pass record itself; the stored time of the stream's first sequence; and
-// fan-out's clock and its skew bound, by which the core takes a record as aged out. A "no message"
-// before that pass record is no answer, the read's error, whether the pass is not stored yet or
-// the answer is stale or a failed load; so is one for the first sequence, which the stream's
-// information says holds a message.
+// fan-out's clock, by which, with contracts.ClockSkewBound, the core takes a record as aged out. A
+// "no message" before that pass record is no answer, the read's error, whether the pass is not
+// stored yet or the answer is stale or a failed load; so is one for the first sequence, which the
+// stream's information says holds a message.
 func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
 	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
-	read := protocol.Read{FirstSeq: status.FirstSequence, ReadAt: b.owner.clock.Now(), ClockSkew: b.owner.cfg.clockSkew()}
+	read := protocol.Read{FirstSeq: status.FirstSequence, ReadAt: b.owner.clock.Now()}
 	if status.FirstSequence > 0 {
 		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", status.FirstSequence)
 		if err != nil {

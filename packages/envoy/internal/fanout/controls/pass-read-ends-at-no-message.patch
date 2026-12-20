@@ -1,0 +1,48 @@
+Control pass-read-ends-at-no-message of fanout-v-engine: the read of the authority records after a
+held repository event takes the first pass record through its own filter, then the change records
+before it, and ends them at a "no message", so the event is decided without a change record the
+read did not reach.
+It must fail TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1229,21 +1229,32 @@
+ // whether no pass is stored yet or the answer is stale or a failed load: the read holds nothing,
+ // and the core keeps the event held until a later read reaches a pass record.
+ func (p *Partition) readPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
++	// Control pass-read-ends-at-no-message: the read takes the first pass record after the event
++	// through its own filter, then the change records before it, and a "no message" ends them.
++	pass, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, pending.After+1)
++	if errors.Is(err, bus.ErrNoMessage) {
++		return protocol.Read{}, nil
++	}
++	if err != nil {
++		return protocol.Read{}, err
++	}
+ 	var read protocol.Read
+-	for next := pending.After + 1; ; {
+-		msg, err := p.client.NextBySubject(ctx, bus.Stream, protocol.AuthorityRecords, next)
++	for next := pending.After + 1; next < pass.Sequence; {
++		msg, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityRecordPrefix+">", next)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+-			return protocol.Read{}, nil
++			break
+ 		}
+ 		if err != nil {
+ 			return protocol.Read{}, err
+ 		}
+-		read.Sources = append(read.Sources, p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data))
+-		if msg.Subject == native.AuthorityPassSubject {
+-			return read, nil
++		if msg.Sequence >= pass.Sequence {
++			break
+ 		}
++		read.Sources = append(read.Sources, p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data))
+ 		next = msg.Sequence + 1
+ 	}
++	read.Sources = append(read.Sources, p.sourceOf(pass.Sequence, pass.Subject, pass.Time, pass.Header, pass.Data))
++	return read, nil
+ }
+ 
+ // drain stores what the queue owes, in source order. A source whose write is refused is unsettled,

@@ -1,0 +1,18 @@
+Control backfill-authority-ends-at-no-message of fanout-v-engine: the backfill's authority read
+ends at a "no message" before the first pass record after its last repository event, and the core
+decides each event with the records read so far.
+It must fail TestTheBackfillCopiesNothingPastANoMessageAnswerBeforeItsBound:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillCopiesNothingPastANoMessageAnswerBeforeItsBound$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -174,7 +174,8 @@
+ 	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, protocol.AuthorityRecords, pending.Since)
+ 	for {
+ 		if errors.Is(err, bus.ErrNoMessage) {
+-			return protocol.Read{}, fmt.Errorf("store: the authority read answered no message before the first pass record after %d", pending.Through)
++			// Control backfill-authority-ends-at-no-message: a "no message" ends the authority read.
++			return read, nil
+ 		}
+ 		if err != nil {
+ 			return protocol.Read{}, fmt.Errorf("store: read the authority records: %w", err)
