@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/repocache/objectsv1"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // bearerToken is a gRPC call's credential: the metadata `authorization: Bearer <token>`, sent only
@@ -252,6 +253,72 @@ func TestManifestEqualsLsTree(t *testing.T) {
 	}
 	if same, _ := sameEntries(manifest(t, client, head), lsTree(t, remote, head)); same {
 		t.Error("control: the manifest of the newest commit still equals git's with its copy replaced by an older commit's listing; the comparison or the copy is not read")
+	}
+}
+
+// A cache stopped while it copies manifests ends the copies and logs none of them as failed, so no
+// line of a cache's stop names a commit: the stop is the cache's own, not a failure of the copy.
+// The stop comes as the cache lists the commits to copy (the runner's rev-list, which runs on),
+// so each copy after it starts with the cache's context already ended. Control: a copy that fails
+// for a cause of its own, its listing's git missing while the context lives, is still logged,
+// naming its commit.
+func TestAStoppedCacheLogsNoManifestCopyAsFailed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stop   bool
+		logged bool
+	}{
+		{"stopped while it lists the commits", true, false},
+		{"a copy whose git is missing, the cache running", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			remote := newRemote(t)
+			head := advance(t, remote, "later")
+			run := newTestRunner(t, remote)
+			opts := testOptions(t, run)
+			listed, stopped := make(chan struct{}), make(chan struct{})
+			run.instead("--max-count="+strconv.Itoa(manifestCopies), func(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+				result, err := run.runner.Run(context.WithoutCancel(ctx), command)
+				close(listed)
+				<-stopped
+				return result, err
+			})
+			if !tc.stop {
+				opts.Git = filepath.Join(t.TempDir(), "no-git")
+			}
+			c := start(t, opts)
+			testwait.Receive(t, "the cache to list the commits to keep manifests of", listed)
+			if tc.stop {
+				c.cancel()
+			}
+			close(stopped)
+			var copies []string
+			if !testwait.Holds(testTimeout, testwait.Poll, func() bool {
+				copies = copies[:0]
+				for _, line := range c.log.all() {
+					if strings.HasPrefix(line, "copy the manifest of ") {
+						copies = append(copies, line)
+					}
+				}
+				if !tc.stop {
+					return len(copies) > 0
+				}
+				select {
+				case err := <-c.done:
+					c.done <- err
+					return true
+				default:
+					return false
+				}
+			}) {
+				t.Fatalf("the cache never ended its copies: log %q", c.log.all())
+			}
+			if tc.logged != (len(copies) > 0) || tc.logged && !strings.Contains(copies[0], head) {
+				t.Errorf("the cache logged the copies %q, want %v of them, each naming its commit (the newest is %s)", copies, tc.logged, head)
+			}
+		})
 	}
 }
 
