@@ -76,9 +76,6 @@ def MergeOutcome.hold (o : MergeOutcome) : String :=
 
 def byCompletion : String := "the reviewer's completion"
 
-def prName (repo : String) (number : Int64) : String :=
-  s!"{repo}#{number}"
-
 def stuckMergeStateWords (pr : PullRequest) (outcome : MergeOutcome) : String := Id.run do
   let mut held := ""
   if outcome == .mergeWaitsToldNullMergeable then
@@ -239,25 +236,6 @@ def keepsOneCommit (s : State) (role : String) : Bool :=
 def decisionHeld (d : ReviewDecision) : Bool :=
   d.state != "" || d.head != "" || d.body != "" || d.person || d.refused != "" || d.deferred != default ||
     d.toldHead != "" || d.toldState != "" || d.told.length != 0
-
-/-- Go's `cutLast` for a one-character separator, on characters. -/
-def cutLast (s : String) (sep : Char) : String × String × Bool :=
-  match splitOnce sep s.toList.reverse with
-  | none => (s, "", false)
-  | some (afterRev, beforeRev) => (String.ofList beforeRev.reverse, String.ofList afterRev.reverse, true)
-
-def isIssueKey (key : String) : Bool := Id.run do
-  let (project, number, ok) := cutLast key '-'
-  let first := project.toList.headD ' '
-  if !ok || project == "" || number == "" || first < 'A' || first > 'Z' then
-    return false
-  for c in project.toList do
-    if (c < 'A' || c > 'Z') && (c < '0' || c > '9') then
-      return false
-  for c in number.toList do
-    if c < '0' || c > '9' then
-      return false
-  return true
 
 def reviewHistory (s : State) (t : Task) (row : Row) (role : String) : List ReviewRead := Id.run do
   if row.reviews.length != 0 || row.reviewedHead == "" || keepsOneCommit s role || isLegionRole row.role ||
@@ -430,26 +408,16 @@ def rejectedPull (s : State) (t : Task) (row : Row) (other : Nat) : String × St
   if other > 0 then
     let pr := s.linked.getD (other - 1) default
     (prName pr.repo pr.number, if pr.decision.head != "" then pr.decision.head else pr.head)
-  else (s!"task {t.id}'s pull request", row.decision.head)
+  else (ownPullName t.id, row.decision.head)
 
-/-- Tells `t`'s reviewer once what `words` says of the rejected pull request and head (`rejectedPull`): the told record
-of `kind` is keyed on the issue, its generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt, the pull
-request and the head, and a second rejection with the same key tells nothing. The role message goes where
-`tellStuckMergeState`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
+/-- Tells `t`'s reviewer once what `words` says of the rejected pull request and head (`rejectedPull`), under the told
+record of `kind` keyed on the entry of `t`'s reviewer run (`tellOnce`). The role message goes where
+`tellStuckMergeState`'s does: to the reviewer's claim. -/
 def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : Stepping := Id.run do
+    (words : String → String → String) : Stepping :=
   let (pull, head) := rejectedPull st.s t row other
   let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
-  let told : Told := { kind, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{entry.entry}:{t.joinAttempt}:{pull}:{head}" }
-  if st.s.told.contains told then
-    return st
-  let mut st := { st with s.told := putTold st.s.told told }
-  let reviewer := reviewerClaim st.s t
-  if reviewer != "" && isIssueKey st.s.issue then
-    st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
-  return st
+  tellOnce st t kind entry.entry pull head (reviewerClaim st.s t) Reviewer (words pull head)
 
 /-- Go's `rejectedAttestation`: whether the rejection of `t`'s round returns work. LEGION's decisions of 2026-12-17
 22:48Z and 22:52Z (INFRA-3570):
@@ -495,13 +463,12 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
 /-- What a rejection of `t`'s round that returns nothing tells `t`'s reviewer, `other` the round's linked pull request
-(`Round.other`, 0 for `t`'s own): the kind of its told record and the tasks the failure is main's for. LEGION's decisions
-of 2026-12-17 22:48Z ((i)(b), (iii), (iv)) and 22:52Z: `t`'s own pull request merged to main, or every task the
-rejection fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
-rejection where `t`'s own row holds no decision tells that it names no task; anything else tells nothing. -/
+(`Round.other`, 0 for `t`'s own): the kind of its told record and the tasks the request fails. Every task the rejection
+fails is already on main, which tells that the request sends nothing back and leaves the verdict to the step's
+completion; a linked pull request's rejection where `t`'s own row holds no decision tells that it names no task
+(LEGION 2026-12-17 22:48Z, (iv)); anything else tells nothing. A round of `t` whose own work is on main is never judged
+by its request (`tellRequestOnMain`). -/
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
-  if onMain t then
-    return some (ToldFailureOnMain, [t.id])
   if implements t then
     return none
   let inputs := attestedInputs s t t.«at»
@@ -524,8 +491,18 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Steppin
   match rejectionTell st.s t row other with
   | some (kind, failed) =>
     tellReviewerOnce st t row other kind fun pull head =>
-      if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
+      if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else inputsRequestOnMainWords pull head t.id failed
   | none => st
+
+/-- Go's `tellRequestOnMain`: tell the reviewer of `t`, whose own work is already on main, once of a request for changes
+on GitHub its round holds, on `t`'s own pull request or a linked one (`reviewRound`'s rejection): the request decides
+nothing, and the verdict of the step's completion does (INFRA-3570 spec v135, "A review round"). Its told record is
+`tellReviewerOnce`'s, keyed as a fail's tell at the same head (`tellFailStands`). -/
+def tellRequestOnMain (st : Stepping) (t : Task) (row : Row) («at» : Core.Time) : Stepping :=
+  let r := reviewRound st.s t row «at»
+  if r.outcome == .roundRejected then
+    tellReviewerOnce st t row r.other ToldFailureOnMain fun pull head => ownRequestOnMainWords pull head t.id
+  else st
 
 /-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the
 route's work-point tell says to the reviewer; right also for an approval that waits on GitHub. -/

@@ -238,15 +238,17 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
   simp only [Id.run_bind, hret, hm, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
 
 /-- The on-main branch of `returnWork` before its move on: the task's own defect recorded, under its row's report key,
-as a failure all on main (`allOnMain`), and its row marked as `recordMergedDefects` marks one (the run, or no run, and
-the join attempt of the failure), so no settle rejoins it for that failure. -/
+as a failure all on main (`allOnMain`), its row marked as `recordMergedDefects` marks one (the run, or no run, and the
+join attempt of the failure), so no settle rejoins it for that failure, and the step's agent told once that its fail
+stands (`tellFailStands`). -/
 def ownMarked (st : Stepping) (T : Task) (c : Handoff) (worked : StepRecord) : Stepping :=
   let row := rowAt st.s.rows T.id T.«at» worked.role
   let er := entryRun st.s.runs T.id T.«at» worked.role
-  let st := recordDefect st T T.id worked.role c.head c.summary worked.record row.reportKey true
-  { st with s.rows := putRow st.s.rows { row with
+  let st := recordDefect st T T worked.role c.head c.summary worked.record row.reportKey true
+  let st := { st with s.rows := putRow st.s.rows { row with
       mainFailureRecorded := true, mainFailureNoRun := !er.2, mainFailureEntry := er.1.entry,
       mainFailureAttempt := T.joinAttempt } }
+  tellFailStands st T worked.role c.head worked.claim [T.id]
 
 /-- `returnWork` past a return of inputs that does not apply, of a task whose work is on main: its own defect recorded
 and its row marked (`ownMarked`), it goes on as after a pass (`goesOnFailed`). -/
