@@ -1,13 +1,18 @@
 name: Private names
 
-# why: .github/ci-notes/private-names.md#what-this-workflow-checks-and-why-only-it-holds-the-list
-# why: .github/ci-notes/private-names.md#why-pull_request_target-and-these-types
+# A pull request's head and its text name no private deployment repository, company, internal host
+# or term of the deployment's own list. The list, PRIVATE_NAME_TERMS, is a secret, which only a job
+# no pull request can change may read, so this is the one job that holds it: pull_request_target
+# runs main's copy of this file whatever the pull request changes, both scripts come from main's
+# commit, and the head is checked out beside them and read as data alone. The types are those on
+# which the head or the text can change.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
     branches: [main]
 
-# why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
+# No run cancels one in progress: a cancelled check run of a required name is no pass. The pull
+# request's number is the whole key.
 concurrency:
   group: private-names-${{ github.event.pull_request.number }}
   cancel-in-progress: false
@@ -20,13 +25,16 @@ defaults:
     shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VW227bOBB951dMZTmOslFiu4ugsaO02cIpghptgbZ7S4OAlkYWEYnUklQudfzvO6RsNS26WMCQKHLmzJkr3Xt2uBDy0BTMoIUYG4b3tdIW5q+vz+bz5DVjmcDdCFYMANNCQZCKuFTLOFVVxWU2gXAUwOnO2J3fCwtBuBrHo3XA1oyl3CCEq1G8BiEZz7K44uYGHgG1VpreS62amt5SWZEiLe64lkIuI6jMMhnBdMpQZlspjZW6RcKwaYG6lXEiexEQSQgG3tQAhHGAwGHDEYjWnRYWTQBjj2l4ytJkMglHkOok3K21kDaHwRc9iKDMkwEbMFOI3DKSTbfuJ+GIXu0+QE4e3JNf0CefUx3Qs8zd81UwhUyRBECR9Dvw/nD8p+N4H0SgE398V4gSoY0SOqi9gI7JnekU6Jnzkk5o7fh2mEDaoQ5X2O976XVYOGor7HnttRfKlES/QCfrln6HcmKSAQyYI19vIFv7tbN/eRb/zeOvV3sJmb8h0LrfT/bWGz43Sbxl06ndeNqXz7aKXSrqLg9vZ38lv5/NP8/a6G/1KbCuWOreXrIOYAL7DjMJ09CEZBnBJPvMk3abkwnrwacC4cVxvHiwCLnmFYJL7jbJVWMsGMsfYIGluoO5kM09fLj4MLv+7fM57P46PD4Cp2uiAyYp6bQzPIKYCrSXrqOIXRIdGUC8tHAEV/D42LpiyWqtVY3aCjTANYJVCkoll74GiGJbXeQeEzk4GKrMAK6mQLqS3OrBH8IWkGcwhLRUBrN9WHBTwFLcEmSB3NWoAXUnQTW2bizUoib3jNfZ9356qTvVlPTkVNFkG29RHxD+CqxuEJ6f7AynsIbx6WGGt4eyKcvOi5RLlwvtQJxHFRrDlzhxEZMZ10RAOruUs5Zh4HmfgUFphcSSYoAGteNrNRcldSnMzwmLmnNZdFkwzcJYYRsrlKT6Iknp7ZGypbgBv1Uig48Xb1xiHPeKMuFdi1OgnEj4BUZRBDs77bg5cKuUW/jmU9Rqrar+wbqro8rx9dGndOLaZ9Gn81sWfDN03WjomFL2CN8Zj+EoiiIv/K0t/edeP2rbrP/S9cNm72W3+WQ32vSpSIablauTheuUn9i3FExn/zmtFTE5Ixa2GUVPGt5BEb0FnMBo/AJeUhlNwH8dj+lLUMx2BZzCMKL9UbS13w2B//d8EzQQUae98WbTrQ6C1OAybeyVi3Uutv2KjNY5ReH1xfX8/Zvrj59mH64/vX87e3d9fjGfxeu2K+KvZDd/mpDt1O2bL3LghujTi8SBNtLdSpZZYm+1ozoYxsc8zgc0eU8cWvTTAv85kYTkN1eS3UytFs1NLZt0o8mXkKVo4D/wfPxkEvwnLEUa21lXKGpPUqIBhNrbKvAe0oJrnlrUJqD5+32gPl68e0sh6vkib28pig+14UI1MkPX9xrjTKVNRZ3oeLuBYx5MystySrcRluU2khQDMHVJw4F+iwegJsUDgj6ra3RXtWtEI+SNF5R+gFIe6QryBxbrgdkAGm+LRlI3Htor26p9d2ulBVVbO4uwqu3DAfMtehqEdMWenMzen/+YF++ZGwA/+p6QCmN0FVua8WFKK2NVvf17YdwBIzz2LyPVYJ6qCAAA >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash -e $0" {0}
 
 jobs:
-  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
+  # A fork's pull request is skipped: actions/checkout refuses a fork's head under
+  # pull_request_target, and the verdict would let a fork's author probe the list one guess at a
+  # time. A skipped run posts the name expression's text, not private-names.
   private-names:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # why: .github/ci-notes/private-names.md#where-the-list-comes-from
+    # The Environment holds PRIVATE_NAME_TERMS and admits main alone; deployment: false reads its
+    # secrets and creates no deployment.
     environment:
       name: private-names
       deployment: false
@@ -37,7 +45,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    # why: .github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read
+    # No step runs a file of the head, installs a dependency or uses an action but actions/checkout.
     steps:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

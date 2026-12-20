@@ -53,6 +53,20 @@ def ci_run_targets():
         data = ["leg_selection.py"],
     )
 
+    # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
+    # test lane needs, the number Bazel's build of the connections program prints.
+    harness_test(
+        name = "pg_connection_ceiling_test",
+        src = "pg-connection-ceiling.test.sh",
+        data = [
+            "ci-log-command",
+            "ci-log-command.sh",
+            "ci-log-guard.sh",
+            "pg-connection-ceiling.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
     # under scripts/e2e.
     harness_test(
@@ -209,7 +223,6 @@ def ci_run_targets():
             "ci-log-guard.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
@@ -255,7 +268,8 @@ def ci_run_targets():
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # scratch git repository; and that --config=ci keeps going after a failure, over .bazelrc and
+    # setup-bazel's home rc.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",

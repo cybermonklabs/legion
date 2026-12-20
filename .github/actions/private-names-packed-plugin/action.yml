@@ -1,18 +1,24 @@
-name: Check a packed Claude Code or Codex plugin for private names
+name: Check a packed plugin for private names
 description: >-
   The private-name check of a packed plugin, over the tarball's own bytes. It takes the one
   tarball of the package the package input selects, sjawhar-claude-envoy (the Claude Code plugin,
-  the default) or sjawhar-codex-envoy (the Codex CLI plugin), from the directory the calling job
-  packed it into, or from the artifact another job uploaded it as, and refuses a source that holds
-  no single such tarball. It lays out at the repository path packages/claude-envoy, below a
-  directory of its own for that package under the runner's temporary directory, the Claude
-  tarball's dist/ and legion/, or the Codex tarball's whole package/ tree, every file that package
-  ships, and runs .github/scripts/check-private-names.sh over what it laid out, with that
-  directory as its scan root (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path
-  from its scan root, and the vendored NATS client's exception is a path,
-  packages/claude-envoy/dist/envoy-channel.js, so each package sits at that path below it: the
-  Codex package's dist/envoy-channel.js is the same bundle, and no other file of either gains the
-  exception.
+  the default), sjawhar-codex-envoy (the Codex CLI plugin), sjawhar-pi-envoy or sjawhar-pi-legion
+  (the Oh My Pi plugins), from the directory the calling job packed it into, or from the artifact
+  another job uploaded it as, and refuses a source that holds no single such tarball. It lays out
+  the Claude tarball's dist/ and legion/, or each other tarball's whole package/ tree, below a
+  directory of its own for that package under the runner's temporary directory, and runs
+  .github/scripts/check-private-names.sh with that directory as its scan root
+  (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root.
+  The vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js,
+  so Claude and Codex sit at packages/claude-envoy below that root: Codex's dist/envoy-channel.js
+  is the same bundle. Each Pi plugin sits at its own repository path, which the check's two
+  audited upstream exceptions name. In packages/pi-envoy/dist/envoy.js, the NATS client's
+  property passes the host rule once, only while it stands in the 62 bytes the client compiles
+  to. Six files of the compound-engineering package below
+  packages/pi-legion/node_modules/compound-engineering keep their listed matches of the
+  company's capitalized word only while each file's whole bytes are the audited ones. The check's
+  header (rules 2 and 3) says the rest; neither exception depends on the package input, and
+  neither excuses a term of the list.
   Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
   of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
   scripts/build.ts copies those skills from the community packages' pinned releases in
@@ -28,21 +34,23 @@ description: >-
   (.github/scripts/check-release-credentials.sh reads these steps).
   release.yaml's claude_envoy_names calls it with artifact and the list from the release
   Environment. It checks the Claude tarball, then the Codex tarball with package codex-envoy.
-  No caller passes directory. The caller keeps its own needs, conditions, permissions and checkout.
+  pi_envoy_names and pi_legion_names call it the same way over their own tarballs, with package
+  pi-envoy and pi-legion. No caller passes directory. Each caller keeps its own needs, conditions,
+  permissions and checkout.
 
 inputs:
   package:
     description: >-
       The package whose tarball is checked: claude-envoy, the Claude Code plugin's
       sjawhar-claude-envoy tarball, whose dist/ and legion/ are checked but for the community
-      skills the description names, or codex-envoy, the Codex CLI plugin's sjawhar-codex-envoy
-      tarball, every file of which is checked.
+      skills the description names, or codex-envoy, pi-envoy or pi-legion, whose
+      sjawhar-<package> tarball is checked in full.
     required: false
     default: claude-envoy
   artifact:
     description: >-
       The name of the artifact that holds the packed tarball, for a job that did not pack it
-      (release.yaml's claude_envoy_names, for both tarballs). Give this or directory, not both.
+      (release.yaml's names jobs). Give this or directory, not both.
     required: false
     default: ""
   directory:
@@ -78,25 +86,24 @@ runs:
 
     # The tarball's files go below this action's own tree for the package (a job that checks both
     # packages scans each tarball alone), never into the checkout, where the job that packed the
-    # tarball holds the build tree the pack read: of the Claude plugin the two directories its
-    # build writes, less each role's superpowers/skills and compound-engineering/skills (the
-    # description says why), of the Codex plugin the whole package/ tree npm is handed.
+    # tarball holds the build tree the pack read. Only Claude leaves out community skills, for
+    # the reason in the description.
     - name: Lay the packed files out at their repository path
       shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VW227bOBB951dMZTmOslFiu4ugsaO02cIpghptgbZ7S4OAlkYWEYnUklQudfzvO6RsNS26WMCQKHLmzJkr3Xt2uBDy0BTMoIUYG4b3tdIW5q+vz+bz5DVjmcDdCFYMANNCQZCKuFTLOFVVxWU2gXAUwOnO2J3fCwtBuBrHo3XA1oyl3CCEq1G8BiEZz7K44uYGHgG1VpreS62amt5SWZEiLe64lkIuI6jMMhnBdMpQZlspjZW6RcKwaYG6lXEiexEQSQgG3tQAhHGAwGHDEYjWnRYWTQBjj2l4ytJkMglHkOok3K21kDaHwRc9iKDMkwEbMFOI3DKSTbfuJ+GIXu0+QE4e3JNf0CefUx3Qs8zd81UwhUyRBECR9Dvw/nD8p+N4H0SgE398V4gSoY0SOqi9gI7JnekU6Jnzkk5o7fh2mEDaoQ5X2O976XVYOGor7HnttRfKlES/QCfrln6HcmKSAQyYI19vIFv7tbN/eRb/zeOvV3sJmb8h0LrfT/bWGz43Sbxl06ndeNqXz7aKXSrqLg9vZ38lv5/NP8/a6G/1KbCuWOreXrIOYAL7DjMJ09CEZBnBJPvMk3abkwnrwacC4cVxvHiwCLnmFYJL7jbJVWMsGMsfYIGluoO5kM09fLj4MLv+7fM57P46PD4Cp2uiAyYp6bQzPIKYCrSXrqOIXRIdGUC8tHAEV/D42LpiyWqtVY3aCjTANYJVCkoll74GiGJbXeQeEzk4GKrMAK6mQLqS3OrBH8IWkGcwhLRUBrN9WHBTwFLcEmSB3NWoAXUnQTW2bizUoib3jNfZ9356qTvVlPTkVNFkG29RHxD+CqxuEJ6f7AynsIbx6WGGt4eyKcvOi5RLlwvtQJxHFRrDlzhxEZMZ10RAOruUs5Zh4HmfgUFphcSSYoAGteNrNRcldSnMzwmLmnNZdFkwzcJYYRsrlKT6Iknp7ZGypbgBv1Uig48Xb1xiHPeKMuFdi1OgnEj4BUZRBDs77bg5cKuUW/jmU9Rqrar+wbqro8rx9dGndOLaZ9Gn81sWfDN03WjomFL2CN8Zj+EoiiIv/K0t/edeP2rbrP/S9cNm72W3+WQ32vSpSIablauTheuUn9i3FExn/zmtFTE5Ixa2GUVPGt5BEb0FnMBo/AJeUhlNwH8dj+lLUMx2BZzCMKL9UbS13w2B//d8EzQQUae98WbTrQ6C1OAybeyVi3Uutv2KjNY5ReH1xfX8/Zvrj59mH64/vX87e3d9fjGfxeu2K+KvZDd/mpDt1O2bL3LghujTi8SBNtLdSpZZYm+1ozoYxsc8zgc0eU8cWvTTAv85kYTkN1eS3UytFs1NLZt0o8mXkKVo4D/wfPxkEvwnLEUa21lXKGpPUqIBhNrbKvAe0oJrnlrUJqD5+32gPl68e0sh6vkib28pig+14UI1MkPX9xrjTKVNRZ3oeLuBYx5MystySrcRluU2khQDMHVJw4F+iwegJsUDgj6ra3RXtWtEI+SNF5R+gFIe6QryBxbrgdkAGm+LRlI3Htor26p9d2ulBVVbO4uwqu3DAfMtehqEdMWenMzen/+YF++ZGwA/+p6QCmN0FVua8WFKK2NVvf17YdwBIzz2LyPVYJ6qCAAA >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
       env:
         PACKAGE: ${{ inputs.package }}
         ARTIFACT: ${{ inputs.artifact }}
         DIRECTORY: ${{ inputs.directory }}
-        TREE: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree/packages/claude-envoy
+        TREE: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree/packages/${{ inputs.package == 'codex-envoy' && 'claude-envoy' || inputs.package }}
       run: |
         case $PACKAGE in
           claude-envoy)
             members=(package/dist package/legion)
             left_out=(--wildcards --exclude='package/legion/roles/*/superpowers/skills'
               --exclude='package/legion/roles/*/compound-engineering/skills') ;;
-          codex-envoy) members=(package) left_out=() ;;
+          codex-envoy|pi-envoy|pi-legion) members=(package) left_out=() ;;
           *)
-            { printf '%s' "give the action package claude-envoy or codex-envoy: it was given '$PACKAGE'" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
+            { printf '%s' "give the action package claude-envoy, codex-envoy, pi-envoy or pi-legion: it was given '$PACKAGE'" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
@@ -116,12 +123,11 @@ runs:
         fi
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}" >&2
 
-    # Over packages/claude-envoy, from the tree's root, the scan root, so each path the check
-    # reports and matches is the repository path the vendored client's exception names: the tree
-    # holds only what the step above laid out for this package. With a path argument the check
-    # reads no git repository there, and find lists every file below it, a dot directory's
-    # (.codex-plugin) included. By the script's path behind $GITHUB_WORKSPACE, the one form of it
-    # check-release-credentials.sh classes as no dependency code wherever a step runs.
+    # Claude and Codex keep the path the vendored client's exception names; each Pi plugin keeps
+    # its own, which the audited upstream exceptions name. With a path argument the check reads
+    # no git repository there, and find lists every file below it, dot directories included. By
+    # the script's path behind $GITHUB_WORKSPACE, the one form check-release-credentials.sh
+    # classes as no dependency code.
     - name: Check the packed files name nothing private
       shell: bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VW227bOBB951dMZTmOslFiu4ugsaO02cIpghptgbZ7S4OAlkYWEYnUklQudfzvO6RsNS26WMCQKHLmzJkr3Xt2uBDy0BTMoIUYG4b3tdIW5q+vz+bz5DVjmcDdCFYMANNCQZCKuFTLOFVVxWU2gXAUwOnO2J3fCwtBuBrHo3XA1oyl3CCEq1G8BiEZz7K44uYGHgG1VpreS62amt5SWZEiLe64lkIuI6jMMhnBdMpQZlspjZW6RcKwaYG6lXEiexEQSQgG3tQAhHGAwGHDEYjWnRYWTQBjj2l4ytJkMglHkOok3K21kDaHwRc9iKDMkwEbMFOI3DKSTbfuJ+GIXu0+QE4e3JNf0CefUx3Qs8zd81UwhUyRBECR9Dvw/nD8p+N4H0SgE398V4gSoY0SOqi9gI7JnekU6Jnzkk5o7fh2mEDaoQ5X2O976XVYOGor7HnttRfKlES/QCfrln6HcmKSAQyYI19vIFv7tbN/eRb/zeOvV3sJmb8h0LrfT/bWGz43Sbxl06ndeNqXz7aKXSrqLg9vZ38lv5/NP8/a6G/1KbCuWOreXrIOYAL7DjMJ09CEZBnBJPvMk3abkwnrwacC4cVxvHiwCLnmFYJL7jbJVWMsGMsfYIGluoO5kM09fLj4MLv+7fM57P46PD4Cp2uiAyYp6bQzPIKYCrSXrqOIXRIdGUC8tHAEV/D42LpiyWqtVY3aCjTANYJVCkoll74GiGJbXeQeEzk4GKrMAK6mQLqS3OrBH8IWkGcwhLRUBrN9WHBTwFLcEmSB3NWoAXUnQTW2bizUoib3jNfZ9356qTvVlPTkVNFkG29RHxD+CqxuEJ6f7AynsIbx6WGGt4eyKcvOi5RLlwvtQJxHFRrDlzhxEZMZ10RAOruUs5Zh4HmfgUFphcSSYoAGteNrNRcldSnMzwmLmnNZdFkwzcJYYRsrlKT6Iknp7ZGypbgBv1Uig48Xb1xiHPeKMuFdi1OgnEj4BUZRBDs77bg5cKuUW/jmU9Rqrar+wbqro8rx9dGndOLaZ9Gn81sWfDN03WjomFL2CN8Zj+EoiiIv/K0t/edeP2rbrP/S9cNm72W3+WQ32vSpSIablauTheuUn9i3FExn/zmtFTE5Ixa2GUVPGt5BEb0FnMBo/AJeUhlNwH8dj+lLUMx2BZzCMKL9UbS13w2B//d8EzQQUae98WbTrQ6C1OAybeyVi3Uutv2KjNY5ReH1xfX8/Zvrj59mH64/vX87e3d9fjGfxeu2K+KvZDd/mpDt1O2bL3LghujTi8SBNtLdSpZZYm+1ozoYxsc8zgc0eU8cWvTTAv85kYTkN1eS3UytFs1NLZt0o8mXkKVo4D/wfPxkEvwnLEUa21lXKGpPUqIBhNrbKvAe0oJrnlrUJqD5+32gPl68e0sh6vkib28pig+14UI1MkPX9xrjTKVNRZ3oeLuBYx5MystySrcRluU2khQDMHVJw4F+iwegJsUDgj6ra3RXtWtEI+SNF5R+gFIe6QryBxbrgdkAGm+LRlI3Htor26p9d2ulBVVbO4uwqu3DAfMtehqEdMWenMzen/+YF++ZGwA/+p6QCmN0FVua8WFKK2NVvf17YdwBIzz2LyPVYJ6qCAAA >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec >&2;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/2 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash --noprofile --norc -e -o pipefail $0" {0}
       working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree
@@ -129,5 +135,6 @@ runs:
         PRIVATE_NAME_SCAN_ROOT: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree
         PRIVATE_NAME_TERMS: ${{ inputs.private-name-terms }}
         PRIVATE_NAME_PUBLIC_ONLY: ${{ inputs.public-only }}
+        SCAN_PATH: packages/${{ inputs.package == 'codex-envoy' && 'claude-envoy' || inputs.package }}
       run: |
-        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy
+        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$SCAN_PATH"

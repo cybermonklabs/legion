@@ -18,10 +18,6 @@
 # whose jobs all skipped reaches no verdict: the merge job runs only where a shard, an alone leg or
 # the layout job ran, and reading one fails a leg that owed a blob report and uploaded none.
 #
-# They are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
-#
 # It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
 # run. The third of the job's failures, a leg that owed a blob report and uploaded none, is
 # reading one's, where it is found.

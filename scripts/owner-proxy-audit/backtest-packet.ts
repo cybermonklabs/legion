@@ -101,7 +101,7 @@ function replay(timeline: readonly unknown[], cut: number | null): Replayed {
  * read as of the cut, each GitHub item it names replayed to the cut, and the asks open at the cut
  * that wait on the owner in each project the item touches. The directory's name holds neither the
  * record nor the outcome: the judge's harness tells the judge its working directory, so only the
- * runner's own record maps a directory to its case. A part the live packet holds that the backtest
+ * backtest's own record maps a directory to its case. A part the live packet holds that the backtest
  * cannot hold to the cut (a cited ask, a pull request's coverage, an `ARCHITECTURE.md`) is named
  * in `skipped`, so the judge knows it lacks it. With `cut: false` every source is read as it stands
  * now, which only the dating control does. A part that cannot be read sets `excluded`.

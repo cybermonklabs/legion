@@ -41,10 +41,11 @@ for pair in "${envs[@]}"; do
   esac
 done
 root=$(cd "$here/../.." && pwd)
-# The Job's checkout may predate fetch-ci-tool.sh, so the runner takes the fetcher and its
-# runtime dependencies from tools.tar, with their repository-relative layout intact.
+# tools.tar holds the checkout that makes REF's tree and the runner with its port reporter. REF may
+# predate fetch-ci-tool.sh, so the runner takes the fetcher and its runtime dependencies from
+# tools.tar too, with their repository-relative layout intact.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-run.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
     .github/scripts/ci-log-guard.sh .github/scripts/ci-log-command.sh \
     .github/scripts/ci-log-command .github/scripts/ci_log_command.py .github/ci-tools.yaml
@@ -237,14 +238,25 @@ jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and len
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
-result=0
+result=0 skipped=()
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
   printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
-  [ "$job_verdict" = PASS ] || result=1
+  case "$job_verdict" in
+    PASS) ;;
+    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    *) result=1 ;;
+  esac
 done < "$out/verdict.tsv"
-if [ "$result" = 0 ]; then echo 'VERDICT pass'; else echo 'VERDICT fail'; fi
+# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
+# verdict names it apart, with an exit of its own.
+if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+case "$result" in
+  0) echo 'VERDICT pass' ;;
+  4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;
+  *) echo 'VERDICT fail' ;;
+esac
 finished=true
 exit "$result"

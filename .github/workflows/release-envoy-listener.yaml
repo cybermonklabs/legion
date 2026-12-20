@@ -28,6 +28,7 @@ on:
       - "packages/claude-envoy/package.json"
       - "packages/test-fixtures/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
@@ -38,6 +39,7 @@ on:
       - "tools/pinned/go-licenses/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
+      - ".github/scripts/check-intake-receiver-image.sh"
       - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
     inputs:
@@ -111,8 +113,8 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker_push, image_index, attest, release_publish and the worker's three jobs would all
-          # read.
+          # docker_push, image_index, attest, release_publish, the worker's three jobs and the
+          # receiver's three jobs would all read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
           {
@@ -432,6 +434,71 @@ jobs:
       IMAGE_ARTIFACT: merge-window-image-digest
     steps: *push_steps
 
+  # why: .github/ci-notes/release-envoy-listener.md#the-receiver-image
+  intake_receiver_docker:
+    name: intake receiver docker (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: envoy-intake-receiver
+      OCI_ARTIFACT: intake-receiver-image-oci
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - name: Build the receiver image for its smoke check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-receiver.Dockerfile
+          load: true
+          provenance: false
+          build-args: LEGION_COMMIT=${{ github.sha }}
+          tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
+      - name: List files and check the receiver entrypoint
+        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - name: Export the tested receiver image with provenance
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/intake-receiver.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - *record_archive_digest
+      - *upload_archive_digest
+      - *upload_archive
+      - *image_credential_tripwire
+
+  intake_receiver_push:
+    name: intake receiver push (${{ matrix.arch }})
+    needs: [intake_receiver_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: *push_platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+      OCI_ARCHIVE: envoy-intake-receiver
+      OCI_ARTIFACT: intake-receiver-image-oci
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+    steps: *push_steps
+
   # why: .github/ci-notes/release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
   image_index:
     # targets too: `needs` is not transitive.
@@ -510,6 +577,21 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
 
+  intake_receiver_index:
+    needs: [intake_receiver_push, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+      IMAGE_ARTIFACT: intake-receiver-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps: *index_steps
+
   # why: .github/ci-notes/release-envoy-listener.md#what-the-image-attestation-proves-and-why-attest-stays-in-this-file
   attest:
     # targets too: `needs` is not transitive.
@@ -541,6 +623,20 @@ jobs:
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-merge-window
           subject-digest: ${{ needs.merge_window_index.outputs.digest }}
+
+  intake_receiver_attest:
+    needs: [intake_receiver_index, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
+          subject-digest: ${{ needs.intake_receiver_index.outputs.digest }}
 
   # why: .github/ci-notes/release-envoy-listener.md#what-release_build-builds-and-why-it-decides-the-version
   release_build:
@@ -621,7 +717,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
+          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', 'tools/pinned/go-licenses/go.mod', 'tools/pinned/go-licenses/go.sum', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
       # why: .github/ci-notes/release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory
       - name: Build agent-secrets binaries
         if: steps.version.outputs.skip != 'true'
@@ -741,12 +837,13 @@ jobs:
   # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-does-and-what-it-runs
   release_publish:
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [attest, build, dispatch_grant, image_index, merge_window_attest, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets]
     # always(), so a skipped release_build does not skip this job; each job it reads is tested.
     if: >-
       always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
       needs.build.result == 'success' && needs.image_index.result == 'success' &&
       needs.attest.result == 'success' && needs.merge_window_attest.result == 'success' &&
+      needs.intake_receiver_attest.result == 'success' &&
       needs.targets.result == 'success'
     concurrency:
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-queues-every-run

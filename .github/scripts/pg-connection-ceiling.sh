@@ -12,13 +12,16 @@
 # Usage: pg-connection-ceiling.sh <container>
 #   container  the service container id (${{ job.services.postgres.id }})
 #
-# It holds no number of its own: internal/dispatch/store/cmd/connections prints
+# It holds no number of its own: //packages/envoy/internal/dispatch/store/cmd/connections prints
 # testlimits.FullSizeServerConnections, and this script adds only the server's own
-# superuser_reserved_connections. The server's max_connections is on its command line, which
-# .github/scripts/postgres-service-settings.sh writes for every CI Postgres service, so this
-# script changes nothing: it reads `show max_connections` and fails, naming both numbers, when
-# the server allows less than the lane needs. A command-line setting outranks `alter system`, so
-# an alter and a restart here could not raise it; the fix for that failure is the command line.
+# superuser_reserved_connections. Bazel builds and runs that program (`bazel run --config=ci`,
+# after setup-bazel, so a leg takes it from the remote cache), not the runner's go, which would
+# compile it and its modules into the job's Go caches. The server's max_connections is on its
+# command line, which .github/scripts/postgres-service-settings.sh writes for every CI Postgres
+# service, so this script changes nothing: it reads `show max_connections` and fails, naming both
+# numbers, when the server allows less than the lane needs. A command-line setting outranks
+# `alter system`, so an alter and a restart here could not raise it; the fix for that failure is the
+# command line.
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
@@ -27,7 +30,17 @@ container=${1:?the service container id}
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$repo_root/.github/scripts/ci-log-guard.sh"
-server=$(cd -- "$repo_root/packages/envoy" && ci_log_guard_stderr go run ./internal/dispatch/store/cmd/connections)
+target=//packages/envoy/internal/dispatch/store/cmd/connections
+server=$(cd -- "$repo_root" && ci_log_guard_stderr bazel run --config=ci "$target") || {
+  { printf '%s' "pg-connection-ceiling: bazel run --config=ci $target failed, so the connections the suite needs are unknown" | ci_log_command error || exit "$?"; }
+  exit 1
+}
+case $server in
+  '' | *[!0-9]*)
+    { printf '%s' "pg-connection-ceiling: $target printed '${server}', which is no number" | ci_log_command error || exit "$?"; }
+    exit 1
+    ;;
+esac
 reserved=$(docker exec "$container" psql -U postgres -Atc "select current_setting('superuser_reserved_connections')")
 want=$((server + reserved))
 allowed=$(docker exec "$container" psql -U postgres -Atc "show max_connections")

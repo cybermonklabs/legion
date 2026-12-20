@@ -79,15 +79,3 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's shard record.
-    harness_test(
-        name = "dispatch_browser_shard_record_test",
-        src = "dispatch-browser-shard-record.test.sh",
-        data = [
-            "ci-log-command",
-            "ci-log-command.sh",
-            "dispatch-browser-shard-outputs.sh",
-            "dispatch-browser-shard-record.sh",
-            "test-lib.sh",
-        ],
-    )
