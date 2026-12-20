@@ -102,6 +102,11 @@ dispatch_readme_revisions = repository_rule(
     doc = "The servers dispatch-readme-guard compares below the working tree, as the target :builds (revisions.sh).",
 )
 
+# Before the revision builds became actions, the guard's processes held 1,864 MB at once in
+# run 50592398535's test-arm64 (1), 06:50:04Z. Reserve that peak with a tenth more for each build.
+def _revision_build_resources(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2100}
+
 def _dispatch_revision_build_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     binary = ctx.actions.declare_file(ctx.attr.key)
@@ -118,6 +123,7 @@ def _dispatch_revision_build_impl(ctx):
         execution_requirements = {"block-network": "1"},
         mnemonic = "DispatchRevisionBuild",
         progress_message = "Building envoy-dispatch from tree %s for %%{label}" % ctx.attr.key[:12],
+        resource_set = _revision_build_resources,
     )
     return [DefaultInfo(files = depset([binary]), runfiles = ctx.runfiles(files = [binary]))]
 
