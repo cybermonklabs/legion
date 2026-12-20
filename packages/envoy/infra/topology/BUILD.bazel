@@ -10,6 +10,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natscred",
@@ -44,6 +45,7 @@ go_test(
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -56,6 +58,7 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -68,6 +71,7 @@ go_test(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -80,6 +84,7 @@ go_test(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -92,6 +97,7 @@ go_test(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -104,6 +110,7 @@ go_test(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -116,6 +123,7 @@ go_test(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -128,6 +136,7 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -140,6 +149,7 @@ go_test(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -152,6 +162,7 @@ go_test(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -164,6 +175,7 @@ go_test(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/infra/core",
+            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
