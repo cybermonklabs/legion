@@ -399,8 +399,8 @@ pulling the image. For that, prepare needs both `DISPATCH_E2E_PG_BIN`, an
 absolute path, and `DISPATCH_E2E_PG_BIN_IMAGE`, which must name the pinned image,
 with `DISPATCH_E2E_PG_IMAGE` unset or empty. Prepare checks the image the runner
 names, not the programs themselves: the runner must give the image's own
-PostgreSQL, run on that image's C library, locale and time zone, since
-`initdb` takes its locale from its environment.
+PostgreSQL, run on that image's C library and locale, since `initdb` takes its
+locale from its environment.
 `//packages/dispatch:e2e_visual` is no such target: it runs Playwright inside the
 pinned browser container under Docker, and `e2e/visual-run.sh` stops by name on a
 machine with no `docker`.
