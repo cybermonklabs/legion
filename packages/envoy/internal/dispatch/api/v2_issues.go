@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1147,8 +1148,8 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
-	if query.At != noCommitNamed && !resultCommitSHA.MatchString(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 lowercase hex characters")
+	if query.At != noCommitNamed && !commitid.Valid(query.At) {
+		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
