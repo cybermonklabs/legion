@@ -207,6 +207,30 @@ func TestTheAssigneeRecordsAnAcceptanceOfAPullRequest(t *testing.T) {
 	}
 }
 
+// A personal token proves no session of its own, so the agent acting with it names its session in
+// the body's actor, as on every person-scope route that decodes one (actSessionFromBody): alice's
+// agent's acceptance with the actor alice-agent and no ?session= records her as its maker acting
+// through alice-agent.
+func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "Accepted by an agent its body names")
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "acceptor", "scopes": []string{"person"}}, "alice")
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint alice's token: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[agentTokenResponse](t, minted).Token
+	id := uuid.NewString()
+	body := withFields(acceptanceBody(), map[string]any{"actor": map[string]any{"kind": "session", "id": "alice-agent"}})
+	if written := agentRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body, token); written.Code != http.StatusOK {
+		t.Fatalf("her agent's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	if maker := madeByOf(t, database, issue, id); maker.Kind != "user" || maker.ID != "alice" || maker.Act == nil || maker.Act.Session != "alice-agent" {
+		t.Fatalf("her agent's run was made by %s, want alice acting through alice-agent, the session its body names", asJSON(t, maker))
+	}
+}
+
 // An acceptance is the assignee's alone, and hers only of a run she made: another person, a run of
 // another role, a run the daemon made, the rating route and an issue with no assignee are each
 // refused, and the daemon's own write of its acceptance still lands.
