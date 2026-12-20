@@ -303,7 +303,12 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
       rfl
     · have e := (h.1 hr).1 hok
       subst e
-      rfl
+      -- while a task verifies the rejoin is the wait for it, which writes one task's wait
+      by_cases hv : aTaskVerifies X.s.tasks = true
+      · rw [rejoinedFrom_verifying X k hv]
+        rcases waitVerifying_cases X k with e | ⟨-, e⟩ <;> rw [e]
+      · unfold rejoinedFrom
+        simp only [hv, Bool.false_eq_true, ↓reduceIte]
   · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
     · have hM := h.2.1 hm
       unfold MovedStep at hM

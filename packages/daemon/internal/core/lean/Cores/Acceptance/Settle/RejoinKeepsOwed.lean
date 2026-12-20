@@ -59,8 +59,11 @@ theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed
   have hX2 : X 2 = rejoinedFrom (X 1) 1 := (h1.1 (Or.inl (by decide +kernel))).1 (by decide +kernel)
   have hown : (X 0).s.owed = rejoinOwedCase.s.owed := by unfold Keeps3 at hK; rw [hK]
   have hid : ((X 0).s.tasks.getD 1 default).id = "a" := by rw [ht]; decide +kernel
+  -- no task of the case verifies, so the rejoin is the rejoin, not the wait for a verifying
+  have hv : aTaskVerifies (X 0).s.tasks = false := by rw [ht]; decide +kernel
   rw [← hend, hX2, hX1]
   unfold rejoinedFrom
+  simp only [hv, Bool.false_eq_true, ↓reduceIte]
   dsimp only
   rw [hown, hid]
   decide

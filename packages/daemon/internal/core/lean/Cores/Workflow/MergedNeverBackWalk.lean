@@ -1114,14 +1114,17 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
     unfold lackingStep
     split
     · rename_i hc
-      simp only [Bool.and_eq_true] at hc
-      have hm : onMain t = false := by
-        have := hc.1
-        unfold returnsLacking at this
-        simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
-        exact this.1.1.2
-      have hm' := MergedNeverBack.onMain_at hq ht hm
-      exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
+      split
+      -- while a task verifies the pass holds the task: the wait writes only its wait
+      · exact ⟨KeepsMerged.waitVerifying hp, KeepsMerged.waitVerifying hq⟩
+      · simp only [Bool.and_eq_true] at hc
+        have hm : onMain t = false := by
+          have := hc.1
+          unfold returnsLacking at this
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+          exact this.1.1.2
+        have hm' := MergedNeverBack.onMain_at hq ht hm
+        exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
     · split
       · rename_i _ hc
         have hm : onMain t = false := by
@@ -1567,10 +1570,13 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
-      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨hi, -⟩
+      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | heq | ⟨hi, -⟩
       · rw [heq]
         exact ⟨r, hR, hDmono, hy, fun u hu hud =>
           hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+      -- while a task verifies the rejoin holds the task: the wait writes only its wait
+      · rw [heq]
+        exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
       · rw [SettleAttest.rejoin_noop y _ hok']

@@ -63,7 +63,7 @@ theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD
   rw [rejoin_full st ti hi hok]
   unfold rejoinedFrom
   simp only [hv, Bool.false_eq_true, ↓reduceIte]
-  exact ⟨rfl, rfl⟩
+  refine ⟨?_, ?_⟩ <;> first | trivial | rfl
 
 theorem decisionHeld_default : decisionHeld default = false := by decide
 
