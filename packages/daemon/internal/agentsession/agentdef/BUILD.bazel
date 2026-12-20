@@ -26,5 +26,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/envoy/agentloop",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
