@@ -278,9 +278,10 @@ const (
 	// windowReconcileLease is the lease every complete pass and every refresh between them runs
 	// under.
 	windowReconcileLease = "merge-window-reconcile"
-	// windowPassTimeout bounds one complete Pass and one Refresh, on the reconcile's clock: the 4
-	// minutes either must stay within.
+	// windowPassTimeout bounds one complete Pass and one Refresh, on the reconcile's clock.
 	windowPassTimeout = 4 * time.Minute
+	// Leave the rest of the pass or refresh for repository and event reads.
+	windowMergeableTimeout = time.Minute
 	// windowWakeGap is the default least time from the start of one pass or refresh to the start
 	// of the next, whatever woke it: with a zero interval the moves of a busy queue fold into one
 	// read every two seconds. A nonzero interval replaces this gap (Run).
@@ -397,8 +398,8 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 }
 
 // Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
-// candidates, oldest dedicated read time first (readStaleMergeability). It then reads what events
-// and issue links left due between complete passes, in this order:
+// candidates, the stalest of their last read and last repair attempt first (readStaleMergeability).
+// It then reads what events and issue links left due between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -446,7 +447,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var errs []error
 	var cost windowPassCost
 	var stopped []string
-	if err := r.readStaleMergeability(ctx, &cost); err != nil {
+	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 		errs = append(errs, err)
 	}
 	for i, full := range r.repos {
@@ -667,17 +668,16 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass first reads at most windowMergeableReads stale mergeability candidates, oldest dedicated
-// read time first (readStaleMergeability), then reads every repository once, within windowPassTimeout
-// on the reconcile's clock. A failed read of one repository, a rate limit's included, ends that
-// repository's read alone, and the pass
-// goes on to the next: GitHub budgets each installation of the App apart, its GraphQL points as
-// well as its REST calls (githubapp.GraphQLInstallationScope), so a limit met on one repository's
-// installation says nothing of another installation's, and the reads of a repository whose
-// installation the limit does cover are held by githubapp's shared ledger before any is sent.
-// Only the pass's deadline or a cancellation ends the pass. Its error names each repository whose
-// read failed. Every call it makes to GitHub is counted under the window's caller
-// (mergewindow.GitHubCaller).
+// Pass reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
+// at each refresh. It gives the first turn to the repository whose last first turn was longest
+// ago, from a shared record, so a repository started near a deadline still gets a full first turn
+// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
+// Where the order cannot be read, the repositories are read in configuration order. The reads
+// remain sequential and share one GraphQL pace. A failure does not stop another unless the
+// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
+// started. Each repository logs its result and failed stage; every call is counted under the
+// window caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -687,15 +687,32 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	start := r.clock.Now()
 	var cost windowPassCost
 	var errs []error
-	if err := r.readStaleMergeability(ctx, &cost); err != nil {
-		errs = append(errs, err)
+	repos, err := r.repositoriesByAttempt(ctx)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("order merge window repositories: %w", err))
+		repos = r.repos
 	}
-	for _, full := range r.repos {
+	for i, full := range repos {
+		if ctx.Err() != nil {
+			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
+				"stage", "not started", "error", ctx.Err(), "wall", time.Duration(0))
+			errs = append(errs, fmt.Errorf("merge window %s: not started: %w", full, ctx.Err()))
+			continue
+		}
+		if _, err := r.pool.Exec(ctx, `
+			insert into merge_window_reconcile_attempts (repo, attempted_at, first_at)
+			values ($1, clock_timestamp(), case when $2 then clock_timestamp() end)
+			on conflict (repo) do update set attempted_at = excluded.attempted_at,
+				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
+			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
+		}
 		if err := r.repository(ctx, full, &cost); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		}
-		if ctx.Err() != nil {
-			break
+	}
+	if ctx.Err() == nil {
+		if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	r.logUnread(&cost)
@@ -707,9 +724,33 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// repositoriesByAttempt orders repositories by their shared last first-turn time, with those
+// never first in configuration order. The reconcile lease covers the read and attempt writes,
+// so a later replica continues the rotation.
+func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		select configured.repo
+		from unnest($1::text[]) with ordinality as configured(repo, position)
+		left join merge_window_reconcile_attempts attempts on attempts.repo = configured.repo
+		order by attempts.first_at nulls first, configured.position`, r.repos)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // repository reads one repository completely, and records the read in
 // merge_window_repositories only once every step of it has succeeded.
-func (r *WindowReconcile) repository(ctx context.Context, full string, cost *windowPassCost) error {
+func (r *WindowReconcile) repository(ctx context.Context, full string, cost *windowPassCost) (err error) {
+	stage := "repository setup"
+	begin := r.clock.Now()
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w", stage, err)
+		}
+		r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", err == nil,
+			"stage", stage, "error", err, "wall", r.clock.Now().Sub(begin))
+	}()
 	repo, err := settingRepo(full)
 	if err != nil {
 		return err
@@ -720,6 +761,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	stage = "queue"
 	queue, ok, err := r.readQueue(ctx, repo, cost)
 	if !ok {
 		return err
@@ -727,29 +769,48 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
+	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
 		return err
 	}
 	// Read previously owed attributions before a new head repair can discover an incomplete one.
+	stage = "linked heads"
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
 		return err
 	}
+	stage = "open pull requests"
 	seen, err := r.readOpen(ctx, repo, cost)
-	if _, limited := githubapp.AsRateLimit(err); seen == nil || limited || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		return err
+	}
+	if _, limited := githubapp.AsRateLimit(err); seen == nil || limited {
 		return err
 	}
 	// A list that went on past a pull request whose read failed still reads the retained pull
 	// requests, so one that fails on every pass keeps none of them unread; the repository's read
 	// still fails, and read_at stays at its last complete read.
-	if retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost); err != nil || retainedErr != nil {
+	retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost)
+	if err == nil && retainedErr != nil {
+		stage = "retained pull requests"
+		return retainedErr
+	}
+	if err != nil {
+		if retainedErr != nil {
+			retainedErr = fmt.Errorf("retained pull requests: %w", retainedErr)
+		}
 		return errors.Join(err, retainedErr)
 	}
+	stage = "code owners and changed files"
 	if err := r.readCodeOwners(ctx, repo, queue.base, rules, cost); err != nil {
 		return err
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
 	// push could still make it one.
+	stage = "prune checks"
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_checks c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
@@ -758,6 +819,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		full, queue.started, windowReplayHorizon); err != nil {
 		return err
 	}
+	stage = "record repository"
 	return r.writeRepository(ctx, full, queue, rules, prior)
 }
 
@@ -811,6 +873,9 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	}
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("installation token before POST /graphql: %w", err)
+		}
 		return started, err
 	}
 	begin := r.clock.Now()
@@ -826,10 +891,14 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		cost.points += points
 	}
 	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
+		waitErr = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
+		if err != nil {
+			return started, errors.Join(fmt.Errorf("POST /graphql: %w", err), waitErr)
+		}
 		return started, waitErr
 	}
 	if err != nil {
-		return started, err
+		return started, fmt.Errorf("POST /graphql: %w", err)
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
@@ -1399,6 +1468,9 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		var answered windowRepo
 		switch {
 		case err != nil:
+			if ctx.Err() != nil {
+				err = fmt.Errorf("read pull requests %v: %w", batch, err)
+			}
 		case data.Repository == nil:
 			err = errors.New("the direct read answered no repository")
 		default:
@@ -1598,6 +1670,9 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	}
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
 		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
+		}
 		return nil, err
 	}
 	if data.Repository == nil {

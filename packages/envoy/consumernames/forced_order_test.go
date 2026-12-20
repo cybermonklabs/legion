@@ -115,9 +115,11 @@ func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) for
 	return held
 }
 
-// protocolLed bounds how long anEnsureWhoseHeldCandidateReadsAbsent waits for its held candidate
-// to be applied.
-const protocolLed = 60 * time.Second
+// preferredAnswersUnled bounds anEnsureWhoseHeldCandidateReadsAbsent's read of its held candidate
+// while every vote of the candidate's group is held: nats-server v2.15.4's preferred member of a
+// new group with no leader answers the consumer's info only until the group's node is
+// lostQuorumInterval old (jetstream_api.go:5729, raft.go:333), and no member answers it after.
+const preferredAnswersUnled = 10 * time.Second
 
 type pullReadiness struct {
 	Server   string
@@ -396,30 +398,48 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 // consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
 // ends at its bound, its info answers not found, and Ensure retires it and reserves a fresh
 // candidate. The holds are released at that reservation (Config.Reserved, before the fresh
-// candidate's create is sent), so the held candidate is applied after all, beside the fresh one.
-// Ensure answers the fresh candidate; the held one stays retired while the server holds it, until
-// Cleanup deletes it and drops it from the record, after which the stream holds no consumer of the
+// candidate's create is sent), so the held candidate is applied after all, beside the fresh one,
+// and the votes of its Raft group are held there on every copy but the candidate's
+// (testnats.VoteRequest), so it has no leader. Ensure answers the fresh candidate; the held one
+// stays retired while the server holds it, until Cleanup deletes it, once its votes are released
+// and it is led, and drops it from the record, after which the stream holds no consumer of the
 // logical name that the record does not name; and the fresh one delivers every message from the
-// start the first create was given. The control: the server answers the held candidate's info
-// "not found" when the fresh one is reserved, so the retirement followed that answer.
+// start the first create was given. The controls: the server answers the held candidate's info
+// "not found" when the fresh one is reserved, so the retirement followed that answer; and while its
+// votes are held the held candidate answers its info with no leader, the moment in which a delete
+// would be applied and never answered.
 func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []uint64, holds []*testnats.Hold) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	const logical = "ses-unled"
 	names := r.live.names("p1")
 	held, fresh := "", ""
+	var votes []*testnats.Hold
 	names.cfg.Reserved = func(ctx context.Context, _ string, op Op) error {
 		if held == "" {
 			held = op.Candidate
 			return nil
 		}
 		fresh = op.Candidate
+		group := ""
 		for _, hold := range holds {
 			event := hold.Reached(t)
 			t.Logf("held %s", event)
 			if event.Consumer != held {
 				t.Fatalf("a hold parked the apply of %s, want the first candidate %s's on every member", event.Consumer, held)
 			}
+			if group == "" {
+				group = event.Group
+			}
+			if event.Group == "" || event.Group != group {
+				t.Fatalf("the apply of %s gives it the Raft group %q, want the one group %q on every member", held, event.Group, group)
+			}
+		}
+		// No member has made the held candidate's Raft group while its apply is parked, so these
+		// holds are armed before the group's first vote: one on each copy but the candidate's, which
+		// keeps the group from electing a leader until they are released.
+		for range holds[1:] {
+			votes = append(votes, r.Hooks.Hold(testnats.VoteRequest, testnats.RaftGroup(group)))
 		}
 		if _, err := r.live.js.Consumer(ctx, testStream, held); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, jetstream.ErrConsumerNotFound)
@@ -427,6 +447,23 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 		for _, hold := range holds {
 			hold.Release()
 		}
+		for _, vote := range votes {
+			t.Logf("held %s", vote.Reached(t))
+		}
+		// Control: the order run 50493234252 fell into, its test-arm64 leg 11 hung on. While the
+		// group has no leader its preferred member answers the held candidate's info
+		// (jsConsumerInfoRequest, nats-server v2.15.4 jetstream_api.go:5725-5741), and no member
+		// answers its delete (processClusterDeleteConsumer, jetstream_cluster.go:8279-8283).
+		answer, cancel := context.WithTimeout(ctx, preferredAnswersUnled)
+		defer cancel()
+		consumer, err := r.readConsumer(answer, testnats.NewReadLimit(), held)
+		if err != nil {
+			t.Fatalf("control: the info of the held candidate %s while its group's votes are held = %v, want an answer with no leader", held, err)
+		}
+		if info := consumer.CachedInfo(); led(r.live.conn, info) {
+			t.Fatalf("control: the held candidate %s answered led by %s while its group's votes are held, want no leader", held, info.Cluster.Leader)
+		}
+		t.Logf("control: the held candidate %s answered with no leader while its group's votes are held", held)
 		return nil
 	}
 	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
@@ -437,21 +474,15 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	if fresh == "" || sel.Record.Current != fresh {
 		t.Fatalf("Ensure answered %s, want a fresh candidate reserved in place of the held %s (reserved %q)", sel.Record.Current, held, fresh)
 	}
-	// Each read is sent again while no member answers it (readConsumer), and the whole wait ends at
-	// protocolLed: nats-server 2.15.4 answers a CONSUMER.INFO of a consumer whose new group has no
-	// leader yet from no member, which is the window this loop polls in.
-	led, cancel := context.WithTimeout(ctx, protocolLed)
-	defer cancel()
-	reads := testnats.NewReadLimit()
-	for {
-		if _, err = r.readConsumer(led, reads, held); err == nil {
-			break
-		}
-		if led.Err() != nil {
-			t.Fatalf("the held candidate %s was not applied within %s of the release: %v", held, protocolLed, err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	// Only the candidate's leader answers Cleanup's delete (processClusterDeleteConsumer, nats-server
+	// v2.15.4 jetstream_cluster.go:8279-8283): a delete sent while the group has none is applied and
+	// never answered, and Cleanup waits for its answer to the test's own bound, as run 50493234252
+	// did for 7m53s. So the row lets the group vote, and deletes the candidate once it is led, not
+	// once it answers, which its preferred member does with no leader.
+	for _, vote := range votes {
+		vote.Release()
 	}
+	r.awaitLed(t, held)
 	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || !slices.Contains(record.Retired, held) {
 		t.Fatalf("the record while the server holds %s = %+v, %v; want current %s and %s retired", held, record, err, fresh, held)
 	}

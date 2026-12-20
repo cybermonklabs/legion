@@ -42,7 +42,22 @@
 // An [Identity] consists of the file name without its directory and the SHA-256 of its
 // whole text in lower-case hex. [Migration.RecordedIdentity] uses the file's own identity
 // if it has no replaces lines; otherwise it uses the first line's identity, the version's
-// first file. The applied checksum is still that of the file that actually ran.
+// first file. The applied checksum is that of the file that ran ([Migration.AppliedChecksum]),
+// but where its store names an earlier text of the version whose statements the file's are.
+//
+// A comment edit of a shipped file changes no statement, so a database that applied the edit
+// holds what one that applied the earlier text holds. A release before the edit cannot name the
+// edit's text, so it would refuse a database the edit's runner created from empty, as a rolling
+// update, a rollback and the two-build checks need it to boot on, if that runner recorded the
+// edit's own text. So each store's runner records, for its embedded set, the earlier text its
+// [EarlierTexts] names ([RecordEarlierTexts], [Migration.AppliedAs]), a text the file's replaces
+// lines name, and every release whose file is that text, or names it, accepts the row. A runner
+// holds only the checksums its replaces lines name, not those texts, so the store says which text
+// has the file's statements. Dispatch's pre-merge check refuses an edit of a landed migration that
+// changes a statement (StatementRule, below), so its runner records each edited file's first text,
+// but for the few files edited in a statement before that rule, which it lists with the earliest
+// text of their chain whose statements they hold. The broker's check keeps the replaces rule
+// alone, so its runner records a file's own text but where it lists an earlier one.
 //
 // Under the runner's advisory lock, the runner creates the version table if missing.
 // [EnsureIdentityColumns] reads the existing columns before adding any missing ones in

@@ -397,7 +397,7 @@ const pendingRestoreName = "20261120004317_events_created_at.up.sql"
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()
 	ctx := testwait.Context(t)
-	migrations, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
+	migrations, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,8 +499,8 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 			t.Fatalf("read the version row after release: %v", err)
 		}
 		identity := pending.migration.RecordedIdentity()
-		if version != pending.migration.Version || name != identity.Name || checksum != identity.Checksum || applied != pending.migration.Checksum {
-			t.Fatalf("recorded (%d, %q, %q, %q), want the embedded (%d, %q, %q, %q)", version, name, checksum, applied, pending.migration.Version, identity.Name, identity.Checksum, pending.migration.Checksum)
+		if version != pending.migration.Version || name != identity.Name || checksum != identity.Checksum || applied != pending.migration.AppliedChecksum() {
+			t.Fatalf("recorded (%d, %q, %q, %q), want the embedded (%d, %q, %q, %q)", version, name, checksum, applied, pending.migration.Version, identity.Name, identity.Checksum, pending.migration.AppliedChecksum())
 		}
 		gate.mu.Lock()
 		build, restore, record, early := gate.buildConn, gate.restoreConn, gate.recordConn, gate.recordBeforeRelease
