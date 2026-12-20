@@ -155,7 +155,9 @@ func (state *startupState) prepareServer() {
 	}
 	if markerReconnected := state.markerReconnected; markerReconnected != nil {
 		converted := state.converted
+		// Woken loop: it reads the cutover marker again after each database or NATS reconnect.
 		go delivery.WatchFixedMarker(ctx, database.Pool, markerReconnected, state.storeConverted)
+		// Per-process worker.
 		go func() {
 			select {
 			case err := <-converted:

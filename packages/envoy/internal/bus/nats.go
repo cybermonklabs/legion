@@ -79,6 +79,7 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
@@ -433,6 +434,14 @@ func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
 }
 
+// WithRemoteNATSAuthorization supplies a trusted service's authorization to reach
+// its configured NATS servers. It is the typed counterpart of the environment
+// opt-in for Dial only; URL and credential checks remain unchanged. Never derive
+// this decision from request input. Without it, Dial keeps the environment policy.
+func WithRemoteNATSAuthorization(authorized bool) DialOption {
+	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
+}
+
 // WithStreamMessageReads has every KV bucket handle opened on the client's connection read a key
 // with a stream message get ($JS.API.STREAM.MSG.GET.KV_<bucket>), which the JetStream API answers,
 // in place of the direct get ($JS.API.DIRECT.GET.KV_<bucket>.>) nats.go sends for every bucket
@@ -614,9 +623,9 @@ func WithRequestWait(d time.Duration) ConnectOption {
 // the start at once (endsStart); without it, the constructor returns the error. A start in the
 // background (WithConnectInBackground) returns before it has connected, so it runs no check.
 //
-// cmd/listener's edge listener passes it, with its read of the stream (edgeStreamPresent): its grant
-// may only read the stream, so that read is its start's step on the stream, as the ensure is an
-// owning client's.
+// cmd/listener's edge listener and a host's listener pass it, with their read of the stream
+// (streamReader.present): their grants may only read the stream, so that read is the start's step
+// on the stream, as the ensure is an owning client's.
 func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
 }
@@ -1124,8 +1133,10 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(urls, environment); err != nil {
-		return nil, err
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(urls, environment); err != nil {
+			return nil, err
+		}
 	}
 	credential, err := credential(environment)
 	if err != nil {
@@ -1296,7 +1307,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			// it is, since only a refusal of the credential reaches here (credentialRefusal): a
 			// dial's prints as its class (connectTrying, natsconn.ConnectionError), and a start
 			// check's (WithStartCheck) is the server's refusal under the check's own words
-			// (cmd/listener's edgeStreamPresent). It goes through the connect's logger
+			// (cmd/listener's streamReader.present). It goes through the connect's logger
 			// (WithLogger), which without one writes where slog.Default() points (followsDefault).
 			opts.logger.Warn("envoy nats credential refused at start; trying again",
 				slog.String("name", opts.name),
