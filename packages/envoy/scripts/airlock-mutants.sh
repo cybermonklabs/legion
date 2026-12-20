@@ -48,7 +48,7 @@
 #   - a store mutant (store-*.patch, internal/cipher/store/testdata/mutants) is held to the same
 #     rule as a requests mutant against ./internal/cipher/store/, whose tests need the same
 #     Postgres: what the broker's own tables hold, the keys of the GitHub writes the proxy sends
-#     among it (migration 0064). Without a database it is UNKNOWN or SKIPPED as a requests mutant is.
+#     among it (migration 0065). Without a database it is UNKNOWN or SKIPPED as a requests mutant is.
 #   - every proxy, policy, requests and store mutant's named tests are run first on an unpatched copy of
 #     the tree, in each run they are held to, and must pass there. One that fails there - a
 #     database that refuses connections, a test already broken on the head - would read as a
