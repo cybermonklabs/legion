@@ -110,6 +110,8 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
@@ -184,6 +186,12 @@ runs it (the Bazel test `//.github/scripts:check_test_sleeps`). A sleep that sta
 its line. Run it from the repository root with `CI_COMPARISON_KIND=none
 .github/scripts/check-test-sleeps.sh`, or with `TEST_SLEEPS_BASE=<commit>` to compare the list
 with that commit's.
+
+When first widening the Dispatch-only list, `seed.txt` must equal the census of the exact
+base commit, and `sleeps.txt` must equal the merged tree's census.
+Recount after merging that base, keep existing reasons, and give each new or increased entry
+a reason grounded in its source before running the check against that same base.
+After the first expansion, both inventories keep their shrink-only rules.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -553,8 +561,10 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
 - **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
   as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
-  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
-  renders the role only under its input `hostUser: true`.
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Its user holds no stream's create or
+  update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the
+  server holds none, and opens only buckets it finds at the deployment's copies. The
+  `host:Listener` component renders the role only under its input `hostUser: true`.
 - **The fixed mode's marker gate.** The session consumers' connection and the main client, on
   which the durable is created and bound, each make no consumer call and no durable create,
   correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
@@ -563,8 +573,12 @@ are in [`consumernames/README.md`](consumernames/README.md).
   such read).
   - Every disconnect shuts the gate, and each reconnect reads the marker again.
   - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
-  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
-    `503 consumer_error` naming the marker.
+  - A read that fails keeps the gate shut and is read again.
+  - A registration that finds the gate shut, after a reconnect whose read has not answered yet or
+    while a failed read waits to run again, reads the marker on the current connection itself,
+    sharing a read another registration has out, within its own budget. It is answered once that
+    read opens the gate, and `503 consumer_error` naming the marker when the read fails, says the
+    cutover is done or does not answer within the budget.
   - At the start, a marker the listener cannot read makes the start wait rather than run fixed
     names unread.
   - A read the listener's user may not make is no marker, so the gate opens: the listener beside

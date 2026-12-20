@@ -24,11 +24,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -111,11 +113,36 @@ type Config struct {
 	// form names the directory it projects that role's Secret into, as the kubelet projects it at
 	// <RolesDir>/<role>/gh in a pod.
 	GHDir string
+	// WatchmanDir is the directory of the pod's watchman's socket, listener, statefile and log
+	// (serveWatchman); "" is WatchmanDir, which the worker image makes. A test names one of its own.
+	WatchmanDir string
 }
 
-// reconnectDelay is the pause between daemon connections. A lost connection never stops the
-// child: a daemon restart re-adopts the role process the launcher still owns.
-const reconnectDelay = time.Second
+// reconnectDelay is the pause after the first failure since start or the last accepted connection;
+// the end of that connection counts as a failure. Each later failure doubles the pause up to
+// reconnectCap, bounding the wait between dials while the daemon is away. A lost connection never
+// stops the child: a daemon restart re-adopts the role process the launcher still owns.
+const (
+	reconnectDelay = time.Second
+	reconnectCap   = 30 * time.Second
+)
+
+// reconnectPause is the pause after the nth failure since the daemon last accepted the role's
+// connection: reconnectDelay doubled for each failure before the nth, up to reconnectCap.
+func reconnectPause(n int) time.Duration {
+	pause := reconnectDelay
+	for i := 1; i < n && pause < reconnectCap; i++ {
+		pause *= 2
+	}
+	return min(pause, reconnectCap)
+}
+
+// redialClock is the part of clock.Clock that serveUntil reads and waits on between a role's
+// daemon connections.
+type redialClock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
 
 // Run serves launcher commands until ctx ends. A stopped child is reported, never restarted by
 // the launcher: the daemon owns generations and decides whether a new generation should start.
@@ -196,6 +223,14 @@ func Run(ctx context.Context, cfg Config) error {
 	// it listening, and a role is told its address only once it listens (metadataEnv). Its server
 	// is waited on with the roles below, as the test database's ticker is.
 	metadata := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
+	// The pod's watchman, jj's file monitor for the issue's workspace, started here, before any role
+	// starts and after the lock sweep's first pass, whose rule is that no process of the container
+	// holds a lock yet: watchman's first snapshot runs jj. No role start waits for it (watchman.go
+	// says why), and its loop is waited on with the roles below, as the test database's is.
+	sock, watching := serveWatchman(ctx, cfg, managers[0].log, pids)
+	for _, m := range managers {
+		m.watchmanSock = sock
+	}
 	// The pod's own test database, before any role starts: a role that starts at once finds the
 	// server serving its DSN (serveTestPG). Its ticker is waited on with the roles below, so Run
 	// returns with nothing of the launcher's still running.
@@ -234,6 +269,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// role's own --stop-grace, and the roles are given it whole.
 	<-trim
 	<-locks
+	<-watching
 	return ctx.Err()
 }
 
@@ -390,20 +426,37 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 }
 
 // serveUntil serves one role's daemon connections until ctx ends, reconnecting between them, and
-// stops that role's child when it does.
+// stops that role's child when it does. It pauses between them by reconnectPause, and logs the
+// failures as redial.Log asks: the first since the daemon last accepted a connection, each of
+// another text than the one before it, and else a line a minute that counts them. serve logs each
+// connection the daemon accepts.
 func (m *manager) serveUntil(ctx context.Context, address string) error {
+	clk := m.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	var failed redial.Log
 	for {
-		err := m.serve(ctx, address)
+		acknowledged, err := m.serve(ctx, address)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
 		}
-		m.logf("launcher: daemon connection: %v; reconnecting", err)
+		if acknowledged {
+			failed.Connected()
+		}
+		switch failed.Failed(clk.Now(), err) {
+		case redial.Failure:
+			m.logf("launcher: daemon connection: %v; reconnecting", err)
+		case redial.Still:
+			m.logf("launcher: daemon connection: %v; still failing, %d failures since %s; reconnecting",
+				err, failed.Failures(), failed.Since().UTC().Format(time.RFC3339))
+		}
 		select {
 		case <-ctx.Done():
 			m.stopActive()
 			return ctx.Err()
-		case <-time.After(reconnectDelay):
+		case <-clk.After(reconnectPause(failed.Failures())):
 		}
 	}
 }
@@ -432,11 +485,12 @@ func (m *manager) logf(format string, args ...any) {
 // the writer (applyAck). The commands are read by a goroutine of their own (commandQueue) and
 // handled here one at a time, in the order they arrived, so a stop that arrives while a start
 // waits for its role's gh files is read at once and ends that wait, whatever the daemon sent
-// between them.
-func (m *manager) serve(ctx context.Context, address string) error {
+// between them. It reports whether the daemon acknowledged the hello, and why the connection
+// ended.
+func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
-		return fmt.Errorf("dial %s: %w", address, err)
+		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
 	defer conn.Close()
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -448,16 +502,16 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
-		return fmt.Errorf("hello: %w", err)
+		return false, fmt.Errorf("hello: %w", err)
 	}
 	reader := shimwire.NewReader(conn)
 	frame, err := readFrame(reader)
 	if err != nil {
-		return fmt.Errorf("hello acknowledgement: %w", err)
+		return false, fmt.Errorf("hello acknowledgement: %w", err)
 	}
 	ack, ok := frame.(shimwire.LauncherHelloAck)
 	if !ok {
-		return fmt.Errorf("hello acknowledgement: got %T, want launcher_hello_ack", frame)
+		return false, fmt.Errorf("hello acknowledgement: got %T, want launcher_hello_ack", frame)
 	}
 	m.logf("launcher: connected to the daemon at %s as launcher %s (sandbox %s, role %s, pod %s)",
 		address, m.launcherID, m.cfg.Sandbox, m.role, m.cfg.PodUID)
@@ -488,7 +542,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 		m.mu.Unlock()
 	}()
 	if err := m.state(); err != nil {
-		return err
+		return true, err
 	}
 	// The kill reports of this role's processes go on this connection from here, after its state,
 	// or are dropped where the daemon behind it may not know them: a gVisor pod's launcher sends
@@ -523,7 +577,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	for {
 		next := commands.next()
 		if next.err != nil {
-			return fmt.Errorf("read command: %w", next.err)
+			return true, fmt.Errorf("read command: %w", next.err)
 		}
 		var answer shimwire.Frame
 		switch command := next.frame.(type) {
@@ -540,10 +594,10 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			go m.readWorkspace(ctx, writer, command)
 			continue
 		default:
-			return fmt.Errorf("command: got %T", next.frame)
+			return true, fmt.Errorf("command: got %T", next.frame)
 		}
 		if err := writer.WriteFrame(answer); err != nil {
-			return fmt.Errorf("answer %T: %w", answer, err)
+			return true, fmt.Errorf("answer %T: %w", answer, err)
 		}
 	}
 }
@@ -950,6 +1004,10 @@ type manager struct {
 	// stopAsked, where a test sets it, is called in credentialEnded once it found no stop and
 	// before it asks the connection's end: a case closes a stop there. Nil outside tests.
 	stopAsked func()
+	// clock, where a test sets it, is what serveUntil reads the time from and waits on between
+	// this role's daemon connections, so a case drives minutes of redials without waiting them.
+	// Nil outside tests, which is clock.Real.
+	clock redialClock
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is
@@ -968,6 +1026,9 @@ type manager struct {
 	// metadataAddress is the address this launcher serves the pod-local metadata endpoint at, which
 	// every generation it starts is told (metadataEnv); "" when it serves none.
 	metadataAddress string
+	// watchmanSock is the socket of the pod's watchman, which every generation this launcher starts
+	// is told (watchmanEnv); "" when it serves none (serveWatchman).
+	watchmanSock string
 	// memoryGuard is the pod's one memory guard, which every role manager of a roles-dir
 	// container shares (an issue pod's, or the controller's under a writer audience) and the
 	// controller pod's one manager holds alone in the single-role form: each connection's
@@ -1236,6 +1297,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
 	env = metadataEnv(env, m.metadataAddress)
+	// The pod's watchman: its socket, over whatever the container or the daemon's start command
+	// carried, when this launcher serves one, and no such variable when it serves none
+	// (watchmanEnv).
+	env = watchmanEnv(env, m.watchmanSock)
 	// The shared check's bytecode pair: the one this launcher's install built, over whatever the
 	// daemon's start command or the container carried, and none where it built none or the role
 	// is told no deployment checker (bytecodeCheckerEnv).

@@ -10,6 +10,7 @@ import { isConflict } from "../writes/conflicts";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { EVERY_WRITE } from "../writes/write-groups";
 import {
   defineWriteKind,
   ofKind,
@@ -550,7 +551,7 @@ export function usePriorityWrites(
   // Whether the page has gone (the effect that hands its writes back): a field's own write as it
   // leaves with the page comes after, and a text held then is the shell's line's (`holdText`).
   const gone = useRef(false);
-  const conflicts = useWriteSelection("priority-text-conflicts", textConflicts);
+  const conflicts = useWriteSelection("priority-text-conflicts", [EVERY_WRITE], textConflicts);
   // The priorities as the page reads them, which this only watches: the page's own read fetches
   // them.
   const read = useQuery({ ...prioritiesQuery(), enabled: false });

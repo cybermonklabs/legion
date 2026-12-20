@@ -19,6 +19,8 @@ body: |-
   is not yet written) and `convertible` (a sleep whose conversion another issue carries, which its
   reason names first), each allowed only within the census in
   `internal/lint/testsleep/seed.txt`.
+  The first expanded seed records the exact base commit's census, and the retained list records
+  the merged tree's census with source-grounded reasons on new or increased entries.
 time: 2026-12-18T20:16:38Z
 custom:
     Issue: INFRA-7799

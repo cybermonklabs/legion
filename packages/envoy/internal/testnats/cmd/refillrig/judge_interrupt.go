@@ -102,6 +102,9 @@ func judgeInterrupt(args []string) (verdict, error) {
 			v.invalid = "no poll came after the sweep"
 		}
 	}
+	if line, ok := selfHealthInterference(lines); ok {
+		v.invalid = fmt.Sprintf("self-health took part in the observation: %q", line.msg)
+	}
 	v.notes = append(v.notes,
 		fmt.Sprintf("interrupted by %s at +%s into the read: %s", *mode, ms(*interrupted-begin.at), strings.Join(outcomes, "; ")),
 		fmt.Sprintf("%d polls during the incomplete read each held every record of the old copy", during),

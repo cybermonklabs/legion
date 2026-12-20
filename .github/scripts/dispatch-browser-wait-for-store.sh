@@ -48,10 +48,10 @@ s3() {
   return "$status"
 }
 # The S3 port's wait ends when the store answers; its 2 minutes decide only a store that never
-# does. They are the shard job's budget rule over the slowest store start read in CI, 66.2 s
-# (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object),
-# and match packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the
-# same start.
+# does. They are the slowest store start read in CI, 66.2 s from the master's start to the S3
+# port's opening, plus 15 per cent, rounded up to the next whole minute, and match
+# packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the same
+# start.
 deadline=$(( $(date +%s) + 120 ))
 # No request goes to the port until the target's own store has bound it: SeaweedFS 3.97 logs this
 # line only once its S3 listener is bound, and ends with "S3 API Server listener on ... error" when

@@ -27,7 +27,7 @@ var errLockNotHeld = errors.New("the unlock reports this session did not hold th
 // pooled connection is given back this way: a loop's lease (freeLeaseOn), a document room's lock
 // (internal/dispatch/docs, lockRoom and a room's batch of browser updates, appendRoomTx), the
 // files backfill's lock (internal/dispatch/files) and the migration runner's key
-// (internal/dispatch/store, unlockMigrations). The migration runner gives it back through
+// (internal/dispatch/store, unlockSessionKey). The migration runner gives it back through
 // FreeSessionLockThenReset, which resets the connection's session between the unlock and the
 // release so a migration's leftover setting does not reach the pool's next caller.
 //
