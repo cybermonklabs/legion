@@ -605,15 +605,15 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack sets both whole-read requests in one statement, making at most the base's db_calls plus 2", func(t *testing.T) {
+	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack makes at most one database operation more than the base's read of the same heads, and sets ci_read_whole_sha on both heads in one statement", func(t *testing.T) {
 		requireRan(t, builds...)
 		for index, at := range costSettingHeads {
 			if asked := head.settingAsked[index]; asked != at.commit() {
 				t.Errorf("%s: the head's whole-read request of %s#%d reads %q after the read, want %s", costStepSetting, rulesRepo, at.number, asked, at.commit())
 			}
 		}
-		if baseCalls, headCalls := base.reads[costStepSetting].calls, head.reads[costStepSetting].calls; headCalls > baseCalls+2 {
-			t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 2", costStepSetting, headCalls, baseCalls)
+		if baseCalls, headCalls := base.reads[costStepSetting].calls, head.reads[costStepSetting].calls; headCalls > baseCalls+1 {
+			t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus 1", costStepSetting, headCalls, baseCalls)
 		}
 	})
 
