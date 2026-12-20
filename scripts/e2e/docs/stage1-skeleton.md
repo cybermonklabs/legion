@@ -28,7 +28,7 @@ Needs:
 It builds the binary from the checkout (`packages/daemon/cmd/legion`), so it proves the tree you are standing in.
 When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, holds the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](./lib/rig.md#librigsh) says why), behind the daemon's own launcher directory, which must lead that `PATH` ([`legion_path`](./lib/rig.md#librigsh)).
 Such a devbox needs tmux pinned in mise.
-CI's tmux is the runner's apt binary, which the run leaves alone.
+Under Bazel the first tmux is the declared tmux tool, a runfile under `$TEST_SRCDIR` (Ubuntu's tmux behind the runner script that loads its own libraries), which the run leaves alone.
 
 The daemon supervises its agents under tmux, and it refuses to start without what a launch needs
 — tmux on `PATH`, an `operator_token_file`, and an OMP to run
@@ -110,7 +110,7 @@ Two notes on what the script had to learn about its own surface:
 
 ## In CI
 
-On every pull request whose change reaches them, a test leg of `.github/workflows/ci.yaml` runs `//packages/daemon:go_vet_e2e`, which runs `go vet -tags e2e ./...` (which also compiles the e2e-tagged Stage 4a harness) in `packages/daemon`, and its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`.
+On every pull request whose change reaches them, a test leg of `.github/workflows/ci.yaml` builds `//packages/daemon:nogo`, which compiles and vets the module under the e2e tag (the e2e-tagged Stage 4a harness among it), and its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`.
 That target runs it in the sandbox, from the tree of the files it declares made a git repository of one commit (the `source_tree_git` tool), so `go build` stamps legion with that commit and `lib/built-from.sh` checks the stamp against it.
 It builds with the declared Go SDK and module proxy (the `go` tool), and `LEGION_E2E_PG_DSN` names the PostgreSQL 18 server the target starts (the `postgres` service of `bazel/go/services.bzl`), so the script runs no docker of its own there and reaches no server of the job.
 That job installs `tmux` (`.github/actions/install-tmux`), without which the daemon refuses to start, and the pinned `jj` (`.github/actions/install-jj`), which the daemon resolves at boot and refuses to start without.
