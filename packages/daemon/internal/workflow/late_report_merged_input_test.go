@@ -15,7 +15,9 @@ import (
 // (TestARejectedReviewOfMergedWorkStandsAndRecordsADefect), never of a late one.
 //
 // The controls keep A open for the late report, and merge A before the rejection so the report is
-// current. A late report must not create a defect for a return already made; a current report must.
+// current. A late report must not create a defect for a return already made; a current report must,
+// and C then stands as a pass of its review leaves it: C's line ends in Legion's merge, so the merge's
+// gate holds it at its review step, waiting for the read of its own head.
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -61,8 +63,12 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
 			text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
 				"Its report (record review-report): done"})
-		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskPassed || c.Counts.Pass != 0 {
-			t.Fatalf("C after its current reviewer's report = %+v, want it passed without a return", c)
+		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
+			c.StepWait != record.StepWaitAttestation || c.Counts.Pass != 0 {
+			t.Fatalf("C after its current reviewer's report = %+v, want it held at the merge's gate at its review step, as a pass holds it", c)
+		}
+		if _, asked := f.queuedRead("c"); !asked {
+			t.Fatal("the merge's gate holds C with no read of its head asked")
 		}
 	})
 }
