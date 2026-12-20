@@ -266,7 +266,6 @@ func (r *runner) run(ctx context.Context) {
 	for {
 		hold := r.standBy(ctx)
 		if hold == nil {
-			r.settleUnsettledTake(ctx)
 			return
 		}
 		r.fill.logger.Info(tookHoldMessage, "holder", r.fill.holder)
@@ -295,7 +294,6 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 	defer ticker.Stop()
 	said, ticked := false, false
 	for {
-		r.settleUnsettledTake(ctx)
 		hold, err := r.tryHold(ctx)
 		switch {
 		case hold != nil:
@@ -332,7 +330,6 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	opts := holdOptions
 	opts.Clock = r.fill.clock
 	hold, err := duty.TryHold(bounded, r.takePool, fillHoldName, r.fill.holder, opts)
-	r.unsettled.Record(err)
 	return hold, err
 }
 
