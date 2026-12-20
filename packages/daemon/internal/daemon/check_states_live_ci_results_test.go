@@ -418,12 +418,13 @@ func (r *statesProof) formerHead() {
 }
 
 // awaitSettlement waits for the listener's first settlement of pull request number at or after
-// from, within statesWait, and fails assertion naming the wait where none comes.
+// from, taking it only within statesWait of from, and fails assertion naming the wait where none
+// comes by then.
 func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
 	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
+	deadline := from.Add(statesWait)
 	for {
-		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 {
+		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 && !settled[0].at.After(deadline) {
 			return settled[0]
 		}
 		if time.Now().After(deadline) {
