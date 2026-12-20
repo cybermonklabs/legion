@@ -62,6 +62,7 @@ go_test(
         "file_at_test.go",
         "file_test.go",
         "graphql_wait_test.go",
+        "holds_test.go",
         "installations_test.go",
         "issue_close_events_test.go",
         "limit_record_context_test.go",

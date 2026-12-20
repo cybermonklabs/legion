@@ -156,6 +156,7 @@ go_library(
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
@@ -235,6 +236,7 @@ go_library(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
@@ -417,7 +419,9 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
@@ -532,6 +536,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",

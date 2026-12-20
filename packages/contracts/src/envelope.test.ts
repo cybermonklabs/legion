@@ -148,6 +148,21 @@ describe("EnvelopeSchema", () => {
     });
   });
 
+  test("accepts legion-daemon source, a Legion daemon's github_rate message", () => {
+    const id =
+      "github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797642123456000000.app.5341305.1";
+    const item = EnvelopeSchema.parse(
+      buildEnvelope({
+        source: "legion-daemon",
+        source_event_id: id,
+        topic: "notifications.envoy.github_rate._app.5341305",
+        dedupe_key: id,
+      })
+    );
+
+    expect(item).toMatchObject({ source: "legion-daemon", dedupe_key: id });
+  });
+
   test("accepts human source", () => {
     const item = EnvelopeSchema.parse(buildEnvelope({ source: "human" }));
 

@@ -170,10 +170,15 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	// The mint's repository list is optional. When it omits the list, read the
 	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
+	// remember registers the token, and tells the counter of its installation, the App and the
+	// account the repository is on (githubrate.Counter.SeeInstallation): an installation no list of
+	// the process names, such as the merge-group cancel App's, is in its github_rate set from then.
 	remember := func() {
 		c.mu.Lock()
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
 		c.mu.Unlock()
+		owner, _, _ := strings.Cut(repository, "/")
+		c.rate.SeeInstallation(c.rateApp, strconv.FormatInt(id, 10), owner)
 	}
 	forget := func() {
 		c.mu.Lock()

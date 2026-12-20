@@ -3,10 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubrate",
     srcs = [
+        "events.go",
         "githubrate.go",
         "limits.go",
         "native.go",
         "native_reader.go",
+        "process.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
     visibility = ["//visibility:public"],
@@ -16,6 +18,7 @@ go_test(
     name = "githubrate_test",
     srcs = [
         "counting_test.go",
+        "events_test.go",
         "githubrate_test.go",
         "graphql_bound_test.go",
         "limits_test.go",

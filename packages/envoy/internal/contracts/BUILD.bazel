@@ -10,6 +10,7 @@ go_library(
         "dispatch_frame_generated.go",
         "generated.go",
         "github_authority_event.go",
+        "github_rate.go",
         "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
@@ -38,6 +39,7 @@ go_test(
         "export_test.go",
         "generated_test.go",
         "github_authority_event_test.go",
+        "github_rate_test.go",
         "github_snippet_event_compatibility_test.go",
         "golden_test.go",
         "message_envelope_test.go",
@@ -70,6 +72,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 

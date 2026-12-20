@@ -472,7 +472,7 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit on the App: %v", err)
 	}
 
@@ -864,9 +864,9 @@ func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[verifyCaller] != 2 || core[githubrate.Other] != 0 {
+	if core[VerifyCaller] != 2 || core[githubrate.Other] != 0 {
 		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, verifyCaller, githubrate.Other)
+			core, VerifyCaller, githubrate.Other)
 	}
 }
 
@@ -1493,7 +1493,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				t.Fatalf("the interrupted pass read the head from GitHub: %+v", asked)
 			}
 
-			if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+			if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record a limit on the App: %v", err)
 			}
 			replacement := h.replica()
@@ -1526,7 +1526,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		issue := h.issueInRepository(gitHubRepository, pull.number)
 		h.pass()
 		h.expireRecord(gitHubRepository, pull.number, pull.sha)
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		refreshed := false
@@ -1838,7 +1838,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h.attribute(gitHubRepository, 1700, pair)
 		h.attribute(gadgets, 1700, pair)
 		probes := h.probeWrites()
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		mark := h.lastMark()

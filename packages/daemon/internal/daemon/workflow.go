@@ -497,6 +497,10 @@ type workflowRuntime struct {
 	// the reading of the token manager the workflow makes itself, and nil beside a token source
 	// a test supplies, whose calls nothing counts.
 	rates *rateReader
+	// rateEvents is the daemon's github_rate messages (rateEvents), which run
+	// publishes on the workflow's NATS connection beside the other loops: of the same counter as
+	// rates, and nil beside a token source a test supplies.
+	rateEvents *rateEvents
 	// receipts belongs to the owned token manager and REST transport, and closes after they stop.
 	// A supplied token source owns no stream, so this is nil when ownsTransport is false.
 	receipts *githubrate.ReceiptStream
@@ -567,19 +571,24 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	tokens := suppliedTokens
 	var owned *appauth.Manager
 	var rates *rateReader
+	var events *rateEvents
 	var receipts *githubrate.ReceiptStream
 	if tokens == nil {
 		// Every call the daemon makes to GitHub with an installation token counts on that
 		// installation (countingTokens): the manager's own and every workflow read's, all through
-		// the process's REST client. The rate reading logs the counts beside GitHub's own counters.
+		// the process's REST client. The rate reading logs the counts beside GitHub's own counters,
+		// and the github_rate messages publish them on the notification stream each minute, the
+		// installations a token_command releases written to the database at each release
+		// (recordRateReleases).
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, recordRateReleases(st.Pool(), log), log)
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
+		events = newRateEvents(counter, st.Pool(), cfg.GitHubApps, cfg.Project, rates.listedScopes, log)
 	}
 	// The process runs one workflow, which owns the REST client's transport and the manager it
 	// made. A boot that fails before returning the workflow gives the transport back and closes
@@ -620,7 +629,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
+		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.

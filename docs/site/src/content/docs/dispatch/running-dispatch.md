@@ -746,9 +746,11 @@ its first reading, and after GitHub no longer has the repository it read before.
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
-  reads), `webhook_intake` (the delivery intakes), `results` (the results read, whichever route
-  reads it), `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading`
-  (the reading itself) and `other` (a call no part of Dispatch names, which none makes).
+  reads), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
+  for a topic record its reads of an installation's repositories), `webhook_intake` (the
+  delivery intakes), `results` (the results read, whichever route reads it), `proxy` (the GitHub
+  proxy), `api` (every other route of the API), `rate_reading` (the reading itself) and `other`
+  (a call no part of Dispatch names, which none makes).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
@@ -852,6 +854,64 @@ budget with complete evidence. Sampled installation usage is never a caller char
 and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
 publishes the complete schemas, membership rules, JSON result fields and reusable
 PASS/FAIL/UNKNOWN fixtures.
+
+## GitHub API use
+
+Each server connected to NATS publishes its GitHub API use on Envoy's notification stream every minute, at each
+whole minute: one `github_rate` message for each scope of its set, also in a minute with no call.
+The set is each live installation the rate reading last listed (none until its first list; a list
+GitHub refuses keeps the installations listed before it), the App (its numeric id, `DISPATCH_APP_ID`;
+a server without it publishes no App message), the merge-group cancel's App
+where the cancel runs, and the server's none scope, which holds the calls under no installation and
+no App. An installation the next list leaves out gets one last message with `leaving` true. The
+messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
+answers.
+
+The subjects are `notifications.envoy.github_rate.<account>._` for an installation,
+`notifications.envoy.github_rate._app.<app id>` for an App and
+`notifications.envoy.github_rate._none.dispatch`; the stream `ENVOY_NOTIFICATIONS` stores them, for
+ClickHouse's durable and for no session, under the
+message id `github-rate.dispatch.<deployment>.<process>.<process start, Unix ns>.<scope kind>.<scope id>.<seq>`,
+which is the envelope's `source_event_id` and `dedupe_key`, so a message stored twice is one row in
+ClickHouse. Each message carries the scope, the server's deployment (its pod name less the
+ReplicaSet's suffixes), process (`<host>/<pid>`) and start, a `seq` from 1 for each scope since the
+start, `read_at` and `previous_read_at` (null on `seq` 1), the installation's live rate windows
+(limit, remaining, used and reset of core and GraphQL), the calls since the scope's last message by
+caller kind, rate resource and status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, `error` for a call
+GitHub did not answer, or `refused` for a call the server refused before sending because a hold of
+its own was in force, under the resource it would have spent), every caller kind of the server
+listed with no calls where it made none, and the holds the server set or extended since then with
+their cause. A refused call is counted in the messages alone, not on `/metrics`. A hold's id is
+`<scope>@<start in Unix milliseconds>`: the start is the hold's row's `started_at` in
+`github_rate_limits`, which every write of the same cause keeps while the hold lasts, so two
+servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
+scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
+an earlier message carried it comes again under the same id with the later end. Every time is RFC
+3339 in UTC. A message the
+stream does not take is not sent again, so its `seq` is missing, which a reader reads as minutes
+not collected. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
+each minute's message while none of its filters covers `notifications.envoy.github_rate.>`. Once
+the durable reads the lane, the buffered messages are published with their original read times and
+sequence numbers. The in-memory buffer holds at most 1,024 messages and 16 MiB of accounted data;
+if it fills, it drops the oldest messages, logs one WARN and leaves their sequence numbers as gaps.
+On a normal stop the server keeps publishing until it has stopped serving: the HTTP drain and the
+intakes' stop come first, so the GitHub calls they make are in its last messages. It then waits up
+to five seconds for the durable, and no later than its exit deadline, 25 seconds after the signal,
+and publishes the buffered messages and a final `leaving` message for each live scope. If the
+durable is still not ready at that bound, it logs how many buffered and `leaving` messages it did
+not send and exits without publishing.
+The server logs one WARN when it starts waiting (`github rate messages buffered until their reader
+reads them`) and one INFO when it publishes (`github rate messages published: their reader reads them`).
+It logs one WARN when its
+messages start failing (`github rate messages not published; each is a gap in its seq`), as each
+does while the hub's `ENVOY_NOTIFICATIONS` does not carry `notifications.envoy.github_rate.>`, and
+one INFO when they are taken again (`github rate messages published again`). Calls counted under a
+scope outside the set, or an App counted under its client ID where `DISPATCH_APP_ID` is unset, are
+in no message: each pass lets them go, and the server names each such scope once at WARN (`github
+rate calls of a scope outside
+the process's set are not published`). They still count in the GitHub series on `/metrics`.
+`envoy_dispatch_github_rate_publications_total{result}` counts each publish by its result:
+`stored`, `duplicate` or `failed`.
 
 ## Behind a proxy
 

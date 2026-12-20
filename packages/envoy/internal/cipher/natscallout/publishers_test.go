@@ -158,13 +158,15 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 // reachesNotifications and publishesNotifications are the gate's rule
 // (lib/legacy-subjects-gate-publishers.jq, reaches_notifications and can_publish_notifications): a
 // publish allow entry reaches a notification subject when it is `>` or has two tokens or more, the
-// first notifications or `*`; an allow list that is empty or holds a blank entry allows every
-// subject; and a deny list takes a grant's notification subjects away only through one entry that
-// matches them all.
+// first notifications or `*`, and is not under the github_rate lane,
+// notifications.envoy.github_rate.<…>, which has one form the rename never moved; an allow list
+// that is empty or holds a blank entry allows every subject; and a deny list takes a grant's
+// notification subjects away only through one entry that matches them all.
 func reachesNotifications(pattern string) bool {
 	pattern = strings.TrimSpace(pattern)
 	tokens := strings.Split(pattern, ".")
-	return pattern == ">" || (len(tokens) >= 2 && (tokens[0] == "notifications" || tokens[0] == "*"))
+	return !strings.HasPrefix(pattern, "notifications.envoy.github_rate.") &&
+		(pattern == ">" || (len(tokens) >= 2 && (tokens[0] == "notifications" || tokens[0] == "*")))
 }
 
 func publishesNotifications(grant natsgrant.Permissions) bool {
@@ -223,7 +225,9 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 	require.Equal(t, wantSession, *list.Session, "%s must say whether a session's grant may publish a notification subject: write %s", calloutPublishersFile, wantJSON)
 }
 
-// The rule itself, held on the shapes the gate's rows hold it on (legacy-subjects-gate.test.sh).
+// The rule itself, held on the shapes the gate's rows hold it on (legacy-subjects-gate.test.sh),
+// and on three more that pin this copy's github_rate exception to a github_rate entry alone: one
+// beside a family, the CI lane, and notifications.*.>.
 func TestPublishesNotificationsReadsAllowAndDenyAsTheGateDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -241,6 +245,12 @@ func TestPublishesNotificationsReadsAllowAndDenyAsTheGateDoes(t *testing.T) {
 		{"a deny of every notification subject", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{"notifications.>"}}, false},
 		{"one token", natsgrant.Permissions{Publish: []string{"notifications"}}, false},
 		{"another family", natsgrant.Permissions{Publish: []string{"$JS.API.>", "_INBOX.>", "agentstream.*.frames"}}, false},
+		// The github_rate lane has one form, which the rename never moved: a grant that publishes
+		// only its subjects publishes no subject the gate counts, and one beside it still does.
+		{"the github_rate lane", natsgrant.Permissions{Publish: []string{"notifications.envoy.github_rate.>", "_INBOX.>"}}, false},
+		{"the github_rate lane beside one family", natsgrant.Permissions{Publish: []string{"notifications.envoy.github_rate.>", "notifications.agent.>"}}, true},
+		{"the CI lane", natsgrant.Permissions{Publish: []string{"notifications.ci.>"}}, true},
+		{"any second token", natsgrant.Permissions{Publish: []string{"notifications.*.>"}}, true},
 	} {
 		require.Equal(t, row.want, publishesNotifications(row.grant), row.name)
 	}

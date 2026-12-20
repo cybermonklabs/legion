@@ -1,0 +1,49 @@
+kind: Added
+body: |-
+  Dispatch publishes its GitHub API use every minute: one `github_rate` message for
+  each live installation its rate reading lists, each App it holds a key for, and its none scope,
+  also in a minute with no call, on `notifications.envoy.github_rate.<account>._`,
+  `notifications.envoy.github_rate._app.<app id>` and `notifications.envoy.github_rate._none.dispatch`
+  in `ENVOY_NOTIFICATIONS`, under the message id
+  `github-rate.<program>.<deployment>.<process>.<start ns>.<scope kind>.<scope id>.<seq>`. Each
+  carries the installation's live rate windows, the calls since the scope's last message by caller
+  kind, rate resource and status class (`304` apart from `3xx`; `error` for a call GitHub did not
+  answer; `refused` for one Dispatch refused before sending because a hold of its own was in
+  force), every caller kind listed with no calls where it made none, the holds set or extended
+  since then with their cause (a hold's id is `<scope>@<start in Unix ms>`, and one continuous
+  hold is one `hold_id`: overlapping holds of one scope, stops and cause are merged, and an
+  extension comes again under the first id with the later end),
+  and `seq`, `read_at`, `previous_read_at` and `leaving`, every time RFC 3339 in UTC; it makes no
+  call to GitHub. `envoy_dispatch_github_rate_publications_total{result}` counts each publish.
+  The `github_rate_reading` log line and the GitHub series on `/metrics` do not change: a refused
+  call is in the messages alone.
+
+  Each hold in `github_rate_limits` says why it was set, which Dispatch process set it and when it
+  began (`cause`, `set_by` and `started_at`, migration `20261219152435`): `primary_limit` where
+  GitHub answered that no request is left, `secondary_limit` for GitHub's secondary limit,
+  `budget_floor` for the webhook redelivery sweep's hold until the App's budget resets, and
+  `own_backoff` for the sweep's own back-off. A write that extends a live hold of the same cause
+  keeps its start, so two processes that write one live hold name one hold. The process that
+  writes a hold reports it in its next `github_rate` message; a process that only reads the row
+  reports nothing. Rows the release before wrote carry none of the three columns until this
+  release writes them, and the release before leaves them as they were.
+
+  The notification stream carries `notifications.envoy.github_rate.>` (stream generation 6), which
+  no listener consumer's filter takes, and ClickHouse's durable declares it among its filters; a
+  deployed durable is left as it is, so the operator adds the filter to it. Each pass of Dispatch's
+  and of each daemon's buffers its minute's messages while ClickHouse's durable does not read the
+  lane, then publishes them with their original sequence numbers and read times. The in-memory
+  buffer is bounded; overflow drops its oldest messages with a warning and leaves sequence gaps,
+  and a message too large for the buffer is dropped alone. A stop publishes after serving: after
+  Dispatch's HTTP drain and intakes' stop, and after a daemon's API drain and workflow loops, so
+  the calls they make are in the last messages, and it ends by Dispatch's exit deadline or the
+  daemon's stop budget, logging how many buffered and `leaving` messages it did not send.
+  The envelope schema's
+  sources gain `legion-daemon`, which the listener's publish and send routes refuse from every
+  caller with `400` naming `source`, as they refuse `github`, and the publish route refuses a topic
+  under `notifications.envoy.github_rate.`. `natsgrant.Daemon()` gains the publish of
+  `notifications.envoy.github_rate.>` alone, and the legacy-subjects gate counts no subject under
+  it as a notification subject: it has one form, which the rename never moved.
+time: 2026-12-19T06:45:06Z
+custom:
+  Issue: INFRA-3663

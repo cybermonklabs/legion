@@ -84,7 +84,7 @@ func (m *Manager) AppLogin(ctx context.Context, role AppRole) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	slug, err := m.appSlug(ctx, jwt)
+	slug, err := m.appSlug(ctx, app.AppID, jwt)
 	if err != nil {
 		return "", fmt.Errorf("read the %s App's login: %w", role, err)
 	}
@@ -128,12 +128,11 @@ func (m *Manager) installedOn(ctx context.Context, role AppRole, repo ghrepo.Rep
 	if err != nil {
 		return false, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+	request, err := m.appRequest(ctx, app.AppID, jwt, http.MethodGet,
 		m.baseURL+"/repos/"+url.PathEscape(repo.Owner())+"/"+url.PathEscape(repo.Name())+"/installation", nil)
 	if err != nil {
 		return false, err
 	}
-	m.appHeaders(request, jwt)
 	client := m.client
 	if own {
 		client = m.noRedirect

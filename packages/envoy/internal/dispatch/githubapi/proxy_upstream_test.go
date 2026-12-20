@@ -175,9 +175,11 @@ func (l *holdingLimits) Wait(context.Context, string) (time.Duration, time.Time,
 	return 0, time.Time{}, nil
 }
 
-func (*holdingLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (*holdingLimits) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (*holdingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*holdingLimits) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 

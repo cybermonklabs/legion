@@ -149,13 +149,14 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state, last-seen and merge-state buckets' subjects (withStateBuckets),
 // JetStream's stream names and the known-session bucket's purge (sinceMergeBase), each added to
-// every set built on listenerGrant, the two grants Dispatch gained (withLegionStateDurable,
-// withRoomSubjects), added to the Dispatch set alone, the merge-state purge and the selection
-// bucket, added to the listener's two sets alone, and the creates and updates of streams Host
-// lost (withoutStreamConfiguration). The listener's two sets end their publish list with the
-// selection bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode
-// needs, while Host, Dispatch, the session's set and the daemon's gain none of them. Every row
-// compares the full list.
+// every set built on listenerGrant, the three grants Dispatch gained (withLegionStateDurable,
+// withClickHouseDurableInfo, withRoomSubjects), added to the Dispatch set alone, the daemon's
+// publish of its GitHub API use (withGithubRateLane), added to the daemon's set alone, the
+// merge-state purge and the selection bucket, added to the listener's two sets alone, and the
+// creates and updates of streams Host lost (withoutStreamConfiguration). The listener's two sets
+// end their publish list with the selection bucket's reads and writes (withSelectionBucket), which
+// the fresh consumer naming mode needs, while Host, Dispatch, the session's set and the daemon's
+// gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -167,7 +168,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id))), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withClickHouseDurableInfo(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -175,7 +176,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}
 	}
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
-	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
+	requireSet(t, withGithubRateLane(base.Daemon), natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
 }
@@ -234,6 +235,32 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		),
 		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withClickHouseDurableInfo is dispatch, a Dispatch set of the merge-base fixture, with the info of
+// ClickHouse's durable, which each pass of Dispatch's github_rate messages reads before it
+// publishes (githubrateevents.DurableReads), just before every session's agent stream control
+// subject in the publish list.
+func withClickHouseDurableInfo(t *testing.T, dispatch set) set {
+	t.Helper()
+	before := slices.Index(dispatch.Publish, contracts.AgentStreamControlSubject("*"))
+	require.GreaterOrEqual(t, before, 0, "the fixture's Dispatch set holds no agent stream control subject")
+	return set{
+		Publish:   slices.Insert(slices.Clone(dispatch.Publish), before, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withGithubRateLane is daemon, the daemon's set of the merge-base fixture, with the one grant it
+// gained after the merge base: the publish of its github_rate messages,
+// notifications.envoy.github_rate.> (each of the three subject forms contracts.GithubRateSubject
+// builds), as the last entry of its publish list. Its acknowledgements arrive on _INBOX.>, which
+// the fixture's set already subscribes.
+func withGithubRateLane(daemon set) set {
+	return set{
+		Publish:   slices.Concat(daemon.Publish, []string{"notifications.envoy.github_rate.>"}),
+		Subscribe: daemon.Subscribe,
 	}
 }
 

@@ -18,6 +18,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "github_rate_publish.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

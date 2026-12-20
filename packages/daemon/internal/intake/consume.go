@@ -318,9 +318,9 @@ type ConsumerSpec struct {
 // of the nak delay its delivery count earns (nakDelay) when that is longer (retryDelay). The
 // daemon's preparations return one when a fact must wait for something outside the daemon, such
 // as GitHub's rate limit, a review App token GitHub has not yet accepted, or a repository mapping
-// that is being read again (internal/daemon's repositories.go, review_body.go and
-// review_permission.go). The workflow returns one, with Waiting set, when a listener's wake report
-// finds its claim in a release that has not ended (workflow's listenerWakeInRelease).
+// that is being read again (internal/daemon's repositories.go and review_permission.go). The
+// workflow returns one, with Waiting set, when a listener's wake report finds its claim in a
+// release that has not ended (workflow's listenerWakeInRelease).
 //
 // Waiting marks a retry that is expected rather than a failure: nakResolve logs it at INFO, and
 // every other retry at WARN. A wait that lasts minutes would otherwise write a WARN line each

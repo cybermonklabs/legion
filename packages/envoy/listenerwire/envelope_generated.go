@@ -73,9 +73,9 @@ func (e Envelope) Validate() error {
 		return fmt.Errorf("supersedes must not be empty")
 	}
 	switch e.Source {
-	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch":
+	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "legion-daemon":
 	default:
-		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch")
+		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, legion-daemon")
 	}
 	if e.Urgency != "" {
 		switch e.Urgency {

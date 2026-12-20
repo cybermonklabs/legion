@@ -62,9 +62,10 @@ type ReviewSubmitResponse struct {
 	Head     string `json:"head"`
 }
 
-// reviewSubmitCaller is the caller kind of the review submission's GitHub calls
-// (githubrate.WithCaller).
-const reviewSubmitCaller = "review_submit"
+// ReviewSubmitCaller is the caller kind of the review submission's GitHub calls
+// (githubrate.WithCaller), which the daemon's rate reading and its github_rate messages count its
+// calls on each installation by.
+const ReviewSubmitCaller = "review_submit"
 
 // githubReviewEvents is the event GitHub's create of a review takes for each event the route takes.
 var githubReviewEvents = map[record.ReviewEvent]string{
@@ -137,7 +138,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return
 	}
-	ctx := githubrate.WithCaller(r.Context(), reviewSubmitCaller)
+	ctx := githubrate.WithCaller(r.Context(), ReviewSubmitCaller)
 	var c supervise.Claim
 	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c)
 	if err != nil {

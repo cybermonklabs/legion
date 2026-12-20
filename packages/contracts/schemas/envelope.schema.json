@@ -16,7 +16,17 @@
     "event_id": { "type": "string", "minLength": 1 },
     "source": {
       "type": "string",
-      "enum": ["agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch"]
+      "enum": [
+        "agent",
+        "human",
+        "envoy",
+        "github",
+        "slack",
+        "whatsapp",
+        "ghostwispr",
+        "dispatch",
+        "legion-daemon"
+      ]
     },
     "source_event_id": { "type": "string", "minLength": 1 },
     "source_session": { "type": "string" },
