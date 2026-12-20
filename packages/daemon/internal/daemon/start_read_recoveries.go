@@ -130,9 +130,12 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 // other fact (startReadOwed, countStartRead); and recovered, those of read that lacked a fact
 // GitHub answered and no debt explains. A read the daemon's stop cut short counts in none but
 // listed. A reader sums recovered over the starts of a stretch of days, and read and failed against
-// listed say how much of the record those starts read.
+// listed say how much of the record those starts read. caughtUp is whether the start read after the
+// GitHub consumer applied what the stream held at the start (awaitGitHubBacklog), which each of its
+// lines carries as backlog_caught_up.
 type startReads struct {
 	listed, read, failed, owed, recovered int
+	caughtUp                              bool
 }
 
 // countStartRead counts answer, the start's read of one open pull request, in counted, owed saying
@@ -171,5 +174,6 @@ func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer 
 		facts = append(facts, slog.Group(fact.field, "recorded", fact.recorded, "read", fact.read))
 	}
 	w.log.Warn("recovered_by_boot_read", append([]any{"repo", held.Repo, "pullRequest", held.Number, "issue", held.Issue, "fields", fields,
-		"head_updated_at", held.HeadUpdatedAt.UTC(), "state_read_at", held.StateReadAt.UTC(), "updated_at", answer.updatedAt.UTC()}, facts...)...)
+		"head_updated_at", held.HeadUpdatedAt.UTC(), "state_read_at", held.StateReadAt.UTC(), "updated_at", answer.updatedAt.UTC(),
+		"backlog_caught_up", counted.caughtUp}, facts...)...)
 }

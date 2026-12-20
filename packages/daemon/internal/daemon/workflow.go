@@ -142,7 +142,13 @@ type workflowRuntime struct {
 	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
 	// setRankProjects stands in for the Dispatch durable's filter update in reader tests.
 	setRankProjects func(context.Context, []string) error
-	outbox          *outbox
+	// githubBacklog stands in for the consumers' reading of the GitHub backlog that the start read
+	// waits on (awaitGitHubBacklog) in a test. Nil means w.consumers, and a runtime that opens no
+	// consumers, as a reader test's, waits for nothing. catchUpBound and catchUpEvery are a test's
+	// bound and interval of that wait; zero means startReadCatchUpBound and startReadCatchUpEvery.
+	githubBacklog              githubBacklog
+	catchUpBound, catchUpEvery time.Duration
+	outbox                     *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
 	// through them, so the wake forwards to whatever attach has stored, and to nothing before

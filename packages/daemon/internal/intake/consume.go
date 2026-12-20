@@ -708,7 +708,7 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 // instead (unconfirmed), so the keys a listing shows behind their log stay held until the poller
 // releases them.
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, unconfirmed, err := c.dispatchPosition(ctx)
+	position, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
@@ -722,7 +722,7 @@ func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosit
 // ReconcilePosition is DispatchPosition for a reconcile, which decides on the reading at once:
 // a counted idle the store could not confirm reads as not idle.
 func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, unconfirmed, err := c.dispatchPosition(ctx)
+	position, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
@@ -734,33 +734,62 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 	return position, nil
 }
 
-// dispatchPosition is the reading DispatchPosition and ReconcilePosition share: the position, and
-// the store read's error when the counts said idle and the store could not confirm it
-// (unconfirmed, in which case position.Idle is the counts').
-func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchConsumerPosition, unconfirmed, err error) {
-	consumer, err := c.stream.Consumer(ctx, dispatchConsumerName(c.spec.Project))
+// GitHubCatchUp is the GitHub consumer's reading against a position of the notification stream
+// (GitHubCaughtUp): whether it has applied every message the stream held at that position on its
+// filter subjects (CaughtUp), and how many messages on them wait for it (Waiting: not yet
+// delivered, and delivered and not yet acknowledged, which a message in its handler is).
+type GitHubCatchUp struct {
+	CaughtUp bool
+	Waiting  uint64
+}
+
+// GitHubCaughtUp reads the GitHub consumer against through, a last sequence of the notification
+// stream (DispatchTarget): caught up once the consumer's ack floor reaches through, or nothing on
+// its filter subjects waits for it, as DispatchConsumerPosition.Reached judges the Dispatch
+// consumer. A message delivered and still in its handler awaits its acknowledgement, so it holds
+// the consumer behind; a message after through, or one on a subject the consumer does not take, does
+// not. It reads through a handle of its own, as DispatchPosition does, and a counted idle the
+// store could not confirm reads as not caught up, as ReconcilePosition reads it: the daemon's
+// start read waits on it (the daemon's awaitGitHubBacklog), and reads again a second later.
+func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCatchUp, error) {
+	position, waiting, unconfirmed, err := c.consumerPosition(ctx, githubConsumerName(c.spec.Project), "GitHub")
 	if err != nil {
-		return DispatchConsumerPosition{}, nil, fmt.Errorf("read Dispatch consumer info: %w", err)
+		return GitHubCatchUp{}, err
+	}
+	if unconfirmed != nil {
+		position.Idle = false
+	}
+	return GitHubCatchUp{CaughtUp: position.Reached(through), Waiting: waiting}, nil
+}
+
+// consumerPosition is the reading DispatchPosition, ReconcilePosition and GitHubCaughtUp share, of
+// the durable consumer named, which label names in its errors: the position, the messages on its
+// filter subjects that wait for it as its counts read (JetStream's NumPending, not yet delivered,
+// plus NumAckPending, delivered and not yet acknowledged), and the store read's error when the
+// counts said idle and the store could not confirm it (unconfirmed, in which case position.Idle is
+// the counts').
+func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, unconfirmed, err error) {
+	consumer, err := c.stream.Consumer(ctx, name)
+	if err != nil {
+		return DispatchConsumerPosition{}, 0, nil, fmt.Errorf("read %s consumer info: %w", label, err)
 	}
 	info := consumer.CachedInfo()
-	position = DispatchConsumerPosition{
-		AckFloorStream: int64(info.AckFloor.Stream),
-		Idle:           info.NumPending == 0 && info.NumAckPending == 0,
-	}
+	waiting = info.NumPending + uint64(info.NumAckPending)
+	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
 	if !position.Idle {
-		return position, nil, nil
+		return position, waiting, nil, nil
 	}
 	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	waiting, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
+	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
 	if err != nil {
 		if ctx.Err() != nil {
-			return DispatchConsumerPosition{}, nil, fmt.Errorf("read the Dispatch consumer's next stored message: %w", err)
+			return DispatchConsumerPosition{}, 0, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
 		}
-		return position, err, nil
+		return position, waiting, err, nil
 	}
-	position.Idle = waiting == nil
-	return position, nil, nil
+	position.Idle = stored == nil
+	return position, waiting, nil, nil
 }
 
 const (

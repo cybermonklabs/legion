@@ -493,7 +493,17 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // failed or that a rate limit left unread, those whose record owed the start a read, and those a
 // fact was recovered of (startReads). A read the daemon's stop cuts short counts in none of them,
 // so a start whose reads fall short of those it listed shows that it read only part of the record.
+//
+// It lists nothing before the GitHub consumer has applied what the stream held at the start, or a
+// bound has passed (awaitGitHubBacklog): an event a daemon down for hours left waiting on the stream
+// is no lost one, and a start that read before it would log what it brings as recovered. Each
+// recovered_by_boot_read line, and the summary, carries backlog_caught_up, false where the start
+// read anyway, so a recovery read after the backlog is a lost event's.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
+	caughtUp := w.awaitGitHubBacklog(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -501,14 +511,15 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		}
 		return
 	}
-	var counted startReads
+	counted := startReads{caughtUp: caughtUp}
 	for _, read := range reads {
 		if read.pull.number > 0 {
 			counted.listed++
 		}
 	}
 	defer func() {
-		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered)
+		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered,
+			"backlog_caught_up", counted.caughtUp)
 	}()
 	for i, read := range reads {
 		if ctx.Err() != nil {
