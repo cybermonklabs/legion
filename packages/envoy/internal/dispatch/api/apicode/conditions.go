@@ -164,6 +164,11 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
+	// hand-on to another person or the close of another session's approval request, made under a
+	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
+	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
