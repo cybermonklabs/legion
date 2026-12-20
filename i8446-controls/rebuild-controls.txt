@@ -1,0 +1,15 @@
+mode: FINAL
+builder: /legion/scratch/tmp/i8446/r4/rebuild-controls.py sha256 a7c93ccbcb3182ecbeb86b0a97fac75a0789676a0f46ce9f28081aaffc564122
+invocation: /legion/scratch/tmp/i8446/r4/rebuild-controls.py --repo /legion/workspaces/cybermonklabs/legion/infra-8446 --head f91b96838092e7c0214b2052c02d7fa624a0d3bf --merge-base c2d5629723e750109bab17842fb8af5263079aa8 --params /legion/scratch/tmp/i8446/r4/cand-f91b96838092/params.txt --out /legion/scratch/tmp/i8446/r4/cand-f91b96838092/ctl-rebuilt
+head: f91b96838092
+round 3 tree: /legion/scratch/tmp/i8446/r4/ctlrebuild/old (manifest.tsv 0a6273e3a356, inputs.tsv 1dde17eee130, carried.tsv 643c46fed5ac, inputs-carried.tsv ccb6bcd55433, forced-run.sh 84e1ce398e76)
+params:
+  final_head f91b96838092e7c0214b2052c02d7fa624a0d3bf
+  merge_base c2d5629723e750109bab17842fb8af5263079aa8
+  join_old 74a34f89692e2a9581320efed9597b15ef2b4957
+  c413_api_base 496ba9958af2d4b63750d8605c3a84e183ac3fcb C-413-routes-api-base-c2d5629723e7
+  c413_keep_base 496ba9958af2d4b63750d8605c3a84e183ac3fcb C-413-routes-keep-base-c2d5629723e7
+  b1755_base 82709af80b117bcb74ee1bfec349fce7b5ad354f 1755-restart-mark-base-c2d5629723e7
+  b1755_head_base d8332dde19b15493a152c0fcc3d80dc4783a23eb 1755-restart-mark-head-base-f91b96838092
+  c217_late_base b0e73caf34d5f02ab6cd952f0b092161d0e4d5c2 C-217-late-base-c2d5629723e7-f91b96838092
+  c5701_request_base 9be12c582fad7ba2d92480e2086ff03608007723 C-5701-request-base-f91b96838092
