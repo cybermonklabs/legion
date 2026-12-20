@@ -4,9 +4,10 @@ body: |-
     the tar that every later command runs. The tar stage builds as uid 1000, the image's runtime
     user, and the runtime stage copied the binary with that owner. The build now ends with a root
     step that fails when the runtime user can write any path outside its home and `/tmp`,
-    `/var/tmp`, `/run/lock` and `/dev/shm`, or when a name holds a backslash, which a cluster node
-    can unpack from a layer as directories of mode 0777. Before it walks the image it plants an
-    entry of each kind and checks that it names each one.
+    `/var/tmp`, `/run/lock` and `/dev/shm`, when a symbolic link outside those trees resolves to a
+    path inside one, or when a name holds a backslash, which has appeared in cluster pods as
+    directories of mode 0777. Before it walks the image it plants an entry of each kind and checks
+    that it names each one.
 time: 2026-12-20T14:16:10Z
 custom:
     Issue: INFRA-759

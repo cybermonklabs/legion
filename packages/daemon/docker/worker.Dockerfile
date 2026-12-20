@@ -2916,7 +2916,7 @@ PY
 # in the image: no path outside the runtime user's home and the temporary directories may be that
 # user's to write. writable-paths.sh's header says what it counts and how its control works.
 RUN --mount=type=bind,source=packages/daemon/docker/writable-paths.sh,target=/tmp/writable-paths.sh \
-    sh /tmp/writable-paths.sh
+    bash /tmp/writable-paths.sh
 USER 1000:1000
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
