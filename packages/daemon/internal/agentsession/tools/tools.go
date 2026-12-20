@@ -233,6 +233,10 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 		if err := json.Unmarshal(args, &object); err != nil {
 			return 0, fmt.Errorf("the arguments are no JSON object: %w", err)
 		}
+		// null decodes into a map with no error and leaves it nil.
+		if object == nil {
+			return 0, fmt.Errorf("the arguments are null, not a JSON object")
+		}
 		return t.Deadline, nil
 	}
 	switch t.Name {

@@ -1,6 +1,7 @@
 # A deployment's model table, in the form the harness configuration (harness.models) or
-# --models-file gives it. gpt-6.1-sol's window is the input limit OpenAI takes for it, as the dev
-# box writes it; claude-opus-5 names no window, so the harness does not know one.
+# --models-file gives it. The prices are test values, not a provider's prices. gpt-6.1-sol's window
+# is the input limit OpenAI takes for it, as the dev box writes it; claude-opus-5 names no window,
+# so the harness does not know one.
 providers:
   anthropic:
     api: anthropic-messages
@@ -20,7 +21,9 @@ providers:
     account: legion
     models:
       gpt-6.1-sol:
+        price: {input: 1.25, output: 10, cache_write: 1.5, cache_read: 0.125}
         vision: true
+        image_limit: 50
         remote_compaction: true
         context_window: 922000
 roles:
