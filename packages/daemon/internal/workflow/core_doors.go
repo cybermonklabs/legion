@@ -408,6 +408,60 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
+// SettleSetAsideRound settles the review round of task of issue key, "" for the task where the
+// issue stands, after the workflow core settled it at the reviewer's completion without telling it,
+// where the round held a person's approval stored with no head that the record read as set aside:
+// on the reviewer's row (ownSetAside: the core's save wrote that row in its new form, the refusal
+// record.HeadlessApprovalRefused) or on a pull request of the round, which still holds it as stored.
+// The core judged the completion only against the round before it, which it read with those
+// approvals set aside, so a repeated completion of a round they held open untold would leave it
+// untold. This judges the round against the round as it stood with them stored, as every settlement
+// of the engine's does (settleRound, storedRound), so the round is told once, only where it is stuck
+// in a new way, and its stored approvals are written back where it is told or found told.
+func (e *Engine) SettleSetAsideRound(ctx context.Context, tx pgx.Tx, key, task string, ownSetAside bool) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	s, found := TaskScope{}, true
+	if task == "" {
+		if s, err = standingScopeOn(*issue, stored); err != nil {
+			return err
+		}
+	} else {
+		s, found = scopeOrNoPlan(*issue, stored, task)
+	}
+	if !found || !s.reviewOpen() {
+		return nil
+	}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsOn(ctx, tx, s, own)
+	if err != nil {
+		return err
+	}
+	asStored := reviewer
+	if d := reviewer.Decision; ownSetAside && d != nil && d.State == "" && d.Refused == record.HeadlessApprovalRefused {
+		marked := *d
+		marked.SetAsideOnRead = true
+		asStored.Decision = &marked
+	}
+	asStored.Decision = asStoredDecision(asStored.Decision)
+	before := e.reviewRound(s.roundAt(), asStored, pulls.asStored())
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, setAsideRoundSummary)
+	return err
+}
+
 // HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).
 func (e *Engine) HeadChecks(pr record.PullRequest) string { return headChecks(pr) }
 

@@ -854,16 +854,18 @@ type startsKey struct{}
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
 // step Save left to the owe_task carrier that enters it, by task; each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady); and the report the apply's
-// step applied, with where the core read it (keepReport). owns says the apply opened the engine's
-// fact it settles. Its entries are data the adapter runs by its own methods, not functions, so each
-// write they reach is a call a reader of the code can follow.
+// last step, whose ready tasks start at the apply's settle (runReady); the report the apply's
+// step applied, with where the core read it (keepReport); and each issue whose review round the
+// step told stuck (keepRoundsTold). owns says the apply opened the engine's fact it settles. Its
+// entries are data the adapter runs by its own methods, not functions, so each write they reach is
+// a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
 	ready           []passed
 	report          *applied
+	roundsTold      map[string]bool
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }
@@ -885,6 +887,31 @@ func keepReport(ctx context.Context, subject string, at core.Time, r workflow.Re
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		q.report = &applied{subject: subject, at: at, report: r, site: site, sited: sited}
 	}
+}
+
+// keepRoundsTold keeps subject where effects, the apply's step's effects on it, tell a review
+// round stuck (a review-stuck notice), which the core sends only where it settles a round at the
+// reviewer's completion (core/workflow's settleRound); without a queue nothing reads it.
+func keepRoundsTold(ctx context.Context, subject string, effects []composed.WorkflowEffect) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return
+	}
+	for _, effect := range effects {
+		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectNotice &&
+			effect.Workflow.Notice.Kind == workflow.NoticeReviewStuck {
+			if q.roundsTold == nil {
+				q.roundsTold = map[string]bool{}
+			}
+			q.roundsTold[subject] = true
+		}
+	}
+}
+
+// roundTold says whether the apply's step told a review round of subject stuck (keepRoundsTold).
+func roundTold(ctx context.Context, subject string) bool {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	return ok && q.roundsTold[subject]
 }
 
 // appliedRow is the row the core completed from the report this apply's step applied, and the

@@ -23,7 +23,10 @@ import (
 // changed; the issue's owed merger's completion and its movement; and, where a task moved, the
 // issue where its tasks put it with the status of the phase it entered (Engine.PutTaskStanding),
 // else, where the merger's completion was taken, the issue through the engine's one writer of an
-// issue (WriteIssue).
+// issue (WriteIssue). Where the step told a review round stuck it writes each person's approval
+// stored with no head on the round's linked pull requests in the form the core read; where it
+// completed a reviewer's row and told nothing, it asks the engine to settle that round against the
+// round as it stood with such approvals stored (storedLinked, Engine.SettleSetAsideRound).
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
@@ -46,7 +49,8 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		return err
 	}
 	lines := linesOf(stored)
-	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
+	reviewed, err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows)
+	if err != nil {
 		return err
 	}
 	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
@@ -73,18 +77,29 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	settled, err := c.settledHeadlessApprovals(ctx, tx, issue.Key, was.Rows, next)
+	told := roundTold(ctx, issue.Key)
+	held, holds, err := c.storedLinked(ctx, tx, issue.Key, next, told || len(reviewed) > 0)
 	if err != nil {
 		return err
 	}
 	for _, pr := range next.Linked {
 		if i := slices.IndexFunc(was.Linked, func(before workflow.PullRequest) bool {
 			return before.Repo == pr.Repo && before.Number == pr.Number
-		}); i >= 0 && reflect.DeepEqual(was.Linked[i].Decision, pr.Decision) && !settled(pr) {
+		}); i >= 0 && reflect.DeepEqual(was.Linked[i].Decision, pr.Decision) && !(told && held(pr)) {
 			continue
 		}
 		if err := c.flow.PutLinkedDecision(ctx, tx, pr.Repo, int(pr.Number), decisionTo(pr.Decision)); err != nil {
 			return err
+		}
+	}
+	if !told {
+		for _, review := range reviewed {
+			if !review.setAside && !holds {
+				continue
+			}
+			if err := c.flow.SettleSetAsideRound(ctx, tx, issue.Key, review.task, review.setAside); err != nil {
+				return err
+			}
 		}
 	}
 	completed := was.MergerOwed && !next.MergerOwed
@@ -109,21 +124,24 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other.
-func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
+// the rate_retro carrier writes the other. It answers each reviewer's row the step completed
+// (completedReview).
+func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) ([]completedReview, error) {
 	var phases []record.PhaseRow
+	var completed []completedReview
 	for _, row := range next {
-		if before, ok := rowIn(was, row.Task, row.Place, row.Role); ok && reflect.DeepEqual(before, row) {
+		before, had := rowIn(was, row.Task, row.Place, row.Role)
+		if had && reflect.DeepEqual(before, row) {
 			continue
 		}
 		l, ok := lineOf(lines, row.Task)
 		if !ok {
-			return fmt.Errorf("save the row of %s at place %d of task %s of %s: the plan holds no such task", row.Role, row.Place, row.Task, issue)
+			return nil, fmt.Errorf("save the row of %s at place %d of task %s of %s: the plan holds no such task", row.Role, row.Place, row.Task, issue)
 		}
 		if phases == nil {
 			var err error
 			if phases, err = c.store.Phases(ctx, tx, issue); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		// The record row the core's row is, as record.RoleRowAt finds it: the step's own row where
@@ -147,15 +165,27 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		case noStep >= 0:
 			written = phases[noStep]
 		}
+		if row.Role == workflow.Reviewer && row.Completed != 0 && (!had || before.Completed != row.Completed) {
+			setAside := written.Decision != nil && written.Decision.SetAsideOnRead && had && reflect.DeepEqual(before.Decision, row.Decision)
+			completed = append(completed, completedReview{task: task, setAside: setAside})
+		}
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
 		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return completed, nil
+}
+
+// completedReview is a reviewer's row a step completed: the task of its phases row, and whether
+// the decision it holds is a person's approval stored with no head that the record read as set
+// aside and the step left as it read it (record.ReviewDecision.SetAsideOnRead).
+type completedReview struct {
+	task     string
+	setAside bool
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
@@ -393,39 +423,30 @@ func rowIn(rows []workflow.Row, task string, place int64, role string) (workflow
 	return workflow.Row{}, false
 }
 
-// settledHeadlessApprovals says, of each linked pull request of next, whether its stored decision
-// is a person's approval with no head that the record read as set aside, where next settles a
-// review round: a reviewer's row completed, the one place the core settles a round. Save writes
-// each such decision in the form the core read, in the transaction whose round judged it, so no
-// entry sweep tells that round a second time (the workflow's tellSetAsideRound).
-func (c Core) settledHeadlessApprovals(ctx context.Context, tx pgx.Tx, issue string, was []workflow.Row, next workflow.State) (func(workflow.PullRequest) bool, error) {
+// storedLinked says, of each linked pull request of next, whether its stored decision is a person's
+// approval with no head that the record read as set aside, and whether any is; it reads the record
+// only where read asks and next holds a linked pull request. Where the apply's step told a review
+// round of the issue stuck (roundTold; the core tells a round only at the reviewer's completion,
+// on the linked pull requests it loaded), Save writes each such decision in the form the core read,
+// in the transaction that told the round. Where the step completed a reviewer's row and told
+// nothing, Save leaves them as stored and asks the engine to judge the round against the round as
+// it stood with them stored (Engine.SettleSetAsideRound): the core judged it only against the round
+// before the step, which it read with them set aside.
+func (c Core) storedLinked(ctx context.Context, tx pgx.Tx, issue string, next workflow.State, read bool) (func(workflow.PullRequest) bool, bool, error) {
 	none := func(workflow.PullRequest) bool { return false }
-	if len(next.Linked) == 0 || !reviewerCompleted(was, next.Rows) {
-		return none, nil
+	if len(next.Linked) == 0 || !read {
+		return none, false, nil
 	}
-	held, err := c.store.StoredHeadlessApprovalPullRequests(ctx, tx, issue)
-	if err != nil || len(held) == 0 {
-		return none, err
+	stored, err := c.store.StoredHeadlessApprovalPullRequests(ctx, tx, issue)
+	if err != nil {
+		return none, false, err
 	}
-	return func(pr workflow.PullRequest) bool {
-		return slices.ContainsFunc(held, func(stored record.PullRequest) bool {
-			return strings.EqualFold(stored.Repo, pr.Repo) && int64(stored.Number) == pr.Number
+	held := func(pr workflow.PullRequest) bool {
+		return slices.ContainsFunc(stored, func(s record.PullRequest) bool {
+			return strings.EqualFold(s.Repo, pr.Repo) && int64(s.Number) == pr.Number
 		})
-	}, nil
-}
-
-// reviewerCompleted says whether next holds a reviewer's row whose completion was holds no such
-// row of, or another one.
-func reviewerCompleted(was, next []workflow.Row) bool {
-	for _, row := range next {
-		if row.Role != workflow.Reviewer || row.Completed == 0 {
-			continue
-		}
-		if before, ok := rowIn(was, row.Task, row.Place, row.Role); !ok || before.Completed != row.Completed {
-			return true
-		}
 	}
-	return false
+	return held, slices.ContainsFunc(next.Linked, held), nil
 }
 
 func taskIn(tasks []workflow.Task, id string) (workflow.Task, bool) {

@@ -10,7 +10,7 @@ body: >-
   approval of the head with its `commit_id`, or the reviewer's own review, then ends the round. Such
   an approval already stored, on a reviewer's row or a linked pull request, is read the same way. A
   round that such an approval held open after its reviewer completed is told once after the
-  upgrade, by the first fact that settles it or else by the entry sweep, with the summary `the
+  upgrade, by a fact that settles it or else by the entry sweep, with the summary `the
   daemon's upgrade set aside a person's approval stored with no commit`; a round already told the
   same way is not told again. No call is refused for it, and a reviewer's completion that names
   failed tasks is no longer refused `FAILED_TASKS_NEED_REJECTION` because of such an approval on its

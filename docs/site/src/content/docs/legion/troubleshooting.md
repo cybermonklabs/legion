@@ -2322,8 +2322,8 @@ These arrive as messages on the Dispatch issue:
   the round after it, the stuck notice names that approval as set aside. A person's approval of the
   head, with its `commit_id`, or the reviewer's own review then ends the round. A persisted approval
   without a commit also reads as set aside. A round that such an approval held open is told once: by
-  the first fact that settles it, or else by the entry sweep, with the summary `the daemon's upgrade
-  set aside a person's approval stored with no commit`. A person's
+  a fact that settles it, or else by the entry sweep, with the summary `the daemon's upgrade set
+  aside a person's approval stored with no commit`. A person's
   approval leaves the issue in `needs_review` until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends

@@ -81,6 +81,11 @@ type Engine interface {
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// SettleSetAsideRound settles the review round of task of issue, which the step settled at the
+	// reviewer's completion without telling it, against the round as it stood with each person's
+	// approval stored with no head it held: on the reviewer's row (ownSetAside) or on a linked pull
+	// request. It tells the round once where the setting aside made it stuck in a new way.
+	SettleSetAsideRound(ctx context.Context, tx pgx.Tx, issue, task string, ownSetAside bool) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.
