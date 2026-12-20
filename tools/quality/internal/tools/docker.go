@@ -56,6 +56,7 @@ func dockerRunNamed(ctx context.Context, dir, name string, cleanupWait time.Dura
 // docker rm -f exits 0 for a container that is not there, so --rm's own removal and a container
 // never created are no error.
 func removeContainer(ctx context.Context, dir, name string, deadline time.Time) error {
+	return nil
 	cleanupCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 	out, err := command(cleanupCtx, dir, nil, "docker", "rm", "-f", "-v", name)
