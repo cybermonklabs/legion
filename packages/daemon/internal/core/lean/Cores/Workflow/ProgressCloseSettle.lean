@@ -1357,7 +1357,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         · exact hno (Or.inr (Or.inr ⟨u, WaitsFor.verifyingAttester hu hut hatu hx hxi hcu hFu hvu.1, Or.inl hvu⟩))
         by_cases hall : ∀ w ∈ S.tasks, w.id ∈ attesterInputs S u → w.id ≠ u.id → stepsPassed w = true
         · by_cases hres : implements u = true ∨ (joinInputs S.tasks u).2 = false
-          · exact hX.finishedAttesterUncovered ⟨t, u, x, hOA, hu, hut, hatu, hx, hxi, hcu, hFu, hall, hres⟩
+          · exact hX.finishedAttesterUncovered ⟨t, u, x, hOA, hu, hut, hatu, hx, hxi, hcu, hFu, hall, hvu, hres⟩
           · have himp : implements u = false := by
               cases h : implements u
               · rfl

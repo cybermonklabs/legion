@@ -6791,9 +6791,14 @@
       "test": "TestLean_Progress_Close_Residue_cx_joinOpen"
     },
     {
-      "name": "Workflow.Progress.Close.Residue.cx_verifying",
+      "name": "Workflow.Progress.Close.Residue.verifying_moves",
       "module": "Cores.Workflow.ProgressCloseResidue",
-      "test": "TestLean_Progress_Close_Residue_cx_verifying"
+      "test": "TestLean_Progress_Close_Residue_verifying_moves"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.verifying_edge_only",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_verifying_edge_only"
     },
     {
       "name": "Workflow.Progress.Close.Residue.w1_staleJoin",
@@ -6801,9 +6806,19 @@
       "test": "TestLean_Progress_Close_Residue_w1_staleJoin"
     },
     {
+      "name": "Workflow.Progress.Close.Residue.w1_unrecorded",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w1_unrecorded"
+    },
+    {
       "name": "Workflow.Progress.Close.Residue.w2_unread",
       "module": "Cores.Workflow.ProgressCloseResidue",
       "test": "TestLean_Progress_Close_Residue_w2_unread"
+    },
+    {
+      "name": "Workflow.Progress.Close.Residue.w2_unrecorded",
+      "module": "Cores.Workflow.ProgressCloseResidue",
+      "test": "TestLean_Progress_Close_Residue_w2_unrecorded"
     },
     {
       "name": "Workflow.Progress.Close.Residue.w_control",

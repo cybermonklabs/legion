@@ -104,11 +104,12 @@ main), does not cover its inputs at their passed heads, and whose every input ot
 rejoin of a passed one (`RejoinsIdle`) take such an attester where it implements nothing, its own evidence is stale and
 its join is ready; the close's result holds none of those where no task verifies, and while one does it holds no
 attester the rerun would take (`VerifyingGuardIdle`) and the rejoin holds a passed one waiting for the verifying. An
-attester that verifies, or that the verifying holds, is read by `WaitsFor.verifyingAttester`: the task waits for the
-verifying's end (M10, LEGION's (B') of 2026-12-20 00:57:40Z). An attester that implements nothing, whose join is ready
-and that does not cover, has stale own evidence (`stale_of_uncovered`): an input that passed at no head, or that has
-not passed, leaves its join not ready. What the rerun, the rejoin and the verifying's wait do not take is this
-predicate, each case a static counterexample under `Inv` and `Kept` (`ProgressCloseResidue.lean`):
+attester that verifies, or that the verifying holds, while a task verifies, is read by `WaitsFor.verifyingAttester`:
+the task waits for the verifying's end (M10, LEGION's (B') of 2026-12-20 00:57:40Z), so this predicate leaves it out.
+An attester that implements nothing, whose join is ready and that does not cover, has stale own evidence
+(`stale_of_uncovered`): an input that passed at no head, or that has not passed, leaves its join not ready. What the
+rerun, the rejoin and the verifying's wait do not take is this predicate, each case a static counterexample under `Inv`
+and `Kept` (`ProgressCloseResidue.lean`):
 (i) it implements: no rerun takes an attester that implements, and its own coverage failing is the GAP `SelfCovered`
 (the row of `OwnAttestationStale` and `FailedAtHead`), which t-g1-tb removes (`cx_implements`); an attester that
 implements reads only its own id, so where its own evidence is current it fails only on its own passed head being
@@ -123,6 +124,7 @@ def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
     (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧
+    ¬ ((u.wait = WaitVerifying ∨ u.state = TaskVerifying) ∧ ∃ v ∈ s.tasks, v.state = TaskVerifying) ∧
     (implements u = true ∨ (joinInputs s.tasks u).2 = false)
 
 /-- **The merge's gate held by a done attester no rerun takes** (LEGION's gate, Envoy 2026-12-19 21:59:43Z: a done

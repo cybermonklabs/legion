@@ -20,7 +20,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | Stall (the plan's stall list; the predicate of `ProgressClose.lean`) | Control |
 | --- | --- |
 | A task idle at its merge whose own pull request the record does not hold, report taken (`MergeAtClosedPull`) | `mergeAtClosedPull_stalls` |
-| A finished attester, uncovered, every input passed, that no rerun or rejoin takes: it implements, an input passed at no head, its join is not ready, or it verifies (`FinishedAttesterUncovered`) | `ProgressCloseResidue.lean` |
+| A finished attester, uncovered, every input passed, that no rerun or rejoin takes and no verifying holds: it implements, an input passed at no head, or its join is not ready (`FinishedAttesterUncovered`) | `ProgressCloseResidue.lean` |
 | `PullMovedAfterPass` | `pullMoved_stalls` |
 | `ApprovalNotAtHead` | `approvalNotAtHead_stalls` |
 | A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |
@@ -138,12 +138,13 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 /-! ## Reading no next move -/
 
 /-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent, for a join or for a
-verifying, or has its read due: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need
-it unstarted, so idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits
-(M6) has no next move. -/
+verifying, verifies, or has its read due: every case but M6 needs one of these of its own task (`needsWait` and
+`startReady` need it unstarted, so idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`,
+so a cycle of waits (M6) has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧ x.wait ≠ WaitVerifying) :
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ (x.wait = WaitVerifying ∨ x.state = TaskVerifying)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
@@ -191,7 +192,10 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
-  | waitsVerifying _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
+  | waitsVerifying _ hw' =>
+    rcases hw' with hw' | hw'
+    · rw [hw] at hw'; exact absurd hw' (by decide +kernel)
+    · rw [hs] at hw'; exact absurd hw' (by decide +kernel)
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
 pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
@@ -229,14 +233,18 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
-  | waitsVerifying _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
+  | waitsVerifying _ hw' =>
+    rcases hw' with hw' | hw'
+    · rw [hw] at hw'; exact absurd hw' (by decide +kernel)
+    · rw [hs] at hw'; exact absurd hw' (by decide +kernel)
 
-/-- A task that is neither idle, waiting for its agent, for a join nor for a verifying, whose read is not due, and that
-waits for no other task (the decidable `WaitsForCases` false of every task), has no next move (`not_nextMove`,
-`Progress.lean`), whatever notices reach. -/
+/-- A task that is neither idle, waiting for its agent, for a join nor for a verifying, does not verify, whose read is
+not due, and that waits for no other task (the decidable `WaitsForCases` false of every task), has no next move
+(`not_nextMove`, `Progress.lean`), whatever notices reach. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
-    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hV : t.wait ≠ WaitVerifying) : ∀ reaches, ¬ NextMove reaches s t :=
+    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hV : ¬ (t.wait = WaitVerifying ∨ t.state = TaskVerifying)) :
+    ∀ reaches, ¬ NextMove reaches s t :=
   fun _ => not_nextMove hI hA hJ hR hW hV
 
 /-! ## Reading a next move through a rejoined attester -/

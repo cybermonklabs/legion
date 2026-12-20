@@ -213,11 +213,12 @@ def controlRoute (F : StepFn) : List State :=
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where none waits for nothing, for its agent, for a join or for a verifying, or has
-its read due (`Stalls.no_move_all`, restated over `Progress.lean` alone). -/
+/-- No task of `s` has a next move where none waits for nothing, for its agent, for a join or for a verifying,
+verifies, or has its read due (`Stalls.no_move_all`, restated over `Progress.lean` alone). -/
 theorem no_move {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧ x.wait ≠ WaitVerifying) :
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ (x.wait = WaitVerifying ∨ x.state = TaskVerifying)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with

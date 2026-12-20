@@ -19,18 +19,23 @@ from it in one function (`stepP_copy`):
 * `merge_taken_while_input_runs`: GitHub merges #12 and the engine takes `m`'s merge (the writes and their guards are
   `w3_merge_written`, `w3_merge_taken`); `b` still runs.
 * `rejoined_while_verifying`: `b` passes at `b2`; Plant R rejoins `k`, whose row failed, though `m` verifies.
-* `window_stall`: `k`'s join is answered (`w6_join_admitted`, its premise the rejoin's wait), `k` passes `b` at `b2`;
-  `m` verifies with its evidence of `b` at `b1` (`FinishedAttesterUncovered`); the open tasks `b` and `k` have no next
-  move, and the close leaves the state as it is.
+* `window_stall`, the gate's red-first witness: `k`'s join is answered (`w6_join_admitted`, its premise the rejoin's
+  wait), `k` passes `b` at `b2`; `m` verifies while its own attestation does not cover (its evidence of `b` at `b1`): the
+  merge is taken over stale evidence, and the close leaves the state as it is. Today's gate holds `m` until the rerun,
+  so on the same route no task verifies (`Witnesses.WindowFull.control_gate_holds`, `window_control_moves`).
+  820d84dc found the open tasks `b` and `k` with no next move there. Under LEGION's (B') the uncovered verify is a
+  wait, the owner's wait 1, not a stall (`window_edge_only`): `b` waits for `m` (`WaitsFor.verifyingAttester`), whose
+  move is the end of its verifying (M10), and `k` waits for its need `b`; every move of an open task takes an edge into
+  a finished task, which only that edge gives, so 820d84dc's stall is this route without it: the edge's planted fault.
 
-Which plant the stall needs:
+Which plant the window needs:
 
 * Plant G alone (`stepOldGate`) takes the same route up to `b`'s pass (`gate_alone_same_opening`). Today's rejoin then
   refuses `k` while `m` verifies, so `k` keeps waiting on its failed row and no join of it is asked
   (`gate_alone_rejoin_refused`): the historical answer of `k`'s join is outside `EngineWrite.joinAnswer`, whose premise
-  is a wait for the join. The read of `b`'s head is still answered (`g5_read_admitted`), and that state is a stall of its
-  own (`gate_alone_stall`): `m` verifies uncovered, `b` waits on its attester `k`, `k` waits on `b`, and neither has a
-  next move. Plant G alone suffices.
+  is a wait for the join. The read of `b`'s head is still answered (`g5_read_admitted`), and there too `m` verifies
+  uncovered (`gate_alone_stall`); without the edge to `m`, `b` would wait only on its attester `k` and `k` on `b`, and
+  neither would move (`gate_alone_edge_only`). Plant G alone suffices.
 * Plant R alone (`stepOldRejoin`) never reaches a merge: today's gate holds `m` while `k` is done and stale
   (`Witnesses.WindowFull.control_gate_holds`), so no task verifies, the unguarded rejoin rejoins as the guarded one does,
   and the route is today's (`rejoin_alone_is_control`), which progresses (`Witnesses.WindowFull.control_progresses`).
@@ -89,33 +94,54 @@ theorem rejoined_while_verifying :
       (w5.tasks.getD 3 default).wait = WaitJoin := by
   decide +kernel
 
-/-- **The window ends in the stall** (820d84dc's `window_stall`): `m` verifies, its evidence of `b` at `b1`, while `b`
-passed at `b2` (`FinishedAttesterUncovered`); the open tasks `b` (passed, its read standing) and `k` (passed, its need
-`b` not finished) have no next move; the close leaves `w7` as it is. -/
+/-- **Plant G takes the merge over stale evidence** (820d84dc's `window_stall`, the gate's red-first witness): at the
+window's end `m` verifies while its own attestation does not cover (`attesterCovered`: its evidence of `b` is at `b1`,
+`b` passed at `b2`), and the close leaves `w7` as it is. Today's gate holds `m` until the rerun, so on the same route
+no task ever verifies (`Witnesses.WindowFull.control_gate_holds`, `window_control_moves`). Under LEGION's (B') the
+uncovered verify is a wait, the owner's wait 1 (`window_edge_only`), not a stall; the defect the gate removes is the
+merge taken over stale evidence, which 820d84dc showed as a stall before that edge. -/
 theorem window_stall :
-    w7.outOfWorkflow = false ∧ (w7.tasks.getD 4 default).state = TaskVerifying ∧ FinishedAttesterUncovered w7 ∧
-      Finished (w7.tasks.getD 1 default) = false ∧ (∀ reaches, ¬ NextMove reaches w7 (w7.tasks.getD 1 default)) ∧
-      Finished (w7.tasks.getD 3 default) = false ∧ (∀ reaches, ¬ NextMove reaches w7 (w7.tasks.getD 3 default)) ∧
-      ¬ Progressing (fun _ => True) w7 ∧ closeFact stepOld w7 600 [] [] = w7 := by
-  have key : w7.outOfWorkflow = false ∧ (w7.tasks.getD 4 default).state = TaskVerifying ∧
-      OpenAttesting w7 (w7.tasks.getD 1 default) ∧ w7.tasks.getD 4 default ∈ w7.tasks ∧
+    w7.outOfWorkflow = false ∧ (w7.tasks.getD 4 default).state = TaskVerifying ∧
+      attesterCovered w7 (w7.tasks.getD 4 default) = false ∧
+      (w7.tasks.getD 1 default).id ∈ attesterInputs w7 (w7.tasks.getD 4 default) ∧
+      (w7.tasks.getD 1 default).state = TaskPassed ∧ (w7.tasks.getD 1 default).passedHead = "b2" ∧
+      closeFact stepOld w7 600 [] [] = w7 := by
+  decide +kernel
+
+/-- **The planted fault of `WaitsFor.verifyingAttester` on the window's route.** In `w7`, `b` waits for `m`
+(`WaitsFor.verifyingAttester`), whose move is the end of its verifying (M10), and `k` waits for its need `b`: every open
+task has a next move. No task of `w7` waits for nothing, its agent, a join or a verifying, and no read is due, so every
+move of an open task waits, at some link, on a finished task (`moves_through_finished`), which only that edge reaches
+(`waitsFor_finished`): without it `b` and `k` have no next move, 820d84dc's stall. -/
+theorem window_edge_only :
+    (∀ reaches, Progressing reaches w7) ∧
+      ∀ (reaches : Notice → Prop) x, NextMove reaches w7 x → x ∈ w7.tasks → Finished x = false →
+        ∃ y ∈ w7.tasks, ∃ z, WaitsFor w7 y z ∧ Finished z = true ∧
+          (z.wait = WaitVerifying ∨ z.state = TaskVerifying) := by
+  have key : (w7.tasks.getD 4 default).state = TaskVerifying ∧
+      attesterCovered w7 (w7.tasks.getD 4 default) = false ∧
+      (w7.tasks.getD 1 default).id ∈ attesterInputs w7 (w7.tasks.getD 4 default) ∧
+      Attesting (w7.tasks.getD 1 default) ∧ w7.tasks.getD 4 default ∈ w7.tasks ∧
       (w7.tasks.getD 4 default).id ≠ (w7.tasks.getD 1 default).id ∧
       (w7.tasks.getD 4 default).line.any (fun step => step.attests) = true ∧
-      (w7.tasks.getD 1 default).id ∈ attesterInputs w7 (w7.tasks.getD 4 default) ∧
-      attesterCovered w7 (w7.tasks.getD 4 default) = false ∧ Finished (w7.tasks.getD 4 default) = true ∧
-      (∀ w ∈ w7.tasks, w.id ∈ attesterInputs w7 (w7.tasks.getD 4 default) →
-        w.id ≠ (w7.tasks.getD 4 default).id → stepsPassed w = true) ∧
-      w7.tasks.getD 1 default ∈ w7.tasks ∧ Finished (w7.tasks.getD 1 default) = false ∧
-      w7.tasks.getD 3 default ∈ w7.tasks ∧ Finished (w7.tasks.getD 3 default) = false ∧
+      Finished (w7.tasks.getD 4 default) = true ∧
+      Attesting (w7.tasks.getD 3 default) ∧ w7.tasks.getD 1 default ∈ w7.tasks ∧
+      (w7.tasks.getD 1 default).id ∈ (w7.tasks.getD 3 default).needs ∧ Finished (w7.tasks.getD 1 default) = false ∧
+      (∀ x ∈ w7.tasks, Finished x = false → x = w7.tasks.getD 1 default ∨ x = w7.tasks.getD 3 default) ∧
       (∀ x ∈ w7.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue w7 x) ∧ x.wait ≠ WaitVerifying) ∧
-      closeFact stepOld w7 600 [] [] = w7 := by
+        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue w7 x) ∧ x.wait ≠ WaitVerifying) := by
     decide +kernel
-  obtain ⟨hout, hv, hOA, hu, hne, ha, hx, hc, hf, hall, hb, hbF, hk, hkF, hno, hclose⟩ := key
-  refine ⟨hout, hv, ⟨w7.tasks.getD 1 default, w7.tasks.getD 4 default, (w7.tasks.getD 1 default).id, hOA, hu, hne,
-    ha, AttestReach.self, hx, hc, hf, hall, Or.inr (Or.inr hv)⟩, hbF,
-    fun reaches h => no_move hno _ h hb, hkF, fun reaches h => no_move hno _ h hk,
-    not_progressing_of hout hb hbF (no_move hno _ · hb), hclose⟩
+  obtain ⟨hv, hc, hx, hab, hm, hne, hatt, hfm, hak, hb, hn, hbF, hopen, hno⟩ := key
+  have mb : ∀ reaches, NextMove reaches w7 (w7.tasks.getD 1 default) := fun _ =>
+    NextMove.waitsOn hab (WaitsFor.verifyingAttester hm hne hatt AttestReach.self hx hc hfm (Or.inr hv))
+      (NextMove.waitsVerifying hm (Or.inr hv) hm hv)
+  refine ⟨fun reaches _ x ⟨hxm, hF⟩ => ?_, fun reaches x h hxm hF => ?_⟩
+  · rcases hopen x hxm hF with rfl | rfl
+    · exact mb reaches
+    · exact NextMove.waitsOn hak (WaitsFor.need hb hn hbF) (mb reaches)
+  · rcases moves_through_finished hno x h hxm with hvx | ⟨y, hy, z, hw, hFz⟩
+    · exact absurd (hF.symm.trans (finished_of_verifying hvx)) (by decide)
+    · exact ⟨y, hy, z, hw, hFz, waitsFor_finished hw hFz⟩
 
 /-! ## The writes of the route, each under its guard -/
 
@@ -171,33 +197,50 @@ theorem gate_alone_rejoin_refused :
 theorem g5_read_admitted : ∃ P Q, EngineWrite g5 (readB g5) P Q :=
   read_admitted _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
-/-- **Plant G alone stalls**, before the historical end: after the read of `b`'s head, `m` verifies uncovered (its
-evidence of `b` at `b1`); `b` waits on its attester `k`, which has not covered it, and `k` waits on its need `b`; neither
-has a next move, and the close leaves the state as it is. -/
+/-- **Plant G alone takes the merge over stale evidence**, before the historical end: after the read of `b`'s head,
+`m` verifies while its own attestation does not cover (its evidence of `b` at `b1`, `b` passed at `b2`), and the close
+leaves the state as it is. Under (B') that verify is a wait (`gate_alone_edge_only`), not a stall. -/
 theorem gate_alone_stall :
-    g6.outOfWorkflow = false ∧ (g6.tasks.getD 4 default).state = TaskVerifying ∧ FinishedAttesterUncovered g6 ∧
-      Finished (g6.tasks.getD 1 default) = false ∧ (∀ reaches, ¬ NextMove reaches g6 (g6.tasks.getD 1 default)) ∧
-      Finished (g6.tasks.getD 3 default) = false ∧ (∀ reaches, ¬ NextMove reaches g6 (g6.tasks.getD 3 default)) ∧
-      ¬ Progressing (fun _ => True) g6 ∧ closeFact stepOldGate g6 600 [] [] = g6 := by
-  have key : g6.outOfWorkflow = false ∧ (g6.tasks.getD 4 default).state = TaskVerifying ∧
-      OpenAttesting g6 (g6.tasks.getD 1 default) ∧ g6.tasks.getD 4 default ∈ g6.tasks ∧
+    g6.outOfWorkflow = false ∧ (g6.tasks.getD 4 default).state = TaskVerifying ∧
+      attesterCovered g6 (g6.tasks.getD 4 default) = false ∧
+      (g6.tasks.getD 1 default).id ∈ attesterInputs g6 (g6.tasks.getD 4 default) ∧
+      (g6.tasks.getD 1 default).state = TaskPassed ∧ (g6.tasks.getD 1 default).passedHead = "b2" ∧
+      closeFact stepOldGate g6 600 [] [] = g6 := by
+  decide +kernel
+
+/-- **The planted fault of `WaitsFor.verifyingAttester` under Plant G alone.** In `g6`, `b` waits on `m`'s verifying
+(`WaitsFor.verifyingAttester`, M10) and `k` on its need `b`: every open task has a next move. Without that edge, `b`
+waits only on its attester `k`, which has not covered it, and `k` on `b`: every move of an open task waits on a
+finished task (`moves_through_finished`), which only that edge reaches (`waitsFor_finished`). -/
+theorem gate_alone_edge_only :
+    (∀ reaches, Progressing reaches g6) ∧
+      ∀ (reaches : Notice → Prop) x, NextMove reaches g6 x → x ∈ g6.tasks → Finished x = false →
+        ∃ y ∈ g6.tasks, ∃ z, WaitsFor g6 y z ∧ Finished z = true ∧
+          (z.wait = WaitVerifying ∨ z.state = TaskVerifying) := by
+  have key : (g6.tasks.getD 4 default).state = TaskVerifying ∧
+      attesterCovered g6 (g6.tasks.getD 4 default) = false ∧
+      (g6.tasks.getD 1 default).id ∈ attesterInputs g6 (g6.tasks.getD 4 default) ∧
+      Attesting (g6.tasks.getD 1 default) ∧ g6.tasks.getD 4 default ∈ g6.tasks ∧
       (g6.tasks.getD 4 default).id ≠ (g6.tasks.getD 1 default).id ∧
       (g6.tasks.getD 4 default).line.any (fun step => step.attests) = true ∧
-      (g6.tasks.getD 1 default).id ∈ attesterInputs g6 (g6.tasks.getD 4 default) ∧
-      attesterCovered g6 (g6.tasks.getD 4 default) = false ∧ Finished (g6.tasks.getD 4 default) = true ∧
-      (∀ w ∈ g6.tasks, w.id ∈ attesterInputs g6 (g6.tasks.getD 4 default) →
-        w.id ≠ (g6.tasks.getD 4 default).id → stepsPassed w = true) ∧
-      g6.tasks.getD 1 default ∈ g6.tasks ∧ Finished (g6.tasks.getD 1 default) = false ∧
-      g6.tasks.getD 3 default ∈ g6.tasks ∧ Finished (g6.tasks.getD 3 default) = false ∧
+      Finished (g6.tasks.getD 4 default) = true ∧
+      Attesting (g6.tasks.getD 3 default) ∧ g6.tasks.getD 1 default ∈ g6.tasks ∧
+      (g6.tasks.getD 1 default).id ∈ (g6.tasks.getD 3 default).needs ∧ Finished (g6.tasks.getD 1 default) = false ∧
+      (∀ x ∈ g6.tasks, Finished x = false → x = g6.tasks.getD 1 default ∨ x = g6.tasks.getD 3 default) ∧
       (∀ x ∈ g6.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue g6 x) ∧ x.wait ≠ WaitVerifying) ∧
-      closeFact stepOldGate g6 600 [] [] = g6 := by
+        ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue g6 x) ∧ x.wait ≠ WaitVerifying) := by
     decide +kernel
-  obtain ⟨hout, hv, hOA, hu, hne, ha, hx, hc, hf, hall, hb, hbF, hk, hkF, hno, hclose⟩ := key
-  refine ⟨hout, hv, ⟨g6.tasks.getD 1 default, g6.tasks.getD 4 default, (g6.tasks.getD 1 default).id, hOA, hu, hne,
-    ha, AttestReach.self, hx, hc, hf, hall, Or.inr (Or.inr hv)⟩, hbF,
-    fun reaches h => no_move hno _ h hb, hkF, fun reaches h => no_move hno _ h hk,
-    not_progressing_of hout hb hbF (no_move hno _ · hb), hclose⟩
+  obtain ⟨hv, hc, hx, hab, hm, hne, hatt, hfm, hak, hb, hn, hbF, hopen, hno⟩ := key
+  have mb : ∀ reaches, NextMove reaches g6 (g6.tasks.getD 1 default) := fun _ =>
+    NextMove.waitsOn hab (WaitsFor.verifyingAttester hm hne hatt AttestReach.self hx hc hfm (Or.inr hv))
+      (NextMove.waitsVerifying hm (Or.inr hv) hm hv)
+  refine ⟨fun reaches _ x ⟨hxm, hF⟩ => ?_, fun reaches x h hxm hF => ?_⟩
+  · rcases hopen x hxm hF with rfl | rfl
+    · exact mb reaches
+    · exact NextMove.waitsOn hak (WaitsFor.need hb hn hbF) (mb reaches)
+  · rcases moves_through_finished hno x h hxm with hvx | ⟨y, hy, z, hw, hFz⟩
+    · exact absurd (hF.symm.trans (finished_of_verifying hvx)) (by decide)
+    · exact ⟨y, hy, z, hw, hFz, waitsFor_finished hw hFz⟩
 
 /-! ## Plant R alone -/
 

@@ -40,7 +40,7 @@ theorem unread_fact_progressing (reaches : Notice → Prop) : Progressing reache
   obtain ⟨-, hw, hv, ho, hone, -⟩ := unread_fact_waits
   intro _ u hu
   rw [hone u hu.1 hu.2]
-  exact NextMove.waitsVerifying (v := fact6.tasks.getD 2 default) ho hw (by decide +kernel) hv
+  exact NextMove.waitsVerifying (v := fact6.tasks.getD 2 default) ho.1 (Or.inl hw) (by decide +kernel) hv
 
 /-- The planted fault: the same result with `t`'s reason unrecorded, as the copy left it before (B'), has no next move
 for `t`. -/

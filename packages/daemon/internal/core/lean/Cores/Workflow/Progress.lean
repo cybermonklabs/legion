@@ -648,5 +648,52 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | startReady _ hu _ => exact hI hu.idle
   | waitsVerifying _ hw _ _ => exact hV hw
 
+/-- A task that verifies is finished. -/
+theorem finished_of_verifying {t : Task} (h : t.state = TaskVerifying) : Finished t = true := by
+  simp [Finished, inputDone, isDone, h]
+
+/-- Only `WaitsFor.verifyingAttester` leads to a finished task: every other case needs its task open. -/
+theorem waitsFor_finished {s : State} {t u : Task} (h : WaitsFor s t u) (hF : Finished u = true) :
+    u.wait = WaitVerifying ∨ u.state = TaskVerifying := by
+  rcases (waitsFor_cases h).2 with ⟨-, -, h3⟩ | ⟨-, h3⟩ | ⟨-, -, -, h3⟩ | ⟨-, -, -, h3⟩ |
+      ⟨_, -, -, -, -, -, -, -, -, h3⟩ | ⟨-, -, -, -, h5⟩
+  all_goals first
+    | exact h5
+    | (rw [hF] at h3; exact absurd h3 (by decide))
+
+/-- A wait (M6) on a task that verifies, or whose chain of waits reaches a finished task, reaches a finished task. -/
+theorem waits_reach_finished {s : State} {t u : Task} (hw : WaitsFor s t u) (ht : t ∈ s.tasks)
+    (ih : u.state = TaskVerifying ∨ ∃ y ∈ s.tasks, ∃ z, WaitsFor s y z ∧ Finished z = true) :
+    ∃ y ∈ s.tasks, ∃ z, WaitsFor s y z ∧ Finished z = true := by
+  cases hF : Finished u
+  · rcases ih with hv | h
+    · rw [finished_of_verifying hv] at hF; exact absurd hF (by decide)
+    · exact h
+  · exact ⟨t, ht, u, hw, hF⟩
+
+/-- **Every next move waits, at some link, on a finished task**, where no task of `s` waits for nothing, for its agent,
+for a join or for a verifying, and none has its read due: the cases that read the task itself fail, M10 reads only a
+task that verifies, and M6 leads to a task that moves. Only `WaitsFor.verifyingAttester` leads to a finished task
+(`waitsFor_finished`), so without it no task of `s` that does not verify has a next move: the planted fault of that edge
+(LEGION's (B')). -/
+theorem moves_through_finished {reaches : Notice → Prop} {s : State}
+    (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧ x.wait ≠ WaitVerifying) :
+    ∀ x, NextMove reaches s x → x ∈ s.tasks →
+      x.state = TaskVerifying ∨ ∃ y ∈ s.tasks, ∃ z, WaitsFor s y z ∧ Finished z = true := by
+  intro x hx
+  induction hx with
+  | owed hi _ => exact fun hm => absurd hi (h _ hm).1
+  | held _ hs hw => exact fun hm => absurd ⟨hs, hw⟩ (h _ hm).2.1
+  | report hi _ => exact fun hm => absurd hi (h _ hm).1
+  | read ha hr => exact fun hm => absurd ⟨ha, hr⟩ (h _ hm).2.2.2.1
+  | join hs hw => exact fun hm => absurd ⟨hs, hw⟩ (h _ hm).2.2.1
+  | waitsOn _ hw _ ih => exact fun hm => Or.inr (waits_reach_finished hw hm (ih hw.mem))
+  | notice _ hn _ => exact fun hm => by cases hn <;> exact absurd ‹Idle _› (h _ hm).1
+  | mergeQueued hq => exact fun hm => absurd hq.1 (h _ hm).1
+  | needsWait hu => exact fun hm => absurd hu.idle (h _ hm).1
+  | startReady _ hu => exact fun hm => absurd hu.idle (h _ hm).1
+  | waitsVerifying _ hw => exact fun hm => hw.elim (fun h' => absurd h' (h _ hm).2.2.2.2) Or.inl
+
 end Progress
 end Workflow

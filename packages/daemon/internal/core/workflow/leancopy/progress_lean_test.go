@@ -381,9 +381,12 @@ var progressModProgressCloseResidue = leanlink.NewTheorems("../../lean", "Cores.
 	"Workflow.Progress.Close.Residue.cx_noHead",
 	"Workflow.Progress.Close.Residue.cx_gateHeld",
 	"Workflow.Progress.Close.Residue.cx_joinOpen",
-	"Workflow.Progress.Close.Residue.cx_verifying",
+	"Workflow.Progress.Close.Residue.verifying_moves",
+	"Workflow.Progress.Close.Residue.verifying_edge_only",
 	"Workflow.Progress.Close.Residue.w1_staleJoin",
+	"Workflow.Progress.Close.Residue.w1_unrecorded",
 	"Workflow.Progress.Close.Residue.w2_unread",
+	"Workflow.Progress.Close.Residue.w2_unrecorded",
 	"Workflow.Progress.Close.Residue.w_control")
 
 func TestLean_Progress_Close_Residue_cx_implements(t *testing.T) {
@@ -402,16 +405,28 @@ func TestLean_Progress_Close_Residue_cx_joinOpen(t *testing.T) {
 	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_joinOpen")
 }
 
-func TestLean_Progress_Close_Residue_cx_verifying(t *testing.T) {
-	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_verifying")
+func TestLean_Progress_Close_Residue_verifying_moves(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.verifying_moves")
+}
+
+func TestLean_Progress_Close_Residue_verifying_edge_only(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.verifying_edge_only")
 }
 
 func TestLean_Progress_Close_Residue_w1_staleJoin(t *testing.T) {
 	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w1_staleJoin")
 }
 
+func TestLean_Progress_Close_Residue_w1_unrecorded(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w1_unrecorded")
+}
+
 func TestLean_Progress_Close_Residue_w2_unread(t *testing.T) {
 	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w2_unread")
+}
+
+func TestLean_Progress_Close_Residue_w2_unrecorded(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w2_unrecorded")
 }
 
 func TestLean_Progress_Close_Residue_w_control(t *testing.T) {

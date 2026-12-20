@@ -95,10 +95,11 @@ macro "inv_dec" : tactic =>
 
 /-! ## Reading no next move -/
 
-/-- A task neither running nor passed, that does not wait for a verifying, has no next move: every case needs it
-running or passed, or waiting for a verifying. -/
+/-- A task neither running nor passed, that neither waits for a verifying nor verifies, has no next move: every case
+needs it running or passed, waiting for a verifying, or verifying. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
-    (hp : t.state ≠ TaskPassed) (hv : t.wait ≠ WaitVerifying) : ¬ NextMove reaches s t := by
+    (hp : t.state ≠ TaskPassed) (hv : ¬ (t.wait = WaitVerifying ∨ t.state = TaskVerifying)) :
+    ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hr hi.1
@@ -154,7 +155,10 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
-  | waitsVerifying _ hw' _ _ => rw [hw] at hw'; exact absurd hw' (by decide)
+  | waitsVerifying _ hw' _ _ =>
+    rcases hw' with hw' | hw'
+    · rw [hw] at hw'; exact absurd hw' (by decide)
+    · rw [hs] at hw'; exact absurd hw' (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -178,7 +182,10 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
-  | waitsVerifying _ hv _ _ => exact absurd (hw.symm.trans hv) (by decide)
+  | waitsVerifying _ hv _ _ =>
+    rcases hv with hv | hv
+    · exact absurd (hw.symm.trans hv) (by decide)
+    · exact absurd (hs.symm.trans hv) (by decide)
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default

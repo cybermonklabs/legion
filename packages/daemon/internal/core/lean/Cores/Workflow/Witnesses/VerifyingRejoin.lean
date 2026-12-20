@@ -21,11 +21,14 @@ def notVerifying : State :=
 def verifyingOut : State := (step verifying (NewSettle 300)).1
 def notVerifyingOut : State := (step notVerifying (NewSettle 300)).1
 
+/-- While `z` verifies, the settle's rejoin holds the passed tester waiting for that verifying (`waitVerifying`,
+LEGION's (B'), 2026-12-20 00:57:40Z): it stays passed, its wait naming the reason. -/
 theorem verifying_guard :
     (verifyingOut.tasks.getD 1 default).state = TaskPassed ∧
-      (verifyingOut.tasks.getD 1 default).wait = "" := by
+      (verifyingOut.tasks.getD 1 default).wait = WaitVerifying := by
   decide +kernel
 
+/-- The control: with `z` done, the settle rejoins the tester, which waits for its join. -/
 theorem no_verifying_control :
     (notVerifyingOut.tasks.getD 1 default).state = TaskRunning ∧
       (notVerifyingOut.tasks.getD 1 default).wait = WaitJoin := by
