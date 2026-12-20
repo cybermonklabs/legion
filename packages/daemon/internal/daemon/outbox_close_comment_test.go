@@ -1,0 +1,245 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+// testClock is a clock a test moves by hand, which the runner and the fake GitHub both read.
+type testClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *testClock) set(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = at
+}
+
+// closeRun is one run of a close row: when it runs, after the first, and what it answers.
+type closeRun struct {
+	after time.Duration
+	// answers is "error" (a failure that is no wait), "wait" (a wait until the stored attempt and
+	// the settle wait, and no request after the read of the pull request), "refusal" (the rules'
+	// refusal) or "nil".
+	answers string
+}
+
+// A task pull request's close comment is written once, whatever answer of GitHub's was lost: the
+// row keys the comment before it sends it, ends the comment with the key's hidden marker, and a run
+// after a send whose outcome is not known waits closeCommentSettle from that send, then reads the
+// pull request's comments for the marker before it sends again. The pull request #1 is open and
+// the row closes it with `Merged in #2.`. A comment GitHub refused (422) is no unknown outcome, and
+// a comment the private-name rules refuse is checked before the key is admitted, so it reads and
+// sends nothing and keeps no row. A pull request a person closed meanwhile gets no comment and no
+// close.
+func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	settled := closeCommentSettle + time.Second
+	for _, tc := range []struct {
+		name         string
+		commentFault *closingFault
+		closeFault   *closingFault
+		// behind is how far GitHub's clock is behind the runner's.
+		behind time.Duration
+		// rules runs the fixture's private-name rules, and the comment names the fixture's host.
+		rules bool
+		// closedByAPerson closes #1 before the last run.
+		closedByAPerson bool
+		runs            []closeRun
+		comments        int
+		posts, lists    int
+		patches         int
+	}{
+		{
+			name:         "taken, answer lost",
+			commentFault: &closingFault{taken: true},
+			runs:         []closeRun{{0, "error"}, {10 * time.Second, "wait"}, {settled, "nil"}},
+			comments:     1, posts: 1, lists: 1, patches: 1,
+		},
+		{
+			name:         "taken, answer lost, GitHub's clock 50 s behind",
+			commentFault: &closingFault{taken: true},
+			behind:       50 * time.Second,
+			runs:         []closeRun{{0, "error"}, {10 * time.Second, "wait"}, {settled, "nil"}},
+			comments:     1, posts: 1, lists: 1, patches: 1,
+		},
+		{
+			name:         "taken late",
+			commentFault: &closingFault{taken: true, lag: 20 * time.Second},
+			runs:         []closeRun{{0, "error"}, {10 * time.Second, "wait"}, {settled, "nil"}},
+			comments:     1, posts: 1, lists: 1, patches: 1,
+		},
+		{
+			name:         "not taken",
+			commentFault: &closingFault{status: http.StatusBadGateway},
+			runs:         []closeRun{{0, "error"}, {settled, "nil"}},
+			comments:     1, posts: 2, lists: 1, patches: 1,
+		},
+		{
+			name:       "comment written, close answered 502",
+			closeFault: &closingFault{status: http.StatusBadGateway},
+			runs:       []closeRun{{0, "error"}, {10 * time.Second, "nil"}},
+			comments:   1, posts: 1, lists: 0, patches: 2,
+		},
+		{
+			name:         "comment refused 422",
+			commentFault: &closingFault{status: http.StatusUnprocessableEntity},
+			runs:         []closeRun{{0, "error"}, {10 * time.Second, "nil"}},
+			comments:     1, posts: 2, lists: 0, patches: 1,
+		},
+		{
+			name:            "closed by a person after the lost answer",
+			commentFault:    &closingFault{taken: true},
+			closedByAPerson: true,
+			runs:            []closeRun{{0, "error"}, {10 * time.Second, "wait"}, {settled, "nil"}},
+			comments:        1, posts: 1, lists: 0, patches: 0,
+		},
+		{
+			name:     "a comment the rules refuse",
+			rules:    true,
+			runs:     []closeRun{{0, "refusal"}, {settled, "refusal"}},
+			comments: 0, posts: 0, lists: 0, patches: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, plannedTask{id: "a"})
+			t0 := time.Now().UTC().Truncate(time.Second)
+			clock := &testClock{at: t0}
+			closing := &closingGitHub{now: clock.now, behind: tc.behind, commentFault: tc.commentFault, closeFault: tc.closeFault}
+			rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"))
+			rig.runner.now = clock.now
+			comment := "Merged in #2."
+			if tc.rules {
+				rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
+				if err != nil {
+					t.Fatalf("compile the fixture rules: %v", err)
+				}
+				rig.runner.privateNameRules = rules
+				comment = "Merged in " + leakguardtest.RulesHost
+			}
+			key := record.CloseCommentKey("acme/widgets", 1, comment)
+			row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation, Numbers: []int{1}, Comment: comment}, t0)
+
+			for i, run := range tc.runs {
+				clock.set(t0.Add(run.after))
+				if tc.closedByAPerson && i == len(tc.runs)-1 {
+					person := githubrest.Client{Token: "a-person", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+					if err := person.Patch(context.Background(), "/pulls/1", map[string]string{"state": "closed"}, nil); err != nil {
+						t.Fatalf("a person closes #1: %v", err)
+					}
+				}
+				before := len(closing.requests())
+
+				err := rig.runner.execute(context.Background(), row)
+
+				during := closing.requests()[before:]
+				var refused *leakguard.Refusal
+				until, waits := wait.UntilAt(err)
+				switch run.answers {
+				case "nil":
+					if err != nil {
+						t.Fatalf("run %d, at t0+%v = %v, want nil", i+1, run.after, err)
+					}
+				case "error":
+					if err == nil || errors.Is(err, wait.ErrWaiting) {
+						t.Fatalf("run %d, at t0+%v = %v, want a failure that is no wait", i+1, run.after, err)
+					}
+				case "refusal":
+					if !errors.As(err, &refused) {
+						t.Fatalf("run %d, at t0+%v = %v, want the rules' refusal", i+1, run.after, err)
+					}
+				case "wait":
+					if !waits || !until.Equal(t0.Add(closeCommentSettle)) {
+						t.Fatalf("run %d, at t0+%v = %v (until %v, %t), want a wait until the first send and %v, %v", i+1, run.after, err, until, waits, closeCommentSettle, t0.Add(closeCommentSettle))
+					}
+					if want := []string{"GET /repos/acme/widgets/pulls/1"}; !slices.Equal(during, want) {
+						t.Fatalf("run %d, at t0+%v, asked GitHub for %q, want only the read of the pull request: %q", i+1, run.after, during, want)
+					}
+				}
+			}
+
+			var bodies []string
+			for range tc.comments {
+				bodies = append(bodies, comment+ghbranch.CommentMarker(key[:16]))
+			}
+			if got := closing.bodies(1); !slices.Equal(got, bodies) {
+				t.Errorf("the comments on #1 = %q, want %q", got, bodies)
+			}
+			posts, patches := 0, 0
+			for _, call := range closing.calls() {
+				if strings.HasPrefix(call, "comment ") {
+					posts++
+				}
+				if call == "close #1 with implement-app-token-for-acme" {
+					patches++
+				}
+			}
+			if posts != tc.posts || closing.listed() != tc.lists || patches != tc.patches {
+				t.Errorf("GitHub received %d comments, %d reads of the comments and %d closes by the row, want %d, %d and %d: %q",
+					posts, closing.listed(), patches, tc.posts, tc.lists, tc.patches, closing.calls())
+			}
+			if state := rig.pullRequestStates()[1]; tc.rules != (state == "open") {
+				t.Errorf("#1 on GitHub stands %s, want it closed unless the rules refused its comment", state)
+			}
+			var rows int
+			if err := rig.pool.QueryRow(context.Background(), `select count(*) from close_comments where key = $1`, key).Scan(&rows); err != nil {
+				t.Fatalf("read the close comment's row: %v", err)
+			}
+			if wantRows := map[bool]int{true: 0, false: 1}[tc.rules]; rows != wantRows {
+				t.Errorf("close_comments holds %d rows of the comment's key, want %d", rows, wantRows)
+			}
+		})
+	}
+}
+
+// An outcome is unknown only where the request may have reached GitHub and GitHub's answer says
+// nothing of it: a 5xx or a 408, or no answer at all. A 4xx is GitHub's refusal, and a refusal or a
+// setup failure of the private-name rules sent nothing, so neither is unknown, however it is wrapped.
+func TestWriteOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	refusal := &leakguard.Refusal{What: "the write", Lines: []string{"a private name"}}
+	setup := &leakguard.SetupFailure{What: "the write", Why: "the rule engine failed", Err: context.DeadlineExceeded}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"502", &githubrest.Answer{Method: http.MethodPost, Status: http.StatusBadGateway}, true},
+		{"408", &githubrest.Answer{Method: http.MethodPost, Status: http.StatusRequestTimeout}, true},
+		{"422", &githubrest.Answer{Method: http.MethodPost, Status: http.StatusUnprocessableEntity}, false},
+		{"403 rate limit", &githubrest.Answer{Method: http.MethodPost, Status: http.StatusForbidden, RateLimited: true, Budget: githubrest.BudgetSecondary}, false},
+		{"no answer", fmt.Errorf("POST /issues/1/comments: %w", context.DeadlineExceeded), true},
+		{"a rules refusal", refusal, false},
+		{"a rules setup failure", setup, false},
+		{"a wrapped rules refusal", fmt.Errorf("comment on #1: %w", refusal), false},
+		{"a wrapped rules setup failure", fmt.Errorf("comment on #1: %w", setup), false},
+	} {
+		if got := writeOutcomeUnknown(tc.err); got != tc.want {
+			t.Errorf("writeOutcomeUnknown(%s) = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
