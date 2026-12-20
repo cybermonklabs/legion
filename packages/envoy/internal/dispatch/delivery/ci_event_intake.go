@@ -723,7 +723,9 @@ type ciStreamReads interface {
 
 // readCIStream reads the stream, durable's state and, unless nothing is pending or unsettled
 // (quiet reports the intake's own messages settled), the publish time of the oldest message above
-// the durable's acknowledgement floor.
+// the durable's acknowledgement floor; then the stream's clock again, which the time rule measures
+// the stored oldest message by. A message that expires after the first read and before the
+// oldest read is gone from both reads, so only a clock read after them shows it MaxAge old.
 func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet func() bool) (ciStreamReading, bus.CIConsumerState, error) {
 	stream, err := hub.NotificationStreamInfo(ctx)
 	if err != nil {
@@ -745,10 +747,14 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 			return ciStreamReading{}, consumer, fmt.Errorf("read oldest pending message: %w", err)
 		}
 	}
+	after, err := hub.NotificationStreamInfo(ctx)
+	if err != nil {
+		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
+	}
 	return ciStreamReading{
 		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
-		now: stream.Now, maxAge: stream.MaxAge, quiet: isQuiet, oldest: oldest, oldestFound: found,
+		now: after.Now, maxAge: stream.MaxAge, quiet: isQuiet, oldest: oldest, oldestFound: found,
 	}, consumer, nil
 }
 
