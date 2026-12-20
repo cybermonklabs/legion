@@ -1,0 +1,31 @@
+Control one-not-found-is-absence of fanout-v-engine, case (dl15): one "no message" answer to a read
+of a key is the key's absence, with no read of the stream's per-subject index, and the takeover's
+state scan takes a key it did not return as absent: a replica contends against a live owner whose
+liveness key answered not found once, and a takeover starts without the state of a context whose
+record the scan passed over.
+It must fail TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -56,6 +56,9 @@
+ // listed reports whether the index of the bucket's stream counts a message of key, from the
+ // stream's STREAM.INFO at its leader with the key's subject as its filter.
+ func listed(ctx context.Context, client *bus.Client, bucket, key string) (bool, error) {
++	// Control one-not-found-is-absence: one "no message" answer is the key's absence, with no
++	// read of the stream's index.
++	return false, nil
+ 	subject := "$KV." + bucket + "." + key
+ 	status, err := client.StreamStatus(ctx, "KV_"+bucket, subject)
+ 	if err != nil {
+@@ -284,7 +287,9 @@
+ 		next = msg.Sequence + 1
+ 	}
+ 	listing.Wait()
+-	for i, prefix := range prefixes {
++	// Control one-not-found-is-absence: the scan takes a key it did not return as absent, with no
++	// check against the stream's index.
++	for i, prefix := range prefixes[:0] {
+ 		status, err := indexes[i].status, indexes[i].err
+ 		if err != nil {
+ 			return nil, fmt.Errorf("store: read %s's index of the keys under %s: %w", topology.FanoutStateBucket, prefix, err)

@@ -25,7 +25,7 @@ import (
 // read-once router arm: it opens no durable on ENVOY_NOTIFICATIONS, and its presence and positions
 // readers read its partition's reader durables as Activate's owner's do.
 func ActivateRouted(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
-	return activate(ctx, conn, cfg, partition, true)
+	return activate(ctx, conn, cfg, partition, true, false)
 }
 
 // ContendRouted begins an acquisition of partition of cfg on conn as Contend does, for an owner

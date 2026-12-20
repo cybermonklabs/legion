@@ -176,11 +176,21 @@ func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender,
 // Acquire acquires cfg's partition on conn in every step and returns its owner. The router slot
 // takes the same steps but the mailbox fence's, which it does not hold.
 func Acquire(ctx context.Context, conn *nats.Conn, cfg Config) (*Owner, error) {
+	return acquire(ctx, conn, cfg, false)
+}
+
+// AcquireIfFree is Acquire for a replica that read the slot's liveness key with no value: its
+// step 1 is TakeOwnerKeyIfFree.
+func AcquireIfFree(ctx context.Context, conn *nats.Conn, cfg Config) (*Owner, error) {
+	return acquire(ctx, conn, cfg, true)
+}
+
+func acquire(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Owner, error) {
 	c, err := NewContender(ctx, conn, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.TakeOwnerKey(ctx); err != nil {
+	if err := c.takeOwnerKey(ctx, ifFree); err != nil {
 		return nil, err
 	}
 	if err := c.InstallCopyFence(ctx); err != nil {
@@ -207,11 +217,24 @@ func (c *Contender) Term() uint64 { return c.record.Term }
 // revision the write then names wrongly, and another contender may write the key between the read
 // and the write: either refuses the write, and TakeOwnerKey reads and writes again, maxAttempts
 // times in all, each time at a term it reads again.
-func (c *Contender) TakeOwnerKey(ctx context.Context) error {
+func (c *Contender) TakeOwnerKey(ctx context.Context) error { return c.takeOwnerKey(ctx, false) }
+
+// TakeOwnerKeyIfFree is TakeOwnerKey for a replica that read the partition's liveness key with no
+// value: its first attempt checks the key again (livenessFree) while it reads the owner key and
+// both fences, so the check goes out with those reads rather than before them, and it writes
+// nothing unless the key holds no value. A live owner refuses it (ErrLiveOwner).
+func (c *Contender) TakeOwnerKeyIfFree(ctx context.Context) error { return c.takeOwnerKey(ctx, true) }
+
+func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 	if c.revision != 0 {
 		return fmt.Errorf("store: partition %d's contender took the owner key already, at term %d", c.cfg.Partition, c.record.Term)
 	}
 	key := OwnerKey(c.cfg.Partition)
+	var free chan error
+	if ifFree {
+		free = make(chan error, 1)
+		go func() { free <- c.livenessFree(ctx) }()
+	}
 	var moved error
 	for range maxAttempts {
 		var current listenerwire.FanoutOwner
@@ -236,6 +259,12 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 			if version != nil {
 				term = max(term, version.fence.Term)
 			}
+		}
+		if free != nil {
+			if err := <-free; err != nil {
+				return err
+			}
+			free = nil
 		}
 		record := listenerwire.FanoutOwner{
 			Term:    term + 1,
@@ -269,14 +298,15 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 
 // createKey creates the partition's owner key with value, in one atomic batch with the partition's
 // checkpoint (createOwnerKey), so every owner key a later term reads has a checkpoint beside it and
-// a checkpoint read that answers none decides nothing (witnessCheckpoint). Where a read at
-// envoy_fanout's leader finds no checkpoint, the batch writes the initial one, the floor: before
-// the first source ENVOY_NOTIFICATIONS holds, under its identity and ENVOY_MAILBOXES', each read at
-// its stream's leader; where it finds one, a key's owner lost to a restore of envoy_fanout, the
-// batch writes it again unchanged. A stale read is refused by the batch's conditions, and the
-// caller reads and writes again.
+// a checkpoint read that answers none decides nothing (witnessCheckpoint); a crash leaves both or
+// neither. Only this creation writes a checkpoint expecting none: an update of an existing owner
+// key writes no checkpoint. Where a read at envoy_fanout's leader finds no checkpoint (readKey),
+// the batch writes the initial one, the floor: before the first source ENVOY_NOTIFICATIONS holds,
+// under its identity and ENVOY_MAILBOXES', each read at its stream's leader; where it finds one, a
+// key's owner lost to a restore of envoy_fanout, the batch writes it again unchanged. A stale read
+// is refused by the batch's conditions, and the caller reads and writes again.
 func (c *Contender) createKey(ctx context.Context, key string, value []byte) (uint64, error) {
-	read, err := readCheckpoint(ctx, c.h.client, c.cfg.Partition)
+	read, err := readCheckpoint(ctx, c.h.client, logger(c.cfg), c.cfg.Partition)
 	if err != nil {
 		return 0, err
 	}

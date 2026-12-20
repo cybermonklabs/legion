@@ -1,0 +1,30 @@
+Control takeover-reads-alone of fanout-v-engine, case (dl1): the takeover takes its checkpoint read
+alone, with no unchanged rewrite to witness it, and its state read runs to the end of the stream,
+ending at a "no message" answer: a stale checkpoint read takes the owner and the router back to an
+older checkpoint, and a state read that a deposed leader or a failed load cuts short loses the
+follows, unfollows and retirements after the cut.
+It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -224,6 +224,9 @@ func witnessCheckpoint(ctx context.Conte
+ 	if read.value == nil {
+ 		return storedCheckpoint{}, 0, fmt.Errorf("store: %w: the read of %s's checkpoint found none beside its owner key", ErrUndecided, slotName(partition))
+ 	}
++	// Control takeover-reads-alone: the takeover takes its checkpoint read alone, with no rewrite
++	// to witness it, and its state read runs to the end of the stream.
++	return read, ^uint64(0), nil
+ 	write := bus.SubjectWrite{
+ 		Subject: stateSubject(CheckpointKey(partition)),
+ 		Header:  map[string][]string{witnessedSeqHeader: {strconv.FormatUint(read.stored, 10)}},
+@@ -283,7 +286,8 @@ func ReadState(ctx context.Context, clie
+ 	for next := uint64(1); ; {
+ 		msg, err := client.NextBySubject(ctx, stateStream, all, next)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+-			return nil, fmt.Errorf("store: %w: the read of %s from %d answered no message below the witnessed checkpoint at %d: %w", ErrUndecided, topology.FanoutStateBucket, next, witness, err)
++			// Control takeover-reads-alone: a "no message" answer ends the state read.
++			return out, nil
+ 		}
+ 		if err != nil {
+ 			return nil, fmt.Errorf("store: read %s from %d: %w", topology.FanoutStateBucket, next, err)

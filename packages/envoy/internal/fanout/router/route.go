@@ -108,6 +108,13 @@ type routedSource struct {
 // follows of every context the owners committed, up to that witness (recoverRouter); opens its
 // durable; and commits its first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
+	return activateRouter(ctx, conn, cfg, false)
+}
+
+// activateRouter is ActivateRouter; ifFree, it acquires the slot with store.AcquireIfFree, whose
+// first step checks the slot's liveness key again with its first reads, as the arm's acquisition
+// does.
+func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Router, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
@@ -149,7 +156,11 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 		defer runs.Done()
 		_ = writer.Run(running)
 	}()
-	owner, err := store.Acquire(ctx, conn, store.Config{
+	acquire := store.Acquire
+	if ifFree {
+		acquire = store.AcquireIfFree
+	}
+	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer,
@@ -310,17 +321,18 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 }
 
 // readFollows fills the index of contexts from the context states of envoy_fanout, read at the
-// stream's leader up to witness, the router checkpoint's witness rewrite (store.ReadState), as the
-// owners committed them, each with its scope and its topics' texts read from envoy_context_records
-// (store.HeadRecords.Resume). An owner commits a context's state with a checkpoint at or past its
-// head, and the router's checkpoint passes no head before that owner's does, so every state an
-// owner committed for a head at or below the router's checkpoint lies below the router's last
-// checkpoint message, and so below its witness; the index also holds a head above it that an owner
-// applied already, which only names a partition the router routes again to an owner past the
-// source anyway.
+// stream's leader up to witness, the router checkpoint's witness rewrite, and checked against the
+// stream's index of the keys (store.ReadState), as the owners committed them, each with its scope
+// and its topics' texts read from envoy_context_records (store.HeadRecords.Resume). An owner
+// commits a context's state with a checkpoint at or past its head, and the router's checkpoint
+// passes no head before that owner's does, so every state an owner committed for a head at or
+// below the router's checkpoint lies below the router's last checkpoint message, and so below its
+// witness, unless the owner rewrote it since, which the index lists and the read takes by key; the
+// index also holds a head above it that an owner applied already, which only names a partition the
+// router routes again to an owner past the source anyway.
 func (r *Router) readFollows(ctx context.Context, witness uint64) error {
 	const prefix = "context."
-	states, err := store.ReadState(ctx, r.client, witness, prefix)
+	states, err := store.ReadState(ctx, r.client, r.log, witness, prefix)
 	if err != nil {
 		return fmt.Errorf("router: read the context states: %w", err)
 	}
