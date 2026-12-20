@@ -45,7 +45,7 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	if err != nil || len(results) != 1 || results[0].Attestation.Predicate.Check != "widget-passes" || results[0].Attestation.Predicate.Verdict != "pass" {
 		t.Fatalf("the results = %+v, %v; want widget-passes pass alone", results, err)
 	}
-	if asked := h.github.countPath(runRead(8002)) + h.github.countPath(runRead(8003)); asked != 0 {
+	if asked := h.github.countPath(workflowRunRead(8002)) + h.github.countPath(workflowRunRead(8003)); asked != 0 {
 		t.Fatalf("the pass read run 8002 or 8003 from GitHub %d times, want none: one is read already, the other not completed", asked)
 	}
 	if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
@@ -54,7 +54,7 @@ func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 
 	sent := h.github.count()
 	h.pass()
-	if again := len(h.github.sincePath(sent, runRead(8001))); again != 0 {
+	if again := len(h.github.sincePath(sent, workflowRunRead(8001))); again != 0 {
 		t.Fatalf("the second pass read run 8001 from GitHub %d times, want none", again)
 	}
 	if got, want := runCounts(t, h.passLine()), [6]int{0, 0, 0, 0, 0, 0}; got != want {
@@ -74,7 +74,7 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 		counts        [6]int
 	}{
 		{name: "at the listing", limited: pushListing},
-		{name: "at a run's read", limited: runRead(8001), counts: [6]int{1, 0, 0, 0, 0, 0}},
+		{name: "at a run's read", limited: workflowRunRead(8001), counts: [6]int{1, 0, 0, 0, 0, 0}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -229,9 +229,9 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 			name:  "a run whose read failed",
 			first: [6]int{4, 3, 2, 0, 0, 1},
 			unread: func(h *harness, _ *ciResultsRuns) {
-				h.github.answerStatus(runRead(8003), http.StatusInternalServerError)
+				h.github.answerStatus(workflowRunRead(8003), http.StatusInternalServerError)
 			},
-			mend: func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(runRead(8003), 0) },
+			mend: func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(workflowRunRead(8003), 0) },
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	for id := int64(8001); id <= 8040; id++ {
 		runs.addAt(id, "completed", created(id))
 	}
-	h.github.rateLimitNext(runRead(8030))
+	h.github.rateLimitNext(workflowRunRead(8030))
 
 	h.pass()
 	line := h.passLine()
@@ -353,7 +353,7 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	if floor := start.Add(2*time.Hour - CIResultsRetention); len(second) == 0 || !second[0].since.Equal(floor) {
 		t.Fatalf("the second pass asked for %v, want windows from %s, CIResultsRetention before it, and not from run 8002's creation", second, floor)
 	}
-	if asked := h.github.countPath(runRead(8001)); asked != 0 {
+	if asked := h.github.countPath(workflowRunRead(8001)); asked != 0 {
 		t.Fatalf("the passes read run 8001, created before CIResultsSweepReach, %d times, want none", asked)
 	}
 }
@@ -480,13 +480,13 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			if before := runs.windows(asked); len(before) == 0 || !before[0].since.After(created) {
 				t.Fatalf("the pass before the sweep asked for %v, want windows from the watermark, after run %d's creation", before, rerun)
 			}
-			if readOfSecond() || len(h.github.sincePath(sent, runRead(rerun))) != 0 {
+			if readOfSecond() || len(h.github.sincePath(sent, workflowRunRead(rerun))) != 0 {
 				t.Fatalf("the pass before the sweep read the second attempt of run %d, want it left to the sweep", rerun)
 			}
 
 			advance(CIResultsSweepInterval)
 			if row.failsOnce {
-				h.github.answerStatus(runRead(rerun), http.StatusInternalServerError)
+				h.github.answerStatus(workflowRunRead(rerun), http.StatusInternalServerError)
 			}
 			asked = len(runs.windows(0))
 			h.pass()
@@ -506,7 +506,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			if readOfSecond() || number(t, h.passLine(), "ci_results_runs_failed") != 1 {
 				t.Fatalf("the sweep's read of the second attempt of run %d, which GitHub failed, is recorded or not counted failed: %v", rerun, h.passLine())
 			}
-			h.github.answerStatus(runRead(rerun), 0)
+			h.github.answerStatus(workflowRunRead(rerun), 0)
 
 			advance(ReconcileInterval)
 			asked = len(runs.windows(0))
@@ -518,7 +518,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			if !readOfSecond() {
 				t.Fatalf("the pass after the sweep did not record a read of the second attempt of run %d", rerun)
 			}
-			if got, again := number(t, h.passLine(), "ci_results_runs_read"), len(h.github.sincePath(sent, runRead(rerun))); got != 1 || again != 1 {
+			if got, again := number(t, h.passLine(), "ci_results_runs_read"), len(h.github.sincePath(sent, workflowRunRead(rerun))); got != 1 || again != 1 {
 				t.Fatalf("the pass after the sweep read %d runs and asked GitHub for run %d %d times, want the second attempt read once", got, rerun, again)
 			}
 
@@ -529,7 +529,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			if after := runs.windows(asked); len(after) == 0 || !after[0].since.After(created) {
 				t.Fatalf("the pass after that asked for %v, want windows from the watermark, after run %d's creation: the sweep is finished", after, rerun)
 			}
-			if got, again := number(t, h.passLine(), "ci_results_runs_read"), len(h.github.sincePath(sent, runRead(rerun))); got != 0 || again != 0 {
+			if got, again := number(t, h.passLine(), "ci_results_runs_read"), len(h.github.sincePath(sent, workflowRunRead(rerun))); got != 0 || again != 0 {
 				t.Fatalf("the pass after that read %d runs and asked GitHub for run %d %d times, want none", got, rerun, again)
 			}
 		})
@@ -630,7 +630,7 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 			runs.addAt(rerun, "completed", created)
 			readsOfTheRun := func(sent int) int {
 				t.Helper()
-				return len(h.github.sincePath(sent, runRead(rerun)))
+				return len(h.github.sincePath(sent, workflowRunRead(rerun)))
 			}
 
 			h.pass()
@@ -703,9 +703,11 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 		mend    func(*harness, *ciResultsRuns)
 	}{
 		{
-			name:   "a failed read",
-			unread: func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(runRead(8002), http.StatusBadGateway) },
-			mend:   func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(runRead(8002), 0) },
+			name: "a failed read",
+			unread: func(h *harness, _ *ciResultsRuns) {
+				h.github.answerStatus(workflowRunRead(8002), http.StatusBadGateway)
+			},
+			mend: func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(workflowRunRead(8002), 0) },
 		},
 		{
 			name: "a pending read", pending: true,
@@ -741,7 +743,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 			if stored, found := h.readOf(8002); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 {
 				t.Fatalf("the record of run 8002's read = %+v, %v; want recorded with 1 result", stored, found)
 			}
-			if again := len(h.github.sincePath(sent, runRead(8002))); again != 1 {
+			if again := len(h.github.sincePath(sent, workflowRunRead(8002))); again != 1 {
 				t.Fatalf("the pass asked GitHub for run 8002 %d times, want once", again)
 			}
 			if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
@@ -751,7 +753,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 			advance(ReconcileInterval)
 			sent = h.github.count()
 			h.pass()
-			if again := len(h.github.sincePath(sent, runRead(8002))); again != 0 || number(t, h.passLine(), "ci_results_runs_read") != 0 {
+			if again := len(h.github.sincePath(sent, workflowRunRead(8002))); again != 0 || number(t, h.passLine(), "ci_results_runs_read") != 0 {
 				t.Fatalf("the pass after it asked GitHub for run 8002 %d times (line %v), want no read", again, h.passLine())
 			}
 		})

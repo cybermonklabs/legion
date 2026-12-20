@@ -42,7 +42,7 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 			runs.addAt(9001, "completed", start.Add(-2*time.Hour))
 			runs.addAt(9002, "completed", start.Add(-time.Hour))
 			if row.failing != 0 {
-				h.github.answerStatus(runRead(row.failing), http.StatusInternalServerError)
+				h.github.answerStatus(workflowRunRead(row.failing), http.StatusInternalServerError)
 			}
 
 			h.pass()
@@ -53,7 +53,7 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 				t.Fatalf("the first pass recorded %+v, want run %d unread", stored, 8000+row.stop)
 			}
 			if row.failing != 0 {
-				h.github.answerStatus(runRead(row.failing), 0)
+				h.github.answerStatus(workflowRunRead(row.failing), 0)
 			}
 
 			advance(ReconcileInterval)
@@ -138,7 +138,7 @@ func TestASweepPassesARunGitHubLeftQueuedWithNoJob(t *testing.T) {
 	if got := number(t, h.passLine(), "ci_results_runs_abandoned"); got != 1 {
 		t.Fatalf("the next day's sweep counts %d runs abandoned, want run 8002", got)
 	}
-	if jobs, read := h.github.countPath(jobsRead(8002, 1)), h.github.countPath(runRead(8002)); jobs != 1 || read != 0 {
+	if jobs, read := h.github.countPath(jobsRead(8002, 1)), h.github.countPath(workflowRunRead(8002)); jobs != 1 || read != 0 {
 		t.Fatalf("the passes listed the jobs of run 8002 %d times and read it %d times, want its jobs listed once and the run never read", jobs, read)
 	}
 	lines := h.lines(skippedLine)
