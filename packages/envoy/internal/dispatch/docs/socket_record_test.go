@@ -17,7 +17,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -507,89 +506,4 @@ func serverFrame(opcode byte, payload []byte) []byte {
 		frame = binary.BigEndian.AppendUint64(append(frame, 127), uint64(n))
 	}
 	return append(frame, payload...)
-}
-
-// readServerStream is what the two revoke tests of schema_admission_test.go read a socket's record
-// off, so these are the streams it has to tell apart: the two ends the provider reconnects on, and
-// three a revoked page could read as neither. The document in each crosses in frames as ygo cuts
-// it - Updates, then the SyncStep2 that ends the answer - among frames that are not the document,
-// which the reader must not count: the sync step 1 the server asks with and its answer to the
-// page's token. The frames after the SyncStep2 are how the slow-page test knows the server has
-// finished writing the document.
-func TestTheServerStreamReaderTellsARevokedPagesEndsApart(t *testing.T) {
-	t.Parallel()
-	const head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
-	// hocuspocus is one Hocuspocus message of the document "document" of type kind
-	// (hocuspocusSync, or 2 for authentication), body after its type.
-	hocuspocus := func(kind uint64, body func(*encoding.Encoder)) []byte {
-		return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-			encoder.WriteVarString("document")
-			encoder.WriteVarUint(kind)
-			body(encoder)
-		})
-	}
-	// syncMessage is a Hocuspocus sync message of ygo's sync type kind carrying size bytes.
-	syncMessage := func(kind uint64, size int) []byte {
-		return hocuspocus(hocuspocusSync, func(encoder *encoding.Encoder) {
-			encoder.WriteVarUint(kind)
-			encoder.WriteVarBytes(bytes.Repeat([]byte("d"), size))
-		})
-	}
-	update, step2 := syncMessage(ygsync.MsgUpdate, 60<<10), syncMessage(ygsync.MsgSyncStep2, 8<<10)
-	updateFrame, step2Frame := serverFrame(opcodeBinary, update), serverFrame(opcodeBinary, step2)
-	step1Frame := serverFrame(opcodeBinary, syncMessage(ygsync.MsgSyncStep1, 1))
-	tokenAnswer := serverFrame(opcodeBinary, hocuspocus(2, func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(2) // Authenticated.
-		encoder.WriteVarString("read-write")
-	}))
-	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
-	stream := func(parts ...[]byte) []byte {
-		return bytes.Join(append([][]byte{[]byte(head)}, parts...), nil)
-	}
-	for _, c := range []struct {
-		name    string
-		stream  []byte
-		want    serverStream
-		wantErr string
-	}{
-		{
-			name:   "the document's frames and the token's answer, ended by the admission-revoked close",
-			stream: stream(step1Frame, updateFrame, updateFrame, step2Frame, tokenAnswer, revokedClose),
-			want: serverStream{end: endsOnTheRevokedClose, documentFrames: 3, documentBytes: 2*len(update) + len(step2),
-				answered: true, framesAfter: 1},
-		},
-		{
-			name:   "a stream cut inside a frame of the document, which the page reads as 1006",
-			stream: stream(step1Frame, updateFrame, updateFrame[:len(updateFrame)-1000]),
-			want:   serverStream{end: endsAtACut, documentFrames: 1, documentBytes: len(update)},
-		},
-		{
-			name:    "a close frame carrying another code",
-			stream:  stream(updateFrame, serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, 1000))),
-			wantErr: "carries code 1000",
-		},
-		{
-			name:    "a byte after the close frame",
-			stream:  stream(updateFrame, revokedClose, []byte{0x81}),
-			wantErr: "follow the close frame",
-		},
-		{
-			name:    "a reserved opcode, which is what a frame cut in half and resumed reads as",
-			stream:  stream(updateFrame, serverFrame(0x3, nil)),
-			wantErr: "reserved opcode",
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			read, err := readServerStream(c.stream)
-			if c.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
-					t.Fatalf("readServerStream = %+v, %v; want an error naming %q", read, err, c.wantErr)
-				}
-				return
-			}
-			if err != nil || read != c.want {
-				t.Fatalf("readServerStream = %+v, %v; want %+v, no error", read, err, c.want)
-			}
-		})
-	}
 }

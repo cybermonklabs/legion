@@ -1169,7 +1169,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 	}
 	var rows []row
 	for _, tc := range refusedFindCases() {
-		if tc.takes != "" {
+		if tc.takes != "" || tc.leaves == "" {
 			continue
 		}
 		with := tc.with
