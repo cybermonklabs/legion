@@ -2528,9 +2528,15 @@ func syncInBackground(process *Importer) <-chan syncAnswer {
 // syncRepoInBackground starts process's sync of CORE's source from repo and answers it on the
 // channel.
 func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
+	return syncProjectInBackground(process, "CORE", repo)
+}
+
+// syncProjectInBackground starts process's sync of project's source from repo and answers it on
+// the channel.
+func syncProjectInBackground(process *Importer, project, repo string) <-chan syncAnswer {
 	answer := make(chan syncAnswer, 1)
 	go func() {
-		source, err := process.Sync(context.Background(), "CORE", repo)
+		source, err := process.Sync(context.Background(), project, repo)
 		answer <- syncAnswer{source: source, err: err}
 	}()
 	return answer

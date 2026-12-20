@@ -144,11 +144,7 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuite(t *testing.T) {
 		t.Fatalf("#70's row asks a whole read of %q once suite 502's delivery landed, want none", asked)
 	}
 
-	leases, err := rig.callers.For("a settle a request overtakes")
-	if err != nil {
-		t.Fatalf("reserve a lease connection: %v", err)
-	}
-	overtaken := newCheckStatesSettler(rig.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{afterCompute: func(string) {
+	overtaken := rig.settlerOf(t, rig.served.deps, "a settle a request overtakes", checkStatesHooks{afterCompute: func(string) {
 		rig.exec(t, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`, ciJobRepository)
 	}})
 	rig.owe(t, rig.issue)

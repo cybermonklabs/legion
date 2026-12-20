@@ -366,11 +366,8 @@ type defaultBranchAnswer struct {
 }
 
 // newComparisonReader is the reader of one results read at at, holding repos, the repositories
-// the read already resolved by issue key (repositoryOf), nil where it resolved none.
+// the read already resolved by issue key (repositoryOf).
 func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
-	if repos == nil {
-		repos = map[string]repositoryAnswer{}
-	}
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
 		defaults:     map[string]defaultBranchAnswer{},
@@ -1656,9 +1653,9 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
-	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
-	return repo, answered
+	answer := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	c.repos[issueKey] = answer
+	return answer.repo, answer.answered
 }
 
 // defaultBranchIn is the default branch of repo and what the App's read of it said of Dispatch's

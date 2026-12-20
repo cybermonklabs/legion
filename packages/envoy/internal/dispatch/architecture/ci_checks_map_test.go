@@ -1103,12 +1103,18 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 				t.Fatalf("CORE's sync of main whose %s fails answered no error", failing.read)
 			}
 			requireRetiredMapHead(t, database)
+			if marked := takeMarks(t, database); !slices.Equal(marked, []string{"CORE-1"}) {
+				t.Fatalf("the retirement at CORE's failed %s marked %v, want CORE-1", failing.read, marked)
+			}
 			failing.mend()
 			setOPSSourceEnabled(t, database, true)
 			if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
 				t.Fatalf("OPS's sync of trunk after CORE's failed %s: %v", failing.read, err)
 			}
 			requireMapHeadOf(t, database, onMain, commitOne)
+			if marked := takeMarks(t, database); !slices.Equal(marked, []string{"CORE-1"}) {
+				t.Fatalf("the source on trunk's import after CORE's failed %s marked %v, want CORE-1", failing.read, marked)
+			}
 		}) {
 			return
 		}
@@ -1169,11 +1175,7 @@ func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
 	ops := processOn(t, database, opsBranch)
 
 	opsBranch.holdNextHeadLookup()
-	opsHeld := make(chan syncAnswer, 1)
-	go func() {
-		source, err := ops.Sync(context.Background(), "OPS", archRepo)
-		opsHeld <- syncAnswer{source: source, err: err}
-	}()
+	opsHeld := syncProjectInBackground(ops, "OPS", archRepo)
 	opsBranch.waitHeld(t)
 	coreBranch.holdBlobs(commitTwo)
 	coreHeld := syncInBackground(core)

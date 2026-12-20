@@ -460,7 +460,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// repository do.
 	var checkRepo *string
 	if s.deps.GitHub != nil {
-		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
+		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
 	}
 
 	// Asked here for the reason resolveCheck is asked here, before the transaction opens: it is

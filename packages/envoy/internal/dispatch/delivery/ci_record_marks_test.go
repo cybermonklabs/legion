@@ -474,15 +474,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			js, err := r.conn.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			logger := logging.New("overflow-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
-			if err != nil {
-				t.Fatal(err)
-			}
+			writer := r.writer("overflow-writer")
 			var runs []contracts.CIObservation
 			longName := strings.Repeat("<", 2044)
 			for i := range 60 {
@@ -557,20 +549,28 @@ func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	}
 }
 
-// list writes what the CI reconcile's listing of the workflow runs of acme/tools#70 at watchH1 writes
-// of suite where the listing gives no run of it (cistore.Writer.RecordWorkflowRuns): the suite held
-// as listed, with no facts and no attempt.
-func (r *recordWatchRig) list(suite string) {
+// writer is a writer of the rig's CI record, as another process of the listener opens one, logging
+// as name.
+func (r *recordWatchRig) writer(name string) *cistore.Writer {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	logger := logging.New("reconcile-writer")
+	logger := logging.New(name)
 	writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	return writer
+}
+
+// list writes what the CI reconcile's listing of the workflow runs of acme/tools#70 at watchH1 writes
+// of suite where the listing gives no run of it (cistore.Writer.RecordWorkflowRuns): the suite held
+// as listed, with no facts and no attempt.
+func (r *recordWatchRig) list(suite string) {
+	r.t.Helper()
+	writer := r.writer("reconcile-writer")
 	head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
 	if changed, err := writer.RecordWorkflowRuns(r.ctx, head, nil, []string{suite}); err != nil || !changed {
 		r.t.Fatalf("list suite %s of acme/tools#%d with no run of it: changed %t, %v", suite, watchedPull, changed, err)

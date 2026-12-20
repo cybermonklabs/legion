@@ -75,19 +75,18 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // answer is the scanned resolve in checkIssueRepository's three states (answeredRepository).
 func (r *repoScan) answer(key string) repositoryAnswer {
 	_, resolved, err := r.resolve(key)
-	repo, answered := answeredRepository(key, resolved, err)
-	return repositoryAnswer{repo: repo, answered: answered}
+	return answeredRepository(key, resolved, err)
 }
 
 // answeredRepository is the resolve of issueKey's repository, repo or err, in checkIssueRepository's
 // three states: the repository, nil answered where none resolves, and nil unanswered, logged, where
 // the resolve did not answer.
-func answeredRepository(issueKey string, repo *string, err error) (*string, bool) {
+func answeredRepository(issueKey string, repo *string, err error) repositoryAnswer {
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
-		return nil, false
+		return repositoryAnswer{}
 	}
-	return repo, true
+	return repositoryAnswer{repo: repo, answered: true}
 }
 
 // checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
@@ -124,7 +123,7 @@ func answeredRepository(issueKey string, repo *string, err error) (*string, bool
 // is a GitHub round trip, and takes the repository alone: a resolve that did not answer stores
 // the result there exactly as an issue with no repository does, since neither is GitHub's
 // proof that the repository holds no such commit (results_linked.go, refuseUnknownCommit).
-func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, bool) {
+func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) repositoryAnswer {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	return answeredRepository(issueKey, repo, err)
 }

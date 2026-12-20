@@ -196,11 +196,17 @@ const ciJobProject = "ACME"
 // process's settler holds a lease connection of its own.
 func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSettler {
 	t.Helper()
+	return r.settlerOf(t, r.served.deps, caller, checkStatesHooks{})
+}
+
+// settlerOf is a settler of deps with hooks, on a reservation of the rig's lease pool for caller.
+func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks checkStatesHooks) *checkStatesSettler {
+	t.Helper()
 	leases, err := r.callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
 }
 
 // countedSettler is a settler as newSettler's, of a settler server of its own on the rig's database
@@ -210,11 +216,7 @@ func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStat
 	t.Helper()
 	counter := &statementCounter{}
 	served, _ := newSettlerServer(t, r.database, settlerServerOptions{ciRecords: r.ci.reader, tracer: counter})
-	leases, err := r.callers.For(caller)
-	if err != nil {
-		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
-	}
-	return newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{}), counter
+	return r.settlerOf(t, served.deps, caller, checkStatesHooks{}), counter
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.
