@@ -166,6 +166,31 @@ export const CATCHUP_PASS_OUTCOMES = ["succeeded", "failed"] as const;
 export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
 
 /**
+ * The bounds of a repository authority record and of the authority index, which fan-out's owner of
+ * partition 0 stores in ENVOY_NOTIFICATIONS. A subject writes a dot in a name as `_`, so the
+ * repositories of one key differ only where one name writes `.` and another `_`: a record lists at
+ * most 16 repositories, every spelling of a name with four such places. Its repositories name at
+ * most 256 projects in all, ten times the 25 projects Dispatch listed on 2026-12-20. The index
+ * lists at most 400 keys, the count fan-out's authority writer is bounded at. The largest legal
+ * record, 16 repositories with owner and name at their longest and 256 projects of ten characters
+ * among them, encodes in 6,159 bytes, and the largest legal index, 400 keys of 140 bytes with
+ * sequences of 16 digits, in 69,623: each below ENVOY_NOTIFICATIONS' floor of 87,762 bytes
+ * (`NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`), which the tests of both codecs assert.
+ */
+export const CATCHUP_AUTHORITY_REPOSITORIES_MAX = 16;
+export const CATCHUP_AUTHORITY_PROJECTS_MAX = 256;
+export const CATCHUP_AUTHORITY_INDEX_KEYS_MAX = 400;
+
+/** A GitHub repository's owner as Dispatch answers it, in lower case: a letter or digit, then up to
+ *  38 letters, digits, `-` and `_` (`github-repository-names.ts`). It holds no dot, so the token a
+ *  subject writes for it is the owner itself. */
+export const CATCHUP_REPOSITORY_OWNER_PATTERN = /^[a-z0-9][a-z0-9_-]{0,38}$/;
+
+/** A GitHub repository's name as Dispatch answers it, in lower case: 1 to 100 letters, digits, `.`,
+ *  `-` and `_`. A name is also neither `.` nor `..`, which the pattern does not refuse. */
+export const CATCHUP_REPOSITORY_NAME_PATTERN = /^[a-z0-9._-]{1,100}$/;
+
+/**
  * A context's registration status, which a head of `envoy_context_records` holds as `status`, the
  * status after its record, and `status_before`, the status just before it: `registered` after a
  * registration, a follow or an unfollow, `retired` after a retirement, and `unknown`, the status of

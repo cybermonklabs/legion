@@ -310,6 +310,17 @@ const (
 	CatchupAuthorityPartMaxBytes          = 262144
 )
 
+// The bounds of a repository authority record and of the authority index: the most repositories a
+// record lists, the most projects they name in all, and the most keys the index lists. Generated from
+// CATCHUP_AUTHORITY_REPOSITORIES_MAX, CATCHUP_AUTHORITY_PROJECTS_MAX and
+// CATCHUP_AUTHORITY_INDEX_KEYS_MAX, whose comment gives each reason; catchup_live_test.go builds
+// the largest legal record and index.
+const (
+	CatchupAuthorityRepositoriesMax = 16
+	CatchupAuthorityProjectsMax     = 256
+	CatchupAuthorityIndexKeysMax    = 400
+)
+
 // CatchupTailRegistrationMaxBytes is the most bytes a tail result's registration member adds to
 // it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
 // size of its largest legal value; catchup_live_test.go measures it.
@@ -996,7 +1007,8 @@ type CatchupDispatchUnfollowAnswer struct {
 // and the endpoint's receipt time. Protocol 2 added inherited, beside request. Compatibility: it
 // carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses
 // another protocol and a field it does not know, as native's presence, position and transfer
-// decoders do; a record that gains a field, which is optional, takes a new protocol version.
+// decoders do; a record that gains a field takes a new protocol version, which may require that
+// field, since a decoder of an earlier protocol refuses the record.
 type CatchupQueuedRequest struct {
 	// The request subject's session.
 	SessionID string `json:"session_id"`
@@ -1017,7 +1029,8 @@ type CatchupQueuedRequest struct {
 // no follow history and no eligibility interval. Compatibility: it carries protocol,
 // CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and
 // a field it does not know, as native's presence, position and transfer decoders do; a record that
-// gains a field, which is optional, takes a new protocol version.
+// gains a field takes a new protocol version, which may require that field, since a decoder of an
+// earlier protocol refuses the record.
 type CatchupContextRecord struct {
 	// The context's session.
 	SessionID string `json:"session_id"`
@@ -1263,20 +1276,32 @@ type CatchupOwnerRetirementRequest struct {
 	Revision uint64 `json:"revision"`
 }
 
-// CatchupRepositoryAuthorityRecord is a change record of a repository's authority on
-// notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0
-// writes: the projects whose last successful answer names the repository. An empty set is no set.
-// Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a
-// decoder refuses another protocol and a field it does not know, as native's presence, position and
-// transfer decoders do; a record that gains a field, which is optional, takes a new protocol
-// version.
-type CatchupRepositoryAuthorityRecord struct {
-	// The repository's owner in the GitHub producers' lower-case encoding.
+// CatchupAuthorityRepository is one repository of an authority record's key, its owner and name as
+// Dispatch answers them, with the projects whose last successful answer names it. Compatibility:
+// that of the record, context value or budget record that holds it, which refuses a field it does
+// not know.
+type CatchupAuthorityRepository struct {
+	// The repository's owner, in lower case.
 	Owner string `json:"owner"`
-	// The repository's name in the same encoding.
+	// The repository's name, in lower case, each dot kept.
 	Repo string `json:"repo"`
-	// The projects of the set, each once and in ascending order.
+	// The projects of the repository's set, each once and in ascending order. The record's
+	// repositories name at most CatchupAuthorityProjectsMax projects in all.
 	Projects []string `json:"projects"`
+}
+
+// CatchupRepositoryAuthorityRecord is a change record of a repository key's authority on
+// notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0
+// writes: each repository whose owner and name the key's tokens write, a dot as _, with the
+// projects of its set. No repository is no set. Protocol 2 replaced protocol 1's one owner, repo
+// and projects with repositories, since two repositories can share one key. Compatibility: it
+// carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses
+// another protocol and a field it does not know, as native's presence, position and transfer
+// decoders do; a record that gains a field takes a new protocol version, which may require that
+// field, since a decoder of an earlier protocol refuses the record.
+type CatchupRepositoryAuthorityRecord struct {
+	// The repositories of the key, each once and in ascending order of name.
+	Repositories []CatchupAuthorityRepository `json:"repositories"`
 }
 
 // CatchupPassProject is one project's line of an authority pass. Compatibility: that of the record,
@@ -1295,21 +1320,48 @@ type CatchupPassProject struct {
 }
 
 // CatchupPassRecord is an authority pass record on notifications.envoy.authority.pass, which
-// fan-out's owner of partition 0 stores after each pass. Compatibility: it carries protocol,
-// CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and
-// a field it does not know, as native's presence, position and transfer decoders do; a record that
-// gains a field, which is optional, takes a new protocol version.
+// fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq.
+// Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a
+// decoder refuses another protocol and a field it does not know, as native's presence, position and
+// transfer decoders do; a record that gains a field takes a new protocol version, which may require
+// that field, since a decoder of an earlier protocol refuses the record.
 type CatchupPassRecord struct {
+	// The sequence in ENVOY_NOTIFICATIONS of the authority index the pass stored before this record.
+	AuthorityIndexSeq uint64 `json:"authority_index_seq"`
 	// Each project of the pass once, in ascending order of project.
 	Projects []CatchupPassProject `json:"projects"`
+}
+
+// CatchupAuthorityIndexKey is one key of the authority index and the sequence of its newest
+// authority record. Compatibility: that of the record, context value or budget record that holds
+// it, which refuses a field it does not know.
+type CatchupAuthorityIndexKey struct {
+	// The key, <owner>.<repo> as its authority records' subject
+	// notifications.envoy.authority.repository.<owner>.<repo> ends: the owner and the name in lower
+	// case, a dot of the name written _.
+	Key string `json:"key"`
+	// The sequence in ENVOY_NOTIFICATIONS of the key's newest authority record.
+	Seq uint64 `json:"seq"`
+}
+
+// CatchupAuthorityIndex is the authority index on notifications.envoy.authority.index, which
+// fan-out's owner of partition 0 stores whenever a key's authority record changes and at its
+// 24-hour rewrite, before the pass record that names it. Compatibility: it carries protocol,
+// CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and
+// a field it does not know, as native's presence, position and transfer decoders do; a record that
+// gains a field takes a new protocol version, which may require that field, since a decoder of an
+// earlier protocol refuses the record.
+type CatchupAuthorityIndex struct {
+	// Each key whose set is in force, once and in ascending order.
+	Keys []CatchupAuthorityIndexKey `json:"keys"`
 }
 
 // CatchupDeadLetterRecord is a dead letter on notifications.envoy.deadletter.<sid>.<ctx>: the
 // refused copy's identity, its recipient, why, and where its sender is told, with no copy of its
 // payload. Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape
 // names, and a decoder refuses another protocol and a field it does not know, as native's presence,
-// position and transfer decoders do; a record that gains a field, which is optional, takes a new
-// protocol version.
+// position and transfer decoders do; a record that gains a field takes a new protocol version,
+// which may require that field, since a decoder of an earlier protocol refuses the record.
 type CatchupDeadLetterRecord struct {
 	// The session whose context refused the copy.
 	RecipientSessionID string `json:"recipient_session_id"`
@@ -1345,8 +1397,8 @@ type CatchupDeadLetterRecord struct {
 // CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of
 // its payload. Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape
 // names, and a decoder refuses another protocol and a field it does not know, as native's presence,
-// position and transfer decoders do; a record that gains a field, which is optional, takes a new
-// protocol version.
+// position and transfer decoders do; a record that gains a field takes a new protocol version,
+// which may require that field, since a decoder of an earlier protocol refuses the record.
 type CatchupDeadLetterNotice struct {
 	// The session whose context refused the message.
 	RecipientSessionID string `json:"recipient_session_id"`
@@ -1407,7 +1459,8 @@ type CatchupBudgetRecord struct {
 // Its encoding is at most CatchupPredecessorProgressMaxBytes. Compatibility: it carries protocol,
 // CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and
 // a field it does not know, as native's presence, position and transfer decoders do; a record that
-// gains a field, which is optional, takes a new protocol version.
+// gains a field takes a new protocol version, which may require that field, since a decoder of an
+// earlier protocol refuses the record.
 type CatchupPredecessorProgress struct {
 	// The identity of ENVOY_MAILBOXES that both sequences count in.
 	MailboxStreamID string `json:"mailbox_stream_id"`
@@ -1528,7 +1581,7 @@ type CatchupResolutionVector struct {
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult"}
 
 // AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
 // v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
@@ -1536,7 +1589,7 @@ var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContext
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -1565,6 +1618,13 @@ var (
 
 // catchupProjectKeyPattern is PROJECT_KEY_PATTERN of src/dispatch-tools-constants.ts.
 var catchupProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+// catchupRepositoryOwnerPattern and catchupRepositoryNamePattern are
+// CATCHUP_REPOSITORY_OWNER_PATTERN and CATCHUP_REPOSITORY_NAME_PATTERN of src/envoy-catchup.ts.
+var (
+	catchupRepositoryOwnerPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}$`)
+	catchupRepositoryNamePattern  = regexp.MustCompile(`^[a-z0-9._-]{1,100}$`)
+)
 
 // catchupShapes is the field table of each shape, by its type's name. Generated from
 // CATCHUP_SHAPES.
@@ -1881,10 +1941,13 @@ var catchupShapes = map[string]catchupShape{
 		{json: "term", goName: "Term", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "revision", goName: "Revision", kind: catchupCount, min: 1, max: 9007199254740991},
 	}},
-	"CatchupRepositoryAuthorityRecord": {kind: catchupRecord, fields: []catchupField{
-		{json: "owner", goName: "Owner", kind: catchupSegment},
-		{json: "repo", goName: "Repo", kind: catchupSegment},
-		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
+	"CatchupAuthorityRepository": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "owner", goName: "Owner", kind: catchupRepositoryOwner},
+		{json: "repo", goName: "Repo", kind: catchupRepositoryName},
+		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 1, maxItems: 256, unique: true, sorted: true},
+	}},
+	"CatchupRepositoryAuthorityRecord": {kind: catchupRecord, protocol: 2, fields: []catchupField{
+		{json: "repositories", goName: "Repositories", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupAuthorityRepository"}, minItems: 0, maxItems: 16, unique: true, sorted: true, by: "repo"},
 	}},
 	"CatchupPassProject": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "project", goName: "Project", kind: catchupProject},
@@ -1892,8 +1955,16 @@ var catchupShapes = map[string]catchupShape{
 		{json: "last_succeeded_seq", goName: "LastSucceededSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "visibility", goName: "Visibility", kind: catchupEnum, list: "project_visibility", optional: true},
 	}},
-	"CatchupPassRecord": {kind: catchupRecord, fields: []catchupField{
+	"CatchupPassRecord": {kind: catchupRecord, protocol: 2, fields: []catchupField{
+		{json: "authority_index_seq", goName: "AuthorityIndexSeq", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupPassProject"}, minItems: 0, unique: true, sorted: true, by: "project"},
+	}},
+	"CatchupAuthorityIndexKey": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "key", goName: "Key", kind: catchupSubject},
+		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991},
+	}},
+	"CatchupAuthorityIndex": {kind: catchupRecord, fields: []catchupField{
+		{json: "keys", goName: "Keys", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupAuthorityIndexKey"}, minItems: 0, maxItems: 400, unique: true, sorted: true, by: "key"},
 	}},
 	"CatchupDeadLetterRecord": {kind: catchupRecord, fields: []catchupField{
 		{json: "recipient_session_id", goName: "RecipientSessionID", kind: catchupSession},

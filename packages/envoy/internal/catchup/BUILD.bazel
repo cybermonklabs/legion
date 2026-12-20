@@ -43,6 +43,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/githubevent",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",

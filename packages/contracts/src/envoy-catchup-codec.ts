@@ -3,6 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_AUTHORITY_PROJECTS_MAX,
   CATCHUP_BUDGET_RECORD_VERSION,
   CATCHUP_CONTEXT_CHANGE_KINDS,
   CATCHUP_CONTEXT_LOSS_MARKS,
@@ -17,6 +18,8 @@ import {
   CATCHUP_RECOVERY_METADATA_PREFIX,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
+  CATCHUP_REPOSITORY_NAME_PATTERN,
+  CATCHUP_REPOSITORY_OWNER_PATTERN,
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SETTLE_OUTCOMES,
@@ -90,6 +93,7 @@ import {
   isContextId,
   isNativeSessionId,
   isSubjectToken,
+  repositoryAuthoritySubject,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
 import {
@@ -352,10 +356,14 @@ export interface CatchupContextRecord extends CatchupAuthority {
   readonly named_seq?: number;
 }
 
-export interface CatchupRepositoryAuthorityRecord {
+export interface CatchupAuthorityRepository {
   readonly owner: string;
   readonly repo: string;
   readonly projects: readonly string[];
+}
+
+export interface CatchupRepositoryAuthorityRecord {
+  readonly repositories: readonly CatchupAuthorityRepository[];
 }
 
 export interface CatchupPassProject {
@@ -366,7 +374,17 @@ export interface CatchupPassProject {
 }
 
 export interface CatchupPassRecord {
+  readonly authority_index_seq: number;
   readonly projects: readonly CatchupPassProject[];
+}
+
+export interface CatchupAuthorityIndexKey {
+  readonly key: string;
+  readonly seq: number;
+}
+
+export interface CatchupAuthorityIndex {
+  readonly keys: readonly CatchupAuthorityIndexKey[];
 }
 
 export interface CatchupDeadLetterRecord {
@@ -600,6 +618,7 @@ export interface CatchupWireTypes {
   CatchupContextRecord: CatchupContextRecord;
   CatchupRepositoryAuthorityRecord: CatchupRepositoryAuthorityRecord;
   CatchupPassRecord: CatchupPassRecord;
+  CatchupAuthorityIndex: CatchupAuthorityIndex;
   CatchupDeadLetterRecord: CatchupDeadLetterRecord;
   CatchupDeadLetterNotice: CatchupDeadLetterNotice;
   CatchupBudgetRecord: CatchupBudgetRecord;
@@ -808,6 +827,16 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       return text(isSubjectToken, "one subject token");
     case "project":
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+    case "repository_owner":
+      return text(
+        (t) => CATCHUP_REPOSITORY_OWNER_PATTERN.test(t),
+        "a repository owner in lower case"
+      );
+    case "repository_name":
+      return text(
+        (t) => CATCHUP_REPOSITORY_NAME_PATTERN.test(t) && t !== "." && t !== "..",
+        "a repository name in lower case"
+      );
     case "subject":
       return text(isConcreteSubject, "a subject with no wildcard");
     case "topic":
@@ -1154,6 +1183,30 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupPassProject(what, out) {
     const { outcome } = out as Named<"outcome">;
     onlyWhen(what, out, "last_succeeded_seq", outcome === "failed", false);
+  },
+  CatchupRepositoryAuthorityRecord(what, out) {
+    const { repositories } = out as Named<"repositories">;
+    const keys = (repositories as readonly CatchupAuthorityRepository[]).map(({ owner, repo }) =>
+      repositoryAuthoritySubject(owner, repo)
+    );
+    if (new Set(keys).size > 1) fail(what, "repositories of more than one key");
+    const named = (repositories as readonly CatchupAuthorityRepository[]).reduce(
+      (sum, repository) => sum + repository.projects.length,
+      0
+    );
+    if (named > CATCHUP_AUTHORITY_PROJECTS_MAX) {
+      fail(what, `more than ${CATCHUP_AUTHORITY_PROJECTS_MAX} projects in all`);
+    }
+  },
+  CatchupAuthorityIndexKey(what, out) {
+    const [owner = "", name = "", ...rest] = ((out as Named<"key">).key as string).split(".");
+    if (
+      rest.length > 0 ||
+      !CATCHUP_REPOSITORY_OWNER_PATTERN.test(owner) ||
+      !CATCHUP_REPOSITORY_NAME_PATTERN.test(name)
+    ) {
+      fail(what, "key is not an owner and a name in lower case, a dot of the name written _");
+    }
   },
   CatchupDeadLetterRecord(what, out) {
     sessionMailbox(what, (out as Named<"mailbox_subject">).mailbox_subject as string);

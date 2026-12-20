@@ -55,6 +55,8 @@ const (
 	catchupWord
 	catchupSegment
 	catchupProject
+	catchupRepositoryOwner
+	catchupRepositoryName
 	catchupSubject
 	catchupTopic
 	catchupEnum
@@ -695,6 +697,10 @@ func validCatchupText(field catchupField, text string) (string, bool) {
 		return "one subject token", native.ValidSubjectToken(text)
 	case catchupProject:
 		return "a project key", catchupProjectKeyPattern.MatchString(text)
+	case catchupRepositoryOwner:
+		return "a repository owner in lower case", catchupRepositoryOwnerPattern.MatchString(text)
+	case catchupRepositoryName:
+		return "a repository name in lower case", catchupRepositoryNamePattern.MatchString(text) && text != "." && text != ".."
 	case catchupSubject:
 		return "a subject with no wildcard", validCatchupSubject(text)
 	case catchupTopic:
@@ -960,6 +966,27 @@ func catchupRule(what string, v any) error {
 		)
 	case *CatchupPassProject:
 		return onlyWhen(what, "last_succeeded_seq", v.LastSucceededSeq != nil, v.Outcome == CatchupPassFailed, false)
+	case *CatchupRepositoryAuthorityRecord:
+		key, projects := "", 0
+		for _, repository := range v.Repositories {
+			subject, err := native.RepositoryAuthoritySubject(repository.Owner, repository.Repo)
+			if err != nil {
+				return catchupFail(what, "%v", err)
+			}
+			if key != "" && subject != key {
+				return catchupFail(what, "repositories of more than one key")
+			}
+			key = subject
+			projects += len(repository.Projects)
+		}
+		if projects > CatchupAuthorityProjectsMax {
+			return catchupFail(what, "more than %d projects in all", CatchupAuthorityProjectsMax)
+		}
+	case *CatchupAuthorityIndexKey:
+		owner, name, cut := strings.Cut(v.Key, ".")
+		if !cut || strings.Contains(name, ".") || !catchupRepositoryOwnerPattern.MatchString(owner) || !catchupRepositoryNamePattern.MatchString(name) {
+			return catchupFail(what, "key is not an owner and a name in lower case, a dot of the name written _")
+		}
 	case *CatchupDeadLetterRecord:
 		if (v.NoticeSubject == "") != (v.NoticeNonce == "") {
 			return catchupFail(what, "notice_subject and notice_nonce come together")

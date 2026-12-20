@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_AUTHORITY_PROJECTS_MAX,
+  CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_ENTRY_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
@@ -38,11 +41,13 @@ import {
 } from "./envoy-catchup";
 import {
   type CatchupAuthority,
+  type CatchupAuthorityIndex,
   type CatchupBudgetEntry,
   type CatchupBudgetRecord,
   type CatchupContextHead,
   type CatchupDispatchUnfollowRequest,
   type CatchupRefusal,
+  type CatchupRepositoryAuthorityRecord,
   decodeCatchup,
   decodeCatchupAuthorityParts,
   decodeCatchupTopicText,
@@ -71,7 +76,11 @@ import {
   encodeEnvoyContextManifest,
   encodeEnvoyContextPartRequest,
 } from "./envoy-native-context-records";
-import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
+import {
+  JSON_SEQUENCE_MAX,
+  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
+  STREAM_ID_MAX_BYTES,
+} from "./envoy-native-frames";
 import {
   daemonReadSubject,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -996,4 +1005,96 @@ test("the largest budget record encodes within v51's sizes, and one past a bound
     decodeCatchup("CatchupBudgetRecord", largest)
   );
   expect(() => decodeCatchup("CatchupBudgetRecord", padded(room + 1))).toThrow();
+});
+
+/** `n` project keys of PROJECT_KEY_PATTERN's longest form, ten characters, in ascending order. */
+function longestProjects(n: number): string[] {
+  return Array.from({ length: n }, (_, i) => `P${i.toString(36).toUpperCase().padStart(9, "0")}`);
+}
+
+/** `n` repository names of 100 characters, in ascending order, that a subject writes alike: the
+ *  bits of each one's index choose `.` or `_` at its odd positions. */
+function sharedKeyNames(n: number): string[] {
+  const bits = Math.ceil(Math.log2(n));
+  return Array.from({ length: n }, (_, i) => {
+    const characters = Array.from({ length: 100 }, () => "n");
+    for (let b = 0; b < bits; b++) characters[1 + 2 * b] = (i >> (bits - 1 - b)) & 1 ? "_" : ".";
+    return characters.join("");
+  }).sort();
+}
+
+// The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
+// 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
+// The largest legal record, 16 repositories of one key with owner and name at their longest, each
+// with 256 projects of ten characters, encodes below that floor, and the largest legal index, 400
+// keys of 140 bytes with sequences of 16 digits, in 69,623 bytes; one repository, project or key
+// more is refused, and so are repositories of two keys.
+test("the largest authority record and authority index encode below ENVOY_NOTIFICATIONS' floor", () => {
+  const owner = "o".repeat(39);
+  const record = (repositories: number, projects: number): CatchupRepositoryAuthorityRecord => ({
+    repositories: sharedKeyNames(repositories).map((repo) => ({
+      owner,
+      repo,
+      projects: longestProjects(projects),
+    })),
+  });
+  const perRepository = CATCHUP_AUTHORITY_PROJECTS_MAX / CATCHUP_AUTHORITY_REPOSITORIES_MAX;
+  const largest = encodeCatchup(
+    "CatchupRepositoryAuthorityRecord",
+    record(CATCHUP_AUTHORITY_REPOSITORIES_MAX, perRepository)
+  );
+  expect(largest.length).toBe(6159);
+  expect(largest.length).toBeLessThan(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
+  expect(decodeCatchup("CatchupRepositoryAuthorityRecord", largest)).toEqual(
+    record(CATCHUP_AUTHORITY_REPOSITORIES_MAX, perRepository)
+  );
+  expect(() =>
+    encodeCatchup(
+      "CatchupRepositoryAuthorityRecord",
+      record(CATCHUP_AUTHORITY_REPOSITORIES_MAX + 1, 1)
+    )
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupRepositoryAuthorityRecord", record(1, CATCHUP_AUTHORITY_PROJECTS_MAX + 1))
+  ).toThrow();
+  const [first = "", second = ""] = sharedKeyNames(2);
+  expect(() =>
+    encodeCatchup("CatchupRepositoryAuthorityRecord", {
+      repositories: [
+        { owner, repo: first, projects: longestProjects(129) },
+        { owner, repo: second, projects: longestProjects(128) },
+      ],
+    })
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupRepositoryAuthorityRecord", {
+      repositories: [
+        { owner: "acme", repo: "site_io", projects: ["INFRA"] },
+        { owner: "acme", repo: "web", projects: ["INFRA"] },
+      ],
+    })
+  ).toThrow();
+
+  const index = (n: number): CatchupAuthorityIndex => ({
+    keys: Array.from({ length: n }, (_, i) => ({
+      key: `${owner}.k${i.toString(36).padStart(99, "0")}`,
+      seq: JSON_SEQUENCE_MAX,
+    })),
+  });
+  const largestIndex = encodeCatchup(
+    "CatchupAuthorityIndex",
+    index(CATCHUP_AUTHORITY_INDEX_KEYS_MAX)
+  );
+  expect(index(1).keys[0]?.key.length).toBe(140);
+  expect(largestIndex.length).toBe(69623);
+  expect(largestIndex.length).toBeLessThan(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
+  expect(() =>
+    encodeCatchup("CatchupAuthorityIndex", index(CATCHUP_AUTHORITY_INDEX_KEYS_MAX + 1))
+  ).toThrow();
+  expect([
+    CATCHUP_AUTHORITY_REPOSITORIES_MAX,
+    CATCHUP_AUTHORITY_PROJECTS_MAX,
+    CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
+    NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
+  ]).toEqual([16, 256, 400, 87762]);
 });

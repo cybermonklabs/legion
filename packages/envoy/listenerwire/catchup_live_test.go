@@ -151,6 +151,7 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupContextRecord":             catchupRoundTrip[listenerwire.CatchupContextRecord],
 	"CatchupRepositoryAuthorityRecord": catchupRoundTrip[listenerwire.CatchupRepositoryAuthorityRecord],
 	"CatchupPassRecord":                catchupRoundTrip[listenerwire.CatchupPassRecord],
+	"CatchupAuthorityIndex":            catchupRoundTrip[listenerwire.CatchupAuthorityIndex],
 	"CatchupDeadLetterRecord":          catchupRoundTrip[listenerwire.CatchupDeadLetterRecord],
 	"CatchupDeadLetterNotice":          catchupRoundTrip[listenerwire.CatchupDeadLetterNotice],
 	"CatchupBudgetRecord":              catchupRoundTrip[listenerwire.CatchupBudgetRecord],
@@ -1173,6 +1174,106 @@ func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](padded(room + 1)); err == nil {
 		t.Errorf("a budget record one byte past CatchupBudgetRecordMaxBytes decodes")
+	}
+}
+
+// longestProjects is n project keys of catchupProjectKeyPattern's longest form, ten characters, in
+// ascending order.
+func longestProjects(n int) []string {
+	projects := make([]string, n)
+	for i := range projects {
+		projects[i] = "P" + fmt.Sprintf("%09s", strings.ToUpper(strconv.FormatInt(int64(i), 36)))
+	}
+	return projects
+}
+
+// sharedKeyNames is n repository names of 100 characters, in ascending order, that a subject
+// writes alike: the bits of each one's index choose '.' or '_' at its odd positions.
+func sharedKeyNames(n int) []string {
+	bits := 0
+	for 1<<bits < n {
+		bits++
+	}
+	names := make([]string, n)
+	for i := range names {
+		name := []byte(strings.Repeat("n", 100))
+		for b := range bits {
+			name[1+2*b] = ".\x5f"[(i>>(bits-1-b))&1]
+		}
+		names[i] = string(name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
+// 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
+// The largest legal record, CatchupAuthorityRepositoriesMax repositories of one key with owner and
+// name at their longest, CatchupAuthorityProjectsMax projects of ten characters among them, and the
+// largest legal index, CatchupAuthorityIndexKeysMax keys of 140 bytes with sequences at
+// native.JSONSequenceMax, each encode below that floor and are read back; one repository, project
+// or key more is refused, and so are repositories of two keys.
+func TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor(t *testing.T) {
+	t.Parallel()
+	owner := strings.Repeat("o", 39)
+	record := func(repositories, projects int) listenerwire.CatchupRepositoryAuthorityRecord {
+		r := listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{}}
+		for _, repo := range sharedKeyNames(repositories) {
+			r.Repositories = append(r.Repositories, listenerwire.CatchupAuthorityRepository{Owner: owner, Repo: repo, Projects: longestProjects(projects)})
+		}
+		return r
+	}
+	perRepository := listenerwire.CatchupAuthorityProjectsMax / listenerwire.CatchupAuthorityRepositoriesMax
+	largest := record(listenerwire.CatchupAuthorityRepositoriesMax, perRepository)
+	split := record(2, 129)
+	split.Repositories[1].Projects = longestProjects(128)
+	raw, err := listenerwire.EncodeCatchup(largest)
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest authority record): %v", err)
+	}
+	if decoded, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](raw); err != nil || !reflect.DeepEqual(decoded, largest) {
+		t.Errorf("the largest authority record reads back equal to itself %t (%v), want it read back", reflect.DeepEqual(decoded, largest), err)
+	}
+	for name, over := range map[string]listenerwire.CatchupRepositoryAuthorityRecord{
+		"one repository past the most":         record(listenerwire.CatchupAuthorityRepositoriesMax+1, 1),
+		"one project past the most":            record(1, listenerwire.CatchupAuthorityProjectsMax+1),
+		"257 projects across two repositories": split,
+		"repositories of two keys": {Repositories: []listenerwire.CatchupAuthorityRepository{
+			{Owner: "acme", Repo: "site_io", Projects: []string{"INFRA"}},
+			{Owner: "acme", Repo: "web", Projects: []string{"INFRA"}},
+		}},
+	} {
+		if raw, err := listenerwire.EncodeCatchup(over); err == nil {
+			t.Errorf("an authority record of %s encodes to %d bytes, want a refusal", name, len(raw))
+		}
+	}
+
+	index := func(n int) listenerwire.CatchupAuthorityIndex {
+		x := listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}
+		for i := range n {
+			x.Keys = append(x.Keys, listenerwire.CatchupAuthorityIndexKey{Key: owner + ".k" + fmt.Sprintf("%099s", strconv.FormatInt(int64(i), 36)), Seq: maximalSeq})
+		}
+		return x
+	}
+	largestIndex, err := listenerwire.EncodeCatchup(index(listenerwire.CatchupAuthorityIndexKeysMax))
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest authority index): %v", err)
+	}
+	if raw, err := listenerwire.EncodeCatchup(index(listenerwire.CatchupAuthorityIndexKeysMax + 1)); err == nil {
+		t.Errorf("an authority index of %d keys encodes to %d bytes, want a refusal", listenerwire.CatchupAuthorityIndexKeysMax+1, len(raw))
+	}
+	t.Logf("the largest authority record encodes to %d bytes and the largest authority index, %d keys of %d bytes, to %d", len(raw), listenerwire.CatchupAuthorityIndexKeysMax, len(index(1).Keys[0].Key), len(largestIndex))
+	for name, size := range map[string]int{"authority record": len(raw), "authority index": len(largestIndex)} {
+		if size >= native.NotificationsSourceLimitMinBytes {
+			t.Errorf("the largest %s encodes to %d bytes, not below NotificationsSourceLimitMinBytes = %d", name, size, native.NotificationsSourceLimitMinBytes)
+		}
+	}
+	if len(index(1).Keys[0].Key) != 140 || len(largestIndex) != 69623 {
+		t.Errorf("the largest authority index holds keys of %d bytes and encodes to %d bytes, want 140 and its measured 69,623", len(index(1).Keys[0].Key), len(largestIndex))
+	}
+	if listenerwire.CatchupAuthorityRepositoriesMax != 16 || listenerwire.CatchupAuthorityProjectsMax != 256 || listenerwire.CatchupAuthorityIndexKeysMax != 400 || native.NotificationsSourceLimitMinBytes != 87762 {
+		t.Errorf("the bounds are %d repositories, %d projects, %d keys and a floor of %d bytes, want 16, 256, 400 and 87,762",
+			listenerwire.CatchupAuthorityRepositoriesMax, listenerwire.CatchupAuthorityProjectsMax, listenerwire.CatchupAuthorityIndexKeysMax, native.NotificationsSourceLimitMinBytes)
 	}
 }
 

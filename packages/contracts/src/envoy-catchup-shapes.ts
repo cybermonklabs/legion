@@ -1,4 +1,7 @@
 import {
+  CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
+  CATCHUP_AUTHORITY_PROJECTS_MAX,
+  CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -93,6 +96,12 @@ export type CatchupFieldType =
   | { readonly of: "segment" }
   /** A project key (`PROJECT_KEY_PATTERN`). */
   | { readonly of: "project" }
+  /** A GitHub repository's owner as Dispatch answers it, in lower case
+   *  (CATCHUP_REPOSITORY_OWNER_PATTERN). */
+  | { readonly of: "repository_owner" }
+  /** A GitHub repository's name as Dispatch answers it, in lower case
+   *  (CATCHUP_REPOSITORY_NAME_PATTERN), neither `.` nor `..`. */
+  | { readonly of: "repository_name" }
   /** A subject with no wildcard: subject tokens joined by `.`, of at most SUBJECT_MAX_BYTES. */
   | { readonly of: "subject" }
   /** A followed subject: under `notifications.`, of at most SUBJECT_MAX_BYTES, its tokens
@@ -1420,21 +1429,21 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupRepositoryAuthorityRecord: {
-    kind: "record",
-    doc: "A change record of a repository's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: the projects whose last successful answer names the repository. An empty set is no set.",
+  CatchupAuthorityRepository: {
+    kind: "record_part",
+    doc: "One repository of an authority record's key, its owner and name as Dispatch answers them, with the projects whose last successful answer names it.",
     fields: [
       {
         name: "owner",
         go: "Owner",
-        type: { of: "segment" },
-        doc: "The repository's owner in the GitHub producers' lower-case encoding.",
+        type: { of: "repository_owner" },
+        doc: "The repository's owner, in lower case.",
       },
       {
         name: "repo",
         go: "Repo",
-        type: { of: "segment" },
-        doc: "The repository's name in the same encoding.",
+        type: { of: "repository_name" },
+        doc: "The repository's name, in lower case, each dot kept.",
       },
       {
         name: "projects",
@@ -1442,11 +1451,33 @@ export const CATCHUP_SHAPES = {
         type: {
           of: "list",
           item: { of: "project" },
-          minItems: 0,
+          minItems: 1,
+          maxItems: CATCHUP_AUTHORITY_PROJECTS_MAX,
           unique: true,
           sorted: true,
         },
-        doc: "The projects of the set, each once and in ascending order.",
+        doc: "The projects of the repository's set, each once and in ascending order. The record's repositories name at most CatchupAuthorityProjectsMax projects in all.",
+      },
+    ],
+  },
+  CatchupRepositoryAuthorityRecord: {
+    kind: "record",
+    protocol: 2,
+    doc: "A change record of a repository key's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: each repository whose owner and name the key's tokens write, a dot as _, with the projects of its set. No repository is no set. Protocol 2 replaced protocol 1's one owner, repo and projects with repositories, since two repositories can share one key.",
+    fields: [
+      {
+        name: "repositories",
+        go: "Repositories",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupAuthorityRepository" },
+          minItems: 0,
+          maxItems: CATCHUP_AUTHORITY_REPOSITORIES_MAX,
+          unique: true,
+          sorted: true,
+          by: "repo",
+        },
+        doc: "The repositories of the key, each once and in ascending order of name.",
       },
     ],
   },
@@ -1479,8 +1510,15 @@ export const CATCHUP_SHAPES = {
   },
   CatchupPassRecord: {
     kind: "record",
-    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass.",
+    protocol: 2,
+    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq.",
     fields: [
+      {
+        name: "authority_index_seq",
+        go: "AuthorityIndexSeq",
+        type: seq(1),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the authority index the pass stored before this record.",
+      },
       {
         name: "projects",
         go: "Projects",
@@ -1493,6 +1531,44 @@ export const CATCHUP_SHAPES = {
           by: "project",
         },
         doc: "Each project of the pass once, in ascending order of project.",
+      },
+    ],
+  },
+  CatchupAuthorityIndexKey: {
+    kind: "record_part",
+    doc: "One key of the authority index and the sequence of its newest authority record.",
+    fields: [
+      {
+        name: "key",
+        go: "Key",
+        type: { of: "subject" },
+        doc: "The key, <owner>.<repo> as its authority records' subject notifications.envoy.authority.repository.<owner>.<repo> ends: the owner and the name in lower case, a dot of the name written _.",
+      },
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(1),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the key's newest authority record.",
+      },
+    ],
+  },
+  CatchupAuthorityIndex: {
+    kind: "record",
+    doc: "The authority index on notifications.envoy.authority.index, which fan-out's owner of partition 0 stores whenever a key's authority record changes and at its 24-hour rewrite, before the pass record that names it.",
+    fields: [
+      {
+        name: "keys",
+        go: "Keys",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupAuthorityIndexKey" },
+          minItems: 0,
+          maxItems: CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
+          unique: true,
+          sorted: true,
+          by: "key",
+        },
+        doc: "Each key whose set is in force, once and in ascending order.",
       },
     ],
   },
@@ -1972,6 +2048,7 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupContextRecord",
   "CatchupRepositoryAuthorityRecord",
   "CatchupPassRecord",
+  "CatchupAuthorityIndex",
   "CatchupDeadLetterRecord",
   "CatchupDeadLetterNotice",
   "CatchupBudgetRecord",
