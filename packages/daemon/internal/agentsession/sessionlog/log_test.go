@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,19 +27,28 @@ import (
 // openLog is a migrated log on a database of the test's own, with leases of lease.
 func openLog(t *testing.T, lease time.Duration) *PG {
 	t.Helper()
+	l, _ := openLogAt(t, testdb.Database(t, "legion_sessionlog"), lease)
+	return l
+}
+
+// openLogAt is a migrated log on dsn, with leases of lease and its lines in a buffer of the
+// test's, and the buffer.
+func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Lease: lease})
+	lines := new(testlog.Buffer)
+	l, err := Open(ctx, dsn, Config{Lease: lease, Log: slog.New(slog.NewTextHandler(lines, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	if n, err := l.Migrate(ctx); err != nil || n != 1 {
-		t.Fatalf("migrate an empty database: applied %d, %v; want 1, nil", n, err)
+	if n, err := l.Migrate(ctx); err != nil || n > 1 {
+		t.Fatalf("migrate: applied %d, %v; want at most 1, nil", n, err)
 	}
 	if n, err := l.Migrate(ctx); err != nil || n != 0 {
 		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
 	}
-	return l
+	return l, lines
 }
 
 func newSession(t *testing.T, l *PG) uuid.UUID {
@@ -491,6 +503,9 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		event.ToolPlanned{Turn: 1, CallID: "open-call", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		history   = 200 << 20
@@ -771,6 +786,23 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return now
 	}
+	// Another session commits every 300 ms while the lease runs out, so a sweep whose wait each
+	// notification restarted would never run.
+	stop := make(chan struct{})
+	var chatter sync.WaitGroup
+	chatter.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			if _, _, err := l.AppendInput(ctx, first, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
+				t.Errorf("chatter: %v", err)
+				return
+			}
+		}
+	})
 	next("the third session again, once its lease ran out", func(id uuid.UUID) bool {
 		if id != third {
 			return false
@@ -780,6 +812,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return true
 	})
+	close(stop)
+	chatter.Wait()
 
 	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
@@ -814,5 +848,14 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil || unfinished {
+		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
 	}
 }

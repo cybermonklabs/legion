@@ -38,6 +38,7 @@ go_library(
         "gitcredential.go",
         "gitcredential_fork.go",
         "harness.go",
+        "harness_run.go",
         "harness_tool.go",
         "harness_toolwrap.go",
         "intake.go",
@@ -77,7 +78,10 @@ go_library(
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
@@ -216,6 +220,7 @@ go_test(
         "git_isolated_values_test.go",
         "git_test.go",
         "gitcredential_test.go",
+        "harness_test.go",
         "harness_toolwrap_test.go",
         "hooks_test.go",
         "intake_test.go",

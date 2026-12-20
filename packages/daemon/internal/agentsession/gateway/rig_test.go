@@ -12,6 +12,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -59,14 +60,26 @@ func (r *rig) dialStdio() *client {
 	return newClient(r.t, r.ctx, clientEnd)
 }
 
-// dialTCP connects a client to a network listener of the gateway on a loopback port.
+// testToken is the token of the rig's listeners.
+const testToken = "rig-token"
+
+// dialTCP connects a client to a network listener of the gateway on a loopback port; the client
+// authenticates with the listener's token when it initializes.
 func (r *rig) dialTCP() *client {
+	r.t.Helper()
+	c := r.dialListener()
+	c.token = testToken
+	return c
+}
+
+// dialListener connects a client to a network listener that has not authenticated.
+func (r *rig) dialListener() *client {
 	r.t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	go func() { _ = r.g.Serve(r.ctx, ln) }()
+	go func() { _ = r.g.Serve(r.ctx, ln, []byte(testToken)) }()
 	nc, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		r.t.Fatal(err)
@@ -181,10 +194,13 @@ type client struct {
 	t    *testing.T
 	ctx  context.Context
 	conn *acp.ClientSideConnection
+	// token is the listener's token the client authenticates with when it initializes; empty on
+	// stdio.
+	token string
 
 	mu      sync.Mutex
 	updates []acp.SessionNotification
-	ends    []TurnEnded
+	ends    []legionacp.TurnEnded
 	changed chan struct{}
 }
 
@@ -198,24 +214,39 @@ func newClient(t *testing.T, ctx context.Context, nc net.Conn) *client {
 func (c *client) initialize() acp.InitializeResponse {
 	c.t.Helper()
 	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
-	if err := req.ClientCapabilities.Meta.Set(Namespace, map[string]int{"version": ExtensionsVersion}); err != nil {
+	if err := req.ClientCapabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
 		c.t.Fatal(err)
 	}
-	resp, err := c.conn.Initialize(c.ctx, req)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return resp
+	return c.initializeWith(req)
 }
 
 // initializePlain names no Legion extension, as a stock ACP client does.
 func (c *client) initializePlain() acp.InitializeResponse {
 	c.t.Helper()
-	resp, err := c.conn.Initialize(c.ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	return c.initializeWith(acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+}
+
+func (c *client) initializeWith(req acp.InitializeRequest) acp.InitializeResponse {
+	c.t.Helper()
+	resp, err := c.conn.Initialize(c.ctx, req)
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	if c.token != "" {
+		if err := c.authenticate(c.token); err != nil {
+			c.t.Fatal(err)
+		}
+	}
 	return resp
+}
+
+func (c *client) authenticate(token string) error {
+	req := acp.AuthenticateRequest{MethodId: legionacp.AuthMethodToken}
+	if err := req.Meta.Set(legionacp.KeyToken, token); err != nil {
+		return err
+	}
+	_, err := c.conn.Authenticate(c.ctx, req)
+	return err
 }
 
 func (c *client) newSession() uuid.UUID {
@@ -238,7 +269,7 @@ func (c *client) prompt(sid uuid.UUID, text, deliveryID string) *prompt {
 	p := &prompt{done: make(chan struct{})}
 	req := acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
 	if deliveryID != "" {
-		if err := setMeta(&req.Meta, PromptMeta{DeliveryID: deliveryID}); err != nil {
+		if err := req.Meta.Set(legionacp.KeyDeliveryID, deliveryID); err != nil {
 			c.t.Fatal(err)
 		}
 	}
@@ -249,7 +280,7 @@ func (c *client) prompt(sid uuid.UUID, text, deliveryID string) *prompt {
 	return p
 }
 
-func (p *prompt) wait(t *testing.T) (acp.PromptResponse, TurnEnded) {
+func (p *prompt) wait(t *testing.T) (acp.PromptResponse, legionacp.TurnEnded) {
 	t.Helper()
 	select {
 	case <-p.done:
@@ -259,8 +290,8 @@ func (p *prompt) wait(t *testing.T) (acp.PromptResponse, TurnEnded) {
 	if p.err != nil {
 		t.Fatalf("prompt: %v", p.err)
 	}
-	var end TurnEnded
-	if err := getMeta(p.resp.Meta, &end); err != nil || end.Turn == 0 {
+	var end legionacp.TurnEnded
+	if err := p.resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Turn == 0 {
 		t.Fatalf("the prompt's answer has no Legion _meta of its turn's end (%v): %v", p.resp.Meta, err)
 	}
 	return p.resp, end
@@ -313,7 +344,7 @@ func (c *client) waitUntil(what string, ok func() bool) {
 	}
 }
 
-func (c *client) turnEnds() []TurnEnded {
+func (c *client) turnEnds() []legionacp.TurnEnded {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.ends)
@@ -341,10 +372,10 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 }
 
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
-	if method != MethodTurnEnded {
+	if method != legionacp.MethodTurnEnded {
 		return nil, acp.NewMethodNotFound(method)
 	}
-	var end TurnEnded
+	var end legionacp.TurnEnded
 	if err := json.Unmarshal(params, &end); err != nil {
 		return nil, err
 	}
