@@ -537,7 +537,7 @@ theorem opensAfter_oweFailedFrom (l : List Effect) (fr : Nat) (id : String) {pla
     rw [List.getD_eq_getElem?_getD, hy]
     exact ⟨rfl, rfl, rfl⟩
 
-/-- info: 'Workflow.Rows.opensAfter_oweFailedFrom' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.Rows.opensAfter_oweFailedFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms opensAfter_oweFailedFrom
 
 theorem countP_set_same {α : Type} [Inhabited α] (p : α → Bool) :

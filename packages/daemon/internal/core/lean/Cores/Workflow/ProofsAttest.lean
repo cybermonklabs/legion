@@ -228,7 +228,7 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
       rw [← take_set_ge effects from_ at_ { effects.getD at_ default with owe.failed := why } hge]
       exact (List.take_append_drop from_ _).symm
 
-/-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_prefix
 
 /-! ## Telling the head of a failed input -/
