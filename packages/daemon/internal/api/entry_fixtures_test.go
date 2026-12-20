@@ -1254,6 +1254,37 @@ func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
 	t.Logf("the reverse order is refused: %v", err)
 }
 
+// An entry's row of answers.json ends a typed setting with `{"key": .., "until": true}`: the row
+// before it types that key with no end, and the composition ends it at the contract below the
+// entry's number, which is what answers.json says of a key no reader from the entry on types
+// (contractEntry.endedSettings). The control is the same row naming a key the row before it does
+// not type with no end: the composition refuses it, naming the key and the answer, so a fixture
+// that ends a key twice, or one no row types, is red rather than quietly composed.
+func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
+	base := contractRecords{Contract: 100, Answers: []Answer{{ID: AnswerState, Routes: []string{"GET /legion/v1/state"},
+		Since: 46, TypedSettings: []TypedSetting{{Key: "review_round_cap", Since: 86}}}}}
+	ending := func(key string) []numberedFixture {
+		return []numberedFixture{{name: "20990707070707_end-setting", number: 101, fixture: entryFixture{
+			AnswerRows: []entryAnswerRow{{ID: AnswerState, Routes: []string{},
+				TypedSettings: []entryTypedSetting{{Key: key, Until: true}}}},
+		}}}
+	}
+	composed, err := composeEntries(base, ending("review_round_cap"))
+	if err != nil {
+		t.Fatalf("the entry that ends `settings.review_round_cap`: %v", err)
+	}
+	want := []TypedSetting{{Key: "review_round_cap", Since: 86, Until: 100}}
+	if got := composed[len(composed)-1].Answers[0].TypedSettings; !reflect.DeepEqual(got, want) {
+		t.Errorf("the state's row types %+v after the entry, want %+v: the key is typed below the entry and no higher", got, want)
+	}
+	_, err = composeEntries(base, ending("worker_boot_timeout_seconds"))
+	const refusal = "ends `settings.worker_boot_timeout_seconds` on the state row of answers.json, and that row holds no typing of it with no end"
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("the control, an entry that ends a key the row does not type, composed with %v, want the refusal %q", err, refusal)
+	}
+	t.Logf("the control is refused: %v", err)
+}
+
 // pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check
 // c-stamped-gate: two test entries whose fixtures do not commute, the second removing the key path
 // the first adds (pairKeyPath). Each is an id of the form an entry's id takes, later than any entry
