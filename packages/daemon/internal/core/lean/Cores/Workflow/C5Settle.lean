@@ -656,11 +656,11 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   rw [heff] at hg
   have hre : RunEndEffect g := Or.inr ⟨hk, hr⟩
   have hofin : o ∈ fin.s.owed := os2 o ho
-  by_cases hi3 : i < (l0 ++ m ++ l2).length
-  swap
+  by_cases hi4 : (l0 ++ m ++ l2).length ≤ i
   · exfalso
-    rw [List.getElem?_append_right (Nat.le_of_not_gt hi3)] at hg
+    rw [List.getElem?_append_right hi4] at hg
     exact mc2 g (List.mem_of_getElem? hg) hk hpos (by rintro ⟨_, hq, _⟩; cases hq) o ho hfor
+  have hi3 : i < (l0 ++ m ++ l2).length := Nat.lt_of_not_le hi4
   rw [List.getElem?_append_left hi3] at hg
   by_cases hi0 : i < l0.length
   · exfalso
