@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: three cases of the refusal of a package whose
-# forced-order tests all skip. The refusal case requires a non-zero exit and its own message, with
-# nothing printed past the refusal, and a stand-in that fails earlier must fail it. The local and
-# partial-chunk cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# packages/envoy/scripts/forced-order.test.sh: four cases of how forced-order.sh judges a run: the
+# refusal of a package whose forced-order tests all skip, alone and behind another package's
+# unterminated output, its passing twin, and a failing test's verdict behind another package's
+# open line. The refusal case requires a non-zero exit and its own message, with nothing printed
+# past the refusal, and a stand-in that fails earlier must fail it. The local, partial-chunk and
+# interleaved-failure cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -66,7 +68,7 @@ refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/s
 # The fixture module: package mixed passes, fails and skips one forced-order test, and package pass
 # passes one.
 fixture="$out/summary-module"
-mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
+mkdir -p "$fixture/mixed" "$fixture/pass" "$out/local"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$fixture/go.mod"
 cat >"$fixture/mixed/summary_test.go" <<'EOF'
 package mixed
@@ -172,5 +174,23 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 3"
+# An open line from the passing package must not swallow the failing test's verdict.
+status=0
+env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_INTERLEAVED_FAILURE=1 \
+  "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
+  >"$out/interleaved-failure.log" 2>&1 || status=$?
+if [ "$status" -eq 1 ] &&
+  grep -qxF -- '--- FAIL: TestForcedOrderFails (0.00s)' "$out/interleaved-failure.log" &&
+  grep -qxF $'FAIL\texample.com/summary/mixed\t0.001s' "$out/interleaved-failure.log" &&
+  grep -qxF $'ok  \texample.com/summary/pass\t0.001s' "$out/interleaved-failure.log" &&
+  grep -qxF 'long-line-first-chunk' "$out/interleaved-failure.log" &&
+  ! grep -qF 'no TestForcedOrder test ran in:' "$out/interleaved-failure.log"; then
+  echo "PASS interleaved-failure: an open line from another package does not hide Go's verdicts"
+else
+  echo "FAIL interleaved-failure: exit $status"
+  cat "$out/interleaved-failure.log"
+  failed=$((failed + 1))
+fi
+
+echo "forced-order.test.sh: $failed failed of 4"
 [ "$failed" -eq 0 ]
