@@ -90,7 +90,7 @@ func TestACopyStartedAsToolwrapRunsAsToolwrap(t *testing.T) {
 // workspace of their own, writing to a test log where the test plays the driver of one session.
 type rig struct {
 	t     *testing.T
-	log   testLog
+	log   *pgLog
 	dir   string
 	work  string
 	sid   uuid.UUID
@@ -445,6 +445,9 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("long", waitForGo)
+		if state := r.record("long").State; state != StateRunning {
+			t.Fatalf("Run returned with the record %s: the session's next command could find a half-started call", state)
+		}
 		_ = r.e.Close()
 		r.e = r.open()
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"long"}})
@@ -520,10 +523,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("kept", waitForGo)
-		rec := testwait.Until(t, "the running record", func() (*Record, bool) {
-			rec := r.record("kept")
-			return rec, rec.State == StateRunning
-		})
+		rec := r.record("kept")
 		r.log.lease(t, r.sid, 2)
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"kept"}})
 		if err != nil || len(got.Live) != 1 {
@@ -563,7 +563,7 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	if err := client.Kill(ctx, Kill{Session: r.sid, Call: "remote", Epoch: 1}); !errors.Is(err, ErrStale) {
 		t.Fatalf("a stale Kill answered %v, want ErrStale", err)
 	}
-	if err := client.Run(ctx, r.command("fenced", shellArgs{Command: `true`})); !errors.Is(err, ErrStale) {
+	if err := client.Run(ctx, r.command("stale", shellArgs{Command: `true`})); !errors.Is(err, ErrStale) {
 		t.Fatalf("a Run at epoch 1 after epoch 2 answered %v, want ErrStale", err)
 	}
 	r.epoch = 2

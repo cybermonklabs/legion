@@ -351,6 +351,11 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
 	}
 	if err := sup.release(); err != nil {
+		sup.abort(e.cfg.Grace)
+		if rec, rerr := readRecord(path); rerr == nil && (rec == nil || rec.State == StateStarting) {
+			e.removeCall(r.Session, r.Call)
+			return fmt.Errorf("executor: toolwrap ended before it released %s, so the tool did not run: %w", r.Call, err)
+		}
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
@@ -376,12 +381,14 @@ func (e *Executor) removeCall(sid uuid.UUID, call string) {
 	}
 }
 
-// supervisor is a toolwrap this executor started and holds as its child.
+// supervisor is a toolwrap this executor started and holds as its child. answers carries its
+// lines: the ready line, then the line that says the record is running.
 type supervisor struct {
-	cmd    *exec.Cmd
-	in     *os.File
-	pid    int
-	exited chan struct{}
+	cmd     *exec.Cmd
+	in      *os.File
+	pid     int
+	answers chan ready
+	exited  chan struct{}
 }
 
 // startToolwrap starts toolwrap in a session of its own, so it outlives this process and no
@@ -401,7 +408,11 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *Spec) (*supervisor, 
 		_ = inW.Close()
 		return nil, fmt.Errorf("executor: %w", err)
 	}
-	defer outR.Close()
+	defer func() {
+		if outR != nil {
+			_ = outR.Close()
+		}
+	}()
 	stderr, err := os.OpenFile(logPath(e.cfg.Dir, spec.Session, spec.Call), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		_ = inW.Close()
@@ -419,44 +430,62 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *Spec) (*supervisor, 
 		_ = inW.Close()
 		return nil, fmt.Errorf("executor: start toolwrap: %w", err)
 	}
-	sup := &supervisor{cmd: cmd, in: inW, pid: 0, exited: make(chan struct{})}
+	sup := &supervisor{cmd: cmd, in: inW, answers: make(chan ready, 2), exited: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		done()
 		close(sup.exited)
 	}()
+	go sup.read(outR, logPath(e.cfg.Dir, spec.Session, spec.Call))
+	outR = nil
 	if _, err := inW.Write(append(line, '\n')); err != nil {
 		sup.abort(e.cfg.Grace)
 		return nil, fmt.Errorf("executor: hand toolwrap its spec: %w", err)
 	}
-	answer := make(chan ready, 1)
-	go func() {
+	r, err := sup.answer(ctx)
+	if err == nil && (r.Error != "" || r.PID <= 0) {
+		err = fmt.Errorf("executor: toolwrap: %s", r.Error)
+	}
+	if err != nil {
+		sup.abort(e.cfg.Grace)
+		return nil, err
+	}
+	sup.pid = r.PID
+	return sup, nil
+}
+
+// read reads toolwrap's two lines into answers, and closes out after them or after an end that
+// comes first.
+func (s *supervisor) read(out *os.File, log string) {
+	defer out.Close()
+	lines := bufio.NewReader(out)
+	for range 2 {
 		var r ready
-		line, err := bufio.NewReader(outR).ReadBytes('\n')
+		line, err := lines.ReadBytes('\n')
 		switch {
 		case err != nil:
-			r.Error = fmt.Sprintf("toolwrap ended before it answered (%v); its log is %s", err, logPath(e.cfg.Dir, spec.Session, spec.Call))
+			r.Error = fmt.Sprintf("toolwrap ended before it answered (%v); its log is %s", err, log)
 		case json.Unmarshal(line, &r) != nil:
 			r.Error = fmt.Sprintf("toolwrap answered %q", line)
 		}
-		answer <- r
-	}()
+		s.answers <- r
+		if r.Error != "" {
+			return
+		}
+	}
+}
+
+// answer is toolwrap's next line, within readyBound.
+func (s *supervisor) answer(ctx context.Context) (ready, error) {
 	bound := time.NewTimer(readyBound)
 	defer bound.Stop()
 	select {
-	case r := <-answer:
-		if r.Error != "" || r.PID <= 0 {
-			sup.abort(e.cfg.Grace)
-			return nil, fmt.Errorf("executor: toolwrap: %s", r.Error)
-		}
-		sup.pid = r.PID
-		return sup, nil
+	case r := <-s.answers:
+		return r, nil
 	case <-ctx.Done():
-		sup.abort(e.cfg.Grace)
-		return nil, ctx.Err()
+		return ready{}, ctx.Err()
 	case <-bound.C:
-		sup.abort(e.cfg.Grace)
-		return nil, fmt.Errorf("executor: toolwrap did not answer within %s", readyBound)
+		return ready{}, fmt.Errorf("executor: toolwrap did not answer within %s", readyBound)
 	}
 }
 
@@ -472,11 +501,18 @@ func (s *supervisor) abort(grace time.Duration) {
 	}
 }
 
-// release sends toolwrap the go line.
+// release sends toolwrap the go line and waits for its answer that the record says running and
+// the tool is released. It waits whatever the caller's context: tool_started has committed by
+// then, and the session's next command must find the record running or the start undone.
 func (s *supervisor) release() error {
 	_, err := s.in.WriteString(goLine)
-	if cerr := s.in.Close(); err == nil {
-		err = cerr
+	_ = s.in.Close()
+	if err != nil {
+		return err
+	}
+	r, err := s.answer(context.Background())
+	if err == nil && (r.Error != "" || !r.Running) {
+		err = fmt.Errorf("executor: toolwrap: %s", r.Error)
 	}
 	return err
 }

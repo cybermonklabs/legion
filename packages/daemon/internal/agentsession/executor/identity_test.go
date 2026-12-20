@@ -45,7 +45,7 @@ func TestToolIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(testwait.Context(t), "sudo", "-n", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", identityHelperEnv+"=1",
-		self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
+		"LEGION_TEST_PG_DSN="+os.Getenv("LEGION_TEST_PG_DSN"), self, "-test.run=^TestToolIdentityHelper$", "-test.v", "-test.count=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestToolIdentityHelper")) {
 		t.Fatalf("TestToolIdentityHelper as root: %v\n%s", err, out)
