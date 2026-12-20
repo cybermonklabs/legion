@@ -123,7 +123,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
 		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
 	}
-	p.github.also[path+"/reviews"] = []any{}
 	p.github.also["/git/ref/heads/"+childPull.Branch] = map[string]any{
 		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
 	}
@@ -470,25 +469,24 @@ func (r *parentWaitsCloseLive) outboxMark() int64 {
 }
 
 // finishPhase has the parent's worker complete the phase it works, at the root's head, from the
-// turn of its task and naming a handoff record of its own: the implementer completes implementing,
-// and the tester fails its round, which takes the parent back to implementing. Either completion
-// raises the parent's next start, which an open Dispatch child holds and a closed one does not, so
-// a step reads the child's judgement there: admission passes leave a parent's phase under way
-// alone, whatever its children. The route applies the completion before it answers. finishPhase
-// answers the phase of the start the completion raised.
+// turn of its task with its report in the one completion call: the implementer completes
+// implementing, and the tester fails its round, which takes the parent back to implementing.
+// Either completion raises the parent's next start, which an open Dispatch child holds and a
+// closed one does not, so a step reads the child's judgement there: admission passes leave a
+// parent's phase under way alone, whatever its children. The route applies the completion before
+// it answers. finishPhase answers the phase of the start the completion raised.
 func (r *parentWaitsCloseLive) finishPhase() phase.Phase {
 	r.t.Helper()
 	worker, word, summary, verdict, next := r.worker, "implement", "implemented the parent's own part", "", phase.Testing
 	if worker.role == claim.RoleTester {
 		word, summary, verdict, next = "test", "a criterion of the parent's own part fails", "fail", phase.Implementing
 	}
-	handoff := worker.handoff(word)
-	if status, failure := worker.complete(summary, parentWaitsHead, verdict, handoff); status != http.StatusOK {
-		r.t.Fatalf("the %s's completion of its phase at %s naming its own %s record %s = %d %s %s, want 200",
-			worker.role, parentWaitsHead, word, handoff, status, failure.Code, failure.Error)
+	if status, failure := worker.complete(summary, parentWaitsHead, verdict, worker.report(word)); status != http.StatusOK {
+		r.t.Fatalf("the %s's completion of its phase at %s with its %s report = %d %s %s, want 200",
+			worker.role, parentWaitsHead, word, status, failure.Code, failure.Error)
 	}
-	r.note("drove the %s's POST /legion/v1/handoff/complete at %s naming its own %s record %s, verdict %q: 200",
-		worker.role, parentWaitsHead, word, handoff, verdict)
+	r.note("drove the %s's POST /legion/v1/handoff/complete at %s with its %s report, verdict %q: 200",
+		worker.role, parentWaitsHead, word, verdict)
 	return next
 }
 

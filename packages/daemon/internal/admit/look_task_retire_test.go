@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // TestARootsTodoQueuesTheRetirementOfItsLooksTask is the root row of the R4/R5 retirement
@@ -54,7 +55,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,
 				Clock:                func() time.Time { return fixedNow },
-			}, nil)
+			}, nil, workflowtest.Core)
 
 			root := record.Issue{
 				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

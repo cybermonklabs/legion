@@ -18,21 +18,27 @@ import (
 // request - and the fact's settle reads the runs of each issue its transaction wrote one of them
 // for (IssuesWritten). So each writer of those inputs keeps its issue, once, in the order of its
 // first write, in a ctx that keeps writes (WithIssueWrites); a writer that kept none would leave
-// the run its write ends unended. A ctx that keeps no writes keeps nothing, which is the control.
+// the run its write ends unended. The owner's sign-off (MarkSignedOff) keeps its issue too, so the
+// fact that applies a sign-off settles that issue (workflow's SettleFact): without it, a sign-off
+// that writes no other input left the issue unsettled. A ctx that keeps no writes keeps nothing,
+// which is the control.
 func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
-	keys := []string{"LEGION-301", "LEGION-302"}
+	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range keys {
 			must(t, writeIssue(t.Context(), tx, store, issueFixture(key)))
 		}
 	})
+	acceptance := TaskPlace{Kind: "step", Position: 5}
+	signedAt := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	write := func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
 		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 		must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: keys[1], Repo: "sjawhar/legion", Number: 1302, Branch: "legion/" + keys[1],
 			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
+		must(t, store.MarkSignedOff(ctx, tx, runTask(t, tx, keys[2], 1, "default"), acceptance, signedAt))
 		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 	}
 	inTx(t, st, func(tx pgx.Tx) {

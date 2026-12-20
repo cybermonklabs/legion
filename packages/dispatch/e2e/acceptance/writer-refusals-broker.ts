@@ -16,7 +16,7 @@
  *  and the token only on standard output. */
 import { writeFileSync } from "node:fs";
 
-import { fakeBrokerToken } from "../fake-broker-token";
+import { fakeBrokerToken, jwkThumbprint } from "../fake-broker-token";
 
 /** The one curve every proof is made with: ES256, the only one Dispatch accepts. */
 const curve = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -33,14 +33,6 @@ const daemonTokenScope = "legion-status";
  *  LegionDaemonSessionPrefix). */
 const legionDaemonSessionPrefix = "legion-daemon:";
 
-/** RFC 7638's thumbprint of a P-256 key, which is what a token's `jkt` binds it to: the SHA-256 of
- *  the key's required public members, in lexicographic order. */
-async function thumbprint(jwk: JsonWebKey): Promise<string> {
-  const members = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(members));
-  return Buffer.from(new Uint8Array(digest)).toString("base64url");
-}
-
 /** Writes a fresh key to keyFile and prints the token of project, bound to that key: the daemon's,
  *  or session's where one is given. */
 async function mint(keyFile: string, project: string, person: string, session: string | undefined) {
@@ -52,7 +44,7 @@ async function mint(keyFile: string, project: string, person: string, session: s
       active: true,
       client_id: exchangeClientID,
       exp: Math.floor(Date.now() / 1000) + 3600,
-      jkt: await thumbprint(key),
+      jkt: await jwkThumbprint(key),
       person,
       project_scope: "named",
       projects: [project],

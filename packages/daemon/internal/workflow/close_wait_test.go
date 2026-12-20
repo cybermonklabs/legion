@@ -53,7 +53,7 @@ func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil)
+		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
 }
@@ -372,14 +372,14 @@ func TestAMergeInRetroWaitsWhenTheIssueReachesMerging(t *testing.T) {
 	rig := newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Retro, "retro")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer)})
 	rig.mergeRoot()
 	rig.stands(waitRoot, phase.Retro, "retro")
 	if got := noticesOfKind(t, rig.pool, waitRoot, "pr-merged"); len(got) != 1 {
 		t.Fatalf("pr-merged notices = %+v, want one", got)
 	}
 
-	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer), Generation: waitGeneration,
 		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
 		t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
 	}

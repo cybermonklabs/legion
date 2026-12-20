@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A child admitted as a root of its own from a done root's tree carries its merge (readmit's
@@ -40,7 +41,7 @@ func TestACarriedOrphansHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil)
+		Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {

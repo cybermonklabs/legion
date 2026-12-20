@@ -112,11 +112,12 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	migrateThrough(t, st, lingerAndPromotionDeletedVersion-1)
 	recorded("after the migration")
 
-	// A rollback past this migration starts below lingerAndPromotionDeletedVersion, which carries no
-	// way back, and runs the way back of each migration above it first, newest first: the legacy
-	// reviewer runs' (20261210084214), which deletes its version row alone, then the step runs'
-	// (20261207052831), which gives claim_agent_from_steps and step_starts back the shape this
-	// migration's own way back and its roll forward read.
+	// A rollback past this migration starts below lingerAndPromotionDeletedVersion, which drops
+	// the issues.linger_until the legacy reviewer runs read, and runs the way back of each
+	// migration above it first, newest first: the legacy reviewer runs' (20261210084214), which
+	// deletes its version row alone, then the step runs' (20261207052831), which gives
+	// claim_agent_from_steps and step_starts back the shape this migration's own way back and its
+	// roll forward read.
 	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,24 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
+// StartObligation is the exact open episode whose work raised a launch. It remains bound to
+// that work across parks and restarts, even when the claim normally serves a different issue.
+type StartObligation struct {
+	Project    string `json:"project,omitempty"`
+	Issue      string `json:"issue,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	Episode    int64  `json:"episode,omitempty"`
+}
+
+// Valid reports whether the complete identity names one durable obligation episode.
+func (o StartObligation) Valid() bool {
+	return strings.TrimSpace(o.Project) != "" && strings.TrimSpace(o.Issue) != "" &&
+		o.Generation > 0 && o.Generation <= uint64(1<<63-1) &&
+		strings.TrimSpace(o.Kind) != "" && strings.TrimSpace(o.Subject) != "" && o.Episode > 0
+}
+
 // StartWork is the work a workflow start brings its claim back for: the phase, run and optional
 // task its outbox row was queued for (record.SuperviseRequest), which the spawn, the
 // rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
@@ -41,16 +60,17 @@ import (
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's phase, run and plan task (Claim.Start) and not its agent, which that record holds: a
-// launch's wait judges the work, and the session's agent is decided at the admission alone.
+// start's phase, run, plan task and original obligation, but not its agent: the wait judges the
+// work and retains the obligation identity, while admission chooses the session's agent.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
 	PlanTask   string
 	Agent      plan.AgentID
+	Obligation StartObligation
 }
 
-// kept is start as the claim keeps it (Claim.Start): its phase, run and plan task, with no agent.
+// kept is the start as the claim keeps it, without its admission-only agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start

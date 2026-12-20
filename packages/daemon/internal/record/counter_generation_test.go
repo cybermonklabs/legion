@@ -40,8 +40,7 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		}
 	}
 	const root, converted, duringRollback = "LEGION-300", "LEGION-301", "LEGION-302"
-	counts := ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1,
-		BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 2}
+	counts := ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 			($1, $1, 'LEGION', 'root', 'admitted', 2, 'todo', 'A', 1),

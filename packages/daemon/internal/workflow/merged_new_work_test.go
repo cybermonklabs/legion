@@ -872,7 +872,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// uncarried rewrites the child's merged row as a merge into the root's branch whose merge
-		// time was not recorded, with no carrier proof read for it.
+		// time was not recorded, with no carrier proof read for it. It writes the row with SQL:
+		// PutPullRequest keeps where a merged row merged.
 		uncarried bool
 	}{
 		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
@@ -888,8 +889,11 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 			if tc.uncarried {
 				stacked := recordedPR(t, rig.pool, waitChild)
-				stacked.Base, stacked.MergedIntoIssueBase, stacked.MergedAt = "legion/"+waitRoot, true, time.Time{}
-				seedPR(t, rig.pool, stacked)
+				base := "legion/" + waitRoot
+				if _, err := rig.pool.Exec(t.Context(), "update pull_requests set base = $3, merged_into_issue_base = true, merged_at = null where repo = $1 and number = $2",
+					stacked.Repo, stacked.Number, base); err != nil {
+					t.Fatal(err)
+				}
 				var (
 					merged *record.PullRequest
 					path   stackedCheckPath
@@ -905,9 +909,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 					path = paths[0]
 					return nil
 				})
-				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != stacked.Base {
+				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != base {
 					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch that waits for %s with no proven carrier",
-						waitChild, merged, path, stacked.Base)
+						waitChild, merged, path, base)
 				}
 			}
 			// suspends is the number of suspends queued on the child, of the checking role or of the rest.

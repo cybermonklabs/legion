@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
@@ -39,7 +40,7 @@ func TestADeclaredWaitCancelsOlderBackstopsBeforeTheNextRelease(t *testing.T) {
 	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
 	r.putClaim(c)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger()}
+		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +366,7 @@ func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing
 	c.GivenEntry, c.ServedEntry = run.Entry.Entry, run.Entry.Entry
 	r.putClaim(c)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger()}
+		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatal(err)
@@ -444,7 +445,7 @@ func TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := workflow.New(projectRecords{Store: records, project: "LEGION", wake: w.wakeOutbox, log: quietLogger()},
-		workflow.Config{Project: "LEGION", Pods: podRecords}, quietLogger())
+		workflow.Config{Project: "LEGION", Pods: podRecords}, quietLogger(), workflowtest.Core)
 	w.handlers = []intake.Handler{engine}
 	declared := time.Now().UTC().Truncate(time.Microsecond)
 	applyFact(t, pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: merger, Session: session,

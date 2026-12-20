@@ -305,21 +305,19 @@ func (r *parentWaitsLive) releaseStopsNothing() {
 		liveSettle, r.key, topic, workflow.AwaitingChildrenNoticeKind, r.child)
 }
 
-// Step 3. From the turn it kept, the implementer writes its implement record and reports its
-// completion of the phase. The daemon takes it, and the start that follows, testing, waits for the
-// open child: the root stands in awaiting_children, in admission.blocked naming the child, and once
-// the admission pass the completion owes has run, in neither admission.active nor
-// admission.waiting, with no slot; its architect gets one awaiting-children notice naming the start
-// it holds and the child. The implementer ends its turn, and over liveSettle nothing changes and
-// nothing repeats.
+// Step 3. From the turn it kept, the implementer reports its completion of the phase, with its
+// implement report. The daemon takes it, and the start that follows, testing, waits for the open
+// child: the root stands in awaiting_children, in admission.blocked naming the child, and once the
+// admission pass the completion owes has run, in neither admission.active nor admission.waiting,
+// with no slot; its architect gets one awaiting-children notice naming the start it holds and the
+// child. The implementer ends its turn, and over liveSettle nothing changes and nothing repeats.
 func (r *parentWaitsLive) nextStartWaits() {
 	t := r.t
-	handoff := r.imp.handoff("implement")
-	if status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", handoff); status != http.StatusOK {
-		t.Fatalf("the implementer's completion of implementing at %s naming record %s = %d %s %s, want 200",
-			parentWaitsHead, handoff, status, failure.Code, failure.Error)
+	if status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement")); status != http.StatusOK {
+		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 200",
+			parentWaitsHead, status, failure.Code, failure.Error)
 	}
-	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s naming its own implement record %s: 200", parentWaitsHead, handoff)
+	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: 200", parentWaitsHead)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
 

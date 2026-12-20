@@ -54,11 +54,12 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`
-	// A rollback past this migration starts below lingerAndPromotionDeletedVersion, which carries no
-	// way back, and runs the way back of each migration above it first, newest first: the legacy
-	// reviewer runs' (20261210084214), which deletes its version row alone, then the step runs'
-	// (20261207052831), which gives claim_agent_from_steps and step_starts back the shape this
-	// migration's own way back and its roll forward read.
+	// A rollback past this migration starts below lingerAndPromotionDeletedVersion, which drops
+	// the issues.linger_until the legacy reviewer runs read, and runs the way back of each
+	// migration above it first, newest first: the legacy reviewer runs' (20261210084214), which
+	// deletes its version row alone, then the step runs' (20261207052831), which gives
+	// claim_agent_from_steps and step_starts back the shape this migration's own way back and its
+	// roll forward read.
 	exec(wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	exec(wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	checkWayBackTakesKeyOff(t, store, claimSessionAgentVersion, claimSessionAgentRelease, "agent", start,
