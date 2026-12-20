@@ -43,6 +43,15 @@ func TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape(t *testing.T) {
 		}
 		randomWords.WriteByte(' ')
 	}
+	var signedPoints, urlPaths strings.Builder
+	for a := 1; a <= 4; a++ {
+		for b := 1; b <= 4; b++ {
+			fmt.Fprintf(&signedPoints, "-%d.%d %d.%d ", a, b, a, b)
+		}
+	}
+	for _, order := range [][3]string{{"a1", "b2", "c3"}, {"a1", "c3", "b2"}, {"b2", "a1", "c3"}, {"b2", "c3", "a1"}, {"c3", "a1", "b2"}, {"c3", "b2", "a1"}} {
+		fmt.Fprintf(&urlPaths, "x.com/%s,%s,%s x.com/%s;%s;%s ", order[0], order[1], order[2], order[0], order[1], order[2])
+	}
 	for _, row := range []struct{ shape, text string }{
 		{"words", "The signing keys rotate on Monday, and the audit confirms each rotation before the keys move."},
 		{"words in every case", "Rotate ROTATE rotate RoTaTe rotation Rotations rotated; The THE the And AND"},
@@ -68,6 +77,29 @@ func TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape(t *testing.T) {
 		{"runes above ASCII", "café naïve Straße what… I… x—y “quoted” quoted → 😀 a😀b the→end über-cool"},
 		{"runs of underscores", "a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_b_b_b x_1_y_2_z_3_w_4_v_5_u_6_t_7_s_8_r_9"},
 		{"random words", randomWords.String()},
+		{"a word behind a slash and alone", "usr /usr bin /bin //bin ///usr /-/bin /%/usr"},
+		{"stop words behind a slash", "see /the and /a or /of /and"},
+		{"a word behind a slash, a point and a slash", "/./wx1 /wx1 wx1"},
+		{"a word behind a slash, two points and a slash", "/../wx1 /wx1 wx1"},
+		{"a word behind a slash, an underscore and a slash", "/_/wx1 /wx1 wx1"},
+		{"a word behind a slash, a tilde and a slash", "/~/wx1 /wx1 wx1"},
+		{"a word behind a tilde and a slash", "~/wx1 /wx1 wx1"},
+		{"a word behind a tilde", "~wx1 wx1"},
+		{"a word behind a point and a slash", "./wx1 /wx1 wx1"},
+		{"a word behind two points and a slash", "../wx1 /wx1 wx1"},
+		{"paths with no space between them", "/the,/a,/of"},
+		{"paths of points alone", ".. /.. /../.. /../../.. ../.. x/.. x/../.. x"},
+		{"paths that end in joiners", "/wx1 /wx1- /wx1_ /wx1-- /wx1-_ /wx1_-"},
+		{"paths joined by characters no path holds", "/./a:/../a:/_/a:/~/a /./b@/../b@/_/b%/~/b+/./c?/../c=/_/c&/~/c#/./c"},
+		{"paths cut where no path goes on", "/./a//../a//_/a /./b/-/../b-/_/b"},
+		{"paths that hold letters above ASCII", "/wxé /wxè /wxë"},
+		{"numbers with a sign and an exponent", "-1e5 1e5 -2e5 2e5 -3e5 3e5"},
+		{"numbers with a sign and a point", signedPoints.String()},
+		{"URL paths that hold characters only a URL holds", urlPaths.String()},
+		// Each word's whole identity is a hash of it, so a hash a writer can compute lets the writer
+		// pick words whose hashes are one: these two words, of letters, have one 64-bit FNV-1a hash
+		// of their runes.
+		{"two words of one 64-bit FNV-1a hash", "众墻怀 伔啃𨓗"},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
 			t.Parallel()
@@ -133,6 +165,73 @@ func TestTheEntryCountIsAtLeastTheLexemesOfLettersAboveASCIIInEitherLocale(t *te
 		t.Errorf("keywordEntries counts %d entries in %q, below the %d lexemes of its vector in a database whose LC_CTYPE is C", counted, text, lexemes)
 	}
 }
+
+// TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts holds keywordEntries to the lexemes Postgres
+// gives each of generatedTextCount texts made from a fixed seed (generatedText), through the
+// function the fill's insert makes a post's vector with: each count is at least its vector's
+// length. The texts join the pieces the token-shape rows are made of at random, most with nothing
+// between them, so they reach joins of shapes that no row names.
+func TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	random := rand.New(rand.NewPCG(8087, 11111))
+	texts := make([]string, generatedTextCount)
+	for index := range texts {
+		texts[index] = generatedText(random)
+	}
+	var lexemes []int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array_agg(length(search_vector('', search_text(text))) order by place)
+		  from unnest($1::text[]) with ordinality as texts (text, place)`, texts).Scan(&lexemes); err != nil {
+		t.Fatalf("read Postgres's lexemes of the generated texts: %v", err)
+	}
+	seen := map[uint64]struct{}{}
+	below := 0
+	for index, text := range texts {
+		if counted := keywordEntries(seen, text); counted < lexemes[index] {
+			if below++; below <= 20 {
+				t.Errorf("keywordEntries counts %d entries in text %d, below the %d lexemes of its vector: %q", counted, index, lexemes[index], text)
+			}
+		}
+	}
+	if below > 0 {
+		t.Errorf("%d of the %d generated texts count below the lexemes of their vectors", below, len(texts))
+	}
+}
+
+// generatedTextCount is how many texts TestTheEntryCountIsAtLeastTheLexemesOfGeneratedTexts makes.
+const generatedTextCount = 20_000
+
+// generatedText is a text of one to 24 pieces, each drawn from a kind of generatedPieces drawn at
+// random, and now and then a run of underscore-joined segments long enough that search_text breaks
+// it (0056).
+func generatedText(random *rand.Rand) string {
+	var b strings.Builder
+	for range 1 + random.IntN(24) {
+		kind := generatedPieces[random.IntN(len(generatedPieces))]
+		b.WriteString(kind[random.IntN(len(kind))])
+	}
+	if random.IntN(40) == 0 {
+		b.WriteString(strings.Repeat("a_", 15+random.IntN(4)))
+	}
+	return b.String()
+}
+
+// generatedPieces is the kinds of pieces generatedText joins, a kind listed twice drawn twice as
+// often: words and numbers; the characters that join words into hosts, paths and URLs, alone and
+// in the runs that lead a path; hosts and URLs' heads; runes above ASCII, letters and not; and the
+// characters no token holds, a tag among them.
+var generatedPieces = func() [][]string {
+	words := []string{"wx1", "usr", "bin", "the", "a", "of", "x", "Com", "b2", "q0z", "1e5", "2E7", "12", "3", "0", "e", "abc",
+		"s", "0x1f", "well", "known", "1.5", "1.2.3", "-5", "+5", "-1.1", "1e+5", "3e4x"}
+	joiners := []string{"/", ".", "-", "_", "~", ":", "@", "%", "+", "?", "=", "&", "#", ",", ";", "(", ")", "!", "*", "'", "[", "]", "$"}
+	leads := []string{"//", "..", "...", "/./", "/../", "/_/", "/~/", "~/", "./", "../", "://", "/-/", "-/", "/-", "&amp;", "&#38;"}
+	hosts := []string{"x.com", "example.org", "a.b.co", "localhost:8080", "x.com:80", "a-b.io", "1.example.com", "mail.x.co",
+		"https://", "http://", "x://", "mailto:"}
+	aboveASCII := []string{"é", "É", "ß", "ü", "日本", "—", "’", "\u0301", "😀", "\u00a0", "…", "ⓐ", "²", "\u200d"}
+	breaks := []string{" ", "\n", "\t", "\"", "<", ">", "|", "`", "{", "}", "\\", "^", "<b>"}
+	return [][]string{words, words, words, joiners, joiners, joiners, leads, leads, hosts, aboveASCII, breaks, breaks}
+}()
 
 // cTypeDatabase is a connection to an empty database of the test's own, of the encoding UTF8 and
 // the locale C, dropped when the test ends. It is made from template0, the one template whose copy
