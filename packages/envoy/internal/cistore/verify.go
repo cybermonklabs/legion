@@ -32,26 +32,29 @@ import (
 // whichever listener or webhook lost it: Dispatch read the request's revision before it read
 // GitHub, so an answer at or past it read GitHub after a request written after the episode's claim
 // was taken, and anything that read brought that changed the record, but a run of the merge
-// window's own, took the claim away.
+// window's or the merge bot's own, took the claim away.
 //
-// The merge window's own run (Check.MergeWindow, applyCheckRun) is the one change that leaves a
-// waiting claim in place: the window posts it about the head's CI, never as part of it, and posts
-// a new one each time its verdict on the head changes, faster than Dispatch may answer, so a run
-// that took the claim away would hold such a head unsettled. The snapshot leaves it out, so it
-// moves no Generation and the claim's request stands, and the settlement the answer publishes is
-// built from the record as it then stands, which names the window's newest run. On a head already
-// settled, a new run of the window settles the head again with no request (resettles): the CI runs
-// the earlier answer verified have not changed, and that is the one settlement published with no
-// answer of its own.
+// The merge window's own run (Check.MergeWindow, applyCheckRun) and the merge bot's
+// (Check.MergeBot) are the changes that leave a waiting claim in place. The window posts its run
+// about the head's CI, never as part of it, and posts a new one each time its verdict on the head
+// changes, faster than Dispatch may answer, so a run that took the claim away would hold such a
+// head unsettled. The bot's run passes only after the head's group passed, which needs the review
+// a settlement wakes. The snapshot leaves both out, so they move no Generation and the claim's
+// request stands, and the settlement the answer publishes is built from the record as it then
+// stands, which names the newest such runs. On a head already settled, a new run of the window
+// settles the head again with no request (resettles): the CI runs the earlier answer verified
+// have not changed, and that is the one settlement published with no answer of its own. A new run
+// of the bot settles nothing again.
 //
 // An episode has that one request, however long Dispatch takes to answer it: the loop never writes
 // it again, so no answer is left below a newer request of the same episode. The listener adds no
 // GitHub reads by rewriting a waiting request; Dispatch keeps its own retries after failures and
 // while check suites run. Within a surviving claim ID, Generation, never the snapshot, says the
-// episode still stands: rearm moves it at the first change of the record but a merge window run
-// while a claim of that generation is held. A record whose runs or statuses change and come back,
-// even within one millisecond, carries the claim no more, though its snapshot and LastEventAt are
-// what they were. A recreated record can repeat those fields and Generation, but gets a new claim ID.
+// episode still stands: rearm moves it at the first change of the record but a merge window or
+// merge bot run while a claim of that generation is held. A record whose runs or statuses change
+// and come back, even within one millisecond, carries the claim no more, though its snapshot and
+// LastEventAt are what they were. A recreated record can repeat those fields and Generation, but
+// gets a new claim ID.
 //
 // A claim that runs out keeps its request. A claim is taken on a record, by ClaimSettlement or by
 // a takeover (TakeOverClaim), and waits on the bucket's request only where that request names the
@@ -85,11 +88,11 @@ import (
 // which Dispatch has held its answer since the last one, because GitHub still runs a check suite
 // of the head (Writer.MarkHeld), logs an INFO in place of the WARN and starts that count again, so
 // a head GitHub keeps running logs no such ERROR, however long. An answer that authorizes
-// publishes. An observation that changes the record, but a run of the merge window's own, takes
-// the claim away, and the record's next claim, of a new episode, asks again. A record that
-// overflowed under the claim never settles, since the overflow moves no snapshot: the wait is
-// dropped and the claim let go (ReleaseClaim). A wait whose record is gone from the cache, expired
-// or deleted, is dropped and publishes nothing. A wait whose claim has run out its life, or is
+// publishes. An observation that changes the record, but a run of the merge window's or the merge
+// bot's own, takes the claim away, and the record's next claim, of a new episode, asks again. A
+// record that overflowed under the claim never settles, since the overflow moves no snapshot: the
+// wait is dropped and the claim let go (ReleaseClaim). A wait whose record is gone from the cache,
+// expired or deleted, is dropped and publishes nothing. A wait whose claim has run out its life, or is
 // within claimMargin of it (claimLive), as after a stall of the loop or a failed refresh, takes
 // the claim again (refreshClaim) where the record still carries it as the wait last wrote it, and
 // waits on with its request; it is dropped where another listener has taken the claim over, and
@@ -115,7 +118,8 @@ import (
 // request deleted gives the episode up, finds the record no longer carries its claim, and writes
 // and logs nothing (giveUp). A stopped record carries its head no more (Writer.CarriesHead), so
 // Dispatch reads the head again, and where the head is its pull request's head again, Dispatch
-// clears the stop it read (Writer.ClearVerifyStop) and the head is claimed again at once.
+// clears the stop it read (Writer.ClearVerifyStop), which ends the stop at once; the head is
+// claimed again as any other head is, once it is ready and quiet (due).
 const (
 	// verifyKeyPrefix begins every verify request's key: verifyKeyPrefix, then the head's record
 	// key. A record key always has four tokens (Key), so a request key has five, and no record of
@@ -928,9 +932,10 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 // wait's request where the bucket still holds it and no claim can wait on it (dropWait), and logs
 // one ERROR naming the head, why, how long it waited, how many episodes of the snapshot are given
 // up in a row and when the next one asks. The head is claimed again once the backoff runs out, or
-// at once when a new observation of it changes the record; a give-up at the TTL waits for that
-// observation. A mark that did not land is tried again after authorizationRetry, with the claim
-// held.
+// once a new observation that moves its snapshot, or Dispatch's clear (Writer.ClearVerifyStop),
+// ends the stop and the head is ready and quiet again (due); a give-up at the TTL waits for such
+// an observation or clear. A mark that did not land is tried again after authorizationRetry, with
+// the claim held.
 func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {

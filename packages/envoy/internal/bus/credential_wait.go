@@ -31,8 +31,8 @@ func credentialRefusal(err error) bool {
 
 // endsStart is the error of a try of a start that no wait repairs, so the start ends at it at once:
 // a start check's error that is no refusal of the credential (WithStartCheck), as a stream the
-// server does not hold is to an edge listener, which may not create it. It reads as the error it
-// carries.
+// server does not hold is to an edge or a host's listener, which may not create it. It reads as the
+// error it carries.
 type endsStart struct{ err error }
 
 func (e endsStart) Error() string { return e.err.Error() }

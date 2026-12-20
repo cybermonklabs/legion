@@ -109,7 +109,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
 			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
 		}
-		held, _, err := engine.reviewersClaim(ctx, tx, scope)
+		held, err := engine.reviewersClaim(ctx, tx, scope)
 		if err != nil {
 			return err
 		}
