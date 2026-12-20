@@ -634,7 +634,9 @@ grant, `refused` one NATS refuses however often it is retried, `holder` a copy t
 for a mention whose send did not settle, unsent because of the state of its role's holder,
 `unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
 whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs `dispatch outbox: publish event` at ERROR, naming the subject.
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
+`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+`dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a

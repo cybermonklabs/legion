@@ -24,7 +24,10 @@ a text frame carries plain text and time links alone, every ASCII punctuation by
 — dropped from the answer whole, since a renderer decodes an escape before it looks for such a link;
 so an answer's links are its `item` frames and its time links, and nothing else
 — an inline link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and no byte of a non-time target reaches the reader in a text frame, which keeps the visible text of a link that is not an autolink in `<…>` unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
-A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time, names no place to go, so the server passes it on whole in a text frame, its words escaped, and counts no change, unless a word it drops carries the link's opening or closing markup: then the link loses its markup and is counted in `changed`.
+A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time, names no place to go, so the server passes it on whole in a text frame, its words escaped, and counts no change, but in three cases.
+When a word it drops carries the link's opening or closing markup, the link loses its markup and is counted in `changed`.
+A time link inside another link's words is reduced to its words as that link is, and each of the two is counted in `changed`.
+When the 120-word cut falls inside a time link's words, the answer ends at the cut with the words before it as plain text and none of the link's markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
 A run has 30 seconds, and that window belongs to the record:

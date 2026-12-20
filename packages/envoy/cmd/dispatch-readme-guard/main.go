@@ -423,11 +423,10 @@ func decodeTable(dst any, label string, out []byte, detail string, code int) err
 	return nil
 }
 
-// repositoryVariables name the repository git reads, or a part of it, whatever directory git runs
-// in or -C names: those git rev-parse --local-env-vars prints, less GIT_CONFIG_PARAMETERS and
-// GIT_CONFIG_COUNT, which carry settings, not a repository, and which git itself passes on to a
-// command it runs in another repository. A git hook's commands can inherit GIT_DIR,
-// GIT_WORK_TREE and GIT_INDEX_FILE.
+// repositoryVariables are the variables git rev-parse --local-env-vars lists as local to a
+// repository, less GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which carry settings that git itself
+// passes on to a command it runs in another repository. A git hook's commands can inherit GIT_DIR,
+// GIT_WORK_TREE and GIT_INDEX_FILE, which would point the guard's git at the hook's repository.
 var repositoryVariables = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",

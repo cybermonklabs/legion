@@ -1,9 +1,12 @@
 kind: Fixed
 body: |-
   The Dispatch README guard reads the repository it runs in even when a Git hook gives it
-  another repository's GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE. Server guides and migration
-  notes also match the current request-body refusals, answer links, token readers and lock
-  lifetime; migration statements are unchanged.
+  another repository's GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE. The server guides now match the
+  code on the origin refusal at a former address, the outbox's publish failures, the delivery-rank
+  summary, time links in an answer, body-read refusals of keyed writes, `as_of` on a comment read,
+  the merge bot's results log and failed-target uploads, the checks settlement envelope, and the CI
+  store's held records, verify claims and suite holds. Twelve migration notes name the code that
+  exists; no migration statement changes.
 time: 2026-12-20T14:09:00Z
 custom:
     Issue: INFRA-7393

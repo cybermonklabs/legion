@@ -178,6 +178,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   It asks again for the same snapshot only after a wait that doubles at each ask, from 20 minutes up to 6 hours (`readAskAfter`, `readAskMax`), so a head GitHub keeps running for days costs a read at 10, 30, 70, 150, 310 and 630 minutes after its last event and then one each 6 hours; an observation that changes the snapshot starts the count again.
   A request is written only where none is pending, so two listener replicas write one.
   A record held for another reason — one that holds no check, overflowed, or holds finished checks with no run id — asks no read, since a read of GitHub mends none of those.
+  Nor does a head-gated listener's leftover the loop holds back (`verdictHeld`, `legacy` on the held line), which only a change to the record settles.
   A record without the webhook mark asks no read either, a fork head's waiting for approval among them: Dispatch's pass reads its head on its own wait (above).
   The verify loop (below) lists the read requests beside the verify requests and answers each: where Dispatch's own row of the pull request says it closed or merged, names the head one of its former heads (A former head, above), or holds another head it learned after the listener wrote the request (`event_at` after the request's own time), it deletes the request unread; otherwise it reads the head whole, writes what it read by the record's own rules, and deletes the request at the revision it listed (`cistore.Writer.DoneReading`).
   A row that holds another head it learned before the request may be the older one, as when that head's `synchronize` delivery was lost, so that head is read.
@@ -286,7 +287,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
 
 - While another App's check suite of the head has not completed and has a positive `latest_check_runs_count`, the loop writes what it read and no answer.
-  A GitHub Actions suite that has not completed and has a positive `latest_check_runs_count` holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times does not parse.
+  A GitHub Actions suite that has not completed and has a positive `latest_check_runs_count` holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times is missing.
   The newest change is the latest of the suite's `updated_at` and its runs' `completed_at`.
   Once quiet, a whole read can answer when no run of the suite is unfinished and, where this process has a prior set of its run ids, none was added since that read.
   The loop logs `ci verify answered past an open GitHub Actions suite whose runs all completed` with the suite and its newest change.
@@ -376,7 +377,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A first-release replica can still hold a claim during a rolling listener update.
   After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
-- While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
+- While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives twice the debounce or `verifyClaimWindow` (4 minutes) with verify on, whichever is longer, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
   At each 5 of those 2-minute looks in a row, 10 minutes, it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
 
 - Each time Dispatch's verify loop holds its answer because GitHub still runs a check suite of the head, it writes the request's revision as the record's `verify_held_rev`, the bucket's stream identity as `verify_held_stream` and Dispatch's time as `verify_held_at` (`cistore.Writer.MarkHeld`).

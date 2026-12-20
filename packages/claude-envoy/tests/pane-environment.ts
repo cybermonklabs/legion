@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-// Every variable an in-process resolver reads: sessionDispatchSettings (DISPATCH_URL;
+// The variables these rows set for an in-process resolver: sessionDispatchSettings's (DISPATCH_URL;
 // DISPATCH_TOKEN_FILE ahead of DISPATCH_TOKEN), the Envoy credentials (ENVOY_TOKEN_FILE ahead of
 // ENVOY_TOKEN), and what picks the envoy.json both read (CLAUDE_CONFIG_DIR, then ENVOY_CONFIG_FILE,
 // then XDG_CONFIG_HOME). A value one row sets would reach the next: a row that sets only the plain
