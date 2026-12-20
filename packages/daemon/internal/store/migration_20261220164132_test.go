@@ -24,6 +24,8 @@ func TestTheUpgradeRecordsTheBootRelaunchOwedOfAClaim(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, relaunchOwedVersion)
+	// This release's claim write names stopped_start_row, which the migration after this one adds.
+	applyVersion(t, st, stoppedStartRowVersion)
 	block := wayBackOf(t, relaunchOwedVersion, "the boot relaunch owed")
 	held := tmuxClaim("legion-LEGION-209-implementer")
 	held.RelaunchOwedAt = time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
@@ -94,6 +96,7 @@ func TestARollBackWithoutTheWayBackRelaunchesAStoppedClaimAtTheRollForward(t *te
 			t.Parallel()
 			st := emptyStore(t)
 			migrateThrough(t, st, relaunchOwedVersion)
+			applyVersion(t, st, stoppedStartRowVersion)
 			token := claim.Token("legion-LEGION-209-implementer")
 			c := tmuxClaim(token)
 			c.State, c.Locator = supervise.StateQueued, nil

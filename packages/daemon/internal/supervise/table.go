@@ -3874,11 +3874,19 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // or the controller can stop the architect of a root parked in backlog or of a done root without
 // closing its tree; a worker's stop keeps the task of its phase and the root's retires it
 // (endKeepsTask).
+//
+// The stop ends the newest start run against the claim (Claim.StoppedStartRow), so a run of that
+// start row the outbox still holds launches nothing after it (StartedBy). A release the runtime
+// refuses writes nothing, the fence with it.
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
 	}
-	return m.end(ctx, stopEnd)
+	if err := m.release(ctx); err != nil {
+		return err
+	}
+	m.claim.StoppedStartRow = max(m.claim.StoppedStartRow, m.claim.LastStartRow)
+	return m.ended(ctx, stopEnd, stopMade)
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the

@@ -64,6 +64,12 @@ func (start StartWork) kept() StartWork {
 // outbox).
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
+// ErrStartStopped answers the run of a start row no newer than the newest start an asked stop
+// ended (Claim.StoppedStartRow, StartedBy): the operator or the controller stopped the claim since
+// that start, so the row launches nothing, and its asker (internal/daemon's outbox) finishes it
+// without acting.
+var ErrStartStopped = errors.New("a stop was written after this start: the start launches nothing")
+
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now
 // (stepStands), nil where it is or names none, and the read's error where the record could not be
 // read. It runs under the machine's lock, before anything of the claim changes.

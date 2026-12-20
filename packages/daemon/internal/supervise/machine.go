@@ -245,6 +245,13 @@ type Claim struct {
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
+	// StoppedStartRow is the newest start row an asked stop ended (RequestStop, stop): the claim's
+	// LastStartRow when an operator or the controller stopped it, 0 where no stop has. A run of a
+	// start row at or below it — the outbox's retry of a start that waited, or an older row that
+	// never ran — finds the claim stopped since that start and launches nothing (StartedBy,
+	// ErrStartStopped), so a stop ends a start the outbox holds as it ends one the machine holds. A
+	// newer start row runs as before. The store holds it (claims.stopped_start_row).
+	StoppedStartRow int64
 	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
 	// back with its row (internal/store's claims.start_phase, start_generation and start_plan_task), so the
 	// end of every wait of that launch judges it again (startLeftWhileParked), a daemon restart and
@@ -3471,12 +3478,21 @@ func (c Claim) OwedBootRelaunch() bool {
 // that prompt can still start the session's next turn, which must not confirm a replacement.
 // A start of no entry supersedes nothing. A held wake's task (workflow's wakeRow) names no phase
 // and no entry, so no entry's task supersedes it and it is sent at the start.
+//
+// Where an asked stop has ended a start (Claim.StoppedStartRow, 0 where none has), a start no
+// newer than that one — the outbox's run again of a start that waited, or an older row that never
+// ran — is fenced: it records nothing, releases nothing and answers ErrStartStopped, so its row
+// launches nothing.
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
 		return err
+	}
+	if m.claim.StoppedStartRow > 0 && row <= m.claim.StoppedStartRow {
+		return fmt.Errorf("start row %d of %s, at or below the start row %d its stop ended: %w",
+			row, m.claim.Token, m.claim.StoppedStartRow, ErrStartStopped)
 	}
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)

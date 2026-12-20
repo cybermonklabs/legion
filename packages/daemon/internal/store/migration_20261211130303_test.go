@@ -361,6 +361,8 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, deliveryShimRecordVersion)
 	applyVersion(t, st, silenceDeadlinesVersion)
 	applyVersion(t, st, endKeptTaskVersion)
+	applyVersion(t, st, relaunchOwedVersion)
+	applyVersion(t, st, stoppedStartRowVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)

@@ -4615,6 +4615,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+			// An operator's or the controller's stop ended this start after it ran (the claim's
+			// stopped_start_row): the row launches nothing and is finished.
+			if errors.Is(err, supervise.ErrStartStopped) {
+				r.log.Info("outbox start ended by a stop written after it; finished without acting", "row", row.ID,
+					"issue", issue.Key, "role", payload.Role, "error", err)
+				return nil
+			}
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
