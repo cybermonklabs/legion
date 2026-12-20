@@ -141,7 +141,7 @@ func seedProtected(t *testing.T, legacy nats.JetStreamContext, skip ...string) {
 		require.True(t, ok, bucket)
 		buckets = append(buckets, config)
 	}
-	for _, bucket := range []string{bus.LegionAgentBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket} {
+	for _, bucket := range []string{bus.LegionAgentBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket} {
 		buckets = append(buckets, nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
 	}
 	for _, config := range buckets {

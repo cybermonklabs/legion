@@ -79,10 +79,10 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 		require.Empty(t, drift, "%s was made unlike the build's configuration", stream.Name)
 		made++
 	}
-	// Thirteen: the notification stream, the seven listener buckets, the redelivery bucket and the
+	// Fourteen: the notification stream, the eight listener buckets, the redelivery bucket and the
 	// topology table's four protected rows. A change to the declared set changes this count once
 	// natsd is seen to make the new stream.
-	require.Equal(t, 13, made, "the declared set's protected streams")
+	require.Equal(t, 14, made, "the declared set's protected streams")
 	require.NoError(t, makeStreams(url, admin), "a restart on the same store made them again")
 }
 

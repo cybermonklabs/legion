@@ -115,29 +115,30 @@ func Find(streams []Stream, name string) (Stream, bool) {
 
 // HoldStreams are the streams the writer hold protects and its preflight reads by name, in this
 // order: the notification stream, the session consumers' records, each copied bucket, the Legion
-// agent registry, the spent DPoP proofs and the webhook redelivery records, each one whose
-// STREAM.INFO the prepare grant holds (natsgrant.Operator). The names come from internal/bus, never
-// from the grant, so a grant that loses one of them leaves the preflight UNKNOWN on it rather than
-// blind to it. The preflight refuses one that the server writes with no client, so the census
-// (envoy-infra streams census) updates none of them back; a declared stream outside them that the
-// server writes, the census updates back to the build's configuration. Each call returns a fresh
-// slice.
+// agent registry, the merge-state records, the spent DPoP proofs and the webhook redelivery
+// records, each one whose STREAM.INFO the prepare grant holds (natsgrant.Operator). The names come
+// from internal/bus, never from the grant, so a grant that loses one of them leaves the preflight
+// UNKNOWN on it rather than blind to it. The preflight refuses one that the server writes with no
+// client, so the census (envoy-infra streams census) updates none of them back; a declared stream
+// outside them that the server writes, the census updates back to the build's configuration. Each
+// call returns a fresh slice.
 func HoldStreams() []string {
 	names := []string{bus.Stream, "KV_" + bus.SessionConsumersBucket}
 	for _, bucket := range bus.CopiedBuckets() {
 		names = append(names, "KV_"+bucket)
 	}
-	return append(names, "KV_"+bus.LegionAgentBucket, "KV_"+bus.DPoPProofBucket, "KV_"+bus.WebhookRedeliveryBucket)
+	return append(names, "KV_"+bus.LegionAgentBucket, "KV_"+bus.MergeStateBucket, "KV_"+bus.DPoPProofBucket, "KV_"+bus.WebhookRedeliveryBucket)
 }
 
 // BucketConfig is the configuration the program that owns bucket opens it with under s, the one
 // the operator makes it with: a copied bucket's is the one it is created with
 // (bus.CopiedBucketConfig: the interest and role-claim buckets, the session registry, here at the
 // deployment's age, the known-session store and the CI state), and then the Legion agent registry
-// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go)
-// and Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
-// bus.WebhookRedeliveryRetention). Every one is on file at the deployment's copies. A bucket it
-// does not know, a bucket of the topology table among them, is nil.
+// with one entry of history (internal/legionagents), the merge-state records with no age
+// (internal/mergestate), the spent proofs (cmd/listener/brokerauth.go) and Dispatch's webhook
+// redelivery state (internal/dispatch/redeliver, at bus.WebhookRedeliveryRetention). Every one is
+// on file at the deployment's copies. A bucket it does not know, a bucket of the topology table
+// among them, is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
 		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
@@ -149,6 +150,7 @@ func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	switch bucket {
 	case bus.LegionAgentBucket:
 		cfg.History = 1
+	case bus.MergeStateBucket:
 	case bus.DPoPProofBucket:
 		cfg.TTL = ciphertoken.SpentProofRetention
 	case bus.WebhookRedeliveryBucket:

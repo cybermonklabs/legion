@@ -84,10 +84,10 @@ func (s *Stack[B, I]) ConnectOperator(context.Context) (*nats.Conn, error) {
 }
 
 // ProtectedBuckets are the KV buckets whose streams the hold protects by name: the session
-// consumers' record, Legion's agents, the DPoP proofs, the webhook redeliveries and each bucket a
-// listener copies.
+// consumers' record, Legion's agents, the merge-state records, the DPoP proofs, the webhook
+// redeliveries and each bucket a listener copies.
 func ProtectedBuckets() []string {
-	return append([]string{bus.SessionConsumersBucket, bus.LegionAgentBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}, bus.CopiedBuckets()...)
+	return append([]string{bus.SessionConsumersBucket, bus.LegionAgentBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}, bus.CopiedBuckets()...)
 }
 
 // Prepare moves the released row to prepare under a new hold id and starts the hold's journal for

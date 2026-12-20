@@ -57,9 +57,9 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	operator.refused(t, "$JS.API.STREAM.LIST", nil)
 }
 
-// The infos of the protected buckets that are not copied, KV_legion_agents, KV_envoy_dpop_proofs
-// and KV_envoy_webhook_redelivery, which the hold's preflight reads before the row turns held, are
-// answered under prepare and under held, and refused under released.
+// The infos of the protected buckets that are not copied, KV_legion_agents, KV_envoy_merge_state,
+// KV_envoy_dpop_proofs and KV_envoy_webhook_redelivery, which the hold's preflight reads before
+// the row turns held, are answered under prepare and under held, and refused under released.
 //
 // Run by hand, the control is prepare's grant without them, as it was before they were added: the
 // info of KV_legion_agents is refused under prepare, and the test fails naming the stream.

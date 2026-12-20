@@ -294,10 +294,11 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: b.config.BrokerURL,
-		Account:   b.config.account(),
-		Origins:   b.config.origins(),
-		Replay:    spentProofs{kv: kv},
+		BrokerURL:        b.config.BrokerURL,
+		Account:          b.config.account(),
+		Origins:          b.config.origins(),
+		Replay:           spentProofs{kv: kv},
+		ServesDelegation: true,
 		// The listener trusts a forwarding header for this only from a forwarding proxy
 		// (forwardingProxies: ENVOY_TRUSTED_PROXY_RANGES, and Google's front ends at the edge),
 		// which apiAuth's readForwardedCaller reads: a bucket keyed on a header any caller writes

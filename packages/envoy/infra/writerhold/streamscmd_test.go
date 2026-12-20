@@ -207,9 +207,10 @@ func (h *heldStack) requireStreamAbsent(stream string) {
 // update` in its own hold makes the missing ENVOY_MEASURE and brings the bucket to the build's
 // count, its postcheck passes, and it writes the hold's journal: hold set, then the update's intent
 // and its done entry. Controls: under Operator(OperatorPhaseReleased), a STREAM.CREATE of
-// ENVOY_MEASURE, KV_legion_agents, KV_envoy_webhook_redelivery and ENVOY_NOTIFICATIONS, and a
-// STREAM.UPDATE of KV_envoy_sessions, are each refused. It fails when the operator's released grant
-// can make or change a stream, or when the held update cannot repair what check reports.
+// ENVOY_MEASURE, KV_legion_agents, KV_envoy_merge_state, KV_envoy_webhook_redelivery and
+// ENVOY_NOTIFICATIONS, and a STREAM.UPDATE of KV_envoy_sessions, are each refused. It fails when
+// the operator's released grant can make or change a stream, or when the held update cannot repair
+// what check reports.
 func TestHoldTheStreamsCommands(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -229,6 +230,7 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 	for _, request := range []struct{ subject, stream string }{
 		{"$JS.API.STREAM.CREATE." + streamset.MeasureStream, streamset.MeasureStream},
 		{"$JS.API.STREAM.CREATE." + kvStreamPrefix + bus.LegionAgentBucket, kvStreamPrefix + bus.LegionAgentBucket},
+		{"$JS.API.STREAM.CREATE." + kvStreamPrefix + bus.MergeStateBucket, kvStreamPrefix + bus.MergeStateBucket},
 		{"$JS.API.STREAM.CREATE." + kvStreamPrefix + bus.WebhookRedeliveryBucket, kvStreamPrefix + bus.WebhookRedeliveryBucket},
 		{"$JS.API.STREAM.CREATE." + bus.Stream, bus.Stream},
 		{"$JS.API.STREAM.UPDATE." + kvStreamPrefix + bus.SessionBucket, kvStreamPrefix + bus.SessionBucket},

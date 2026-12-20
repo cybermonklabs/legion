@@ -288,7 +288,7 @@ func kvBucket(bucket string) string { return "KV_" + bucket }
 var (
 	copiedBuckets       = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
 	sessionConsumers    = "envoy_session_consumers"
-	otherProtected      = []string{bus.LegionAgentBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}
+	otherProtected      = []string{bus.LegionAgentBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket}
 	retiredHoldBucketKV = "$KV.envoy_maintenance.hold"
 )
 
