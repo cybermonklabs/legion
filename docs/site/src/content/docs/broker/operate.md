@@ -3685,9 +3685,14 @@ host also names its `route`: the path with the owner and the repository, each nu
 (`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
 label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`
 (`graphql mutation addComment`), the operation the body's `operationName` names, or the
-document's one operation where it names none. A call to the GitHub API host whose answer carried
-GitHub's rate headers names `ratelimit_resource`, `ratelimit_remaining` and `ratelimit_used` from
-them. Like every text field of the line, `route` is cut to its first 256 bytes.
+document's one operation where it names none. A GraphQL call the chooser does not read streams to
+GitHub unread and is named from the bytes it sent, once it has been sent; where its body had not
+ended when GitHub answered, or ran past 1 MiB, its route is `graphql` alone. A call to the GitHub
+API host whose answer carried GitHub's rate headers names `ratelimit_resource`,
+`ratelimit_remaining` and `ratelimit_used` from them. An owner lookup's line (`owner_lookup`)
+names the caller of the call it was sent for, the route `/repositories/{id}` and the rate headers
+GitHub answered the lookup with. Like every text field of the line, `route` is cut to its first
+256 bytes.
 
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
