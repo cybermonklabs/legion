@@ -66,8 +66,9 @@
 //     that moved a task.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
-//     attestation), "held" (stopped: StopCause says by its owner, "owner", or by the loss of its
-//     step's role or model, "lost_role"), "verifying" or "done"; Pass, the count of its
+//     attestation), "held" (stopped: StopCause says by its owner, "owner", by the loss of its
+//     step's role or model, "lost_role", or for a cause the record does not know, "unknown"),
+//     "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
@@ -190,7 +191,7 @@
 //     holds none, the retro beside the merge among them), its Role, Claim and Entry (0 where no
 //     start raised one), and RetroOpen, that it is its generation's retro and that retro of no
 //     phase, after the close or beside the merge, is open (record.RunRetro.Open). The runner may
-//     load it only for a Settle or a SettleStart: Step reads it nowhere else.
+//     load it only for a Settle, a SettleStart or a ConvertLegacyMerge: Step reads it nowhere else.
 //
 // No field lives only in memory.
 //
@@ -226,6 +227,10 @@
 //     the core did not owe, busy or free, AgentStart, an Owe: its Claim, Role, Task, Place and
 //     Phase, MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
 //     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
+//   - ConvertLegacyMerge (NewConvertLegacyMerge): the boot's conversion of a task an earlier release
+//     held for its children at its merge, which the engine wrote running there again in the same
+//     transaction (migration 20261219223719_children_holds leaves those rows to the boot): Starting
+//     names its Task and the Place of its merge on the line of the plan in force.
 //   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
 //     handler reaches the task's implementing step (workflow's pullRequestOpened and
 //     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
@@ -375,6 +380,15 @@
 // its earlier waits withdrawn), from the Since of a wait of no episode the engine kept for that
 // task, place and Generation, which keeps its place in the queue and leaves, and from t where none
 // is. The hand-on of a wait reads the waiting start's agent the same way.
+//
+// ConvertLegacyMerge at time t takes Starting where its Task runs at its Place waiting for nothing,
+// the task's step there is its merge, Owed holds no task of that task and place, and OpenRuns holds
+// no run of that task and place of Generation; otherwise it changes nothing, so the conversion of a
+// task already converted, or of a row the boot left held, decides nothing. Where it takes it, the
+// merge is entered as a move's entry enters it, not moved back, carrying no report, with no reason
+// and no step's end told: the merger owed (owe_task with its open) and the run of its raised entry,
+// or the merge GitHub already made taken, or nothing where the task's own pull request merged into
+// the issue's base. The retro beside the merge is the engine's, as at every move into merging.
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does

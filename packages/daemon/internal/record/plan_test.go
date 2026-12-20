@@ -63,7 +63,13 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := readPlan(t, tx, planIssue, issue.Generation), storedOf(v, tasks, steps); !reflect.DeepEqual(got, want) {
+		got, want := readPlan(t, tx, planIssue, issue.Generation), storedOf(v, tasks, steps)
+		// The stop's episode is the sequence's next value, which only the stored row names.
+		if got == nil || len(got.Tasks) == 0 || got.Tasks[0].StopCause != StopOwner || got.Tasks[0].StopCauseEpisode <= 0 {
+			t.Fatalf("the plan of %s = %#v, want task a stopped by its owner at a positive episode", planIssue, got)
+		}
+		want.Tasks[0].StopCauseEpisode = got.Tasks[0].StopCauseEpisode
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of %s = %#v, want %#v", planIssue, got, want)
 		}
 		if got := readPlan(t, tx, planIssue, issue.Generation+1); got != nil {

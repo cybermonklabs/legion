@@ -182,10 +182,13 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // each decides from the record as it stands, which keeps what it decided (an ended run is open no
 // more, a queued join is queued, a wait for an agent is the core's), so the same event again
 // decides nothing more, and a later one under the same key
-// decides what the record holds then. Every other event always spends its key.
+// decides what the record holds then. The boot's conversion of a merge held for children
+// (convert_legacy_merge) spends none for the same reason: the merger's start it owed, or its open
+// run, makes the next one decide nothing. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent,
+		workflow.EventConvertLegacyMerge:
 		return false
 	case workflow.EventReport:
 	default:

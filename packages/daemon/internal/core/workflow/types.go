@@ -308,6 +308,11 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventConvertLegacyMerge is the boot's conversion of one task a release before the hold removal
+	// left held for its children at its merge, which the engine writes running there again in the
+	// same transaction first: the core enters its merge as a live move into it does. Starting names
+	// the task and the core's place of its merge.
+	EventConvertLegacyMerge EventKind = "convert_legacy_merge"
 )
 
 type Event struct {
@@ -401,6 +406,12 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
+}
+
+// NewConvertLegacyMerge converts task, left held for its children at its merge, whose core place on
+// the task's line is place.
+func NewConvertLegacyMerge(at core.Time, task string, place int64) Event {
+	return Event{Kind: EventConvertLegacyMerge, At: at, Starting: StartPlace{Task: task, Place: place}}
 }
 
 // NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy

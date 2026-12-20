@@ -18,8 +18,8 @@ const stopCauseVersion = 20261219212319
 // read that block names it.
 const stopCauseRelease = "the release whose stopped task records its cause"
 
-// stopCauses is each task of LEGION-208, its state, the cause it stores ('' for none) and whether it
-// has an episode, as text in task id order.
+// stopCauses is each task of LEGION-208, its state, the cause it stores (empty for none) and whether
+// it has an episode, as text in task id order.
 const stopCauses = `select task || ' ' || state || ' ' || quote_literal(coalesce(stop_cause, '')) || ' ' || (stop_episode > 0)::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 

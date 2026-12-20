@@ -32,8 +32,50 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventConvertLegacyMerge:
+		return convertLegacyMerge(s, e.At, e.Starting)
 	}
 	return s, nil
+}
+
+// convertsLegacyMerge says whether the boot's conversion of p applies: its task runs at p's place,
+// the step there is its merge, its step waits for nothing, and no start of it there is owed and no
+// run of it there is open in the issue's generation. A converted task and a task that no longer
+// stands at its merge fail it, so the conversion is safe to apply again at every boot.
+func convertsLegacyMerge(s State, p StartPlace) bool {
+	ti, ok := taskIndex(s.Tasks, p.Task)
+	if !ok {
+		return false
+	}
+	t := s.Tasks[ti]
+	step, ok := stepAt(t, p.Place)
+	if !ok || step.Phase != Merging || t.At != p.Place || t.State != TaskRunning || t.Wait != "" {
+		return false
+	}
+	for _, o := range s.Owed {
+		if o.Task == t.ID && o.Place == p.Place {
+			return false
+		}
+	}
+	for _, r := range s.OpenRuns {
+		if r.Task == t.ID && r.Place == p.Place && r.Generation == s.Generation {
+			return false
+		}
+	}
+	return true
+}
+
+// convertLegacyMerge enters the merge of p's task as a live move into it does (enter): not moved
+// back, with no report carried, no reason and no step's end told, since no step ended at the boot.
+// Where the conversion does not apply (convertsLegacyMerge) nothing changes.
+func convertLegacyMerge(s State, at core.Time, p StartPlace) (State, []Effect) {
+	if !convertsLegacyMerge(s, p) {
+		return s, nil
+	}
+	ti, _ := taskIndex(s.Tasks, p.Task)
+	st := &stepping{s: s, at: at}
+	st.enter(s.Tasks[ti], false, Handoff{}, "", Notice{})
+	return st.s, st.effects
 }
 
 // stepping is one step under way: the state it writes, the effects it has emitted, each with the id
