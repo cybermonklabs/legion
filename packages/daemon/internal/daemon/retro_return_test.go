@@ -194,8 +194,17 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	}
 
 	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
-	// report) and leaves serving_retro_run 0 in the store.
+	// report) and leaves serving_retro_run 0 in the store. The issue reaches accepting once the
+	// completion is applied; the claim's column is written by the retirement of the implementing
+	// task, at the end of the implementer's turn, in a write of its own (supervise's RetireDelivery),
+	// which can land after that. #10014's merge group (run 50193439129) read the column first and
+	// saw 1. The machine lets the claim's task go only once that write has returned
+	// (retirePendingWithCompletion), so the row reads the store once the claim no longer holds it.
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Accepting)
+	testwait.Eventually(t, "the implementer's claim to retire its implementing task", func() bool {
+		p := r.d.claim(implementer.token).Pending
+		return p == nil || p.Phase != phase.Implementing
+	})
 	var storedServing uint64
 	if err := r.st.Pool().QueryRow(context.Background(),
 		`select serving_retro_run from claims where token = $1`, string(implementer.token)).Scan(&storedServing); err != nil {

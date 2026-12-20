@@ -387,8 +387,17 @@ func (m *Manager) register(token, installation string) {
 // requests for the same App, owner and repositories share that one exchange. An owner with no
 // name is no account to mint on, and a request naming no repository would reach every repository
 // the installation holds: each is refused, and nothing is minted.
+//
+// In token mode a role's lease is the role's own: a role's bundle names the role in ctx
+// (withLeaseRole), the command is told it (TokenCommandRole) and the lease is cached and shared
+// under it, so no role is served another role's release. With a key the role changes nothing a
+// mint asks for, so it is not read, and every role of the App shares the App's lease.
 func (m *Manager) Token(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error) {
-	return m.lease(ctx, mintRequest{role: role, owner: owner, repositories: repositories, permissions: writePermissions[role]})
+	request := mintRequest{role: role, owner: owner, repositories: repositories, permissions: writePermissions[role]}
+	if m.namesRole(role) {
+		request.leaseRole = leaseRoleOf(ctx)
+	}
+	return m.lease(ctx, request)
 }
 
 // ReadToken is Token for a token narrowed to readPermissions, cached under a scope of its own,
@@ -463,15 +472,18 @@ func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string, repositorie
 
 // scope is one lease's identity, and the key every lease is cached, awaited and warned under:
 // which kind of token it is, the App role it is minted as, the owner whose installation mints it,
-// and the repositories it names, as repositoryNames writes them joined by single spaces. Those
-// four are the whole of what a lease may do: a read lease must never be served to a caller that
-// asked for a write one, no owner's token may stand in for another owner's, and a token naming
-// one set of repositories may stand in for a request of no other set.
+// the repositories it names, as repositoryNames writes them joined by single spaces, and in token
+// mode the role whose lease it is (leaseRole, Token). Those are the whole of what a lease may do:
+// a read lease must never be served to a caller that asked for a write one, no owner's token may
+// stand in for another owner's, a token naming one set of repositories may stand in for a request
+// of no other set, and a role's release, which its token_command chose for that role, for no other
+// role's.
 type scope struct {
 	read         bool
 	role         AppRole
 	owner        string
 	repositories string
+	leaseRole    string
 }
 
 // leaseScope is the scope of role's lease of repositories on owner, read or write. The owner and
@@ -495,17 +507,23 @@ func repositoryNames(names []string) []string {
 // mintRequest is one ask for a lease, built by Token and ReadToken and carried whole through
 // the mint: the App role the token is minted as, the owner whose installation mints it, the
 // repositories of that owner it names (repositoryNames, once lease has read them), whether it is
-// the read token, and the permissions GitHub is asked for.
+// the read token, the permissions GitHub is asked for, and in token mode the role whose lease it
+// is ("" for a call that is no role's), which the command is told (TokenCommandRole).
 type mintRequest struct {
 	role         AppRole
 	owner        string
 	repositories []string
 	read         bool
 	permissions  map[string]string
+	leaseRole    string
 }
 
-// scope is the key the request's lease is cached and awaited under (leaseScope).
-func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner, r.repositories) }
+// scope is the key the request's lease is cached and awaited under (leaseScope), with its role.
+func (r mintRequest) scope() scope {
+	key := leaseScope(r.read, r.role, r.owner, r.repositories)
+	key.leaseRole = r.leaseRole
+	return key
+}
 
 // lease serves the cached lease of the request's scope while more than refreshWindow remains,
 // and otherwise mints one with the permissions the request names, sharing one exchange among
