@@ -172,11 +172,12 @@ abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:766-767`). -/
+/-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
   enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
+    (heldW st i).start.fresh
 
 theorem grows_released (st : Stepping) (i : Nat) : ProgressEntry.Grows st (released st i) :=
   ⟨[st.s.lastEffect + 1], by simp [released, emit, removeAgentWait], Or.inr (by simp [released, emit, removeAgentWait])⟩
@@ -320,7 +321,7 @@ theorem step_workPoint {s : State} {e : Event} (hk : e.kind = EventWorkPoint) :
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
       EventSettle, EventSettleStart, EventWorkPoint]
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-      EventSettle, EventSettleStart, EventWorkPoint]
+      EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry, EventWorkerLost]
 
 /-- The release where nothing holds the start keeps the invariant, for every list of starts still owed. -/
 def ReleasesKeep : Prop :=

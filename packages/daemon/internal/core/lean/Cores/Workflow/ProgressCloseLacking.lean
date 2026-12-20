@@ -92,22 +92,29 @@ theorem releaseHeldRetro_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
           simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
         rw [hd0, stepAt_nil rfl] at hstep
         exact absurd hstep (by decide)
-    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id) =
+    have hids2 : (putTask b.s.tasks ti
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).map (·.id) =
         b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-    have hlt' : ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).length := by
+    have hlt' : ti < (putTask b.s.tasks ti
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).length := by
       unfold putTask
       rw [List.length_set]
       exact hlt
-    have hget : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).getD ti default =
-        { b.s.tasks.getD ti default with state := TaskRunning } := C5Frames.getD_set_self hlt
-    have hN2 : ((putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id)).Nodup := by
+    have hget : (putTask b.s.tasks ti
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).getD ti default =
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false } :=
+      C5Frames.getD_set_self hlt
+    have hN2 : ((putTask b.s.tasks ti
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }).map (·.id)).Nodup := by
       rw [hids2, hb]; exact hN
-    have hidx : taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+    have hidx : taskIndex (putTask b.s.tasks ti
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false })
         (b.s.tasks.getD ti default).id = (ti, true) := by
       have h1 := C5Frames.taskIndex_nodup hN2 hlt'
       rw [hget] at h1
       exact h1
-    have hf : (taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+    have hf : (taskIndex (putTask b.s.tasks ti
+        { b.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false })
         (b.s.tasks.getD ti default).id).2 = true := by rw [hidx]
     exact ((frame_enter _ _ _ _ _ _ hf hN2).1.2.2.1).trans (hids2.trans hb)
 
@@ -141,7 +148,7 @@ theorem ok_settleFix (s : State) («at» : Core.Time) : Ok s (NewSettle «at») 
   have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
     ok_initAt «at» (by rw [he]; decide)
   exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/

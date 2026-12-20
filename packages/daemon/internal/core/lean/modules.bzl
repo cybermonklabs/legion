@@ -1329,6 +1329,7 @@ MODULES = {
         "Cores.Workflow.ProgressEventsWhole",
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.ProgressRequests",
     ],
     "Cores.Workflow.ProgressHeldBlocked": [
         "Cores.Workflow.ProgressRelease2",
@@ -1386,6 +1387,12 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportTaken": [
         "Cores.Workflow.ProgressReportStill",
+    ],
+    "Cores.Workflow.ProgressRequests": [
+        "Cores.Workflow.ProgressEventsWhole",
+        "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.ProgressWrites",
+        "Cores.Workflow.S6Judge",
     ],
     "Cores.Workflow.ProgressSelfCovered": [
         "Cores.Workflow.DoneOnly",
@@ -1876,6 +1883,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressReportRound",
             "Cores.Workflow.ProgressReportStill",
             "Cores.Workflow.ProgressReportTaken",
+            "Cores.Workflow.ProgressRequests",
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSettle",
             "Cores.Workflow.ProgressStalls",

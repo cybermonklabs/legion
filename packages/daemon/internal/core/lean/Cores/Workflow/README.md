@@ -106,7 +106,8 @@ next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form,
 `run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1). [ProgressFinal.lean](ProgressFinal.lean) proves
 `fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
 (`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
-event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the report and
+event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable, and
+[ProgressRequests.lean](ProgressRequests.lean) for S6's move back, retry and lost worker), the report and
 writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
 [ProgressKept.lean](ProgressKept.lean)), the close (ProgressClose*, ProgressRelease*), and the controls
 ([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,

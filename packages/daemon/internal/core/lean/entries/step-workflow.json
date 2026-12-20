@@ -130,6 +130,7 @@
       "Cores.Workflow.ProgressReportRound",
       "Cores.Workflow.ProgressReportStill",
       "Cores.Workflow.ProgressReportTaken",
+      "Cores.Workflow.ProgressRequests",
       "Cores.Workflow.ProgressSelfCovered",
       "Cores.Workflow.ProgressSettle",
       "Cores.Workflow.ProgressStalls",
@@ -7882,6 +7883,36 @@
       "name": "Workflow.ProgressReport.taken_keeps_of",
       "module": "Cores.Workflow.ProgressReportTaken",
       "test": "TestLean_ProgressReport_taken_keeps_of"
+    },
+    {
+      "name": "Workflow.ProgressRequests.moveBack_keeps",
+      "module": "Cores.Workflow.ProgressRequests",
+      "test": "TestLean_ProgressRequests_moveBack_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRequests.waitAgent_unwaited",
+      "module": "Cores.Workflow.ProgressRequests",
+      "test": "TestLean_ProgressRequests_waitAgent_unwaited"
+    },
+    {
+      "name": "Workflow.ProgressRequests.restartOut_keeps",
+      "module": "Cores.Workflow.ProgressRequests",
+      "test": "TestLean_ProgressRequests_restartOut_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRequests.eventKeeps_backward",
+      "module": "Cores.Workflow.ProgressRequests",
+      "test": "TestLean_ProgressRequests_eventKeeps_backward"
+    },
+    {
+      "name": "Workflow.ProgressRequests.eventKeeps_retry",
+      "module": "Cores.Workflow.ProgressRequests",
+      "test": "TestLean_ProgressRequests_eventKeeps_retry"
+    },
+    {
+      "name": "Workflow.ProgressRequests.eventKeeps_workerLost",
+      "module": "Cores.Workflow.ProgressRequests",
+      "test": "TestLean_ProgressRequests_eventKeeps_workerLost"
     },
     {
       "name": "Workflow.Progress.write_selfCovered",
