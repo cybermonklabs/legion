@@ -232,6 +232,7 @@ import Cores.Workflow.RunsCurrentFindings
 import Cores.Workflow.Witnesses.AgentInputCycle
 import Cores.Workflow.Witnesses.CycleExcluded
 import Cores.Workflow.Witnesses.RefusedStartOwe
+import Cores.Workflow.Witnesses.HeadsUnrecordedStall
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

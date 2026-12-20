@@ -4638,3 +4638,15 @@ func TestLean_Witnesses_RefusedStartOwe_eventOK(t *testing.T) {
 func TestLean_Witnesses_RefusedStartOwe_narrowed_not_old(t *testing.T) {
 	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.narrowed_not_old")
 }
+
+var witnessesHeadsUnrecordedStall = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.HeadsUnrecordedStall",
+	"Workflow.Witnesses.HeadsUnrecordedStall.headsUnrecorded_stalls",
+	"Workflow.Witnesses.HeadsUnrecordedStall.headsUnrecorded_control")
+
+func TestLean_Witnesses_HeadsUnrecordedStall_headsUnrecorded_stalls(t *testing.T) {
+	witnessesHeadsUnrecordedStall.Check(t, "Workflow.Witnesses.HeadsUnrecordedStall.headsUnrecorded_stalls")
+}
+
+func TestLean_Witnesses_HeadsUnrecordedStall_headsUnrecorded_control(t *testing.T) {
+	witnessesHeadsUnrecordedStall.Check(t, "Workflow.Witnesses.HeadsUnrecordedStall.headsUnrecorded_control")
+}

@@ -50,10 +50,9 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 `FactsLoads` is the same of each fact of a run, from the state the facts before it left.
 
 `factOf_keptAll` and `runFacts_keptAll`: every fact, and every prefix of a run, keeps `KeptAll`. `excluded_of_stated`:
-on a state in the workflow that keeps `Inv` and `KeptAll`, whose lines have the shape, the stated exclusions
-(`Close.StatedExcluded`) give all of `Close.Excluded`: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`,
-`HeadsRecorded` by `Heads.headsRecorded_of_keptOrEnded`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by
-`SelfCovStep.excludes_of_frame`.
+on a state that keeps `KeptAll`, the stated exclusions (`Close.StatedExcluded`) give all of `Close.Excluded`:
+`NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by
+`SelfCovStep.excludes_of_frame`; `HeadsRecorded` is stated (`headsUnrecorded`).
 -/
 
 namespace Workflow
@@ -165,16 +164,13 @@ theorem FactsLoads.toFactsOKN :
   | [], _, _ => trivial
   | (_acts, _at, _mid, _post) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
 
-/-- **The stated exclusions give all of `Close.Excluded`** on a state in the workflow that keeps `Inv` and `KeptAll` and
-whose lines have the shape: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `HeadsRecorded` by
-`Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests, `Carried`), `¬ OwnAttestationStale` and
-`¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
-theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
-    (hout : s.outOfWorkflow = false) (hX : StatedExcluded s) : Excluded s :=
+/-- **The stated exclusions give all of `Close.Excluded`** on a state that keeps `KeptAll`: `NoMergeAtClosedPull` by
+`noMergeAtClosedPull_of_pullKept`, `¬ OwnAttestationStale` and `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`,
+and `HeadsRecorded` from the stated field `headsUnrecorded` (a task that implements nothing passes at no head as Go
+takes it, since the owner withdrew rule 16b, LEGION 2026-12-20 18:28Z). -/
+theorem excluded_of_stated {s : State} (h : KeptAll s) (hX : StatedExcluded s) : Excluded s :=
   ⟨noMergeAtClosedPull_of_pullKept h.pull, (SelfCovStep.excludes_of_frame h.frame).1,
-    (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding,
-    Heads.headsRecorded_of_keptOrEnded (h.heads.resolve_left (by rw [hout]; decide)) hS (Close.nodup_of_inv hI)
-      fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h]),
+    (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding, hX.headsUnrecorded,
     hX.nothingToMerge, hX.onMain, hX.runsCurrent, hX.pending⟩
 
 /-! ## Deciding the invariants and the loads on a concrete state

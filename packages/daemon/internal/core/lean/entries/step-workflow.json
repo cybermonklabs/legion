@@ -7984,6 +7984,16 @@
       "test": "TestLean_Witnesses_RefusedStartOwe_narrowed_not_old"
     },
     {
+      "name": "Workflow.Witnesses.HeadsUnrecordedStall.headsUnrecorded_stalls",
+      "module": "Cores.Workflow.Witnesses.HeadsUnrecordedStall",
+      "test": "TestLean_Witnesses_HeadsUnrecordedStall_headsUnrecorded_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsUnrecordedStall.headsUnrecorded_control",
+      "module": "Cores.Workflow.Witnesses.HeadsUnrecordedStall",
+      "test": "TestLean_Witnesses_HeadsUnrecordedStall_headsUnrecorded_control"
+    },
+    {
       "name": "Workflow.Progress.SameRun.joinInputEdge_wellFounded",
       "module": "Cores.Workflow.ReportSameRun",
       "test": "TestLean_SameRun_joinInputEdge_wellFounded"

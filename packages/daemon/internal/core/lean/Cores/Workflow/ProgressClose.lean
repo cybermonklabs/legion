@@ -248,14 +248,21 @@ structure Excluded (s : State) : Prop where
   runsCurrent : OpenRunCurrent s
   pending : PendingRulings s
 
-/-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the four fields the invariants
+/-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the three fields the invariants
 of the evidence and the plan give on a state that keeps them (`KeptAll`, `ProgressKeptAll.excluded_of_stated`):
 `mergeAtClosedPull` (`noMergeAtClosedPull_of_pullKept`: a merge whose merger reported stands on a recorded pull request,
-`PullKept`, `ProgressPullKept.lean`), `headsRecorded` (`Heads.headsRecorded_of_inv`), `ownAttestationStale` and
-`failedAtHead` (`SelfCovStep.excludes_of_frame`). Each field left names a configuration the copy leaves with no next
-move: `finishedAttesterUncovered`, the rerun's guard (a) as LEGION decided it (2026-12-18 15:08Z,
-`Cx.cx_finishedAttesterVerifying`); `workNotStanding`, a wait for attestation of a task that implements at a step whose
-work does not stand (`Cx.cx_workNotStandingImpl`); `nothingToMerge`, the merger at a merge the record holds no pull
+`PullKept`, `ProgressPullKept.lean`), `ownAttestationStale` and `failedAtHead` (`SelfCovStep.excludes_of_frame`). Each
+field left names a configuration the copy leaves with no next move: `finishedAttesterUncovered`, the rerun's guard (a)
+as LEGION decided it (2026-12-18 15:08Z, `Cx.cx_finishedAttesterVerifying`); `workNotStanding`, a wait for attestation
+of a task that implements at a step whose work does not stand (`Cx.cx_workNotStandingImpl`); `headsUnrecorded`, an open
+attester reading an input that passed at no head (`HeadsRecorded`): the owner withdrew rule 16b on 2026-12-20 (LEGION
+18:28Z), so a task that implements nothing and has no pull request of its own passes at the head "" where its last step
+names no commit, as Go takes it, and an attester whose join reads it waits forever, a stall `Progressing` does not see
+since M4 counts the passed task's read, which never stands at the head "" (`Witnesses/HeadsUnrecordedStall.lean`,
+`headsUnrecorded_stalls`; LEGION's yes to the stated exclusion, 18:36Z);
+pending the finish of a task with no work (t-g1-mnp): LEGION 2026-12-20 18:32Z, a task with no work finishes and a
+dependent's join treats its input as finished, contributing no head; MergerNoPullMain builds it; this field and
+`nothingToMerge` come out together when it lands; `nothingToMerge`, the merger at a merge the record holds no pull
 request of, every completion refused 409 MERGE_NO_PULL_REQUEST (LEGION 2026-12-20 11:08:59Z; a real stall on main
 today, closed later by plan task t-g1-mnp, which lands the finish Sami and LEGION decided at 17:31Z, the merge
 finishing on the merger's report or when its linked pull requests merge, and removes rule 16a with it;
@@ -270,6 +277,11 @@ load, the open run of a place being its newest (`corerun/workflowcore/load.go:48
 structure StatedExcluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   workNotStanding : ¬ WorkNotStanding s
+  /-- An open attester reads no input that passed at no head (`HeadsRecorded`). Pending the finish of a task with no
+  work (t-g1-mnp): LEGION 2026-12-20 18:32Z, a task with no work finishes and a dependent's join treats its input as
+  finished, contributing no head; MergerNoPullMain builds it; this field and `nothingToMerge` come out together when it
+  lands. The stall it names: `Witnesses/HeadsUnrecordedStall.lean`, `headsUnrecorded_stalls`. -/
+  headsUnrecorded : HeadsRecorded s
   nothingToMerge : NoNothingToMerge s
   onMain : NoReviewOnMainRefused s ∧ NoReviewInputsOnMainStall s
   runsCurrent : OpenRunCurrent s

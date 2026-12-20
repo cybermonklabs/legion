@@ -683,6 +683,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.HandOffLegacy",
+        "Cores.Workflow.Witnesses.HeadsUnrecordedStall",
         "Cores.Workflow.Witnesses.Main9982",
         "Cores.Workflow.Witnesses.MainGateRoute",
         "Cores.Workflow.Witnesses.MergedForwardReview",
@@ -1988,6 +1989,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.HeadsRoutes": [
         "Cores.Workflow.ProgressHeads",
+    ],
+    "Cores.Workflow.Witnesses.HeadsUnrecordedStall": [
+        "Cores.Workflow.Faults.ProgressReadmitOwes",
+        "Cores.Workflow.ProgressKeptAll",
     ],
     "Cores.Workflow.Witnesses.Main9982": [
         "Cores.Workflow.Witnesses.MergedGate",
