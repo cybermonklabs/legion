@@ -1,0 +1,410 @@
+package program
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"go/ast"
+	"go/printer"
+	"go/token"
+	"go/types"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// TextKind is how a value that feeds a statement's text comes about (Text).
+type TextKind int
+
+const (
+	// TextConst is a constant the function's own syntax holds.
+	TextConst TextKind = iota + 1
+	// TextDecl is the package-level constant or variable Name, "<path>.<name>", whose declared
+	// value the census follows (Package.Declarations).
+	TextDecl
+	// TextCall is the result of a call of the module's function Name (TextName), Of each argument.
+	TextCall
+	// TextParam is the function's parameter Value, which the body never assigns.
+	TextParam
+	// TextPure is a call of the pure string function Name ("fmt.Sprintf", "strings.Join",
+	// "strings.Repeat", "strconv.Itoa"), Of each argument: for strings.Join, each element of its
+	// slice literal and the separator.
+	TextPure
+	// TextAll is a value made of each of Of: the operands of a +, or each value a local takes.
+	TextAll
+	// TextOther is a value no hash of code holds, Name saying what it is: a request's value, a
+	// field, an element, a call through an interface or a func value, text read at run time.
+	TextOther
+)
+
+// Text is where a value that feeds a statement's text comes from, as the summary keeps it, for
+// the capability census's built-statement stops (Census.Built).
+type Text struct {
+	Kind  TextKind
+	Name  string
+	Value int
+	Of    []Text
+}
+
+// TextFunc is what a built-statement stop reads of one declared function of the package: Name
+// (TextName); Code, the hash of its signature and body (codeHash); Returns, the text of its
+// string result at each return; Calls, each call of a function of the module that has a string
+// or an integer parameter (Kind TextCall); Built, the text of each statement of the body's
+// QueryRows that is no constant (Sink.Built), in the body's order.
+type TextFunc struct {
+	Name, Code string
+	Returns    []Text
+	Calls      []Text
+	Built      []Text
+}
+
+// TextDeclaration is a package-level constant or variable of a string or an integer type: Name,
+// "<path>.<name>"; Code, the hash of its declaration; Var, whether it is a variable; and the text
+// of its declared value.
+type TextDeclaration struct {
+	Name, Code string
+	Var        bool
+	Value      Text
+}
+
+// TextName names a declared function as Text and TextFunc do: "<path>.<name>", or
+// "<path>.<receiver type>.<name>" for a method.
+func TextName(fn *types.Func) string {
+	if receiver := fn.Signature().Recv(); receiver != nil {
+		if named := namedName(receiver.Type()); named != "" {
+			return named + "." + fn.Name()
+		}
+	}
+	return objectName(fn)
+}
+
+// pureTextFunctions are the functions outside the module whose result is their arguments' text
+// alone, which a built statement's text may take.
+var pureTextFunctions = []string{"fmt.Sprintf", "strings.Join", "strings.Repeat", "strconv.Itoa"}
+
+// Text is where expression, a value that feeds a statement's text, comes from.
+func (s *Sink) Text(expression ast.Expr) Text {
+	return s.text(expression, map[*types.Var]bool{})
+}
+
+func (s *Sink) text(expression ast.Expr, seen map[*types.Var]bool) Text {
+	other := Text{Kind: TextOther, Name: "the value " + types.ExprString(expression)}
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.BasicLit:
+		return Text{Kind: TextConst}
+	case *ast.BinaryExpr:
+		if x.Op != token.ADD {
+			return other
+		}
+		return Text{Kind: TextAll, Of: []Text{s.text(x.X, seen), s.text(x.Y, seen)}}
+	case *ast.Ident:
+		return s.identText(x, seen, other)
+	case *ast.SelectorExpr:
+		if _, selected := s.info.Selections[x]; !selected {
+			return s.identText(x.Sel, seen, other)
+		}
+		return Text{Kind: TextOther, Name: "the field " + types.ExprString(x)}
+	case *ast.CallExpr:
+		return s.callText(x, seen)
+	}
+	return other
+}
+
+func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text) Text {
+	switch object := s.info.Uses[ident].(type) {
+	case *types.Const:
+		if object.Pkg() != nil && object.Parent() == object.Pkg().Scope() && report.InModule(object.Pkg().Path()) {
+			return Text{Kind: TextDecl, Name: objectName(object)}
+		}
+		return Text{Kind: TextConst}
+	case *types.Var:
+		switch {
+		case packageLevel(object) && report.InModule(object.Pkg().Path()):
+			return Text{Kind: TextDecl, Name: objectName(object)}
+		case slices.Contains(s.params, object):
+			if index := slices.Index(s.params, object); s.unassigned(index) {
+				return Text{Kind: TextParam, Value: index}
+			}
+			return Text{Kind: TextOther, Name: "the parameter " + object.Name() + ", which the body assigns"}
+		case object.Pos() < s.body.Pos() || object.Pos() >= s.body.End() || packageLevel(object):
+			return Text{Kind: TextOther, Name: "the variable " + object.Name()}
+		}
+		if seen[object] {
+			return Text{Kind: TextConst}
+		}
+		seen[object] = true
+		held := s.assignmentsOf(object)
+		if held.unread {
+			return Text{Kind: TextOther, Name: "the local " + object.Name() + ", which the body assigns as the census cannot follow"}
+		}
+		all := Text{Kind: TextAll}
+		for _, each := range held.values {
+			switch {
+			case each.zero:
+				all.Of = append(all.Of, Text{Kind: TextConst})
+			case each.value != nil:
+				all.Of = append(all.Of, s.text(each.value, seen))
+			default:
+				all.Of = append(all.Of, Text{Kind: TextOther, Name: "the local " + object.Name() + ", which a result of a call gives"})
+			}
+		}
+		return all
+	}
+	return other
+}
+
+func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
+	if t, ok := s.info.Types[c.Fun]; ok && t.IsType() && len(c.Args) == 1 {
+		return s.text(c.Args[0], seen)
+	}
+	fn := calledFunc(s.info, c)
+	switch {
+	case fn == nil || fn.Pkg() == nil:
+		return Text{Kind: TextOther, Name: "the call " + types.ExprString(c.Fun)}
+	case report.InModule(fn.Pkg().Path()):
+		if receiver := fn.Signature().Recv(); receiver != nil && types.IsInterface(receiver.Type()) {
+			return Text{Kind: TextOther, Name: "the interface call " + types.ExprString(c.Fun)}
+		}
+		called := Text{Kind: TextCall, Name: TextName(fn)}
+		for _, argument := range c.Args {
+			called.Of = append(called.Of, s.text(argument, seen))
+		}
+		return called
+	}
+	name := fn.Pkg().Path() + "." + fn.Name()
+	if !slices.Contains(pureTextFunctions, name) || fn.Signature().Recv() != nil {
+		return Text{Kind: TextOther, Name: "the call " + types.ExprString(c.Fun)}
+	}
+	pure := Text{Kind: TextPure, Name: name}
+	arguments := c.Args
+	if name == "fmt.Sprintf" && (len(arguments) == 0 || s.info.Types[arguments[0]].Value == nil) {
+		return Text{Kind: TextOther, Name: "fmt.Sprintf with a format that is no constant"}
+	}
+	if name == "strings.Join" && len(arguments) == 2 {
+		elements, ok := s.literalElements(arguments[0])
+		if !ok {
+			return Text{Kind: TextOther, Name: "strings.Join of a slice that is no literal"}
+		}
+		arguments = append(slices.Clone(elements), arguments[1])
+	}
+	if c.Ellipsis.IsValid() {
+		return Text{Kind: TextOther, Name: "a call of " + name + " that spreads a slice"}
+	}
+	for _, argument := range arguments {
+		pure.Of = append(pure.Of, s.text(argument, seen))
+	}
+	return pure
+}
+
+// Built is the text of each statement of the body's QueryRows on a DatabaseReceivers type or a
+// pgx.BatchResults (rowRead) that is no constant, in the body's order, but its function literals';
+// a read of such a QueryRow's row is ReadNotFound with Name "built <index>" here.
+func (s *Sink) Built() []Text {
+	var built []Text
+	for _, statement := range s.builtStatements() {
+		built = append(built, s.Text(statement))
+	}
+	return built
+}
+
+// builtStatements is the statement argument of each QueryRow Built reads, in the body's order.
+func (s *Sink) builtStatements() []ast.Expr {
+	if s.built != nil {
+		return *s.built
+	}
+	statements := []ast.Expr{}
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if argument := s.statementArgument(x); argument != nil && s.rowRead(x) && s.info.Types[argument].Value == nil {
+				statements = append(statements, argument)
+			}
+		}
+		return true
+	})
+	s.built = &statements
+	return statements
+}
+
+// builtName is the Name of a read of the row c, a QueryRow Built reads, answers; "" for any other
+// call.
+func (s *Sink) builtName(c *ast.CallExpr) string {
+	argument := s.statementArgument(c)
+	if argument == nil {
+		return ""
+	}
+	if index := slices.Index(s.builtStatements(), argument); index >= 0 {
+		return fmt.Sprintf("built %d", index)
+	}
+	return ""
+}
+
+// statementArgument is the first string argument of c; nil where it has none.
+func (s *Sink) statementArgument(c *ast.CallExpr) ast.Expr {
+	for _, argument := range c.Args {
+		if t, ok := s.info.TypeOf(argument).Underlying().(*types.Basic); ok && t.Kind() == types.String {
+			return argument
+		}
+	}
+	return nil
+}
+
+// TextReturns is the text of the function's first string result at each of the body's returns,
+// but its function literals'; a return that does not list it is unread text.
+func (s *Sink) TextReturns() []Text {
+	index := slices.IndexFunc(s.results, func(result *types.Var) bool { return isString(result.Type()) })
+	if index < 0 {
+		return nil
+	}
+	var texts []Text
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(x.Results) == len(s.results) {
+				texts = append(texts, s.Text(x.Results[index]))
+			} else {
+				texts = append(texts, Text{Kind: TextOther, Name: "a return that lists no result"})
+			}
+		}
+		return true
+	})
+	return texts
+}
+
+// TextCalls is each call of the body, but its function literals', of a function of the module
+// that has a string or an integer parameter, as Text of Kind TextCall.
+func (s *Sink) TextCalls() []Text {
+	var calls []Text
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			fn := calledFunc(s.info, x)
+			if fn == nil || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) || !textParameters(fn.Signature()) {
+				return true
+			}
+			if called := s.callText(x, map[*types.Var]bool{}); called.Kind == TextCall {
+				calls = append(calls, called)
+			}
+		}
+		return true
+	})
+	return calls
+}
+
+// textParameters reports whether signature has a string or an integer parameter.
+func textParameters(signature *types.Signature) bool {
+	for param := range signature.Params().Variables() {
+		if basic, ok := param.Type().Underlying().(*types.Basic); ok && basic.Info()&(types.IsString|types.IsInteger) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// codeHash is the first 16 hexadecimal digits of the SHA-256 of node printed with no comments, so
+// a change of its code changes it and a move or a comment does not.
+func codeHash(fset *token.FileSet, node any) string {
+	var text bytes.Buffer
+	if err := printer.Fprint(&text, fset, node); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(text.Bytes())
+	return hex.EncodeToString(sum[:8])
+}
+
+// recordTexts writes Package.Texts, Package.Declarations and Package.Taken: each declared function
+// of the package with a string result, a call TextCalls keeps or a statement Built reads; each
+// package-level constant or variable of a string or an integer type; and each function of the
+// module the package's files name other than as a call's callee.
+func (b *builder) recordTexts() {
+	info := b.pass.TypesInfo
+	for _, file := range b.sources {
+		b.recordTaken(file)
+		for _, declared := range file.Decls {
+			switch x := declared.(type) {
+			case *ast.FuncDecl:
+				fn, _ := info.Defs[x.Name].(*types.Func)
+				if fn == nil || x.Body == nil {
+					continue
+				}
+				sink := NewSink(info, x.Body, fn.Signature())
+				sink.ReadBodies(b.bodyOf)
+				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built()}
+				if len(recorded.Returns) == 0 && len(recorded.Calls) == 0 && len(recorded.Built) == 0 {
+					continue
+				}
+				recorded.Code = codeHash(b.pass.Fset, &ast.FuncDecl{Recv: x.Recv, Name: x.Name, Type: x.Type, Body: x.Body})
+				b.pkg.Texts = append(b.pkg.Texts, recorded)
+			case *ast.GenDecl:
+				if x.Tok != token.CONST && x.Tok != token.VAR {
+					continue
+				}
+				b.recordDeclarations(x)
+			}
+		}
+	}
+}
+
+// recordTaken adds to Package.Taken each function of the module that file names other than as a
+// call's callee, by TextName, once: a func value, which runs where no call names it.
+func (b *builder) recordTaken(file *ast.File) {
+	callees := map[*ast.Ident]bool{}
+	ast.Inspect(file, func(visited ast.Node) bool {
+		if c, ok := visited.(*ast.CallExpr); ok {
+			switch fun := withoutInstance(c.Fun).(type) {
+			case *ast.Ident:
+				callees[fun] = true
+			case *ast.SelectorExpr:
+				callees[fun.Sel] = true
+			}
+		}
+		return true
+	})
+	ast.Inspect(file, func(visited ast.Node) bool {
+		ident, ok := visited.(*ast.Ident)
+		if !ok || callees[ident] {
+			return true
+		}
+		if fn, ok := b.pass.TypesInfo.Uses[ident].(*types.Func); ok && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()) && !slices.Contains(b.pkg.Taken, TextName(fn)) {
+			b.pkg.Taken = append(b.pkg.Taken, TextName(fn))
+		}
+		return true
+	})
+}
+
+// recordDeclarations adds each name of declared, a const or a var declaration of the package,
+// whose type is a string or an integer, to Package.Declarations, with its spec's hash and the text
+// of its value; a name with no value of its own (an iota, a zero value) is a constant.
+func (b *builder) recordDeclarations(declared *ast.GenDecl) {
+	sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
+	for _, spec := range declared.Specs {
+		value, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		code := codeHash(b.pass.Fset, &ast.GenDecl{Tok: declared.Tok, Specs: []ast.Spec{&ast.ValueSpec{Names: value.Names, Type: value.Type, Values: value.Values}}})
+		for index, name := range value.Names {
+			object := b.pass.TypesInfo.Defs[name]
+			if object == nil {
+				continue
+			}
+			if basic, ok := object.Type().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsString|types.IsInteger) == 0 {
+				continue
+			}
+			text := Text{Kind: TextConst}
+			if len(value.Values) == len(value.Names) {
+				text = sink.Text(value.Values[index])
+			} else if len(value.Values) > 0 {
+				text = Text{Kind: TextOther, Name: "a value of a call with more than one result"}
+			}
+			b.pkg.Declarations = append(b.pkg.Declarations, TextDeclaration{Name: objectName(object), Code: code, Var: declared.Tok == token.VAR, Value: text})
+		}
+	}
+}

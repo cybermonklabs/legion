@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	_ "embed"
 	"maps"
+	"slices"
 )
 
 // Census is where the rule stops, each stop with its reason: a stop is a function, a refusal or a
@@ -22,6 +23,30 @@ type Census struct {
 	// Literals are the site stops at the refusals of a code that one function literal makes, named
 	// by the function that declares it and the code, since a literal's name holds its line.
 	Literals []LiteralStop
+	// OneRow are the reads of one row whose statement answers exactly one row though no shape the
+	// summary reads admits it (program's oneRowStatement): by the function whose body runs the
+	// statement's QueryRow, whether its own Scan reads the row or a function it hands the row to
+	// does, and the hash of the statement (program.Function.RowStatements, which the summary
+	// prints as "notfound <hash>"). Such a read's not-found is the database's own error, which
+	// makes no refusal. Only a SELECT and an INSERT ... RETURNING of one VALUES row with no ON
+	// CONFLICT have a hash. A stop whose hash none of its function's statements has, as after an
+	// edit of the statement, or that names another table than its INSERT inserts into, is a fault
+	// at the function.
+	OneRow map[string]map[string]OneRowStop
+	// Built are the reads of one row whose statement a function's QueryRow builds at run time and
+	// which answers exactly one row: by that function and the hash of the code that builds the
+	// statement (builtCode.closure), each with why the built statement answers one row. Such a
+	// read's not-found is the database's own error. A stop that cannot pin its statement, since its
+	// text takes a value no hash of code holds, or whose hash the code no longer has, is a fault at
+	// the function.
+	Built map[string]map[string]string
+	// SameRead are the reads of one row whose row an earlier read reads first and refuses where it
+	// is missing: by the function whose body runs the later read's QueryRow and the hash of its
+	// statement, each naming the earlier reads, one of which each route's judge reaches. Such a
+	// read's not-found is the database's own error. A stop is a fault at the function where a
+	// statement it pins is no longer its function's, and where a route's walk runs the later read
+	// and its judge reaches none of the earlier ones.
+	SameRead map[string]map[string]SameReadStop
 	// Routes are the (route, function) pairs the census does not count on that route, by the route
 	// ("<METHOD> <pattern>") and the function.
 	Routes map[string]map[string]RouteStop
@@ -29,17 +54,51 @@ type Census struct {
 	// "<stop>\t<item>\t<count>", where the stop is "walk <name>", "route <METHOD pattern> <name>",
 	// "writer <name>" or "atcall <rule>" (a rule a judge names with ruleAtCallOf, which counts as
 	// reached). The item is "<function> <code>", the refusals of that code the function makes in
-	// or beneath the stop; "caller <function>", the calls of the stopped function a function
-	// makes: anywhere in the program for a walk stop, in the route's walk for a route stop, and
-	// none for a writer, which is called wherever a refusal is written, or for an at-call rule;
-	// "<function> tests <form> <sentinel or type>", the tests of an error a function makes against
-	// a package-level error or a type an error writer maps to a refusal (errors.Is, errors.As, ==,
-	// !=, a type switch's case, a type assertion), for each walk or route stop that a route's walk
-	// or routeLayers' reaches from the function, where what it tests maps to a code a refusal the
-	// stop holds carries, or the stop holds a refusal whose code the census cannot read; or, for a
-	// Drops stop alone, "<function> leaves <how> <type> <target>", each panic and each channel send
-	// of a value that can hold an error in the stopped function's own body (leaves).
+	// or beneath the stop, a status it writes (sink.go) among them; "caller <function>", the calls
+	// of the stopped function a function makes: anywhere in the program for a walk stop, in the
+	// route's walk for a route stop, and none for a writer, which is called wherever a refusal is
+	// written, or for an at-call rule; "<function> tests <form> <sentinel or type>", the tests of
+	// an error a function makes against a package-level error or a type an error writer maps to a
+	// refusal (errors.Is, errors.As, ==, !=, a type switch's case, a type assertion), for each walk
+	// or route stop that a route's walk or routeLayers' reaches from the function, where what it
+	// tests maps to a code a refusal the stop holds carries, or the stop holds a refusal whose code
+	// the census cannot read; or, for a Drops stop alone, "<function> leaves <how> <type>
+	// <target>", each panic and each channel send of a value that can hold an error in the stopped
+	// function's own body (leaves).
 	Held string
+	// StatusAnswerers are the functions whose int result is the status of the code they are given:
+	// a status a WritesStatus site writes off one is the refusal of that code, its first argument
+	// of apicode.Code, at the status of its first int argument where the code's status is the
+	// call's (sink.go). Each is named by the census's name for it, with its reason.
+	StatusAnswerers map[string]string
+	// StatusReaders are the functions outside the module that take the ResponseWriter and write a
+	// status the census reads: by its argument, or the statuses it writes itself; by the
+	// function's package path and its name there ("net/http.Error").
+	StatusReaders map[string]StatusReader
+	// NoStatus are the functions outside the module that take the ResponseWriter, or are methods
+	// of net/http.ResponseController, and write no status, each with its reason.
+	NoStatus map[string]string
+	// ServeHTTP are the calls of a handler's ServeHTTP outside the module, through http.Handler or
+	// on a type of another module, that write no status the census must read, by site, each with
+	// its reason; any other is a status the census cannot read.
+	ServeHTTP map[SiteKey]string
+}
+
+// StatusReader is how a function outside the module that takes the ResponseWriter reads the
+// status it writes: its argument at Argument (-1 for none), and each status of Statuses, which it
+// writes itself.
+type StatusReader struct {
+	Argument int
+	Statuses []int
+	Reason   string
+}
+
+// SiteKey names one site of a function: the function by the census's name for it, the form (for a
+// ServeHTTP call, "ServeHTTP"), and the site's ordinal among that function's sites of that form,
+// counted from 1.
+type SiteKey struct {
+	Function, Form string
+	Ordinal        int
 }
 
 // WalkStop is a walk stop, why the census counts nothing in or beneath its function, and what
@@ -78,6 +137,23 @@ type LiteralStop struct {
 	Reason   string
 }
 
+// OneRowStop is a one-row stop: why its statement answers one row, and, for an INSERT, the table
+// the statement inserts into (Insert), whose triggers and rules the reason leans on
+// (OneRowInsertTables).
+type OneRowStop struct {
+	Reason, Insert string
+}
+
+// SameReadStop is a same-read stop: Earlier, each earlier read by its function, with the hash of
+// the statement the stop matches the later read's by (its constant's, or the built-statement
+// hash of one built at run time), or "" where it matches by the read function itself; and why an
+// earlier read finding the row means the later one finds it, which, where the statements
+// differ, shows that the earlier one's condition implies the later one's.
+type SameReadStop struct {
+	Earlier map[string]string
+	Reason  string
+}
+
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
 // rule the route's judge names at-call that the step ends at, for a general route stop, which
 // takes no kind; it is empty for any other route stop, whose Kind says what its reason claims, as
@@ -89,12 +165,54 @@ type RouteStop struct {
 
 // Stops is the census of the server's routes.
 var Stops = Census{
-	Walk:     walkStops,
-	Sites:    siteStops,
-	Literals: literalStops,
-	Routes:   routeStops,
-	Held:     stopsHeld,
+	Walk:            walkStops,
+	Sites:           siteStops,
+	Literals:        literalStops,
+	OneRow:          oneRowStops,
+	Built:           builtStops,
+	SameRead:        sameReadStops,
+	Routes:          routeStops,
+	Held:            stopsHeld,
+	StatusAnswerers: statusAnswerers,
+	StatusReaders:   statusReaders,
+	NoStatus:        noStatus,
+	ServeHTTP:       serveHTTP,
 }
+
+// statusAnswerers are the server's functions whose int result is a code's status.
+var statusAnswerers = map[string]string{
+	"api.refusalPair": "it answers the status the request's API version gives the code it is given (renderCode), so the code is the refusal",
+	"api.renderCode": "it answers the status the version gives the code it is given, or the call's status for a code whose status is the call's, " +
+		"and 500 INTERNAL for a code the version does not answer, which is no refusal",
+}
+
+// statusReaders are net/http's functions that write a status the census reads.
+var statusReaders = map[string]StatusReader{
+	"net/http.Error":    {Argument: 2, Reason: "it writes its code argument as the status"},
+	"net/http.Redirect": {Argument: 3, Reason: "it writes its code argument as the status"},
+	"net/http.NotFound": {Argument: -1, Statuses: []int{404}, Reason: "it writes 404"},
+	"net/http.ServeContent": {Argument: -1, Statuses: []int{412, 416}, Reason: "it answers a precondition the request's headers state with 412, and a range " +
+		"it cannot serve with 416"},
+	"net/http.ServeFile": {Argument: -1, Statuses: []int{412, 416}, Reason: "it answers a precondition the request's headers state with 412, and a range " +
+		"it cannot serve with 416"},
+	"net/http.ServeFileFS": {Argument: -1, Statuses: []int{412, 416}, Reason: "it answers a precondition the request's headers state with 412, and a range " +
+		"it cannot serve with 416"},
+}
+
+// noStatus are the functions outside the module that take the ResponseWriter and write no status.
+var noStatus = map[string]string{
+	"net/http.MaxBytesReader": "it bounds the body's reads: a read past the bound returns *http.MaxBytesError to its caller, and it writes no status",
+	"net/http.NewResponseController": "it builds the controller over the ResponseWriter and writes nothing; each method is judged at its own call, " +
+		"and a Hijack call is a status site of its own",
+	"net/http.ResponseController.Flush":            "it sends what the writer holds, with 200 where no status was written yet, which is no refusal",
+	"net/http.ResponseController.SetReadDeadline":  "it sets the connection's read deadline and writes nothing",
+	"net/http.ResponseController.SetWriteDeadline": "it sets the connection's write deadline and writes nothing",
+	"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
+}
+
+// serveHTTP are the calls of a handler outside the module that write no status the census must
+// read.
+var serveHTTP = map[SiteKey]string{}
 
 // stopsHeld is what each stop of Stops holds (Census.Held). CAPABILITY_CENSUS_HELD_OUT=<path>
 // makes the census write the lines it finds there, to be read against each stop's reason before
@@ -217,6 +335,96 @@ const targetReason = "the resolution of a path target, which judgeStep reads thr
 
 // keyedReason is why the census does not count the keyed layer's refusals.
 const keyedReason = "the keyed layer's refusal of a request whose Idempotency-Key another request holds, which no step sends"
+
+// oneRowStops are the reads whose statement answers exactly one row though no shape the summary
+// reads admits it (Census.OneRow), by the function whose body runs the statement's QueryRow and
+// the statement's hash, each with why its statement answers one row and, for an INSERT, its table.
+var oneRowStops = map[string]map[string]OneRowStop{
+	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
+		"a person no join finds reads as null, which fails the Scan with its own error"}},
+	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
+	"api.replyThreadTarget": {"26caf98a43569420": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
+		"so it answers one row, a missing thread reading as null"}},
+	"api.server.createProjectFrom": {"33ef5d429938fe3a": {Reason: oneValuesRow, Insert: "projects"}},
+	"api.server.writeNearCopyCheck": {"b598827efaad2a54": {Reason: "it reads, in the insert's transaction, the row whose id the insert just before it conflicted on: " +
+		"that insert returns no row only where a row of the id exists and its update's WHERE refused, and no statement deletes a near_copy_checks row"}},
+	"api.threadRootDelivery": {"f7325e21a1fb6fd1": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
+		"so it answers one row, a missing thread reading as null"}},
+	"asks.PlanFollowAuthor": {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
+	"graphstore.CommentScopeOf": {"8adbf49fe3e78e9f": {Reason: "it selects from (select 1) with only a left join, beside scalar subselects, " +
+		"so it answers that one row, a missing comment or artifact reading as null"}},
+}
+
+// oneValuesRow is why an INSERT ... RETURNING of one VALUES row with no ON CONFLICT answers one
+// row: it inserts that row and returns it, or fails with its own error.
+const oneValuesRow = "an INSERT ... RETURNING of one VALUES row with no ON CONFLICT inserts the row and returns it, or fails with its own error; " +
+	"no trigger or rule of its table drops a row"
+
+// builtStops are the reads whose statement a function's QueryRow builds at run time and which
+// answer one row (Census.Built), by that function and the hash of the code that builds the
+// statement, each with why the built statement answers one row.
+var builtStops = map[string]map[string]string{
+	"access.Resolve": {"0000000000000000": "its WITH reads one viewer row from a select with no FROM, and its select over viewer, left-joined to " +
+		"projects, groups by viewer's columns alone, so it answers one row"},
+	"api.heldV2": {"a38dcffda094ed3f": "each statement its callers hand it is select exists (…) with no FROM, which answers one row"},
+	"api.server.openAsk": {"c9d5e084dceac231": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+		"so it answers one row"},
+	"docs.rewriteApprovalAsk": {"c9d5e084dceac231": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
+	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
+	"refs.IssueAncestors":     {"eca9b735537f6df4": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
+}
+
+// sameReadStops are the reads of one row whose row an earlier read the route's judge reaches
+// reads first and refuses where missing (Census.SameRead), by the later read's function and
+// statement hash, each naming the earlier read.
+var sameReadStops = map[string]map[string]SameReadStop{
+	"api.server.loadAskAnchorArtifact": {"044113bb8165712b": {Earlier: map[string]string{"api.server.readAnchorArtifact": ""},
+		Reason: "the judge's anchorDocument reads the anchor's artifact row first (readAnchorArtifact) and refuses a missing one, and this read selects " +
+			"that row by the id the earlier read answered (where id = $1), which finds it"}},
+	"api.server.ownerAddress": {"cca53657b73aa617": {Earlier: map[string]string{"api.loadArtifactRowByID": ""},
+		Reason: "on the routes that run it the owner is the path's document, which documentOwnerFromRequest reads first by the same id " +
+			"(loadArtifactRowByID) and refuses where missing, and this read selects that row by that id (where id = $1), which finds it"}},
+	"api.messageThreadRoot":            {"0000000000000000": {Earlier: messageEarlierReads, Reason: messageThreadReason}},
+	"api.directThreadLogins":           {"0000000000000000": {Earlier: messageEarlierReads, Reason: messageThreadReason}},
+	"api.planMessageNode":              {"0000000000000000": {Earlier: messageEarlierReads, Reason: messageThreadReason}},
+	"api.loadStoredSuggestion": {"0000000000000000": {Earlier: map[string]string{"api.heldV2": "", "api.server.correctedComment": "", "api.server.loadComment": ""},
+		Reason: "it reads again, by its id, the path's comment, which readStepTargets and correctedComment found; the statement filters on nothing beyond the id, " +
+			"no write of this server deletes a comment (a delete marks it), and no foreign key cascades into comments"}},
+	"api.server.putResultStateV2": {"0000000000000000": {Earlier: map[string]string{"api.heldV2": "", "api.readRetractedResult": ""},
+		Reason: "it reads back, by its id, the result readStepTargets and readRetractedResult found; only a concurrent removal of the check's Verification artifact " +
+			"(artifact_removal.go), cascading through check_results.check_artifact_id (on delete cascade), deletes the row between the retraction's commit and " +
+			"this read, a race the check, which reads on one snapshot, cannot see; issue_key and check_issue_key cascade from issues, which no write deletes"}},
+	"api.server.loadAskOwnerAndScope": {"0000000000000000": {Earlier: map[string]string{"api.heldV2": ""},
+		Reason: "it reads, by its id, the path's ask, which readStepTargets found; its one join is a left join, so it filters on nothing beyond the id, " +
+			"no write of this server deletes an ask, and no foreign key cascades into asks"}},
+	"api.server.loadAskOwnerForTransition": {"0000000000000000": {Earlier: map[string]string{"api.heldV2": "", "api.server.loadAsk": ""},
+		Reason: "it reads, by its id, the path's ask, which readStepTargets and loadAsk found; the statement filters on nothing beyond the id, " +
+			"no write of this server deletes an ask, and no foreign key cascades into asks"}},
+}
+
+// messageEarlierReads are the earlier reads of a message thread's judges: the reply parent on a
+// create, the path's message on a reply, a patch and a delete, and the follow-up's answer.
+var messageEarlierReads = map[string]string{"api.loadMessageReplyParent": "", "api.heldV2": "", "api.server.deliveredMessage": "", "api.server.loadMessage": ""}
+
+// messageThreadReason is why a walk up a message's thread finds its root.
+const messageThreadReason = "it walks up in_reply_to from a message an earlier read of the check found (the post's in_reply_to, the path's message or the " +
+	"answer a follow-up goes under); messages_in_reply_to_fkey holds every message the walk reaches, in_reply_to is set once at insert and names an older " +
+	"row, and no write of this server deletes a message, so the walk finds a root wherever its first message stands"
+
+// OneRowInsertTables are the tables the server's INSERT one-row stops insert into, sorted: the
+// stops' reasons hold only while no trigger or rule of these tables can drop the inserted row.
+func OneRowInsertTables() []string {
+	var tables []string
+	for _, statements := range Stops.OneRow {
+		for _, stop := range statements {
+			if stop.Insert != "" && !slices.Contains(tables, stop.Insert) {
+				tables = append(tables, stop.Insert)
+			}
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}
 
 // literalStops are site stops at the refusals of one function literal, named by the function that
 // declares it and the code it makes, since a literal's name holds its line, each with how many of

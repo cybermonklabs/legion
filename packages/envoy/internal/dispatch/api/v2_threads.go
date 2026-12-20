@@ -361,22 +361,35 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 // requireReadMessageV2 is requireMessageV2 for a correction of the message: one of a project its
-// caller does not read answers as a missing one too, before any rule over what the message holds,
-// so a writer that may not read it learns nothing of it, its author included.
+// caller does not read answers as a missing one too (requireCallerReadsV2).
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	if !s.requireMessageV2(w, r, id) {
-		return false
-	}
+	return s.requireMessageV2(w, r, id) &&
+		s.requireCallerReadsV2(w, r, s.projectOfMessage, errorf(apicode.MessageNotFound, "no message has the id %s", id))
+}
+
+// requireReadCommentV2 is requireCommentV2 for a correction of the comment: one of a project its
+// caller does not read answers as a missing one too (requireCallerReadsV2).
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCommentV2(w, r, id) &&
+		s.requireCallerReadsV2(w, r, s.projectOfComment, errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+}
+
+// requireCallerReadsV2 answers whether the caller reads the project of the object the path names,
+// which its route has found, read through project; where it does not, it writes missing, the
+// refusal of an id no object has, before any rule over what the object holds, so a writer that
+// may not read the object learns nothing of it, its author included. An object of no project is
+// read by every caller.
+func (s *server) requireCallerReadsV2(w http.ResponseWriter, r *http.Request, project projectResolver, missing error) bool {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	project, _, err := s.projectOfMessage(r.Context(), s.deps.Store.Pool, r)
-	if err == nil && project != "" {
+	key, _, err := project(r.Context(), s.deps.Store.Pool, r)
+	if err == nil && key != "" {
 		var reads bool
-		if reads, err = s.callerReads(r.Context(), caller, project); err == nil && !reads {
-			err = errorf(apicode.MessageNotFound, "no message has the id %s", id)
+		if reads, err = s.callerReads(r.Context(), caller, key); err == nil && !reads {
+			err = missing
 		}
 	}
 	if err != nil {
@@ -438,7 +451,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
 // (editCommentAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -453,7 +466,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteCommentAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)

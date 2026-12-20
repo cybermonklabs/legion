@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -139,6 +141,17 @@ func declareTargetsReadByJudge(route string) bool {
 // errStepTargetUnreadable is a judge's answer that a target of its step is missing or unreadable
 // to the caller, which judgeStep answers at-call TARGET_NOT_READABLE.
 var errStepTargetUnreadable = errors.New("a target of the step is missing or unreadable to its caller")
+
+// missingRowAtCall is a judge's answer to its read of a row keyed from a row it already read, made
+// as the call's write makes it: the read's pgx.ErrNoRows, which the write answers 404 NOT_FOUND,
+// is atCall, the read named at-call, since the call reads the row again on its own transaction;
+// any other error stands.
+func missingRowAtCall(err error, atCall *ruleAtCall) (*ruleAtCall, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return atCall, nil
+	}
+	return nil, err
+}
 
 // stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
 // targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the

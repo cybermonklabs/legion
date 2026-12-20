@@ -1,0 +1,42 @@
+package api
+
+import (
+	"context"
+	"net/http"
+)
+
+// earlierTitle is the read a judge runs first, which refuses a missing row.
+func earlierTitle(ctx context.Context, key string) error {
+	var title string
+	return rowPool.QueryRow(ctx, "select title from rows where key = $1", key).Scan(&title)
+}
+
+// laterName reads the row earlierTitle reads again, by the same key; a same-read stop that leans
+// on earlierTitle holds it.
+func laterName(ctx context.Context, key string) error {
+	var name string
+	return rowPool.QueryRow(ctx, "select name from rows where key = $1", key).Scan(&name)
+}
+
+func (s *server) handleReread(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, laterName(r.Context(), r.Header.Get("Key")))
+}
+
+// The judge runs the earlier read, so the stop holds on this route.
+func (s *server) judgeReread(input string) (*ruleAtCall, error) {
+	return nil, earlierTitle(context.Background(), input)
+}
+
+func (s *server) handleRereadUnjudged(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, laterName(r.Context(), r.Header.Get("Key")))
+}
+
+// This judge runs no earlier read, so the stop does not hold on this route.
+func (s *server) judgeRereadUnjudged(input string) (*ruleAtCall, error) { return nil, nil }
+
+// The read's error reaches no writer on this route, so the stop needs no earlier read here.
+func (s *server) handleRereadDropped(w http.ResponseWriter, r *http.Request) {
+	_ = laterName(r.Context(), r.Header.Get("Key"))
+}
+
+func (s *server) judgeRereadDropped(input string) (*ruleAtCall, error) { return nil, nil }

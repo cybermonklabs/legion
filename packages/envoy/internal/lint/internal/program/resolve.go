@@ -440,7 +440,9 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // "unfollowed" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
 // "takes code" and "unwraps <type>" its shape, and each census site "refusal literal", "refusal
 // conversion", "refusal var", "tests type", "tests var", "code", "reads" or "access" with what it
-// names, less the module's path, or "leaves <how> <type> <target>" (Package.Leaving). A call is
+// names, less the module's path, "leaves <how> <type> <target>" (Package.Leaving), or "status
+// <what it calls> <reads>" (Package.Writing), and "returns <result> <origins>" where a result that
+// is an error or a code comes from (Package.ReturnedText). A call is
 // "<index> <what it names>"; then, for a call of an interface method or through a variable or
 // field, "-> <what it runs>"; then "after <the calls that can come before it>", "passes <what it
 // is passed>", "hands <what the variables or fields it is handed hold>", "field <the receiver's
@@ -470,6 +472,13 @@ func (p *Program) String() string {
 				}
 			}
 			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], report.ModulePath+"/")+" {"+strings.Join(values, " ")+"}")
+		}
+		for _, sentinel := range pkg.Sentinels {
+			var from []string
+			for _, read := range sentinel.From {
+				from = append(from, pkg.readText(read))
+			}
+			functions = append(functions, "sentinel "+strings.TrimPrefix(pkg.Strings[sentinel.Var], report.ModulePath+"/")+" "+strings.Join(from, " or "))
 		}
 		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, report.ModulePath), "/"), pkg.Declared)
 		if len(pkg.Imports) > 0 {
@@ -614,11 +623,21 @@ func (p *Program) render(fn *Func) string {
 		TestsVar: "tests var", NamesCode: "code", ReadsRows: "reads", CallsAccess: "access",
 	}
 	for _, site := range f.Census {
-		if site.Kind == LeavesError {
+		switch site.Kind {
+		case LeavesError:
 			items = append(items, "leaves "+fn.Package.Leaving(site))
+			continue
+		case WritesStatus:
+			items = append(items, fn.Package.Writing(site))
 			continue
 		}
 		items = append(items, kinds[site.Kind]+" "+strings.TrimPrefix(fn.Package.Strings[site.Name], report.ModulePath+"/"))
+	}
+	for _, returned := range f.Returns {
+		items = append(items, fn.Package.ReturnedText(returned))
+	}
+	for _, variable := range f.Assigns {
+		items = append(items, "changes "+strings.TrimPrefix(fn.Package.Strings[variable], report.ModulePath+"/"))
 	}
 	for index, site := range fn.Calls {
 		name := site.Name
@@ -685,6 +704,13 @@ func (p *Program) render(fn *Func) string {
 		}
 		for _, held := range site.Call.Holds {
 			item += fmt.Sprintf(" holds %d as %d", held.Arg, held.Param)
+		}
+		for _, argument := range site.Call.Errors {
+			var from []string
+			for _, read := range argument.From {
+				from = append(from, fn.Package.readText(read))
+			}
+			item += fmt.Sprintf(" error %d %s", argument.Index, strings.Join(from, " or "))
 		}
 		items = append(items, item)
 	}

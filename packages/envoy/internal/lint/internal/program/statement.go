@@ -1,0 +1,267 @@
+package program
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/constant"
+	"go/types"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// rowStatement reads the statement of the QueryRow that answers expression, a row: its first
+// string argument, where that is a constant (a followed constant) that Postgres's own parser reads
+// as one statement. one reports that the statement answers exactly one row whatever the stored
+// rows hold, so its Scan never answers pgx.ErrNoRows (oneRowStatement); hash is what a one-row
+// stop pins it by (statementHash) where it does not, and the table an INSERT inserts into is kept
+// by it (Sink.inserts). A statement that is no constant or does not parse is neither.
+func (s *Sink) rowStatement(expression ast.Expr) (one bool, hash string) {
+	c := s.statementOf(expression)
+	if c == nil {
+		return false, ""
+	}
+	for _, argument := range c.Args {
+		t, ok := s.info.TypeOf(argument).Underlying().(*types.Basic)
+		if !ok || t.Kind() != types.String {
+			continue
+		}
+		value := s.info.Types[argument].Value
+		if value == nil || value.Kind() != constant.String {
+			return false, ""
+		}
+		one, hash, insert := readStatement(constant.StringVal(value))
+		if insert != "" {
+			if s.inserts == nil {
+				s.inserts = map[string]string{}
+			}
+			s.inserts[hash] = insert
+		}
+		return one, hash
+	}
+	return false, ""
+}
+
+// StatementPin is a statement a one-row stop can pin: its hash (statementHash), and the table an
+// INSERT of it inserts into, empty for a SELECT.
+type StatementPin struct {
+	Hash, Insert string
+}
+
+// RowStatements is each statement of the body's QueryRows on a DatabaseReceivers type or a
+// pgx.BatchResults (rowRead) that a one-row stop can pin, each once, in the body's order, but its
+// function literals': whether the body's own Scan reads the row or a function it hands the row to
+// does, the stop pins the statement in the function that runs it.
+func (s *Sink) RowStatements() []StatementPin {
+	var pins []StatementPin
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if !s.rowRead(x) {
+				return true
+			}
+			if one, hash := s.rowStatement(x); !one && hash != "" && !slices.ContainsFunc(pins, func(each StatementPin) bool { return each.Hash == hash }) {
+				pins = append(pins, StatementPin{Hash: hash, Insert: s.inserts[hash]})
+			}
+		}
+		return true
+	})
+	return pins
+}
+
+// readStatement parses sql as internal/pgmigrate parses a migration, once, into oneRowStatement's
+// answer and, where that is false, statementHash's. A parse that fails or panics answers neither.
+func readStatement(sql string) (one bool, hash, insert string) {
+	if !utf8.ValidString(sql) {
+		return false, "", ""
+	}
+	defer func() {
+		if recover() != nil {
+			one, hash, insert = false, "", ""
+		}
+	}()
+	tree, err := pgquery.Parse(sql)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return false, "", ""
+	}
+	if oneRowStatement(tree.GetStmts()[0].GetStmt()) {
+		return true, "", ""
+	}
+	hash, insert = statementHash(tree)
+	return false, hash, insert
+}
+
+// statementHash is what a one-row stop pins a statement by (capabilitycensus's Census.OneRow): the
+// first 16 hexadecimal digits of the SHA-256 of its parse tree in protobuf's deterministic
+// encoding, with the parser's version and every location cleared. So an edit of the statement
+// changes it, a constant's among them (limit 1 to limit 0), and its spacing, its comments and the
+// case of its keywords do not. It is "" for a statement a one-row stop cannot hold: any but a
+// SELECT and an INSERT ... RETURNING of one VALUES row with no ON CONFLICT, since an UPDATE or a
+// DELETE can match no row, an INSERT ... SELECT can select none, and ON CONFLICT DO NOTHING can
+// insert none. insert is the table such an INSERT inserts into, "<schema>.<table>" where it names
+// a schema.
+func statementHash(tree *pg_query.ParseResult) (hash, insert string) {
+	statement := tree.GetStmts()[0].GetStmt()
+	if into := statement.GetInsertStmt(); into != nil {
+		values := into.GetSelectStmt().GetSelectStmt()
+		if len(into.GetReturningList()) == 0 || into.GetOnConflictClause() != nil || values == nil || len(values.GetValuesLists()) != 1 {
+			return "", ""
+		}
+		insert = into.GetRelation().GetRelname()
+		if schema := into.GetRelation().GetSchemaname(); schema != "" {
+			insert = schema + "." + insert
+		}
+	} else if statement.GetSelectStmt() == nil {
+		return "", ""
+	}
+	tree.Version = 0
+	clearLocations(tree.ProtoReflect())
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(tree)
+	if err != nil {
+		return "", ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:8]), insert
+}
+
+// clearLocations clears each location of message and of the messages it holds: a field named
+// location or ending in _location, and a statement's length.
+func clearLocations(message protoreflect.Message) {
+	message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		name := string(field.Name())
+		switch {
+		case name == "location" || strings.HasSuffix(name, "_location") || name == "stmt_len":
+			message.Clear(field)
+		case field.IsList() && field.Message() != nil:
+			for index := range value.List().Len() {
+				clearLocations(value.List().Get(index).Message())
+			}
+		case !field.IsMap() && field.Message() != nil:
+			clearLocations(value.Message())
+		}
+		return true
+	})
+}
+
+// oneRowStatement reports whether statement is one with no INTO and no locking clause that answers
+// exactly one row: a SELECT with no FROM, WHERE, GROUP BY, HAVING, LIMIT, OFFSET, set operation or
+// WITH whose select list calls no function but the named scalar ones (scalarFunctions) outside a
+// scalar subselect or an exists; or a SELECT with no GROUP BY, HAVING, LIMIT, OFFSET, set
+// operation, window or WITH whose select list holds an aggregate (aggregateFunctions, unqualified
+// or pg_catalog's) and no column reference outside one, the aggregates wrapped in no more than the
+// values scalarExpression admits, whose only functions are the named scalar ones.
+func oneRowStatement(statement *pg_query.Node) bool {
+	selected := statement.GetSelectStmt()
+	if selected == nil || selected.GetIntoClause() != nil || len(selected.GetLockingClause()) > 0 || selected.GetWithClause() != nil ||
+		selected.GetOp() != pg_query.SetOperation_SETOP_NONE || len(selected.GetGroupClause()) > 0 || selected.GetHavingClause() != nil ||
+		selected.GetLimitCount() != nil || selected.GetLimitOffset() != nil || len(selected.GetValuesLists()) > 0 {
+		return false
+	}
+	targets := selected.GetTargetList()
+	if len(targets) == 0 {
+		return false
+	}
+	if len(selected.GetFromClause()) == 0 && selected.GetWhereClause() == nil &&
+		!slices.ContainsFunc(targets, func(target *pg_query.Node) bool { return !scalarExpression(target.GetResTarget().GetVal(), nil) }) {
+		return true
+	}
+	aggregates := false
+	return len(selected.GetWindowClause()) == 0 &&
+		!slices.ContainsFunc(targets, func(target *pg_query.Node) bool {
+			return !scalarExpression(target.GetResTarget().GetVal(), &aggregates)
+		}) &&
+		aggregates
+}
+
+// scalarFunctions are the functions oneRowStatement admits in a select list with no FROM: each
+// answers one value for one call.
+var scalarFunctions = []string{"clock_timestamp", "gen_random_uuid", "hashtext", "now", "pg_advisory_xact_lock", "statement_timestamp", "transaction_timestamp"}
+
+// aggregateFunctions are the aggregates oneRowStatement admits as a whole select list: each answers
+// one row over any rows, none at all among them, with no GROUP BY.
+var aggregateFunctions = []string{"array_agg", "avg", "bool_and", "bool_or", "count", "every", "json_agg", "jsonb_agg", "jsonb_object_agg", "max", "min", "string_agg", "sum"}
+
+// sqlFunctionName is the name of a function call of a statement, and whether its schema is none
+// or pg_catalog.
+func sqlFunctionName(call *pg_query.FuncCall) (string, bool) {
+	var names []string
+	for _, each := range call.GetFuncname() {
+		names = append(names, each.GetString_().GetSval())
+	}
+	switch len(names) {
+	case 1:
+		return names[0], true
+	case 2:
+		return names[1], names[0] == "pg_catalog"
+	}
+	return "", false
+}
+
+// scalarExpression reports whether node answers one value: a constant, a parameter, a cast, an
+// operator, a CASE, COALESCE, GREATEST or LEAST, a NULL test, a value function such as
+// CURRENT_TIMESTAMP, or a call of a named scalar function (scalarFunctions) on such values. With
+// aggregates nil, in a select list with no FROM, a scalar subselect or an exists (any statement in
+// either) is one too. With aggregates given, over a FROM with no GROUP BY, a call of a named
+// aggregate (aggregateCall) is one too, whatever its arguments, and marks aggregates; a subselect
+// is not, since it may read the FROM's columns outside an aggregate.
+func scalarExpression(node *pg_query.Node, aggregates *bool) bool {
+	if node == nil {
+		return true
+	}
+	all := func(nodes []*pg_query.Node) bool {
+		return !slices.ContainsFunc(nodes, func(each *pg_query.Node) bool { return !scalarExpression(each, aggregates) })
+	}
+	switch x := node.GetNode().(type) {
+	case *pg_query.Node_AConst, *pg_query.Node_ParamRef, *pg_query.Node_SqlvalueFunction:
+		return true
+	case *pg_query.Node_TypeCast:
+		return scalarExpression(x.TypeCast.GetArg(), aggregates)
+	case *pg_query.Node_AExpr:
+		return scalarExpression(x.AExpr.GetLexpr(), aggregates) && scalarExpression(x.AExpr.GetRexpr(), aggregates)
+	case *pg_query.Node_BoolExpr:
+		return all(x.BoolExpr.GetArgs())
+	case *pg_query.Node_NullTest:
+		return scalarExpression(x.NullTest.GetArg(), aggregates)
+	case *pg_query.Node_CoalesceExpr:
+		return all(x.CoalesceExpr.GetArgs())
+	case *pg_query.Node_MinMaxExpr:
+		return all(x.MinMaxExpr.GetArgs())
+	case *pg_query.Node_CaseExpr:
+		for _, when := range x.CaseExpr.GetArgs() {
+			if !scalarExpression(when.GetCaseWhen().GetExpr(), aggregates) || !scalarExpression(when.GetCaseWhen().GetResult(), aggregates) {
+				return false
+			}
+		}
+		return scalarExpression(x.CaseExpr.GetArg(), aggregates) && scalarExpression(x.CaseExpr.GetDefresult(), aggregates)
+	case *pg_query.Node_SubLink:
+		kind := x.SubLink.GetSubLinkType()
+		return aggregates == nil && (kind == pg_query.SubLinkType_EXISTS_SUBLINK || kind == pg_query.SubLinkType_EXPR_SUBLINK)
+	case *pg_query.Node_FuncCall:
+		if aggregates != nil && aggregateCall(node) {
+			*aggregates = true
+			return true
+		}
+		name, catalog := sqlFunctionName(x.FuncCall)
+		return catalog && x.FuncCall.GetOver() == nil && slices.Contains(scalarFunctions, name) && all(x.FuncCall.GetArgs())
+	}
+	return false
+}
+
+// aggregateCall reports whether node is a call of a named aggregate (aggregateFunctions),
+// unqualified or pg_catalog's, with no window.
+func aggregateCall(node *pg_query.Node) bool {
+	call := node.GetFuncCall()
+	if call == nil || call.GetOver() != nil {
+		return false
+	}
+	name, catalog := sqlFunctionName(call)
+	return catalog && slices.Contains(aggregateFunctions, name)
+}
