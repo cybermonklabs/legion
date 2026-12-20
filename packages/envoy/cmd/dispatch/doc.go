@@ -199,11 +199,11 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
-// A malformed repository name is stamped read without a failure note.
-// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
+// The delivery reconcile's CI-results repair reports a token lookup failure, a run listing or read
+// it cannot complete, including an oversized response. The App coverage check logs missing project
+// defaults in repositories_without_app and notes a failure on the delivery reconcile's attempt.
 // That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
+// After a completed coverage check, it waits at least delivery.AppCheckInterval before checking again.
 //
 // A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
 // or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at

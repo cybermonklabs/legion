@@ -51,16 +51,13 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
-	// The process's two readers of the listener's CI record bucket, one each so neither's lookup
-	// reaches the other: the merge window reconcile's, which startGitHubLoops gives the reconcile
-	// and which reads the one key a head's identity builds, and the check states settler's, which
-	// the API's dependencies carry (api.Deps.CIRecords) and which reads a head under every case
-	// spelling of its repository's name (cistore.WithSettlerLookup), since the listener keys a
-	// record by the name as each webhook spells it. With NATS off the settler has no reader: each
-	// check a CI job proves reads unknown for read_failed. No pass reads a current head again once
-	// its record expires, so the settler wakes itself at that expiry and publishes the head's state
-	// from what the bucket then holds.
-	windowRecords := cistore.NewClientReader(natsClient)
+	// The check states settler's reader of the listener's CI record bucket, which the API's
+	// dependencies carry (api.Deps.CIRecords) and which reads a head under every case spelling of
+	// its repository's name (cistore.WithSettlerLookup), since the listener keys a record by the name
+	// as each webhook spells it. With NATS off the settler has no reader: each check a CI job proves
+	// reads unknown for read_failed. No pass reads a current head again once its record expires, so
+	// the settler wakes itself at that expiry and publishes the head's state from what the bucket
+	// then holds.
 	if natsClient != nil {
 		built.CIRecords = cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
 		built.CheckStatesCurrentHeadExpiry = true
@@ -86,6 +83,5 @@ func (startup *startupState) buildAppContext() bool {
 	// Boot pass (unleased).
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
-	startup.windowRecords = windowRecords
 	return true
 }
