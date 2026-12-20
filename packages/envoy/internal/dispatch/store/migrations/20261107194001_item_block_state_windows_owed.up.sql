@@ -64,8 +64,8 @@
 -- build over no row: the ALTERs rewrite nothing (3.7 ms each, measured on 511,595 rows) and
 -- each index is partial on a column that is null in every row, so it is built empty. The whole
 -- migration is under a second at that size. The tables are small besides: 81 MB at 511,595
--- rows, of which 62 MB heap and 19 MB indexes, far under the census's 1 GiB limit, and
--- production holds about a tenth of that count.
+-- rows, of which 62 MB heap and 19 MB indexes; production then held about a tenth of that count.
+-- replaces: 20261107194001_item_block_state_windows_owed.up.sql sha256:1a6fc04bb8c1e1cce8eb67a4c62ac2380a36c0b4cd002db82388ef1e0554b1dc
 alter table comment_block_state add column windows_owed_at timestamptz;
 alter table message_block_state add column windows_owed_at timestamptz;
 alter table ask_block_state add column windows_owed_at timestamptz;

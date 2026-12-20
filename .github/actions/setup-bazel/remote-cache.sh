@@ -200,6 +200,18 @@ start() {
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
   # failed, Bazel rejects every later remote call of the command.
+  # Each Bazel command holds at most 100 calls to the cache at once: one connection
+  # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
+  # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
+  # default of 100 connections lets a command hold 10,000, and its input prefetcher
+  # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
+  # bazel-remote keeps buffers for each blob read in flight (server.(*grpcServer).Read: a read buffer
+  # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
+  # of the arm64 probe runs; a local load of 2,000 reads in flight of 1.5 MB blobs took it to about
+  # 8 GiB, and 100 reads to 1.1 to 1.2 GiB. On 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64
+  # legs that swapped and lost their runner (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
+  # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
+  # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
@@ -213,6 +225,8 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
+    echo "common --remote_max_connections=1"
+    echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"
   trap - EXIT
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"

@@ -1,4 +1,7 @@
 -- 20261128205540_graph_supertags_plan_task_owner.up.sql
+-- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:632763163a4558f5cf7649f4ad2ccf1ac2697c07f4f3ac98d74159c325b3514a
+-- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:ecdc2eb242295b8640755670d748a0dfdafcc98935219b994060cb473344a828
+-- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:83795bd5bb0c8ccef9b64addbe6cffad6407dd6e09439774dec21e9b80a2d67a
 --
 -- The block schema moves to version 8. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fifth attribute, `owner`, a `string` declared after `parent` that a build reads from version 8
@@ -13,18 +16,10 @@
 -- (20261109051232). Without this one a binary built for version 8 installs version 7, whose
 -- `plan_task` declares no `owner`, so a plan that holds one is a document this build cannot read.
 --
--- It sorts above 20261125125703_btree_gin, as 20261127114415 does and for the same reason: a
--- pending `create extension` takes the census's size exemptions from every later pending
--- migration, and this migration needs them, so it needs a store where 20261125125703 is applied
--- already. That migration's release note requires its release (from legion-envoy-v35.4.0) to be
--- applied before any release that holds a later migration, so the store this release meets has it.
---
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes the node and its tuples as literal rows, with no `on
--- conflict`, and each block type's supertag node by an update of its primary key to a literal.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- It is written after the store's backfill, as 20261123080000 is, and writes the node and its
+-- tuples as literal rows, with no `on conflict`, and each block type's supertag node by an update
+-- of its primary key to a literal. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
+-- runs this file after a backfill and holds the resulting schema to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -55,12 +50,14 @@
 -- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from the earlier type
 -- migrations'.
+--
+-- Apply `20261127114415` first; this file advances the schema it leaves at version 7.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 8,
 -- "creatable_since": 9}`, with its name, its store name and its position beside it. `owner` is
 -- the name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place among the type's
+-- (pmdoc/schemanodes.StoreName). The position is its place among the type's
 -- attributes, counted from 0: serves, needs, steps and parent hold 0 to 3, so owner holds 4.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/owner', 'attribute', 'project', 'live',

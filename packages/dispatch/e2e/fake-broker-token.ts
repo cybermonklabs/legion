@@ -30,6 +30,14 @@ export function fakeBrokerToken(answer: FakeIntrospection): string {
   return fakeBrokerTokenPrefix + Buffer.from(JSON.stringify(answer)).toString("base64url");
 }
 
+/** RFC 7638's thumbprint of a P-256 key, which is what a token's `jkt` binds it to: the SHA-256 of
+ *  the key's required public members, in lexicographic order. */
+export async function jwkThumbprint(jwk: JsonWebKey): Promise<string> {
+  const members = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(members));
+  return Buffer.from(new Uint8Array(digest)).toString("base64url");
+}
+
 /** What the fake answers for `token`: the answer it carries, or not live for a token of any other
  *  shape, as a token the broker never issued is. */
 export function fakeBrokerAnswer(token: string): FakeIntrospection {
