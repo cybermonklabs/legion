@@ -14,8 +14,10 @@
 # failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
 # with why. A planning fault, targets planted failed or skipped on each route whose ci-ok judges
 # the run (merge groups, the merge bot's staging push, a pull request whose gate tests, the
-# scheduled run, a full dispatch of main and the train), starts no test job and starts a ci-ok
-# whose verdict fails. The same
+# scheduled run, a full dispatch of main and the train, and their re-run, daily and pull-request
+# event variants), starts no test job and starts a ci-ok whose verdict fails; on a named or release
+# dispatch, which starts no ci-ok, it starts no test job, a failed targets fails the run, and
+# targets' own `if:` starts it, so no run there has every job skipped, a pass. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -285,6 +287,8 @@ CASES = [
          inputs={"two-builds-previous": "legion-envoy-v1.2.2"}, refusal="cannot ride the train"),
     Case("a job on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
          inputs={"job": "test-arm64"}, refusal="is the train, which starts every job"),
+    Case("test-browser on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
+         inputs={"job": "test-browser"}, refusal="is the train, which starts every job"),
     Case("force-march by another actor naming nothing", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="someone", refusal="who does not drive the train, must name a job"),
     Case("force-march by another actor with a release", "workflow_dispatch", "refs/heads/force-march/train-1",
@@ -312,6 +316,39 @@ CASES = [
 PLANNING_FAULTS = [(name, targets) for name in ("merge group", "merge bot staging push", "pull request", "schedule",
                                                 "bypass check's dispatch of main", "train by sjawhar")
                    for targets in ("failure", "skipped")]
+
+# The variants of PLANNING_FAULTS' fixtures, which reach the test jobs and ci-ok through the same
+# branch of each `if:`: a merge group's and the merge bot's re-run attempts, the train's re-run and
+# its run with daily-comparison, and a pull request's other push and merge-window events.
+PLANNING_FAULT_VARIANTS = [(name, targets) for name in (
+    "merge group re-run", "merge bot staging push re-run", "train re-run by sjawhar-agent[bot]",
+    "train with daily-comparison", "pull request opened", "pull request ready for review",
+    f"pull request labeled {HELD}", f"pull request unlabeled {HELD}")
+    for targets in ("failure", "skipped")]
+# The admitted routes whose ci-ok does not start, each the fixture of a case above: every named
+# dispatch and both releases. After a planning fault no test job may start. A failed targets fails
+# the run; a run whose every job skipped concludes skipped, which GitHub counts as a pass, so
+# targets' own `if:` must start it on each of them, and only a planted skip reaches that run.
+UNJUDGED_FAULTS = [(name, targets) for name in (
+    "named test-arm64 on a branch", "named test-browser on a branch", "named test-x86_64 on a branch",
+    "named job on main", "named job on a force-march ref by another actor", "named test-arm64 with daily-comparison",
+    "release at a tag", "release on a branch")
+    for targets in ("failure", "skipped")]
+
+
+def unguarded(job, branch):
+    """ci.yaml with one branch of `job`'s `if:` (` || <condition>`, one way the job starts) outside
+    the job's `needs.targets.result == 'success'`, which still guards every other branch: so the
+    job starts on that branch whatever targets did."""
+    document = load(CI_TEXT)
+    condition = document["jobs"][job]["if"]
+    guard, routes = "needs.targets.result == 'success' && ", "needs.gate.outputs.tests != 'none' && ("
+    for part in (guard, routes, branch):
+        if condition.count(part) != 1:
+            raise AssertionError(f"{job}'s if: holds {part!r} {condition.count(part)} times, not once")
+    condition = condition.replace(guard, "").replace(branch, "").replace(routes, routes + guard + "(")
+    document["jobs"][job]["if"] = condition.removesuffix(") }}") + ")" + branch + ") }}"
+    return document
 
 
 def mismatches(document, case):
@@ -1656,6 +1693,115 @@ class Verdict(unittest.TestCase):
                     faults = self.planning_fault_faults(document, cases[name], targets, blind)
                     self.assertEqual(len(faults), 1, faults)
                     self.assertTrue(faults[0].startswith(f"ci-ok's verdict after targets ended {targets} exits 1"), faults)
+
+    def test_a_planning_fault_on_a_variant_starts_no_test_job_and_fails_ci_ok(self):
+        document = load(CI_TEXT)
+        cases = {case.name: case for case in CASES}
+        for name, targets in PLANNING_FAULT_VARIANTS:
+            with self.subTest(case=name, targets=targets):
+                self.assertEqual(self.planning_fault_faults(document, cases[name], targets), [])
+        # The controls of PLANNING_FAULTS, on each variant: a test job whose `if:` drops targets'
+        # success starts and is named; ci-ok without its status function does not start; a judge
+        # that passes a skipped job whatever targets did passes a skipped targets, but on the merge
+        # bot's re-run, whose private-names skipped; a judge that leaves targets out fails without
+        # naming it.
+        for job in TEST_JOBS:
+            head = f"  {job}:\n    needs: [gate, targets]\n    if: ${{{{ !cancelled() && "
+            broken = mutate((head + "needs.targets.result == 'success' && ", head))
+            for name, targets in PLANNING_FAULT_VARIANTS:
+                with self.subTest(control=job, case=name, targets=targets):
+                    self.assertEqual(self.planning_fault_faults(broken, cases[name], targets),
+                                     [f"{job} starts after targets ended {targets}"])
+        broken = mutate((self.JOB_IF, "${{ !(github.event.label.name"))
+        lenient = self.broken(' or $targets != "success"', "")
+        blind = self.broken('select(.key != "private-names")', 'select(.key != "private-names" and .key != "targets")')
+        for name, targets in PLANNING_FAULT_VARIANTS:
+            with self.subTest(control="ci-ok", case=name, targets=targets):
+                self.assertEqual(self.planning_fault_faults(broken, cases[name], targets),
+                                 [f"ci-ok does not start after targets ended {targets}"])
+                if targets == "skipped":
+                    faults = self.planning_fault_faults(document, cases[name], targets, lenient)
+                    self.assertEqual(len(faults), 1, faults)
+                    exits = 1 if cases[name].bot else 0
+                    self.assertTrue(faults[0].startswith(f"ci-ok's verdict after targets ended skipped exits {exits}"), faults)
+                faults = self.planning_fault_faults(document, cases[name], targets, blind)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertTrue(faults[0].startswith(f"ci-ok's verdict after targets ended {targets} exits 1"), faults)
+
+    def unjudged_fault_faults(self, document, case, targets):
+        """What a run of a route whose ci-ok does not start does wrong after targets ended `targets`,
+        as text lines: each test job its `if:` starts, else a ci-ok that starts, else after a failed
+        targets a run that does not fail, with no failed job that fails it (a job with
+        continue-on-error fails no run), and after a skipped targets a targets whose own `if:` skips
+        it on this route. A run whose every job skipped concludes skipped, which GitHub counts as a
+        pass, so on these routes a skipped targets must be one only a test plants."""
+        results = started(document, case, False, planted={"targets": targets})
+        faults = [f"{job} starts after targets ended {targets}" for job in TEST_JOBS if results[job] != "skipped"]
+        if faults:
+            return faults
+        if results["ci-ok"] != "skipped":
+            return [f"ci-ok starts after targets ended {targets}, on a route listed as starting none"]
+        if targets == "failure":
+            failing = [name for name, result in results.items()
+                       if result == "failure" and document["jobs"][name].get("continue-on-error") is not True]
+            return [] if failing else ["the run does not fail after targets ended failure: no failed job fails it"]
+        if not runs(document["jobs"]["targets"], Evaluator(case.context(document)), case.name):
+            return ["targets' own if: skips it here, so the run's every job skips and the run concludes skipped"]
+        return []
+
+    def test_a_planning_fault_on_a_route_without_ci_ok_starts_no_test_job_and_fails_the_run(self):
+        document = load(CI_TEXT)
+        cases = {case.name: case for case in CASES}
+        for name, targets in UNJUDGED_FAULTS:
+            with self.subTest(case=name, targets=targets):
+                self.assertEqual(self.unjudged_fault_faults(document, cases[name], targets), [])
+        # The controls. One branch of a test job's `if:` outside targets' success: the job's named
+        # dispatch, and test-x86_64's release. The job then starts on each case of that branch, and
+        # is named; the other cases, and PLANNING_FAULTS, which name no job, still pass.
+        controls = [(job, f" || inputs.job == '{job}'", {name for name, _ in UNJUDGED_FAULTS if cases[name].job == job})
+                    for job in TEST_JOBS]
+        controls.append(("test-x86_64", " || (inputs.two-builds-previous != '' && inputs.job == '')",
+                         {name for name, _ in UNJUDGED_FAULTS if cases[name].route == "release"}))
+        for job, branch, hit in controls:
+            self.assertTrue(hit, branch)
+            broken = unguarded(job, branch)
+            for name, targets in UNJUDGED_FAULTS:
+                with self.subTest(control=job + branch, case=name, targets=targets):
+                    self.assertEqual(self.unjudged_fault_faults(broken, cases[name], targets),
+                                     [f"{job} starts after targets ended {targets}"] if name in hit else [])
+            for name, targets in PLANNING_FAULTS:
+                with self.subTest(control=job + branch, kept=name, targets=targets):
+                    self.assertEqual(self.planning_fault_faults(broken, cases[name], targets), [])
+        # A refused dispatch that names test-browser starts it once its named branch is outside the
+        # guard, since a refusal fails targets.
+        refused = cases["test-browser on the train"]
+        self.assertEqual(mismatches(document, refused), [])
+        self.assertIn("a refused route starts work jobs ['test-browser']",
+                      mismatches(unguarded("test-browser", " || inputs.job == 'test-browser'"), refused))
+        # A ci-ok that starts on every dispatch, a targets whose failure fails no run, and a targets
+        # that skips itself on a dispatch are each named on every case they reach.
+        judged, continuing, skipping = load(CI_TEXT), load(CI_TEXT), load(CI_TEXT)
+        judged["jobs"]["ci-ok"]["if"] = "${{ !cancelled() }}"
+        continuing["jobs"]["targets"]["continue-on-error"] = True
+        skipping["jobs"]["targets"]["if"] = f"github.event_name != 'workflow_dispatch' && ({skipping['jobs']['targets']['if']})"
+        for name, targets in UNJUDGED_FAULTS:
+            with self.subTest(control="ci-ok, targets", case=name, targets=targets):
+                self.assertEqual(self.unjudged_fault_faults(judged, cases[name], targets),
+                                 [f"ci-ok starts after targets ended {targets}, on a route listed as starting none"])
+                self.assertEqual(self.unjudged_fault_faults(continuing, cases[name], targets), [] if targets == "skipped" else
+                                 ["the run does not fail after targets ended failure: no failed job fails it"])
+                self.assertEqual(self.unjudged_fault_faults(skipping, cases[name], targets), [] if targets == "failure" else
+                                 ["targets' own if: skips it here, so the run's every job skips and the run concludes skipped"])
+
+    def test_every_admitted_case_has_its_planning_faults(self):
+        # Every admitted case but a draft and another label's run, whose targets skips itself by its
+        # own `if:`, is planted failed and skipped in exactly one of the three lists, so a new
+        # admitted case is planted too.
+        lists = (PLANNING_FAULTS, PLANNING_FAULT_VARIANTS, UNJUDGED_FAULTS)
+        planted = [(name, targets) for faults in lists for name, targets in faults]
+        self.assertEqual(len(planted), len(set(planted)))
+        admitted = {case.name for case in CASES if not case.refusal and not case.draft and not case.other_label}
+        self.assertEqual(set(planted), {(name, targets) for name in admitted for targets in ("failure", "skipped")})
 
     def test_only_a_pass_of_the_untouched_step_admits_a_failed_test_job(self):
         every = {name: "success" for name in EVERY_JOB - {"ci-ok"}}
