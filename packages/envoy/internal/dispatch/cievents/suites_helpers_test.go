@@ -345,8 +345,8 @@ func number(t *testing.T, value any) int64 {
 
 // fed is how feedFixture stores a fixture.
 type fed struct {
-	attempts int                       // the newest attempt n; workflow-run attempts 1 to n are stored
-	runs     func(id int64) bool       // which of the all listing's runs are stored; nil for every one
+	attempts int                        // the newest attempt n; workflow-run attempts 1 to n are stored
+	runs     func(id int64) bool        // which of the all listing's runs are stored; nil for every one
 	place    func(id int64) (int, bool) // the attempt a job row places run id in; nil for none
 }
 
