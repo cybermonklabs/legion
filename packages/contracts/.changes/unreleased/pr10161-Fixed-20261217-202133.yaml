@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The `dispatch result`, `dispatch results` and document-writing tool descriptions, and the v1 and v2 markdown round-trip and v1 results OpenAPI entries, say that a check''s `ci_check` cannot name `merge-bot` or `merge-window`: Dispatch refuses such a block with 400 INVALID_CI_CHECK, since those runs prove no check.'
+time: 2026-12-17T20:21:33.737123494Z
+custom:
+    Issue: pr10161

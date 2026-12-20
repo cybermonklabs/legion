@@ -23,11 +23,24 @@ import (
 // testTransitionToken is the shared Dispatch token dispatch_token_transition_file holds.
 const testTransitionToken = "shared-transition-token-3a9f"
 
-// dispatchBearer is a deployment before the setting: Dispatch with the shared bearer, its pods
-// enrolled with the secrets broker and carrying no exchange identity.
-func dispatchBearer(o *Options) {
+// builtBeforeTheBroker is a deployment whose pods a daemon of a release before dispatch_token_broker
+// built: enrolled with the secrets broker and carrying no exchange identity. Such a daemon handed
+// each launch the shared bearer, which no daemon of this release holds, so the runtime that builds
+// them here configures no Dispatch at all; what its launches were told is not what the tests of a
+// kept pod read, which is what a launch of the daemon restarted over the pod carries.
+func builtBeforeTheBroker(o *Options) {
 	o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour}
-	o.DispatchURL, o.Dispatch = testDispatchURL, DispatchCredential{Bearer: "dispatch-bearer"}
+	o.DispatchURL, o.Dispatch = "", DispatchCredential{}
+}
+
+// brokerDispatchFor is the Dispatch a daemon under agentSecrets configures: dispatch_token_broker
+// where the block names an exchange audience, as every daemon that writes Dispatch is, and no
+// Dispatch at all where it names none, since the broker needs the audience.
+func brokerDispatchFor(agentSecrets *AgentSecrets) (string, DispatchCredential) {
+	if agentSecrets == nil || agentSecrets.ExchangeAudience == "" {
+		return "", DispatchCredential{}
+	}
+	return testDispatchURL, DispatchCredential{Broker: true}
 }
 
 // dispatchBroker is the same deployment with dispatch_token_broker on, beside the exchange
@@ -101,7 +114,7 @@ func TestNoDispatchBearerIsHandedOutWithTheBrokerKey(t *testing.T) {
 // replaces the pod.
 func TestAKeptPodWithoutTheExchangeIdentityGetsTheTransitionToken(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(dispatchBearer))
+	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, dispatchBroker(testTransitionToken))
 	next := resumeTester(t, g, r2, loc)
@@ -167,7 +180,7 @@ func TestAPodWithTheExchangeIdentityNeverGetsTheTransitionToken(t *testing.T) {
 // records one.
 func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(dispatchBearer))
+	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, dispatchBroker(""))
 	starts := func() int {
@@ -233,7 +246,7 @@ func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
 // DISPATCH_TOKEN_BROKER=1 (dispatch://INFRA-4425 R4).
 func TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(dispatchBearer))
+	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, dispatchBroker(""))
 	spec := workerSpec(t)
@@ -277,7 +290,7 @@ func TestTheControllerLaunchCarriesNoDispatchToken(t *testing.T) {
 		wantNoDispatchToken(t, "the controller's launch", lastStart(t, g, controllerToken))
 	})
 	t.Run("a pod built before the setting", func(t *testing.T) {
-		g := newRig(t, nil, withOptions(dispatchBearer))
+		g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 		spec := controllerSpec(t)
 		loc := g.spawn(spec)
 		r2 := secondRuntime(t, g, dispatchBroker(""))()
