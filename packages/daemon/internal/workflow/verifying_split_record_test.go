@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -125,6 +126,73 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 	}
 	if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after the settle held r the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+	}
+}
+
+// The close of a member of a lingering tree on its checks (closeOnChecks where record.TreeLingers
+// holds) is closeLingeringMember. From the hold (heldWhileVerifying: m verifies, a passed and r
+// running, both held for the verifying, the issue in verifying), that close must write the issue
+// done, status done, as the close of a tree that does not linger does. The fault it catches is
+// review 11141's deep F4 on a6fbccf5: the close moved m alone, so the own state the move reads from
+// every task (ownStateAfter) found r running and fell to none, and the issue was written at r's
+// phase, testing, over the done it had just written. The control is the same close with r passed.
+// The probe calls the close in the walk's own transaction and reads the issue it writes there.
+func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{true, false} {
+		name := "r held running for the verifying"
+		if !held {
+			name = "control: r passed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, gen := heldWhileVerifying(t)
+			if !held {
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'passed', step_wait = '', step_wait_since = null
+						where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
+					return err
+				})
+				standAsRows(t, rig.pool, waitRoot)
+			}
+			if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
+				t.Fatalf("before the close the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+			}
+			var closed record.Issue
+			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
+				if err != nil || issue == nil {
+					return fmt.Errorf("read %s: %v", waitRoot, err)
+				}
+				s, err := rig.engine.mergingScope(ctx, tx, *issue)
+				if err != nil {
+					return err
+				}
+				at := s.at()
+				row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
+				if !ok {
+					return fmt.Errorf("close %s: its table holds no row out of %s", waitRoot, at)
+				}
+				if err := rig.engine.closeLingeringMember(ctx, tx, s, row); err != nil {
+					return err
+				}
+				after, err := rig.engine.store.Issue(ctx, tx, waitRoot)
+				if err != nil || after == nil {
+					return fmt.Errorf("read %s after the close: %v", waitRoot, err)
+				}
+				closed = *after
+				return nil
+			})
+			if closed.Phase != phase.Done || closed.Status != "done" {
+				t.Errorf("the lingering close wrote the issue at %s with status %q and own state %q; want done, status done",
+					closed.Phase, closed.Status, closed.OwnState)
+			}
+			for id, task := range tasksOf(t, rig.pool, rig.engine, waitRoot) {
+				if task.StepWait != record.StepWaitNone {
+					t.Errorf("after the lingering close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)
+				}
+			}
+		})
 	}
 }
 
