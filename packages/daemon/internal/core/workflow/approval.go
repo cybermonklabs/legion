@@ -290,15 +290,21 @@ func resetBy(e ownEvent) (why string, testing bool, ok bool) {
 // where the task stands at its merge, runs the first of the joined reruns again in place, whether or
 // not that first place moved (A6, LEGION's Q2, Q3, Q9 and points 1-3 of 23:31Z; Main's ruling of
 // 2026-12-20 06:16Z on the stall CHECK's S3OnMain found: a reset that owed nothing while a rerun ran
-// left no step that could move the task), and the merger is told to hold (A8). A reset moves no work
-// back (R13: "That step runs again at the new head while the task stays at its merge"). An approval
-// that reads no is left as it is.
+// left no step that could move the task), and the merger is told to hold (A8). The reruns join only
+// a task standing at its merge, as resetOn's branch for an approval that already reads no requires
+// (CHECK's S3OnMain finding of 2026-12-20 17:21Z, joining_gains_reruns): a task that left its merge
+// to wait for its join runs its steps again from its first attesting place, so reruns joined there
+// would run the same steps a second time once it is back at its merge. A reset moves no work back
+// (R13: "That step runs again at the new head while the task stays at its merge"). An approval that
+// reads no is left as it is.
 func (st *stepping) resetApproval(ti int, why string, stale []int64, newCommit bool) {
 	if !st.s.PullRequest.Approval.Yes {
 		return
 	}
 	st.s.PullRequest.Approval.Yes, st.s.PullRequest.ResetWhy = false, why
-	st.rerunAgain(ti, why, stale, newCommit)
+	if standing(st.s.Tasks[ti]) == Merging {
+		st.rerunAgain(ti, why, stale, newCommit)
+	}
 }
 
 // rerunAgain joins the steps of stale to the reruns of the task at ti, withdraws the reruns' starts
