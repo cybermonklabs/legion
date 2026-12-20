@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recoveryPoint is the state a keyed message, broadcast, comment, upload, definition or status change
-// commits with its write. The route's writer and readers use the same T, fixed by bindRecoveryRoute.
+// recoveryPoint is the state a keyed message, broadcast, comment, upload, definition, status change
+// or Legion outage write commits with its write. The route's writer and readers use the same T,
+// fixed by bindRecoveryRoute.
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 // recoveryHandle owns the stored shape of T. The route binding supplies it to the writer and

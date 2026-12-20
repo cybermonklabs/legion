@@ -503,6 +503,13 @@ type routeRow struct {
 	RefusesClosedOwner bool
 	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
 	NoRequestKey bool
+	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
+	// one project, so the project check (withinProjectScope) answers before the handler: a key of
+	// no project is 403 PROJECT_SCOPE, never 404, and the route answers an existing project's key
+	// of another project with that same refusal, byte for byte, so its answer says nothing of
+	// which keys exist. The route tour holds such a route to that (TestV2RouteTour,
+	// missing-objects); a route without it is held to a 404 for a missing object.
+	ProjectScopedCallers bool
 	// Recovery supplies both the writer and the readers for a keyed recovery point.
 	Recovery recoveryRoute
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue

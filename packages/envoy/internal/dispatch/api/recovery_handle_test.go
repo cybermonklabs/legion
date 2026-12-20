@@ -131,6 +131,7 @@ func TestEveryRouteThatKeepsARecoveryPointTakesItsWriterAndReaderFromOneBinding(
 		"POST /api/v2/issues/{key}/comments":         false,
 		"POST /api/v2/issues/{key}/messages":         false,
 		"POST /api/v2/projects/{key}/artifacts":      false,
+		"POST /api/v2/projects/{key}/legion-outages": false,
 		"PATCH /api/v2/issues/{key}":                 true,
 	}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
