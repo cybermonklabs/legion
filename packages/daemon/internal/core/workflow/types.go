@@ -187,6 +187,10 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// GroupReports is what the task keeps of the reports of the steps of a join that have
+	// reported, in place order. A group's members each report on one head, and the group moves
+	// once when every member has reported (record.PlanTask.JoinReported, JoinReturnTo).
+	GroupReports []GroupReport
 }
 
 type LineStep struct {
@@ -199,6 +203,10 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
+	// Together says this step runs together with the step before it, as the stored
+	// plan_steps.together says. A group is a step with Together false and every later step with
+	// Together true; a task's first step is never Together, which the store's own constraint keeps.
+	Together bool
 }
 
 type Run struct {
@@ -214,6 +222,9 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	// StartHead is the head this run started at, which a report of this run that names no commit
+	// is of. A group settles only where every member's report is of one head.
+	StartHead string
 }
 
 type Row struct {
@@ -538,6 +549,25 @@ type Owe struct {
 	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
 	// reconstructing its pull selection, first-start flag, task and readmission.
 	FromAgentWait bool
+	// GroupReports is every report the group has taken, carried with the move the group makes, so
+	// one move back gives the next task every member's report.
+	GroupReports []GroupReport
+}
+
+// GroupReport is one member's report of the head on which its group's run started: where it stands,
+// the head it read, its verdict, the step it names to return to where it names one, and the record
+// of the report itself.
+type GroupReport struct {
+	Place    int64
+	Head     string
+	Verdict  string
+	ReturnTo int64
+	Report   string
+	Role     string
+	Record   string
+	Version  int64
+	Session  string
+	Summary  string
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
