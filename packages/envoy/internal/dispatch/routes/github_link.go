@@ -307,8 +307,9 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 // While a release rolls out, an older build that has no completion route answers the POST with
 // writeNoRoute's 404, before any handler runs. The page cannot be reloaded for another try, since
 // the fragment is gone, so the script sends that same POST again as every page request does
-// (cmd/dispatch/README.md, "Two builds at once", Routes): after each of the contracts' waits
-// (contracts.NoRouteRetryDelaysMS), each jittered by a quarter, and then says a release is in
+// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", Routes): after
+// each of the contracts' waits (contracts.NoRouteRetryDelaysMS), each jittered by a quarter, and
+// then says a release is in
 // progress in the contracts' words (contracts.NoRouteRollingReleaseMessage). Every other answer
 // ends the page's attempt; one that says the link may have been recorded
 // (GITHUB_LINK_OUTCOME_UNKNOWN) is shown as itself, not as a refusal.

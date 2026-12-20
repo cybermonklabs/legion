@@ -18,8 +18,9 @@
 -- The index bounds a repository's ended heads by time (mergebot.Store.OutcomesBetween).
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations").
+-- neither reads nor writes it, so it rolls beside this one
+-- (packages/envoy/internal/dispatch/store/README.md, "Rolling releases").
+-- replaces: 20261207200415_merge_bot_outcomes.up.sql sha256:d60ced15125790e9595dcf525cbd9a58ad2c091dda5b2d5914f7e8cc00be0f47
 create table merge_bot_outcomes (
     repo text not null,
     -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
