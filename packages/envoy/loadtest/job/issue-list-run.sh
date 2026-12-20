@@ -2263,6 +2263,28 @@ run_v2_explain() {
   finish 0
 }
 
+# run_sql_explain: a scratch measurement, never merged: v2-explain's setup and seed with the fills
+# done, a reset onto a fresh clone of the seeded template, then each file of scratch-sql/ on it.
+run_sql_explain() {
+  local f name rc=0
+  load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
+  fills_done "${fills_v2[@]}"
+  logged sql-reset "$lt/stack.sh" reset "$out/sql-dispatch.log" || fail "stack.sh reset before the SQL failed (sql-reset.log)"
+  mkdir -p "$out/sql"
+  stack_psql dispatch -c 'select version()' -c 'show lc_collate' >"$out/sql/database.txt" || fail "could not read the stack's database"
+  for f in "$src/packages/envoy/loadtest/job/scratch-sql"/*.sql; do
+    name=$(basename -- "$f" .sql)
+    stack_psql dispatch -f "$f" >"$out/sql/$name.out" 2>"$out/sql/$name.err" || {
+      rc=1
+      note "sql: $name failed: $(tail -n 1 "$out/sql/$name.err")"
+    }
+  done
+  tar -C "$out" -czf "$out/sql.tgz" sql
+  upload "$out/sql.tgz"
+  ((rc == 0)) || finish 4 "a file of scratch-sql failed (sql.tgz)"
+  finish 0
+}
+
 # ---- v2-tenfold --------------------------------------------------------------------------------
 
 # v2_total_pages is how many pages of a form paged by offset the totals read at most (the check's
@@ -3784,7 +3806,7 @@ upload "$out/run.txt"
 case $mode in
   load) run_load ;;
   heap-only) run_heap_only ;;
-  v2-explain) run_v2_explain ;;
+  v2-explain) run_sql_explain ;;
   v2-tenfold) run_v2_tenfold ;;
   check-stream) run_check_stream ;;
   v1-same) run_v1_same ;;
