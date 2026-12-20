@@ -62,6 +62,7 @@ var censusTrafficSeriesRows = []metricstest.Row{
 	{Name: "envoy_roles_held"},
 	{Name: "envoy_session_starts_total"},
 	{Name: "envoy_session_ends_total"},
+	{Name: "envoy_session_unanswered_writes_total"},
 	{Name: "envoy_session_topics"},
 	{Name: "envoy_session_topics_max"},
 	{Name: "envoy_role_sends_total"},

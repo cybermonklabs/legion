@@ -249,6 +249,7 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		if nativeErr == nil {
 			r.lifecycle.ended(EndReaped)
 		}
+		r.lifecycle.unansweredWrite(EndReaped, nativeErr)
 		return result, nativeErr
 	})
 	if !answered {

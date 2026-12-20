@@ -71,6 +71,16 @@ func (r *ReplyHoldRelay) Drop() {
 	r.mu.Unlock()
 }
 
+// HoldSubject holds, from now on, the answers to the request publishes on subject in place of the
+// subject the relay held until now; an empty subject holds none. A relay started with the empty
+// subject holds nothing until a test arms one, so the client's earlier requests on that subject are
+// answered. Answers already held stay held until Release delivers them or Drop discards them.
+func (r *ReplyHoldRelay) HoldSubject(subject string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.subject = subject
+}
+
 func (r *ReplyHoldRelay) intercept(link *protocolLink, toServer bool, frame protocolFrame) bool {
 	if len(frame.payload) == 0 {
 		return true

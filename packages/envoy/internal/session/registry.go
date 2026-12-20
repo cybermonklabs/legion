@@ -1352,8 +1352,10 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // can forget the stamp and no gap-only rewrite can hide an older build's write.
 //
 // starts is true only for a registration whose winning prior read found no registration. Other
-// callers pass false. Accounting runs beside the successful native Update, not its caller's
-// bounded wait, so a late native success still counts once without changing that caller's answer.
+// callers pass false. Such a write counts once, in its native call's closure when that call ends and
+// not after its caller's bounded wait, whatever that caller answers: a start when the bucket
+// answered it as landed, and an unanswered start when its answer left that unknown
+// (LifecycleCounts.unansweredWrite).
 //
 // The stop rule of every caller: a conditional write loses to a write that landed, which is
 // another writer's progress, or to a read that a copy of a replicated bucket answered a write
@@ -1379,8 +1381,11 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 			defer func() { settled(nativeErr) }()
 		}
 		at, nativeErr = kv.UpdateWithin(ctx, sessionID, buf, revision)
-		if nativeErr == nil && starts {
-			r.lifecycle.started()
+		if starts {
+			if nativeErr == nil {
+				r.lifecycle.started()
+			}
+			r.lifecycle.unansweredWrite(UnansweredStart, nativeErr)
 		}
 		return at, nativeErr
 	})

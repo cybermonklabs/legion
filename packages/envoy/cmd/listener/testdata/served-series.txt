@@ -89,6 +89,7 @@
 # TYPE envoy_session_starts_total counter
 # TYPE envoy_session_topics histogram
 # TYPE envoy_session_topics_max gauge
+# TYPE envoy_session_unanswered_writes_total counter
 # TYPE envoy_sessions_reaped_total counter
 # TYPE envoy_sessions_without_consumer gauge
 # TYPE envoy_stopped_interests gauge

@@ -42,9 +42,14 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 			defer func() { settled(nativeErr) }()
 		}
 		removed, nativeErr = kv.DeleteAtRead(ctx, sessionID)
-		if nativeErr == nil && removed.Kind == bus.LeaderPut {
+		// The delete's own leader read decides whether it was sent against a registration;
+		// DeleteAtRead answers that read beside the delete's error.
+		if removed.Kind == bus.LeaderPut {
 			if _, decodeErr := DecodeEntry(sessionID, removed.Value); decodeErr == nil {
-				r.lifecycle.ended(EndCleanStop)
+				if nativeErr == nil {
+					r.lifecycle.ended(EndCleanStop)
+				}
+				r.lifecycle.unansweredWrite(EndCleanStop, nativeErr)
 			}
 		}
 		return removed, nativeErr
@@ -249,8 +254,11 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 			removedAt, nativeErr = kv.DeleteAt(ctx, sessionID, revision)
 			// DeleteAt's fallback can instead remove a server-written value at another revision.
 			// EntryDeleted also includes an already-absent key, which reaches no native delete.
-			if nativeErr == nil && registration && removedAt == revision {
-				r.lifecycle.ended(EndCleanStop)
+			if registration && removedAt == revision {
+				if nativeErr == nil {
+					r.lifecycle.ended(EndCleanStop)
+				}
+				r.lifecycle.unansweredWrite(EndCleanStop, nativeErr)
 			}
 			return removedAt, nativeErr
 		})

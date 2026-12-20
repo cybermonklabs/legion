@@ -71,8 +71,11 @@ func (j *lifecycleFailuresJS) Delete(ctx context.Context, key string, opts ...je
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
-// Native errors, lost compares and maintenance writes are not registration changes. Valid
-// server-written values are removed without counting an end, as invalid values are.
+// Native errors, lost compares and maintenance writes are not registration changes. A native error
+// that leaves unknown whether the write landed, such as a wait that ran out (nats.ErrTimeout), counts
+// once as an unanswered write of its kind, and a lost compare, which proves the write did not land,
+// counts none. Valid server-written values are removed without counting an end, as invalid values
+// are.
 func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) {
 	t.Parallel()
 	t.Run("native errors and refused conditional deletes", func(t *testing.T) {
@@ -87,6 +90,7 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 			t.Fatal("the native failed write passed")
 		}
 		requireLifecycle(t, met, startsSample, 0, "a failed native registration write")
+		requireLifecycle(t, met, unansweredStartSample, 1, "a native registration write whose wait ran out")
 		faults.writes.Store(false)
 		if err := reg.Put(key, lifecycleEntry("one")); err != nil {
 			t.Fatal(err)
@@ -109,6 +113,8 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 		}
 		requireLifecycle(t, met, cleanStopSample, 0, "native delete errors")
 		requireLifecycle(t, met, reapedSample, 0, "a native reap error")
+		requireLifecycle(t, met, unansweredCleanStopSample, 2, "two stops whose native delete's wait ran out")
+		requireLifecycle(t, met, unansweredReapedSample, 1, "a reap whose native delete's wait ran out")
 		faults.deletes.Store(false)
 		if outcome, err := reg.DeleteIf(ctx, key, DeleteConditions{ClientInstanceID: "another"}); err != nil || outcome != EntryKeptForAnotherInstance {
 			t.Fatalf("refused stop = %s, %v", outcome, err)
@@ -120,12 +126,15 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 			t.Fatalf("reap losing to a registration = %t, %v", deleted, err)
 		}
 		requireLifecycle(t, met, reapedSample, 0, "a reap that lost its compare")
+		requireLifecycle(t, met, unansweredReapedSample, 1, "a reap that lost its compare")
 		requireLifecycle(t, met, cleanStopSample, 0, "a conditional refusal")
 		if err := reg.Delete(ctx, key); err != nil {
 			t.Fatal(err)
 		}
 		requireLifecycle(t, met, startsSample, 1, "only the successful first registration")
 		requireLifecycle(t, met, cleanStopSample, 1, "only the successful actual removal")
+		requireLifecycle(t, met, unansweredStartSample, 1, "answered writes after the one whose wait ran out")
+		requireLifecycle(t, met, unansweredCleanStopSample, 2, "answered stops after the two whose wait ran out")
 	})
 	t.Run("a losing absent-write attempt does not become a start on its renewal retry", func(t *testing.T) {
 		t.Parallel()

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -17,14 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The samples of the native lifecycle counts a row reads (NewLifecycleCounts).
+// The samples of the native lifecycle counts and of the unanswered writes a row reads
+// (NewLifecycleCounts), and all of them, which requireLifecycleChange holds whole.
 var (
-	startsSample    = SessionStartsMetric
-	cleanStopSample = SessionEndsMetric + `{how="` + EndCleanStop + `"}`
-	reapedSample    = SessionEndsMetric + `{how="` + EndReaped + `"}`
+	startsSample              = SessionStartsMetric
+	cleanStopSample           = SessionEndsMetric + `{how="` + EndCleanStop + `"}`
+	reapedSample              = SessionEndsMetric + `{how="` + EndReaped + `"}`
+	unansweredStartSample     = SessionUnansweredWritesMetric + `{kind="` + UnansweredStart + `"}`
+	unansweredCleanStopSample = SessionUnansweredWritesMetric + `{kind="` + EndCleanStop + `"}`
+	unansweredReapedSample    = SessionUnansweredWritesMetric + `{kind="` + EndReaped + `"}`
+	lifecycleSeries           = []string{startsSample, cleanStopSample, reapedSample, unansweredStartSample, unansweredCleanStopSample, unansweredReapedSample}
 )
 
 // lifecycleCountBound bounds a wait for a count the native call's own closure makes once that call
@@ -60,6 +67,62 @@ func requireLifecycle(t *testing.T, met *metrics.Registry, series string, want i
 	}
 }
 
+// lifecycleSamples is met's value of each of lifecycleSeries.
+func lifecycleSamples(t *testing.T, met *metrics.Registry) map[string]int64 {
+	t.Helper()
+	samples := make(map[string]int64, len(lifecycleSeries))
+	for _, series := range lifecycleSeries {
+		samples[series] = lifecycleSample(t, met, series)
+	}
+	return samples
+}
+
+// requireLifecycleChange fails the row unless each of lifecycleSeries changed from before by want's
+// change for it, and by nothing where want names none.
+func requireLifecycleChange(t *testing.T, met *metrics.Registry, before, want map[string]int64, what string) {
+	t.Helper()
+	after := lifecycleSamples(t, met)
+	for _, series := range lifecycleSeries {
+		if delta := after[series] - before[series]; delta != want[series] {
+			t.Fatalf("%s: %s changed by %d, want %d", what, series, delta, want[series])
+		}
+	}
+}
+
+// nativeSettles takes, while a row observes them, the answers the registry's native write and
+// delete closures report once they have counted (withSessionNativeSettled), so the row reads the
+// counts only once the closure of the call it made has counted.
+type nativeSettles struct {
+	observing atomic.Bool
+	completed chan error
+	overflow  atomic.Bool
+}
+
+func newNativeSettles() *nativeSettles {
+	return &nativeSettles{completed: make(chan error, 8)}
+}
+
+func (s *nativeSettles) settled(err error) {
+	if !s.observing.Load() {
+		return
+	}
+	select {
+	case s.completed <- err:
+	default:
+		s.overflow.Store(true)
+	}
+}
+
+// await is the answer the closure of the one native call the row observed reported.
+func (s *nativeSettles) await(t *testing.T, what string) error {
+	t.Helper()
+	err, ok := testwait.Within(s.completed, lifecycleCountBound)
+	if !ok || s.overflow.Load() {
+		t.Fatalf("%s: native closure completion reported %t, overflow %t, want one reported answer", what, ok, s.overflow.Load())
+	}
+	return err
+}
+
 // lifecycleRegistry opens the session registry on client with its native lifecycle counted on met
 // (NewLifecycleCounts, WithSessionLifecycle), as the listener opens it, and waits for its cache.
 func lifecycleRegistry(t *testing.T, client *bus.Client, met *metrics.Registry, options ...SessionRegistryOption) *SessionRegistry {
@@ -86,9 +149,8 @@ func lifecycleEntry(instance string) SessionEntry {
 
 // nativeHold holds the first native call of its kind on key made through it after the row arms it
 // (Update for a registration's write, Delete for a stop's or a reap's delete): the call reports its
-// arrival, waits for the row's release, then reaches the bucket and reports the bucket's answer. A
-// row cancels the caller's context while the call waits, so the call's caller stops waiting
-// (bus.BoundedOn) before the native call lands.
+// arrival, waits for the row's release, then reaches the bucket and reports the bucket's answer, so
+// the row sends calls of two listeners only once both have arrived.
 type nativeHold struct {
 	natsgo.KeyValue
 
@@ -99,27 +161,13 @@ type nativeHold struct {
 	release     chan struct{}
 	answered    chan error
 	releaseOnce sync.Once
-	observing   atomic.Bool
-	completed   chan error
-	overflow    atomic.Bool
 }
 
 func newNativeHold(key string, delete bool) *nativeHold {
-	return &nativeHold{key: key, delete: delete, arrived: make(chan struct{}), release: make(chan struct{}), answered: make(chan error, 1), completed: make(chan error, 8)}
+	return &nativeHold{key: key, delete: delete, arrived: make(chan struct{}), release: make(chan struct{}), answered: make(chan error, 1)}
 }
 
 func (kv *nativeHold) unblock() { kv.releaseOnce.Do(func() { close(kv.release) }) }
-
-func (kv *nativeHold) nativeCompleted(err error) {
-	if !kv.observing.Load() {
-		return
-	}
-	select {
-	case kv.completed <- err:
-	default:
-		kv.overflow.Store(true)
-	}
-}
 
 func awaitNativeArrival(t *testing.T, what string, arrived <-chan struct{}) {
 	t.Helper()
@@ -170,10 +218,8 @@ func (kv *nativeHold) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 // nativeHoldJS is nativeHold's jetstream twin, which the registry's native calls reach: a
 // registration's write (bus.KeyValue.UpdateWithin) and a stop's or a reap's delete
 // (bus.KeyValue.DeleteWithin, and so DeleteAt and DeleteAtRead). It holds the same call over the
-// hold's own state. The held call stands for one already on the wire when its caller stops waiting,
-// so it is sent under a context its caller's end does not end (context.WithoutCancel), as the
-// legacy call, which takes no context, went on; its answer is reported as the legacy handle names
-// it (bustest.LegacyNamed), so bus.IsCASConflict reads a lost reap.
+// hold's own state, and reports its answer as the legacy handle names it (bustest.LegacyNamed), so
+// bus.IsCASConflict reads a lost reap.
 type nativeHoldJS struct {
 	jetstream.KeyValue
 	kv *nativeHold
@@ -185,7 +231,7 @@ func (j *nativeHoldJS) Update(ctx context.Context, key string, value []byte, las
 	}
 	close(j.kv.arrived)
 	<-j.kv.release
-	revision, err := bustest.LegacyNamed(j.KeyValue.Update(context.WithoutCancel(ctx), key, value, last))
+	revision, err := bustest.LegacyNamed(j.KeyValue.Update(ctx, key, value, last))
 	j.kv.answered <- err
 	return revision, err
 }
@@ -196,44 +242,72 @@ func (j *nativeHoldJS) Delete(ctx context.Context, key string, opts ...jetstream
 	}
 	close(j.kv.arrived)
 	<-j.kv.release
-	_, err := bustest.LegacyNamed(0, j.KeyValue.Delete(context.WithoutCancel(ctx), key, opts...))
+	_, err := bustest.LegacyNamed(0, j.KeyValue.Delete(ctx, key, opts...))
 	j.kv.answered <- err
 	return err
 }
 
-// lateNative runs call, whose native call kv holds, on a context the row cancels once that call
-// has arrived at the hold: the caller's answer is its context's end, and only then does the row
-// release the native call and wait for the bucket's answer, which must be success.
-func lateNative(t *testing.T, kv *nativeHold, what string, call func(ctx context.Context) error) {
+// heldAnswerClient is a bus client whose connection passes a reply hold relay to the test's NATS
+// server, which holds nothing until the row arms it (testnats.ReplyHoldRelay.HoldSubject).
+func heldAnswerClient(t *testing.T) (*bus.Client, *testnats.ReplyHoldRelay) {
 	t.Helper()
-	defer kv.unblock()
-	kv.armed.Store(true)
-	kv.observing.Store(true)
-	defer kv.observing.Store(false)
-	ctx, cancel := context.WithCancel(context.Background())
+	relay := testnats.StartReplyHoldRelay(t, testnats.URL(t), "")
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the bus through the reply hold relay: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	return client, relay
+}
+
+// heldNativeBound is the deadline of the caller of a held native write: long enough for the call
+// to reach its write, after which only the held answer keeps it waiting.
+const heldNativeBound = 5 * time.Second
+
+// heldNative runs call, which writes or deletes key's entry in the session bucket through the
+// registry on relay's client, on a context with a deadline of its own, while relay holds the
+// server's answer to each write of key: the server has the write. The native call's wait ends at
+// its own bound, its send ending before its caller's deadline (bus.KeyValue.UpdateWithin,
+// DeleteWithin), or, where cancelled is set, at the cancel of its caller's context, which the row
+// makes once the answer is held. The row waits for the caller to answer that end and for the native
+// call's closure to report it, then releases the answer.
+func heldNative(t *testing.T, relay *testnats.ReplyHoldRelay, settles *nativeSettles, what, key string, cancelled bool, call func(ctx context.Context) error) {
+	t.Helper()
+	settles.observing.Store(true)
+	defer settles.observing.Store(false)
+	relay.HoldSubject("$KV." + bus.SessionBucket + "." + key)
+	ctx, cancel := context.WithTimeout(context.Background(), heldNativeBound)
 	defer cancel()
+	ended := context.DeadlineExceeded
 	returned := make(chan error, 1)
 	go func() { returned <- call(ctx) }()
-	awaitNativeArrival(t, what, kv.arrived)
-	cancel()
-	if err := testwait.Receive(t, what+": the caller to stop waiting", returned); !errors.Is(err, context.Canceled) {
-		t.Fatalf("%s: the caller answered %v while its native call was held, want its context's end (context.Canceled)", what, err)
+	testwait.Eventually(t, what+": the server's answer to the native write held", relay.Held)
+	if cancelled {
+		ended = context.Canceled
+		cancel()
 	}
-	kv.unblock()
-	if err := testwait.Receive(t, what+": the bucket's answer to the held native call", kv.answered); err != nil {
-		t.Fatalf("%s: the held native call answered %v, want success", what, err)
+	if err := testwait.Receive(t, what+": the caller to stop waiting", returned); !errors.Is(err, ended) {
+		t.Fatalf("%s: the caller answered %v while the answer to its native write was held, want its context's end (%v)", what, err, ended)
 	}
-	if err, ok := testwait.Within(kv.completed, lifecycleCountBound); !ok || err != nil || kv.overflow.Load() {
-		t.Fatalf("%s: native closure completion = %v (reported %t, overflow %t), want a reported native success", what, err, ok, kv.overflow.Load())
+	if err := settles.await(t, what); !errors.Is(err, ended) {
+		t.Fatalf("%s: the native closure reported %v, want its context's end (%v)", what, err, ended)
+	}
+	relay.HoldSubject("")
+	if err := relay.Release(); err != nil {
+		t.Fatalf("%s: release the held answer: %v", what, err)
 	}
 }
 
 // Each session start and each end is counted once, by the process whose native call took effect,
-// in the closure of the bounded call, whatever its caller then answers: a start is a registration
-// write whose winning attempt read no registration (an absent key, a delete marker, or a value that
-// is no registration), never a renewal; an end is a stop's or a reap's delete of a present
-// registration, by how it ended, and never a delete of nothing, of a value that is no registration,
-// a refused delete, a delete candidate or a local expiry.
+// in the closure of the bounded call when the native call ends, whatever its caller then answers: a
+// start is a registration write whose winning attempt read no registration (an absent key, a delete
+// marker, or a value that is no registration), never a renewal; an end is a stop's or a reap's
+// delete of a present registration, by how it ended, and never a delete of nothing, of a value that
+// is no registration, a refused delete, a delete candidate or a local expiry. Each counts when the
+// bucket answered it as landed, and a write that would have counted one whose native call answered
+// a context's end or the loss of its connection after the send counts once as an unanswered write
+// of its kind instead.
 func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 	t.Parallel()
 
@@ -249,6 +323,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 		}
 		requireLifecycle(t, met, startsSample, 1, "a registration and two renewals")
 		requireLifecycle(t, met, cleanStopSample, 0, "a registration and two renewals")
+		requireLifecycle(t, met, unansweredStartSample, 0, "answered registrations")
 	})
 
 	t.Run("a clean stop then a registration of the same session counts one end and two starts", func(t *testing.T) {
@@ -312,6 +387,7 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 		}
 		requireLifecycle(t, met, cleanStopSample, 2, "a conditional stop the stored registration refused")
 		requireLifecycle(t, met, startsSample, 3, "three registrations")
+		requireLifecycle(t, met, unansweredCleanStopSample, 0, "answered stops")
 	})
 
 	t.Run("a value that is no registration counts a start when written over and no end when stopped", func(t *testing.T) {
@@ -398,24 +474,27 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 		if got := lifecycleSample(t, metA, reapedSample) + lifecycleSample(t, metB, reapedSample); got != 1 {
 			t.Fatalf("the two listeners counted %d reaped ends in all, want 1: one record was deleted once", got)
 		}
+		if got := lifecycleSample(t, metA, unansweredReapedSample) + lifecycleSample(t, metB, unansweredReapedSample); got != 0 {
+			t.Fatalf("the two listeners counted %d unanswered reaps, want 0: one reap landed and the other was refused", got)
+		}
 	})
 
-	t.Run("a native call whose caller stopped waiting counts once it lands", func(t *testing.T) {
+	t.Run("a native call whose caller stopped waiting counts once as unanswered", func(t *testing.T) {
 		t.Parallel()
-		for _, operation := range []string{"unused-create", "marker-create", "unconditional-delete", "conditional-delete", "reap"} {
+		for _, operation := range []string{"unused-create", "unused-create-cancelled", "marker-create", "unconditional-delete", "conditional-delete", "reap"} {
 			t.Run(operation, func(t *testing.T) {
 				t.Parallel()
 				const key = "ses_late_native"
-				deleting := operation == "unconditional-delete" || operation == "conditional-delete" || operation == "reap"
-				hold := newNativeHold(key, deleting)
+				client, relay := heldAnswerClient(t)
+				settles := newNativeSettles()
 				now := &clock{}
 				met := metrics.New()
 				legacy := met.NewCounter("envoy_sessions_reaped_total", "existing reaper count")
-				reg := lifecycleRegistry(t, setupNATS(t), met,
+				reg := lifecycleRegistry(t, client, met,
 					WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute),
-					WithSessionBucketWrap(hold.wrap), withSessionNativeSettled(hold.nativeCompleted))
+					withSessionNativeSettled(settles.settled))
 				ctx := testwait.Context(t)
-				if operation != "unused-create" {
+				if operation != "unused-create" && operation != "unused-create-cancelled" {
 					if err := reg.Put(key, lifecycleEntry("")); err != nil {
 						t.Fatal(err)
 					}
@@ -425,16 +504,20 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				beforeStarts := lifecycleSample(t, met, startsSample)
-				beforeStops := lifecycleSample(t, met, cleanStopSample)
-				if operation == "reap" {
+				unanswered, created := unansweredStartSample, true
+				switch operation {
+				case "unconditional-delete", "conditional-delete":
+					unanswered, created = unansweredCleanStopSample, false
+				case "reap":
+					unanswered, created = unansweredReapedSample, false
 					now.advance(3 * time.Minute)
 					candidates := reg.goneCandidates(now.Now())
 					if len(candidates) != 1 || candidates[0].revision == 0 {
 						t.Fatalf("the pass judged %+v, want one present registration", candidates)
 					}
 				}
-				lateNative(t, hold, operation, func(ctx context.Context) error {
+				before := lifecycleSamples(t, met)
+				heldNative(t, relay, settles, operation, key, operation == "unused-create-cancelled", func(ctx context.Context) error {
 					switch operation {
 					case "unconditional-delete":
 						return reg.Delete(ctx, key)
@@ -445,21 +528,82 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 						if reaped := reg.ReapSessions(ctx, SessionReaper{Reaped: legacy}); reaped != 0 {
 							t.Errorf("the abandoned reaper pass reported %d removals, want 0", reaped)
 						}
+						// A pass answers no error, and its delete's send ends before its deadline:
+						// the pass's end is its context's.
+						<-ctx.Done()
 						return ctx.Err()
 					default:
 						_, _, err := reg.PutWithin(ctx, key, lifecycleEntry(""))
 						return err
 					}
 				})
-				switch operation {
-				case "reap":
-					requireLateLifecycle(t, met, reapedSample, 0, operation)
-					requireLifecycle(t, met, "envoy_sessions_reaped_total", 0, "the caller-abandoned pass preserves the existing Reaped counter")
-				case "unconditional-delete", "conditional-delete":
-					requireLateLifecycle(t, met, cleanStopSample, beforeStops, operation)
-				default:
-					requireLateLifecycle(t, met, startsSample, beforeStarts, operation)
+				stored, err := reg.watcher.KV().Legacy().Get(key)
+				switch {
+				case created && err != nil:
+					t.Fatalf("read %s after its held write: %v, want the write landed", key, err)
+				case created:
+					if _, err := DecodeEntry(key, stored.Value()); err != nil {
+						t.Fatalf("read %s after its held write: %v, want a registration", key, err)
+					}
+				case !errors.Is(err, natsgo.ErrKeyNotFound):
+					t.Fatalf("read %s after its held delete: %v, want the delete landed", key, err)
 				}
+				requireLifecycleChange(t, met, before, map[string]int64{unanswered: 1}, operation+" after its caller stopped waiting")
+				if operation == "reap" {
+					requireLifecycle(t, met, "envoy_sessions_reaped_total", 0, "the caller-abandoned pass preserves the existing Reaped counter")
+				}
+			})
+		}
+	})
+
+	t.Run("a native call whose answer the drop of its connection lost counts once as unanswered", func(t *testing.T) {
+		t.Parallel()
+		for _, operation := range []string{"create", "unconditional-delete", "reap"} {
+			t.Run(operation, func(t *testing.T) {
+				t.Parallel()
+				const key = "ses_lost_native"
+				r := newSessionLossRig(t)
+				settles := newNativeSettles()
+				now := &clock{}
+				met := metrics.New()
+				legacy := met.NewCounter("envoy_sessions_reaped_total", "existing reaper count")
+				reg := lifecycleRegistry(t, r.client, met,
+					WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute),
+					withSessionNativeSettled(settles.settled))
+				unanswered := unansweredStartSample
+				if operation != "create" {
+					if err := reg.Put(key, lifecycleEntry("")); err != nil {
+						t.Fatal(err)
+					}
+					unanswered = unansweredCleanStopSample
+				}
+				if operation == "reap" {
+					unanswered = unansweredReapedSample
+					now.advance(3 * time.Minute)
+				}
+				before := lifecycleSamples(t, met)
+				settles.observing.Store(true)
+				err := r.lose(t, "$KV."+bus.SessionBucket+"."+key, func() error {
+					switch operation {
+					case "unconditional-delete":
+						return reg.Delete(r.ctx, key)
+					case "reap":
+						if reaped := reg.ReapSessions(r.ctx, SessionReaper{Reaped: legacy}); reaped != 0 {
+							t.Errorf("the reaper pass whose delete the drop lost reported %d removals, want 0", reaped)
+						}
+						return nil
+					default:
+						_, _, err := reg.PutWithin(r.ctx, key, lifecycleEntry(""))
+						return err
+					}
+				})
+				if operation != "reap" && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+					t.Fatalf("%s answered %v, want the loss of its connection", operation, err)
+				}
+				if err := settles.await(t, operation); !errors.Is(err, bus.ErrRequestLostWithConnection) || bus.RequestUnsent(err) {
+					t.Fatalf("%s: the native closure reported %v, want the loss of its connection after the send", operation, err)
+				}
+				requireLifecycleChange(t, met, before, map[string]int64{unanswered: 1}, operation+" whose answer the drop lost")
 			})
 		}
 	})
@@ -494,9 +638,62 @@ func TestSessionStartsAndEndsAreCountedOnceEach(t *testing.T) {
 	})
 }
 
-func requireLateLifecycle(t *testing.T, met *metrics.Registry, series string, before int64, operation string) {
+// unsentLoss is a loss the bus proves unsent (bus.RequestUnsent): a bucket call made under a lock
+// (bus.WithLockHeld) while its client's connection is cut, which sends nothing and answers the loss
+// at once.
+func unsentLoss(t *testing.T) error {
 	t.Helper()
-	if delta := lifecycleSample(t, met, series) - before; delta != 1 {
-		t.Fatalf("%s after its caller stopped waiting: %s delta = %d, want 1 after independently reported native completion", operation, series, delta)
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	t.Cleanup(hold.Restore)
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	kv := lifecycleRegistry(t, client, metrics.New()).watcher.KV()
+	hold.Cut()
+	testwait.Until(t, "the client to lose its connection", func() (string, bool) {
+		return client.Connection().Status().String(), !client.Connection().IsConnected()
+	})
+	_, answered, err := bus.BoundedOn(bus.WithLockHeld(testwait.Context(t)), kv, func() (struct{}, error) { return struct{}{}, nil })
+	if answered || !bus.RequestUnsent(err) {
+		t.Fatalf("a bucket call under a lock on a cut connection answered %v (answered %t), want the loss, unsent", err, answered)
+	}
+	return err
+}
+
+// A native write's answer leaves unknown whether the write landed (unanswered) unless the bus proves
+// the write unsent or the answer proves it did not land: an API error of either nats.go package, a
+// compare-and-swap conflict, no stream answering, a denial or a refusal before the send. A
+// context's end is unanswered, also where it comes with a reconnect wait that sent nothing.
+func TestANativeWriteIsUnansweredUnlessItsAnswerShowsItDidNotLand(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no error", nil, false},
+		{"a loss the bus proves unsent", unsentLoss(t), false},
+		{"its caller's cancel", fmt.Errorf("write: %w", context.Canceled), true},
+		{"a deadline", fmt.Errorf("write: %w", context.DeadlineExceeded), true},
+		{"a reconnect wait its deadline ended", fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded), true},
+		{"a legacy API error", fmt.Errorf("write: %w", &natsgo.APIError{Code: 404, ErrorCode: natsgo.JSErrCodeStreamNotFound, Description: "stream not found"}), false},
+		{"a jetstream API error", fmt.Errorf("write: %w", &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamMessageExceedsMaximum, Description: "message size exceeds maximum allowed"}), false},
+		{"a jetstream sentinel carrying an API error", fmt.Errorf("write: %w", jetstream.ErrStreamNotFound), false},
+		{"a compare-and-swap conflict", fmt.Errorf("write: %w", natsgo.ErrKeyRevisionMismatch), false},
+		{"no responders", natsgo.ErrNoResponders, false},
+		{"no stream response", jetstream.ErrNoStreamResponse, false},
+		{"a denied publish", fmt.Errorf("bus: %w", bus.ErrPublishDenied), false},
+		{"a refusal before the send", fmt.Errorf("%w: a key of 300 bytes", bus.ErrTooLarge), false},
+		{"a send refused while reconnecting", fmt.Errorf("write: %w", bus.ErrReconnecting), false},
+		{"a loss after the send", fmt.Errorf("bus: a JetStream call: %w", bus.ErrRequestLostWithConnection), true},
+		{"a close at shutdown", natsgo.ErrConnectionClosed, true},
+		{"a wait that ran out", natsgo.ErrTimeout, true},
+	} {
+		if got := unanswered(row.err); got != row.want {
+			t.Errorf("%s (%v): unanswered %t, want %t", row.name, row.err, got, row.want)
+		}
 	}
 }
