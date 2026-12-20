@@ -5,18 +5,29 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 // pageSize is how many events one Range read asks for.
 const pageSize = 256
 
-// deltaBuffer is how many token deltas a stream holds for a client that has not read them yet.
-const deltaBuffer = 1024
+// liveBuffer is how many live sink events a stream holds for a client that has not read them yet.
+const liveBuffer = 1024
+
+// live is one event of the live sink: a token delta, a failed attempt's notice, or a wait.
+type live struct {
+	turn, step int
+	thought    bool
+	text       string
+	failed     bool
+	waitUntil  *time.Time
+}
 
 // stream carries one session's committed events to one connection, in seq order, from the seq
 // it started at. A single goroutine (pump) reads the log and writes the client, so the client
@@ -25,8 +36,8 @@ type stream struct {
 	c   *conn
 	sid uuid.UUID
 
-	kick   chan struct{}
-	deltas chan Delta
+	kick  chan struct{}
+	lives chan live
 
 	mu sync.Mutex
 	// next is the seq the pump reads next.
@@ -44,7 +55,7 @@ func newStream(c *conn, sid uuid.UUID, next int64) *stream {
 		c:        c,
 		sid:      sid,
 		kick:     make(chan struct{}, 1),
-		deltas:   make(chan Delta, deltaBuffer),
+		lives:    make(chan live, liveBuffer),
 		next:     next,
 		waiters:  map[int64][]*waiter{},
 		streamed: map[step]bool{},
@@ -61,12 +72,12 @@ func (s *stream) kickNow() {
 	}
 }
 
-func (s *stream) offerDelta(d Delta) {
+func (s *stream) offerLive(l live) {
 	select {
-	case s.deltas <- d:
+	case s.lives <- l:
 	default:
 		s.mu.Lock()
-		s.dropped[step{d.Turn, d.Step}] = true
+		s.dropped[step{l.turn, l.step}] = true
 		s.mu.Unlock()
 	}
 }
@@ -79,8 +90,8 @@ func (s *stream) pump() {
 		select {
 		case <-ctx.Done():
 			return
-		case d := <-s.deltas:
-			s.sendDelta(ctx, d)
+		case l := <-s.lives:
+			s.sendLive(ctx, l)
 		case <-s.kick:
 			if err := s.drain(ctx); err != nil && ctx.Err() == nil {
 				s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
@@ -101,7 +112,7 @@ func (s *stream) drain(ctx context.Context) error {
 		}
 		for _, ev := range evs {
 			if ev.Kind == event.KindModelReply {
-				s.drainDeltas(ctx)
+				s.drainLive(ctx)
 			}
 			s.send(ctx, ev)
 			next = ev.Seq + 1
@@ -112,38 +123,43 @@ func (s *stream) drain(ctx context.Context) error {
 	}
 }
 
-// drainDeltas sends the deltas already queued: a driver hands over a reply's deltas before it
+// drainLive sends the live events already queued: a driver hands over a reply's deltas before it
 // commits the reply, so they go to the client before it.
-func (s *stream) drainDeltas(ctx context.Context) {
+func (s *stream) drainLive(ctx context.Context) {
 	for {
 		select {
-		case d := <-s.deltas:
-			s.sendDelta(ctx, d)
+		case l := <-s.lives:
+			s.sendLive(ctx, l)
 		default:
 			return
 		}
 	}
 }
 
-// sendDelta sends d. A failed attempt's notice also forgets that the step streamed, so the
-// committed reply shows whole unless the next model's attempt streams its own deltas.
-func (s *stream) sendDelta(ctx context.Context, d Delta) {
-	key := step{d.Turn, d.Step}
-	if d.Failed {
-		s.mu.Lock()
-		delete(s.streamed, key)
-		s.mu.Unlock()
-		s.notify(ctx, acp.UpdateAgentMessageText(attemptFailedText(d.Text)), UpdateMeta{Delta: true, Turn: d.Turn, Step: d.Step, AttemptFailed: true})
-		return
-	}
+// sendLive sends l, placed after the last committed event the stream sent. A failed attempt's
+// notice also forgets that the step streamed, so the committed reply shows whole unless the next
+// model's attempt streams its own deltas.
+func (s *stream) sendLive(ctx context.Context, l live) {
+	key := step{l.turn, l.step}
 	s.mu.Lock()
-	s.streamed[key] = true
-	s.mu.Unlock()
-	update := acp.UpdateAgentMessageText(d.Text)
-	if d.Thought {
-		update = acp.UpdateAgentThoughtText(d.Text)
+	switch {
+	case l.failed:
+		delete(s.streamed, key)
+	case l.waitUntil == nil:
+		s.streamed[key] = true
 	}
-	s.notify(ctx, update, UpdateMeta{Delta: true, Turn: d.Turn, Step: d.Step})
+	meta := updateMeta{delta: &legionacp.Delta{After: s.next - 1, Turn: l.turn, Step: l.step, Failed: l.failed, WaitUntil: l.waitUntil}}
+	s.mu.Unlock()
+	update := acp.UpdateAgentMessageText(l.text)
+	switch {
+	case l.failed:
+		update = acp.UpdateAgentMessageText(attemptFailedText(l.text))
+	case l.waitUntil != nil:
+		update = acp.UpdateAgentMessageText(waitText(*l.waitUntil, l.text))
+	case l.thought:
+		update = acp.UpdateAgentThoughtText(l.text)
+	}
+	s.notify(ctx, update, meta)
 }
 
 // attemptFailedText is the notice a client shows after the text of a model's attempt that
@@ -155,13 +171,22 @@ func attemptFailedText(why string) string {
 	return "\n[This model's reply stopped part way (" + why + "); the next model answers.]\n"
 }
 
+// waitText is the notice a client shows while the turn waits.
+func waitText(until time.Time, why string) string {
+	text := "\n[Waiting until " + until.UTC().Format(time.RFC3339)
+	if why != "" {
+		text += ": " + why
+	}
+	return text + ".]\n"
+}
+
 // send shows the client ev, answers the prompts a turn's end answers, and moves next past ev.
 func (s *stream) send(ctx context.Context, ev event.Event) {
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := event.Decode[event.Input](ev.Body)
 		if err == nil && !s.c.isMine(in.DeliveryID) {
-			meta := UpdateMeta{Seq: ev.Seq, Source: string(in.Source), DeliveryID: in.DeliveryID}
+			meta := updateMeta{seq: ev.Seq, source: string(in.Source), deliveryID: in.DeliveryID}
 			for _, u := range inputUpdates(in.Items) {
 				s.notify(ctx, u, meta)
 			}
@@ -175,7 +200,7 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			delete(s.streamed, key)
 			delete(s.dropped, key)
 			s.mu.Unlock()
-			meta := UpdateMeta{Seq: ev.Seq, Turn: reply.Turn, Step: reply.Step}
+			meta := updateMeta{seq: ev.Seq, turn: reply.Turn, step: reply.Step}
 			for _, u := range replyUpdates(reply.Items, shown) {
 				s.notify(ctx, u, meta)
 			}
@@ -190,7 +215,7 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 		return
 	default:
 		if u, ok := callUpdate(ev); ok {
-			s.notify(ctx, u, UpdateMeta{Seq: ev.Seq})
+			s.notify(ctx, u, updateMeta{seq: ev.Seq})
 		}
 	}
 	s.mu.Lock()
@@ -226,7 +251,7 @@ func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	if !s.c.optedIn() {
 		return
 	}
-	if err := s.c.client().NotifyExtension(ctx, MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
+	if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
 		s.c.g.opts.Logger.Warn("gateway: notify a turn's end", "session", s.sid, "error", err)
 	}
 }
@@ -246,7 +271,7 @@ func (s *stream) endSession(seq int64) {
 	}
 }
 
-func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta UpdateMeta) {
+func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta updateMeta) {
 	if err := s.c.sendUpdate(ctx, s.sid, update, meta); err != nil && ctx.Err() == nil {
 		s.c.g.opts.Logger.Warn("gateway: send a session update", "session", s.sid, "error", err)
 	}

@@ -1,0 +1,332 @@
+// Package legionacp is Legion's extension of ACP, the Agent Client Protocol (version 1): the
+// names of its _meta keys, methods and authentication method, and the shapes they carry. The
+// harness's gateway serves it, and a client of the harness, such as the daemon or Dispatch, speaks
+// it through this package; no other code spells these names. It lives in the envoy module so that
+// Dispatch can import it.
+//
+// Every name is under Namespace, the reverse-DNS name of a domain Legion's maintainers control, as
+// ACP asks of a name outside the protocol
+// (https://agentclientprotocol.com/protocol/v1/extensibility): a _meta key is Namespace/<name>
+// and a method _Namespace/<name>. MethodSteering is the one exception: it is the steering
+// convention other ACP agents and clients already share.
+package legionacp
+
+import (
+	"encoding/json"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// Namespace prefixes every Legion name.
+const Namespace = "dev.theorem.legion"
+
+// The _meta keys.
+const (
+	// KeyExtensions holds an ExtensionSet in initialize's agentCapabilities._meta; any value under
+	// it in a client's clientCapabilities._meta opts the client in to MethodTurnEnded.
+	KeyExtensions = Namespace
+	// KeyReplay in agentCapabilities._meta says how session/load replays: ReplayFromCheckpoint.
+	KeyReplay = Namespace + "/replay"
+
+	// KeyDeliveryID, KeyWake and KeySource are read from session/prompt and _session/steering.
+	KeyDeliveryID = Namespace + "/deliveryId"
+	KeyWake       = Namespace + "/wake"
+	KeySource     = Namespace + "/source"
+	// KeyAgent, KeyAgentDefinition, KeyWorkspace and KeyTools are read from session/new, whose
+	// KeyDeliveryID makes a repeated session/new answer the first session. KeyAgent names an
+	// agent definition and KeyAgentDefinition carries one (an AgentDefinition); a session/new
+	// holds one of the two or neither, never both.
+	KeyAgent           = Namespace + "/agent"
+	KeyAgentDefinition = Namespace + "/agentDefinition"
+	KeyWorkspace       = Namespace + "/workspace"
+	KeyTools           = Namespace + "/tools"
+	// KeyToken carries the gateway token in an authenticate request of AuthMethodToken.
+	KeyToken = Namespace + "/token"
+	// KeyAfterSeq is read from session/load.
+	KeyAfterSeq = Namespace + "/afterSeq"
+	// KeyLoad holds a LoadResult in session/load's answer.
+	KeyLoad = Namespace + "/load"
+	// KeyTurnEnded holds a TurnEnded in session/prompt's answer.
+	KeyTurnEnded = Namespace + "/turnEnded"
+
+	// KeySeq is on every session/update that shows a committed event: the event's seq (for a
+	// checkpoint's window items, the checkpoint's).
+	KeySeq = Namespace + "/seq"
+	// KeyDelta is on every session/update that is a token delta, holding a Delta.
+	KeyDelta = Namespace + "/delta"
+	// KeyTurn and KeyStep name the model reply an update shows.
+	KeyTurn = Namespace + "/turn"
+	KeyStep = Namespace + "/step"
+	// KeyCheckpoint marks the updates that show a checkpoint's window items.
+	KeyCheckpoint = Namespace + "/checkpoint"
+)
+
+// ReplayFromCheckpoint is KeyReplay's value: session/load replays the newest checkpoint's window
+// items and the events after it, never the whole log.
+const ReplayFromCheckpoint = "from-checkpoint"
+
+// The methods and the notification.
+const (
+	MethodSubmit    = "_" + Namespace + "/submit"
+	MethodState     = "_" + Namespace + "/state"
+	MethodCompact   = "_" + Namespace + "/compact"
+	MethodHistory   = "_" + Namespace + "/history"
+	MethodClose     = "_" + Namespace + "/close"
+	MethodWorkspace = "_" + Namespace + "/workspace"
+	MethodTurnEnded = "_" + Namespace + "/turn_ended"
+)
+
+// MethodSteering is the steering convention of Claude Code's ACP adapter, Nori and Martty: a
+// message into the running turn. The harness commits it as a MethodSubmit of a wake input.
+const MethodSteering = "_session/steering"
+
+// AuthMethodToken is the authentication method a network listener of the gateway offers: the
+// client sends the listener's token in KeyToken of an authenticate request, before any other
+// request.
+const (
+	AuthMethodToken     = Namespace + "/token"
+	AuthMethodTokenName = "Legion gateway token"
+)
+
+// Version is the version of the extensions this package names.
+const Version = 1
+
+// ExtensionSet is the value of KeyExtensions in initialize's agentCapabilities._meta.
+type ExtensionSet struct {
+	Version int `json:"version"`
+	// Prompt, NewSession and LoadSession name the _meta keys those methods read.
+	Prompt      []string `json:"prompt"`
+	NewSession  []string `json:"newSession"`
+	LoadSession []string `json:"loadSession"`
+	// Update names the _meta keys a session/update can carry.
+	Update        []string `json:"update"`
+	Methods       []string `json:"methods"`
+	Notifications []string `json:"notifications"`
+}
+
+// Extensions is the set the harness states.
+func Extensions() ExtensionSet {
+	return ExtensionSet{
+		Version:       Version,
+		Prompt:        []string{KeyDeliveryID, KeyWake, KeySource},
+		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
+		LoadSession:   []string{KeyAfterSeq},
+		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
+		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering},
+		Notifications: []string{MethodTurnEnded},
+	}
+}
+
+// Delta is KeyDelta's value. After is the seq of the last committed event the stream sent before
+// the delta, so a client can place it. Failed marks a notice that the model's attempt at this
+// step stopped part way and the next listed model answers: ACP cannot take back text a client
+// already shows. WaitUntil marks a notice that the turn waits, as for a provider's retry-after.
+type Delta struct {
+	After     int64      `json:"after"`
+	Turn      int        `json:"turn,omitempty"`
+	Step      int        `json:"step,omitempty"`
+	Failed    bool       `json:"failed,omitempty"`
+	WaitUntil *time.Time `json:"waitUntil,omitempty"`
+}
+
+// AgentDefinition is KeyAgentDefinition's value: an agent definition file's text, kept by its
+// digest, under the name it is listed as.
+type AgentDefinition struct {
+	Name string `json:"name"`
+	Body string `json:"body"`
+}
+
+// WorkspaceRef names a session's workspace: the executor beside it and the directory there.
+type WorkspaceRef struct {
+	ExecutorID string `json:"executorId"`
+	Dir        string `json:"dir"`
+}
+
+// LoadResult is KeyLoad's value: the seq session/load replayed to, and whether it opened with the
+// newest checkpoint.
+type LoadResult struct {
+	HeadSeq        int64 `json:"headSeq"`
+	FromCheckpoint bool  `json:"fromCheckpoint"`
+}
+
+// Usage is what a turn's model calls consumed.
+type Usage struct {
+	Input      int     `json:"input"`
+	Output     int     `json:"output"`
+	CacheWrite int     `json:"cacheWrite"`
+	CacheRead  int     `json:"cacheRead"`
+	Reasoning  int     `json:"reasoning"`
+	CostUSD    float64 `json:"costUsd"`
+}
+
+// TurnEnded is the params of MethodTurnEnded, and KeyTurnEnded's value in session/prompt's answer,
+// where InputSeq is the prompt's own input. Code is the harness's turn code, of which the answer's
+// stop reason is a coarser reading.
+type TurnEnded struct {
+	SessionID string  `json:"sessionId"`
+	Seq       int64   `json:"seq"`
+	Turn      int     `json:"turn"`
+	Code      string  `json:"code"`
+	Model     string  `json:"model"`
+	Usage     Usage   `json:"usage"`
+	InputSeqs []int64 `json:"inputSeqs"`
+	InputSeq  int64   `json:"inputSeq,omitempty"`
+}
+
+// SubmitParams is MethodSubmit's request: an input committed without waiting for any turn. Wake
+// defaults to true. A submit with no delivery id gets one, so only a client that names one can
+// repeat it safely. Source is acp, envoy or dispatch, acp by default.
+type SubmitParams struct {
+	SessionID  string             `json:"sessionId"`
+	Prompt     []acp.ContentBlock `json:"prompt"`
+	DeliveryID string             `json:"deliveryId,omitempty"`
+	Wake       *bool              `json:"wake,omitempty"`
+	Source     string             `json:"source,omitempty"`
+}
+
+// SubmitResult answers MethodSubmit once the input is committed: its seq, whether its delivery id
+// was already in the log (then Seq is the first input's), and the turn that was running when it
+// committed, 0 for none. A wake input that joined a running turn is listed in that turn's
+// turn_ended; one that commits as the turn ends starts the next turn instead.
+type SubmitResult struct {
+	Seq        int64 `json:"seq"`
+	Dup        bool  `json:"dup"`
+	JoinedTurn int   `json:"joinedTurn"`
+}
+
+// SessionParams names a session: MethodState's request.
+type SessionParams struct {
+	SessionID string `json:"sessionId"`
+}
+
+// StateResult answers MethodState from the session's head row.
+type StateResult struct {
+	SessionID     string     `json:"sessionId"`
+	State         string     `json:"state"`
+	Agent         string        `json:"agent"`
+	AgentDigest   string        `json:"agentDigest,omitempty"`
+	Key           string        `json:"key,omitempty"`
+	Workspace     *WorkspaceRef `json:"workspace,omitempty"`
+	Parent        string     `json:"parent,omitempty"`
+	Root          string     `json:"root"`
+	Depth         int        `json:"depth"`
+	HeadSeq       int64      `json:"headSeq"`
+	CheckpointSeq int64      `json:"checkpointSeq"`
+	OpenTurn      int        `json:"openTurn"`
+	PendingInputs []int64    `json:"pendingInputs"`
+	OpenCalls     []string   `json:"openCalls"`
+	LeaseOwner    string     `json:"leaseOwner,omitempty"`
+	LeaseEpoch    int64      `json:"leaseEpoch"`
+	LeaseExpires  *time.Time `json:"leaseExpiresAt,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+}
+
+// CompactParams is MethodCompact's request. An empty Method asks for the agent definition's order
+// of methods. A request with no delivery id gets one.
+type CompactParams struct {
+	SessionID  string `json:"sessionId"`
+	Method     string `json:"method,omitempty"`
+	DeliveryID string `json:"deliveryId,omitempty"`
+}
+
+// HistoryParams is MethodHistory's request: the events with From <= seq <= To, at most HistoryPage
+// of them.
+type HistoryParams struct {
+	SessionID string `json:"sessionId"`
+	From      int64  `json:"from"`
+	To        int64  `json:"to"`
+}
+
+// HistoryPage is the most events one MethodHistory answers.
+const HistoryPage = 500
+
+// HistoryResult answers MethodHistory. Next is the seq to ask from for the events after these, 0
+// when they reach To or the log's head.
+type HistoryResult struct {
+	Events []HistoryEvent `json:"events"`
+	Next   int64          `json:"next"`
+}
+
+// HistoryEvent is one event as MethodHistory shows it: the envelope and the body, without the raw
+// bytes, which can be a provider's whole output.
+type HistoryEvent struct {
+	Seq     int64           `json:"seq"`
+	Kind    string          `json:"kind"`
+	At      time.Time       `json:"at"`
+	Author  string          `json:"author"`
+	Epoch   int64           `json:"epoch"`
+	Body    json.RawMessage `json:"body"`
+	RawSize int             `json:"rawSize,omitempty"`
+}
+
+// SteeringParams is MethodSteering's request. Its _meta may hold steering.idleBehavior
+// "promptRequired": with no turn running, nothing is committed and the client sends the prompt as
+// a session/prompt instead. KeyDeliveryID and KeySource apply as to a prompt.
+type SteeringParams struct {
+	SessionID string             `json:"sessionId"`
+	Prompt    []acp.ContentBlock `json:"prompt"`
+	Meta      acp.Meta           `json:"_meta,omitempty"`
+}
+
+// The steering convention's names. SteeringKey holds a SteeringMeta in a steering request's
+// _meta, and a SteeringSupported in initialize's own _meta.
+const (
+	SteeringKey           = "steering"
+	IdlePromptRequired    = "promptRequired"
+	OutcomeInjected       = "injected"
+	OutcomeStartedNewTurn = "startedNewTurn"
+	OutcomePromptRequired = "promptRequired"
+	ReasonNoRunningTurn   = "noRunningTurn"
+)
+
+// SteeringMeta is SteeringKey's value in a steering request's _meta.
+type SteeringMeta struct {
+	IdleBehavior string `json:"idleBehavior,omitempty"`
+}
+
+// SteeringResult answers MethodSteering: OutcomeInjected when the input joined the running turn,
+// OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
+// no turn ran and the client asked to send the prompt itself.
+type SteeringResult struct {
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// SteeringSupported is SteeringKey's value in initialize's own _meta.
+type SteeringSupported struct {
+	Supported bool `json:"supported"`
+}
+
+// CloseParams is MethodClose's request: end the session. Its driver cancels an open turn, ends the
+// session, and closes the children it did not start detached. A request with no delivery id gets
+// one.
+type CloseParams struct {
+	SessionID  string `json:"sessionId"`
+	Reason     string `json:"reason,omitempty"`
+	DeliveryID string `json:"deliveryId,omitempty"`
+}
+
+// WorkspaceParams is MethodWorkspace's request: the session's workspace from now on, nil for none
+// (then the session gets only the tools that run beside its driver), and why it changes. A request
+// with no delivery id gets one.
+type WorkspaceParams struct {
+	SessionID  string        `json:"sessionId"`
+	Workspace  *WorkspaceRef `json:"workspace"`
+	Reason     string        `json:"reason"`
+	DeliveryID string        `json:"deliveryId,omitempty"`
+}
+
+// The reasons a workspace changes.
+const (
+	WorkspaceRelease = "release"
+	WorkspacePause   = "pause"
+)
+
+// Committed answers MethodCompact, MethodClose and MethodWorkspace once the request is committed:
+// its seq, and whether its delivery id was already in the log. The session's driver acts on the
+// request when it reads it.
+type Committed struct {
+	Seq int64 `json:"seq"`
+	Dup bool  `json:"dup"`
+}

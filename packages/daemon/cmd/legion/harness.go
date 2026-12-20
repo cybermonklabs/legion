@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,13 +10,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -32,7 +30,6 @@ func registerHarnessCommand(newCommand func(stdout, stderr io.Writer) *cobra.Com
 }
 
 func init() {
-	registerHarnessCommand(newHarnessRunCommand)
 	registerHarnessCommand(newHarnessGatewayCommand)
 }
 
@@ -46,32 +43,44 @@ func newHarnessCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// harnessFlags are the flags every harness command that serves clients reads.
+// harnessFlags are the flags of every harness command that serves clients over ACP.
 type harnessFlags struct {
-	dsnFile string
-	listen  string
-	agent   string
+	dsnFile    string
+	stdio      bool
+	listen     string
+	tokenFile  string
+	agent      string
+	executorID string
 }
 
 func (f *harnessFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database (never the agent-session database), reached directly, not through a transaction pooler, since the harness LISTENs")
-	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP on this loopback address (127.0.0.1:<port> or [::1]:<port>) instead of stdin and stdout")
-	cmd.Flags().StringVar(&f.agent, "agent", "", "the agent definition of a session whose session/new names none in _meta.legion.agent")
+	cmd.Flags().BoolVar(&f.stdio, "stdio", false, "serve one ACP connection on stdin and stdout, with every diagnostic on stderr, and exit when stdin closes")
+	cmd.Flags().StringVar(&f.listen, "listen", "", "serve ACP connections on this loopback address (127.0.0.1:<port> or [::1]:<port>); needs --token-file")
+	cmd.Flags().StringVar(&f.tokenFile, "token-file", "", "the file holding the token a client of --listen authenticates with")
+	cmd.Flags().StringVar(&f.agent, "agent", "", "the agent definition of a session whose session/new names none")
+	cmd.Flags().StringVar(&f.executorID, "executor-id", "", "the executor whose directory a session/new's cwd is, when it names no workspace")
 }
 
-// newHarnessRunCommand is `legion harness run`: every part of the harness in one process.
-func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "run",
-		Short: "run the whole harness in this process and serve ACP on stdin and stdout, or on --listen; until the driver lands, a stub answers each prompt with a fixed reply",
-		Args:  noArguments,
+// check refuses flags that name no way to serve, or two: exactly one of --stdio and --listen, a
+// listener on a loopback address with a token file, and no token file on stdio.
+func (f harnessFlags) check() error {
+	switch {
+	case f.dsnFile == "":
+		return errors.New("--postgres-dsn-file names no file")
+	case f.stdio == (f.listen != ""):
+		return errors.New("serve on exactly one of --stdio and --listen")
+	case f.stdio && f.tokenFile != "":
+		return errors.New("--token-file is for --listen: a client on stdio started this process")
+	case f.listen != "" && f.tokenFile == "":
+		return errors.New("--listen needs --token-file: a client authenticates with its token")
 	}
-	var flags harnessFlags
-	flags.register(cmd)
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
-		return serveHarness(ctx, flags, true, cmd.InOrStdin(), stdout, stderr)
-	})
-	return cmd
+	if f.listen != "" {
+		if _, err := loopbackAddr(f.listen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // newHarnessGatewayCommand is `legion harness gateway`: the ACP gateway alone, for a deployment
@@ -79,75 +88,101 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "gateway",
-		Short: "serve the harness's sessions over ACP on stdin and stdout, or on --listen, with the drivers in other processes",
+		Short: "serve the harness's sessions over ACP on --stdio or --listen, with the drivers in other processes",
 		Args:  noArguments,
 	}
 	var flags harnessFlags
 	flags.register(cmd)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
-		return serveHarness(ctx, flags, false, cmd.InOrStdin(), stdout, stderr)
+		logger := slog.New(slog.NewTextHandler(stderr, nil))
+		if err := runHarnessGateway(ctx, flags, cmd.InOrStdin(), stdout, logger); err != nil {
+			fmt.Fprintf(stderr, "legion harness gateway: %v\n", err)
+			return 1
+		}
+		return 0
 	})
 	return cmd
 }
 
-// serveHarness opens the harness's log, brings its schema forward, and serves ACP until the
-// client on stdio disconnects or ctx ends. In stdio mode stdout carries ACP alone, so every
-// diagnostic goes to stderr.
-func serveHarness(ctx context.Context, flags harnessFlags, stubTurns bool, stdin io.Reader, stdout, stderr io.Writer) int {
-	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	fail := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, "legion harness: "+format+"\n", a...)
-		return 1
+func runHarnessGateway(ctx context.Context, flags harnessFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
+	if err := flags.check(); err != nil {
+		return err
 	}
-	if flags.dsnFile == "" {
-		return fail("--postgres-dsn-file names no file")
-	}
-	var ln net.Listener
-	if flags.listen != "" {
-		addr, err := loopbackAddr(flags.listen)
-		if err != nil {
-			return fail("%v", err)
-		}
-		if ln, err = net.Listen("tcp", addr); err != nil {
-			return fail("listen: %v", err)
-		}
-		defer ln.Close()
-	}
-	raw, err := os.ReadFile(flags.dsnFile)
+	log, err := openHarnessLog(ctx, flags, sessionlog.Config{})
 	if err != nil {
-		return fail("read the DSN: %v", err)
-	}
-	log, err := sessionlog.Open(ctx, strings.TrimSpace(string(raw)), sessionlog.Config{})
-	if err != nil {
-		return fail("open the log: %v", err)
+		return err
 	}
 	defer log.Close()
-	if _, err := log.Migrate(ctx); err != nil {
-		return fail("bring the log's schema forward: %v", err)
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	g, err := gateway.New(ctx, log, gateway.Options{Agent: flags.agent, Version: dispatchRelease(), Logger: logger})
+	g, err := gateway.New(ctx, log, gateway.Options{Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), Logger: logger})
 	if err != nil {
-		return fail("%v", err)
+		return err
 	}
-	if stubTurns {
-		go runStubTurns(ctx, log, g, logger)
+	return serveGateway(ctx, g, flags, stdin, stdout, logger)
+}
+
+// openHarnessLog opens the log in the database the DSN file names, with cfg, and brings its
+// schema forward.
+func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Config) (*sessionlog.PG, error) {
+	raw, err := os.ReadFile(flags.dsnFile)
+	if err != nil {
+		return nil, fmt.Errorf("read the DSN: %w", err)
 	}
-	if ln != nil {
-		logger.Info("legion harness: serving ACP", "address", ln.Addr().String())
-		err = g.Serve(ctx, ln)
-	} else {
+	log, err := sessionlog.Open(ctx, strings.TrimSpace(string(raw)), cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open the log: %w", err)
+	}
+	if _, err := log.Migrate(ctx); err != nil {
+		log.Close()
+		return nil, fmt.Errorf("bring the log's schema forward: %w", err)
+	}
+	return log, nil
+}
+
+// serveGateway serves g on stdin and stdout until the client disconnects, or on the listener
+// until ctx ends, whose clients authenticate with the token file's token. In stdio mode stdout
+// carries ACP alone, so every diagnostic goes to stderr.
+func serveGateway(ctx context.Context, g *gateway.Gateway, flags harnessFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
+	if err := flags.check(); err != nil {
+		return err
+	}
+	var err error
+	if flags.stdio {
 		err = g.ServeStdio(ctx, stdin, stdout)
+	} else {
+		err = listenGateway(ctx, g, flags, logger)
 	}
-	if err != nil && !errors.Is(err, context.Canceled) {
-		return fail("%v", err)
+	if errors.Is(err, context.Canceled) {
+		return nil
 	}
-	return 0
+	return err
+}
+
+func listenGateway(ctx context.Context, g *gateway.Gateway, flags harnessFlags, logger *slog.Logger) error {
+	addr, err := loopbackAddr(flags.listen)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(flags.tokenFile)
+	if err != nil {
+		return fmt.Errorf("read the token: %w", err)
+	}
+	token := bytes.TrimSpace(raw)
+	if len(token) == 0 {
+		return fmt.Errorf("the token file %s is empty", flags.tokenFile)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer ln.Close()
+	logger.Info("legion harness: serving ACP", "address", ln.Addr().String())
+	return g.Serve(ctx, ln, token)
 }
 
 // loopbackAddr is listen when it names a loopback IP and a port: Slice A's listeners serve
-// clients on this machine only, since the gateway asks a client for no credential.
+// clients on this machine only.
 func loopbackAddr(listen string) (string, error) {
 	ap, err := netip.ParseAddrPort(listen)
 	if err != nil {
@@ -157,90 +192,4 @@ func loopbackAddr(listen string) (string, error) {
 		return "", fmt.Errorf("--listen %q is not a loopback address: the gateway serves this machine only", listen)
 	}
 	return ap.String(), nil
-}
-
-// stubReply is the stub turn runner's one reply.
-const stubReply = "legion harness run answers with this fixed reply: the driver that calls a model has not landed in this build."
-
-// stubOwner is the lease owner the stub turn runner takes each session's lease as.
-const stubOwner = "legion-harness-run-stub"
-
-// runStubTurns stands in for the driver until it lands: for each session with an input that asks
-// to wake it and no turn running, it takes the lease and writes one turn that takes every
-// pending input and answers with stubReply, streaming the reply's words as deltas first.
-func runStubTurns(ctx context.Context, log sessionlog.Log, g *gateway.Gateway, logger *slog.Logger) {
-	wakes, err := log.Wake(ctx)
-	if err != nil {
-		logger.Error("legion harness: stub turns: listen for wakes", "error", err)
-		return
-	}
-	for sid := range wakes {
-		if sid == uuid.Nil {
-			continue
-		}
-		if err := stubTurn(ctx, log, g, sid); err != nil && ctx.Err() == nil {
-			logger.Error("legion harness: stub turn", "session", sid, "error", err)
-		}
-	}
-}
-
-func stubTurn(ctx context.Context, log sessionlog.Log, g *gateway.Gateway, sid uuid.UUID) error {
-	epoch, err := log.Acquire(ctx, sid, stubOwner)
-	if errors.Is(err, sessionlog.ErrHeld) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = log.Release(context.WithoutCancel(ctx), sid, epoch) }()
-	snap, err := log.Load(ctx, sid)
-	if err != nil {
-		return err
-	}
-	pending := snap.Head.PendingInputs
-	if snap.Head.OpenTurn != 0 || !wakes(snap, pending) {
-		return nil
-	}
-	turn := 1
-	for _, ev := range snap.Tail {
-		if ev.Kind == event.KindTurnStarted {
-			if started, err := event.Decode[event.TurnStarted](ev.Body); err == nil && started.Turn >= turn {
-				turn = started.Turn + 1
-			}
-		}
-	}
-	for _, word := range strings.SplitAfter(stubReply, " ") {
-		g.Delta(gateway.Delta{Session: sid, Turn: turn, Step: 1, Text: word})
-	}
-	started, err := event.New(event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn, InputSeqs: pending})
-	if err != nil {
-		return err
-	}
-	reply, err := event.New(event.KindModelReply, event.AuthorDriver, event.ModelReply{
-		Turn: turn, Step: 1, Provider: "stub", API: "stub", Model: "stub",
-		Items:  []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: stubReply}}}},
-		Finish: "stop",
-	})
-	if err != nil {
-		return err
-	}
-	ended, err := event.New(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: event.CodeDone, Model: "stub", InputSeqs: pending})
-	if err != nil {
-		return err
-	}
-	_, err = log.Write(ctx, sid, epoch, started, reply, ended)
-	return err
-}
-
-// wakes says whether one of the pending inputs asks to wake its session.
-func wakes(snap sessionlog.Snapshot, pending []int64) bool {
-	for _, ev := range slices.Concat(snap.Inputs, snap.Tail) {
-		if ev.Kind != event.KindInput || !slices.Contains(pending, ev.Seq) {
-			continue
-		}
-		if in, err := event.Decode[event.Input](ev.Body); err == nil && in.Wake {
-			return true
-		}
-	}
-	return false
 }

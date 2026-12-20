@@ -5,22 +5,44 @@
 // any driver, and the gateway keeps no session state that the log does not hold.
 //
 // ACP v1 has no delivery id, no wake flag and no turn-result code; the gateway reads them from
-// session/prompt's _meta, answers them in the Legion methods and notification of legion.go, all
-// named under Namespace, and states these extensions in initialize.
+// session/prompt's _meta, answers them in Legion's methods and notification, and states these
+// extensions in initialize, all under the names of package legionacp.
+//
+// A turn ends with one of the harness's eight codes, and session/prompt answers with one of ACP's
+// five stop reasons (stopReason); the code itself is in the answer's legionacp.KeyTurnEnded:
+//
+//	turn code         stop reason
+//	done              end_turn
+//	cancelled         cancelled
+//	context_overflow  max_tokens
+//	cost_limit        max_turn_requests
+//	refused_loop      max_turn_requests
+//	model_refused     refusal
+//	provider_error    end_turn
+//	busy              end_turn
+//
+// ACP has no stop reason for a provider's failure or a busy session, so those end the turn
+// plainly.
 package gateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -28,18 +50,19 @@ import (
 // Log is the part of the session log the gateway reads and writes. sessionlog.Log has it.
 type Log interface {
 	Create(ctx context.Context, s sessionlog.SessionSpec) (uuid.UUID, error)
-	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event) (seq int64, dup bool, err error)
+	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
-	Wake(ctx context.Context) (<-chan uuid.UUID, error)
+	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
+	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 }
 
 // Options configure a Gateway.
 type Options struct {
 	// Agent is the agent definition of a session that session/new names none for.
 	Agent string
-	// Executor names the executor whose machine holds the cwd of session/new: the workspace of a
-	// new session is that directory on that executor.
+	// Executor names the executor whose machine holds the cwd of session/new: a session/new that
+	// names no workspace gets that directory on that executor.
 	Executor string
 	// Version is the agentInfo version initialize answers.
 	Version string
@@ -48,7 +71,7 @@ type Options struct {
 }
 
 // Gateway serves sessions over ACP. Each connection, over stdio or a network listener, gets its
-// own ACP agent; every connection of one Gateway shares its log and its wake listener.
+// own ACP agent; every connection of one Gateway shares its log and its listener of commits.
 type Gateway struct {
 	log  Log
 	opts Options
@@ -57,45 +80,50 @@ type Gateway struct {
 	streams map[uuid.UUID]map[*stream]struct{}
 }
 
-// New is a Gateway on log. It listens for the log's wakes until ctx ends: the streams of every
+// New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
 // connection move only on them.
 func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	wakes, err := log.Wake(ctx)
+	notices, err := log.Follow(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("gateway: listen for the log's wakes: %w", err)
+		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
 	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
-	go g.relayWakes(ctx, wakes)
+	go g.follow(ctx, notices)
 	return g, nil
 }
 
-// relayWakes kicks the streams of each session the log reports, and every stream on uuid.Nil,
-// which the log yields after it redialled: a notification sent while it was down is lost.
-func (g *Gateway) relayWakes(ctx context.Context, wakes <-chan uuid.UUID) {
+// follow kicks the streams of each session the log reports a commit in, and every stream on
+// uuid.Nil, which the log reports after it redialled: a notice sent while it was down is lost.
+func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case sid, ok := <-wakes:
+		case n, ok := <-notices:
 			if !ok {
 				if ctx.Err() == nil {
-					g.opts.Logger.Error("gateway: the log's wake channel closed; streams no longer move")
+					g.opts.Logger.Error("gateway: the log's commit notices stopped; streams no longer move")
 				}
 				return
 			}
-			g.mu.Lock()
-			for sessionID, streams := range g.streams {
-				if sid != uuid.Nil && sessionID != sid {
-					continue
-				}
-				for s := range streams {
-					s.kickNow()
-				}
-			}
-			g.mu.Unlock()
+			g.kick(n.Session)
+		}
+	}
+}
+
+// kick moves the streams of sid, or every stream for uuid.Nil.
+func (g *Gateway) kick(sid uuid.UUID) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for sessionID, streams := range g.streams {
+		if sid != uuid.Nil && sessionID != sid {
+			continue
+		}
+		for s := range streams {
+			s.kickNow()
 		}
 	}
 }
@@ -118,66 +146,57 @@ func (g *Gateway) detach(s *stream) {
 	}
 }
 
-// Delta is a piece of a model reply still streaming. Only a driver in this process sees one, so
-// clients get token deltas only when the gateway and the driver run together; apart, a client
-// sees each reply when it commits.
-type Delta struct {
-	Session uuid.UUID
-	Turn    int
-	Step    int
-	// Thought marks reasoning text rather than the reply's message.
-	Thought bool
-	Text    string
-	// Failed says the model's attempt at this step stopped part way and the next listed model
-	// answers instead; Text, if any, says why. ACP cannot take back text a client already shows,
-	// so the client is told in the stream, before the next model's text.
-	Failed bool
+// The gateway is the live sink of a driver in its process (Delta, AttemptFailed, Committed,
+// Wait): only such a driver sees a reply while it streams, so clients get token deltas only when
+// the gateway and the driver run together; apart, a client sees each reply when it commits. None
+// of the four blocks the driver: a stream whose client reads too slowly drops what it cannot
+// hold, and then shows the committed reply whole.
+
+// Delta hands a piece of the reply streaming at turn and step to every connection streaming
+// session; thought marks reasoning text.
+func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text string) {
+	g.offer(session, live{turn: turn, step: step, thought: thought, text: text})
 }
 
-// Delta hands d to every connection streaming its session. It never blocks the caller: a stream
-// whose client reads too slowly drops it, and then shows the committed reply whole.
-func (g *Gateway) Delta(d Delta) {
+// AttemptFailed says the model's attempt at turn and step stopped part way and the next listed
+// model answers instead. ACP cannot take back text a client already shows, so the client is told
+// before the next model's text.
+func (g *Gateway) AttemptFailed(session uuid.UUID, turn, step int, reason string) {
+	g.offer(session, live{turn: turn, step: step, failed: true, text: reason})
+}
+
+// Wait says the turn waits until until, as for a provider's retry-after.
+func (g *Gateway) Wait(session uuid.UUID, turn int, until time.Time, reason string) {
+	g.offer(session, live{turn: turn, waitUntil: &until, text: reason})
+}
+
+// Committed moves the streams of ev's session at once, before the log's notice arrives.
+func (g *Gateway) Committed(ev event.Event) {
+	g.kick(ev.Session)
+}
+
+func (g *Gateway) offer(session uuid.UUID, l live) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for s := range g.streams[d.Session] {
-		s.offerDelta(d)
+	for s := range g.streams[session] {
+		s.offerLive(l)
 	}
 }
 
 // ServeStdio serves one ACP connection that reads its client's messages from in and writes its
-// own to out, as an agent a client starts as a child process does. It returns when the client
-// disconnects or ctx ends.
+// own to out, as an agent a client starts as a child process does. The client started this
+// process, so it needs no token. It returns when the client disconnects or ctx ends.
 func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
-	c := newConn(ctx, g)
-	defer c.close()
-	side := acp.NewAgentSideConnection(c, out, gatedReader{r: in, open: c.ready})
-	side.SetLogger(g.opts.Logger)
-	c.side = side
-	close(c.ready)
-	select {
-	case <-side.Done():
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// gatedReader reads r once open is closed. NewAgentSideConnection starts reading before it sets
-// the field its request handlers read (acp-go-sdk v0.20.0, agent.go), so a request that arrived
-// at once raced the constructor; nothing is read until the constructor has returned.
-type gatedReader struct {
-	r    io.Reader
-	open <-chan struct{}
-}
-
-func (g gatedReader) Read(p []byte) (int, error) {
-	<-g.open
-	return g.r.Read(p)
+	return g.serve(ctx, in, out, nil)
 }
 
 // Serve accepts ACP connections on ln, each carrying the same newline-delimited JSON-RPC as
-// stdio, until ctx ends; then it closes ln and every connection it accepted.
-func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
+// stdio, until ctx ends; then it closes ln and every connection it accepted. A connection's
+// client authenticates with token before any other request (legionacp.AuthMethodToken).
+func (g *Gateway) Serve(ctx context.Context, ln net.Listener, token []byte) error {
+	if len(token) == 0 {
+		return errors.New("gateway: a listener needs a token")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -203,7 +222,130 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
 			stop := context.AfterFunc(ctx, func() { _ = nc.Close() })
 			defer stop()
 			defer nc.Close()
-			_ = g.ServeStdio(ctx, nc, nc)
+			_ = g.serve(ctx, nc, nc, token)
 		}()
 	}
+}
+
+func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, token []byte) error {
+	c := newConn(ctx, g, token)
+	defer c.close()
+	side := acp.NewAgentSideConnection(c, out, newDeliveryReader(in, c.id, c.ready))
+	side.SetLogger(g.opts.Logger)
+	c.side = side
+	close(c.ready)
+	select {
+	case <-side.Done():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// maxLine is the longest message the SDK reads (its own maxBufSize); a longer line ends the
+// connection, as the SDK would end it.
+const maxLine = 10 << 20
+
+// deliveryReader is the client's messages as the SDK reads them, with one change: a request that
+// commits a gateway input and names no delivery id gets "acp:<connection id>:<JSON-RPC id>",
+// since the SDK hands no request's id to its handler. So a client's retry of one request on one
+// connection is one input, and two requests are two. A session/prompt or a steering request takes
+// it in _meta (legionacp.KeyDeliveryID), a Legion method in its params' deliveryId.
+//
+// It also reads nothing until open is closed: NewAgentSideConnection starts reading before it
+// sets the field its request handlers read (acp-go-sdk v0.20.0, agent.go), so a request that
+// arrived at once raced the constructor.
+type deliveryReader struct {
+	lines   *bufio.Scanner
+	conn    uuid.UUID
+	open    <-chan struct{}
+	pending []byte
+}
+
+// deliveryInMeta and deliveryInParams are the requests that commit a gateway input, or, for
+// session/new, create a session once per key: those that name the delivery id in _meta, and
+// those that name it in their params.
+var (
+	deliveryInMeta   = []string{acp.AgentMethodSessionPrompt, acp.AgentMethodSessionClose, acp.AgentMethodSessionNew, legionacp.MethodSteering}
+	deliveryInParams = []string{legionacp.MethodSubmit, legionacp.MethodCompact, legionacp.MethodClose, legionacp.MethodWorkspace}
+)
+
+func newDeliveryReader(in io.Reader, conn uuid.UUID, open <-chan struct{}) *deliveryReader {
+	lines := bufio.NewScanner(in)
+	lines.Buffer(make([]byte, 0, 64<<10), maxLine)
+	return &deliveryReader{lines: lines, conn: conn, open: open}
+}
+
+func (r *deliveryReader) Read(p []byte) (int, error) {
+	<-r.open
+	for len(r.pending) == 0 {
+		if !r.lines.Scan() {
+			if err := r.lines.Err(); err != nil {
+				return 0, err
+			}
+			return 0, io.EOF
+		}
+		r.pending = append(r.withDeliveryID(r.lines.Bytes()), '\n')
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+// withDeliveryID is line, a copy, with the delivery id added where it is a request that commits a
+// gateway input and names none. Any other line, or one that does not parse, passes as it is, for
+// the SDK to answer.
+func (r *deliveryReader) withDeliveryID(line []byte) []byte {
+	out := bytes.Clone(line)
+	var msg map[string]json.RawMessage
+	var method string
+	if json.Unmarshal(line, &msg) != nil || json.Unmarshal(msg["method"], &method) != nil || len(msg["id"]) == 0 {
+		return out
+	}
+	inMeta, inParams := slices.Contains(deliveryInMeta, method), slices.Contains(deliveryInParams, method)
+	if !inMeta && !inParams {
+		return out
+	}
+	var params map[string]json.RawMessage
+	if json.Unmarshal(msg["params"], &params) != nil || params == nil {
+		return out
+	}
+	id := string(msg["id"])
+	var text string
+	if json.Unmarshal(msg["id"], &text) == nil {
+		id = text
+	}
+	delivery, err := json.Marshal("acp:" + r.conn.String() + ":" + id)
+	if err != nil {
+		return out
+	}
+	if inParams {
+		if raw, ok := params["deliveryId"]; ok && string(raw) != `""` && string(raw) != "null" {
+			return out
+		}
+		params["deliveryId"] = delivery
+	} else {
+		var meta map[string]json.RawMessage
+		if raw, ok := params["_meta"]; ok && json.Unmarshal(raw, &meta) != nil {
+			return out
+		}
+		if _, ok := meta[legionacp.KeyDeliveryID]; ok {
+			return out
+		}
+		if meta == nil {
+			meta = map[string]json.RawMessage{}
+		}
+		meta[legionacp.KeyDeliveryID] = delivery
+		if params["_meta"], err = json.Marshal(meta); err != nil {
+			return out
+		}
+	}
+	if msg["params"], err = json.Marshal(params); err != nil {
+		return out
+	}
+	rewritten, err := json.Marshal(msg)
+	if err != nil {
+		return out
+	}
+	return rewritten
 }
