@@ -40,7 +40,7 @@ func sessionOf(t *testing.T, prefix string, partition, partitions uint32) string
 // bucket is the operator's handle on one of the rig's buckets.
 func (w *world) bucket(t *testing.T, name string) jetstream.KeyValue {
 	t.Helper()
-	kv, err := w.operator.KeyValue(testnats.Context(t), name)
+	kv, err := w.ops.JetStream("KV_"+name).KeyValue(testnats.Context(t), name)
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}

@@ -403,8 +403,9 @@ func TestAnActiveOwnerRenewsItsLivenessEveryFiveSeconds(t *testing.T) {
 // holds one.
 func (w *world) liveness(t *testing.T, partition uint32) (listenerwire.FanoutLiveness, uint64, bool) {
 	t.Helper()
-	msg, err := w.leader.LastBySubject(testnats.Context(t), "KV_"+topology.FanoutLivenessBucket,
+	msg, err := w.ops.Leader("KV_"+topology.FanoutLivenessBucket).LastBySubject(testnats.Context(t), "KV_"+topology.FanoutLivenessBucket,
 		"$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(partition))
+
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutLiveness{}, 0, false
 	}

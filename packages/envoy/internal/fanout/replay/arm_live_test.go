@@ -625,7 +625,7 @@ func (a *routerArm) advance(term int, d time.Duration) {
 // routes to decides each and confirms it.
 func (a *routerArm) copyThrough(_ int, seq uint64) error {
 	for a.routed < seq {
-		next, err := a.w.leader.NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
+		next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
 		if err != nil {
 			return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
 		}
@@ -687,7 +687,7 @@ func (a *routerArm) hold() {
 // but a restore, so its last sequence now is the restore's last kept one, to which the router
 // maps its own position (router.Router.CopyStep).
 func (a *routerArm) heal() {
-	info, err := a.w.operator.Stream(testnats.Context(a.w.t), bus.Stream)
+	info, err := a.w.ops.JetStream(bus.Stream).Stream(testnats.Context(a.w.t), bus.Stream)
 	if err != nil {
 		a.w.t.Fatalf("read %s before the held connections reconnect: %v", bus.Stream, err)
 	}

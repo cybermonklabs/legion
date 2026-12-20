@@ -57,7 +57,7 @@ func routedConfig(holder string) scan.Config {
 func confirmingOwnerIn(t *testing.T, w *world, opts ...natsgo.Option) *confirmingOwner {
 	t.Helper()
 	const partition, partitions = uint32(1), uint32(2)
-	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.operatorConn)}
+	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.ops)}
 	r.conn, r.proxy = w.rig.ConnectFanout(t, 0, opts...)
 	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, routedConfig(holderA), partition)
 	if err != nil {
@@ -97,7 +97,7 @@ func (r *confirmingOwner) state() (protocol.ContextState, bool) {
 // headKey is the head key's newest message in envoy_context_records' stream, read at its leader.
 func (r *confirmingOwner) headKey(t *testing.T) bus.SubjectMessage {
 	t.Helper()
-	msg, err := r.w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, r.subject)
+	msg, err := r.w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, r.subject)
 	if err != nil {
 		t.Fatalf("read the head key at its leader: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce(t *testing.T) {
 		t.Fatalf("the catch-up reader's confirmation on the registration's revision %d: %v", revision, err)
 	}
 	readerHead := testwait.Until(t, "the catch-up reader's confirmation to be sourced into ENVOY_NOTIFICATIONS", func() (uint64, bool) {
-		msg, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
+		msg, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
 		if err != nil {
 			t.Fatalf("read the registration's sourced heads: %v", err)
 		}
@@ -253,7 +253,7 @@ func (r *confirmingOwner) supersede(t *testing.T, form string) (first, later uin
 			t.Fatalf("delete the retired context's head key: %v", err)
 		}
 		testwait.Until(t, "the head key's delete marker to be sourced", func() (bool, bool) {
-			msg, err := r.w.leader.LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
+			msg, err := r.w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
 			if err != nil {
 				t.Fatalf("read the context's newest sourced head: %v", err)
 			}
@@ -342,7 +342,7 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 					t.Fatalf("write %s on revision %d: %v", what, on, err)
 				}
 				return revision, testwait.Until(t, what+" to be sourced", func() (uint64, bool) {
-					msg, err := r.w.leader.LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
+					msg, err := r.w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
 					if err != nil {
 						t.Fatalf("read the context's newest sourced head: %v", err)
 					}

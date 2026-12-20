@@ -23,11 +23,12 @@ import (
 // sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, and its reads of
 // envoy_transfers, a subscription to the bucket's keys and a direct get of one; JetStream stores
 // its readiness report on the shared wake lane and a project's wake on the project's public lane
-// and on its private one. The proxy between the user and the cluster recorded every one of those
-// publishes, in the order the connection sent them.
+// and on its private one, each crossing from fan-out's serving account into the Notifications
+// account through the import of its lane. The proxy between the user and the cluster recorded
+// every one of those publishes, in the order the connection sent them.
 func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
-	fanouttest.Stores(t, rig.Connect(t, 0, rig.Operator), fanouttest.Options{})
+	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{})
 	conn, proxy := rig.ConnectFanout(t, 1)
 
 	const sid = "ses_fanout_grant"

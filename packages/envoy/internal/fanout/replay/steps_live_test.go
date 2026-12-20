@@ -605,7 +605,7 @@ func (r *replay) mailboxSnapshot(k int) (testnats.StreamSnapshot, []uint64, []ui
 func (w *world) restoreMailboxes(snap testnats.StreamSnapshot, deletes []uint64, recoveryID string) {
 	w.t.Helper()
 	w.restoreWith(native.MailboxStream, snap, recoveryID, func() {
-		s, err := w.operator.Stream(testnats.Context(w.t), native.MailboxStream)
+		s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(w.t), native.MailboxStream)
 		if err != nil {
 			w.t.Fatalf("read the restored %s: %v", native.MailboxStream, err)
 		}

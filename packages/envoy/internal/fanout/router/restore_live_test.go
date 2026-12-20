@@ -75,7 +75,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	}
 	s1 := w.topic(t, alpha)
 	copyThrough(1)
-	snap, err := testnats.SnapshotStream(ctx, w.operator.Conn(), bus.Stream)
+	snap, err := testnats.SnapshotStream(ctx, w.ops.Conn(bus.Stream), bus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,21 +88,21 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 			t.Fatalf("route the source the router does not commit: %v", err)
 		}
 	}
-	if err := w.operator.DeleteStream(ctx, bus.Stream); err != nil {
+	if err := w.ops.JetStream(bus.Stream).DeleteStream(ctx, bus.Stream); err != nil {
 		t.Fatal(err)
 	}
-	if err := testnats.RestoreStream(ctx, w.operator.Conn(), bus.Stream, snap); err != nil {
+	if err := testnats.RestoreStream(ctx, w.ops.Conn(bus.Stream), bus.Stream, snap); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := w.operator.Conn().JetStream(testnats.MaxWait(t))
+	legacy, err := w.ops.Conn(bus.Stream).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	testnats.AwaitStreamCopies(t, legacy, bus.Stream, 3)
-	if _, err := w.operator.CreateConsumer(ctx, bus.Stream, router.ConsumerConfig()); err != nil {
+	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(ctx, bus.Stream, router.ConsumerConfig()); err != nil {
 		t.Fatalf("recreate the durable omitted by the snapshot: %v", err)
 	}
-	stream, err := w.operator.Stream(ctx, bus.Stream)
+	stream, err := w.ops.JetStream(bus.Stream).Stream(ctx, bus.Stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	config := info.Config
 	config.Metadata[bus.StreamIDMetadataKey] = identity
 	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(record)
-	if _, err := w.operator.UpdateStream(ctx, config); err != nil {
+	if _, err := w.ops.JetStream(config.Name).UpdateStream(ctx, config); err != nil {
 		t.Fatal(err)
 	}
 	reconnect(t, routerConn, routerProxy)
@@ -138,7 +138,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 			t.Fatalf("no copy under the restored identity at %d", seq)
 		}
 	}
-	msg, err := w.leader.LastBySubject(ctx, "KV_envoy_fanout", "$KV.envoy_fanout."+store.CheckpointKey(store.RouterSlot))
+	msg, err := w.ops.Leader("KV_envoy_fanout").LastBySubject(ctx, "KV_envoy_fanout", "$KV.envoy_fanout."+store.CheckpointKey(store.RouterSlot))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	if err != nil || checkpoint.SourceStreamID != identity || checkpoint.SourceSeq != n2 {
 		t.Fatalf("router checkpoint %+v, %v; want %s:%d", checkpoint, err, identity, n2)
 	}
-	durable, err := w.operator.Consumer(ctx, bus.Stream, router.Durable())
+	durable, err := w.ops.JetStream(bus.Stream).Consumer(ctx, bus.Stream, router.Durable())
 	if err != nil {
 		t.Fatalf("open the recreated durable: %v", err)
 	}

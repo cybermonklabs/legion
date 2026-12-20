@@ -48,12 +48,10 @@ const stateStream = "KV_" + topology.FanoutStateBucket
 type world struct {
 	rig    *fanouttest.Rig
 	stores []topology.Store
-	// operatorConn and operator may ask anything of JetStream: the tests' reads at each stream's
-	// leader, their fault injection, and the durables fan-out never creates.
-	operatorConn *natsgo.Conn
-	operator     jetstream.JetStream
-	// leader makes the operator's reads at each stream's leader, on operatorConn.
-	leader *bus.Client
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream: the tests' reads at each stream's leader, their fault injection, and the durables
+	// fan-out never creates.
+	ops fanouttest.Operators
 	// writer stores the test sources beside the fences, into both streams.
 	writer jetstream.JetStream
 }
@@ -63,15 +61,12 @@ type world struct {
 func startWorld(t *testing.T, durables ...string) *world {
 	t.Helper()
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
-	stores := fanouttest.Stores(t, operatorConn, fanouttest.Options{})
+	ops := rig.ConnectOperators(t, 0)
 	return &world{
-		rig:          rig,
-		stores:       stores,
-		operatorConn: operatorConn,
-		operator:     jetStream(t, operatorConn),
-		leader:       &bus.Client{Conn: operatorConn},
-		writer:       jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		rig:    rig,
+		stores: fanouttest.Stores(t, ops, fanouttest.Options{}),
+		ops:    ops,
+		writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
 	}
 }
 
@@ -177,7 +172,7 @@ func installBoth(t *testing.T, c *store.Contender) {
 // ownerKey is partition's owner key read at envoy_fanout's leader, and whether it holds one.
 func (w *world) ownerKey(t *testing.T, partition uint32) (listenerwire.FanoutOwner, bool) {
 	t.Helper()
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stateStream, stateSubject(store.OwnerKey(partition)))
+	msg, err := w.ops.Leader(stateStream).LastBySubject(testnats.Context(t), stateStream, stateSubject(store.OwnerKey(partition)))
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutOwner{}, false
 	}
@@ -209,7 +204,7 @@ func (w *world) requireOwner(t *testing.T, partition uint32, term uint64, holder
 // checkpoint is partition's checkpoint read at envoy_fanout's leader, and whether it holds one.
 func (w *world) checkpoint(t *testing.T, partition uint32) (listenerwire.FanoutCheckpoint, bool) {
 	t.Helper()
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stateStream, stateSubject(store.CheckpointKey(partition)))
+	msg, err := w.ops.Leader(stateStream).LastBySubject(testnats.Context(t), stateStream, stateSubject(store.CheckpointKey(partition)))
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutCheckpoint{}, false
 	}
@@ -241,7 +236,7 @@ func (w *world) versions(t *testing.T, stream, subject string) []version {
 	t.Helper()
 	var out []version
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -275,7 +270,7 @@ func (w *world) requireVersions(t *testing.T, stream, subject string, terms ...u
 // stored reports whether stream holds a message at seq, read at the stream's leader.
 func (w *world) stored(t *testing.T, stream string, seq uint64) bool {
 	t.Helper()
-	msg, err := w.leader.NextBySubject(testnats.Context(t), stream, ">", seq)
+	msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, ">", seq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return false
 	}
@@ -298,7 +293,7 @@ func (w *world) requireStored(t *testing.T, stream string, what string, seqs ...
 // streamID is stream's identity, from its metadata.
 func (w *world) streamID(t *testing.T, stream string) string {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s's information: %v", stream, err)
 	}
@@ -408,12 +403,13 @@ func durable(partition uint32) string {
 // partition's test sources.
 func (w *world) createDurable(t *testing.T, partition uint32) {
 	t.Helper()
-	_, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, jetstream.ConsumerConfig{
+	_, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, jetstream.ConsumerConfig{
 		Durable:       durable(partition),
 		AckPolicy:     jetstream.AckAllPolicy,
 		AckWait:       time.Hour,
 		FilterSubject: sourceSubjectOf(partition),
 	})
+
 	if err != nil {
 		t.Fatalf("create partition %d's durable: %v", partition, err)
 	}
@@ -453,7 +449,7 @@ func sequence(t *testing.T, msg jetstream.Msg) uint64 {
 // for one, as the operator reads them.
 func (w *world) acked(t *testing.T, partition uint32) (floor uint64, pending int) {
 	t.Helper()
-	info, err := consumer(t, w.operator, partition).Info(testnats.Context(t))
+	info, err := consumer(t, w.ops.JetStream(bus.Stream), partition).Info(testnats.Context(t))
 	if err != nil {
 		t.Fatalf("read partition %d's durable: %v", partition, err)
 	}
@@ -491,20 +487,20 @@ func requireStop(t *testing.T, what string, err, cause error) *store.StopError {
 // change back.
 func (w *world) limitMessageSize(t *testing.T, stream string, bytes int32) (restore func()) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
 	cfg := s.CachedInfo().Config
 	was := cfg.MaxMsgSize
 	cfg.MaxMsgSize = bytes
-	if _, err := w.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+	if _, err := w.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("limit %s's message size to %d: %v", stream, bytes, err)
 	}
 	return func() {
 		t.Helper()
 		cfg.MaxMsgSize = was
-		if _, err := w.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+		if _, err := w.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
 			t.Fatalf("restore %s's message size to %d: %v", stream, was, err)
 		}
 	}
@@ -514,7 +510,7 @@ func (w *world) limitMessageSize(t *testing.T, stream string, bytes int32) (rest
 // operator: the fault injection that leaves a fence missing, which touches nothing else.
 func (w *world) deleteVersions(t *testing.T, stream, subject string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -534,13 +530,13 @@ func (w *world) recreate(t *testing.T, stream string) {
 	if i < 0 {
 		t.Fatalf("no store row names %s", stream)
 	}
-	if err := w.operator.DeleteStream(testnats.Context(t), stream); err != nil {
+	if err := w.ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s: %v", stream, err)
 	}
-	if _, err := reconcile.Apply(testnats.Context(t), w.operatorConn, w.stores[i:i+1], reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(testnats.Context(t), w.ops.Conn(stream), w.stores[i:i+1], reconcile.FixedNames); err != nil {
 		t.Fatalf("make %s again: %v", stream, err)
 	}
-	legacy, err := w.operatorConn.JetStream(testnats.MaxWait(t))
+	legacy, err := w.ops.Conn(stream).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -576,7 +572,7 @@ func contextKey(t *testing.T, partition uint32) string {
 // stateAt reads key of envoy_fanout at its leader, and whether it holds a value.
 func (w *world) stateAt(t *testing.T, key string) ([]byte, uint64, bool) {
 	t.Helper()
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stateStream, stateSubject(key))
+	msg, err := w.ops.Leader(stateStream).LastBySubject(testnats.Context(t), stateStream, stateSubject(key))
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil, 0, false
 	}

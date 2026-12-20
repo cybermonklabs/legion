@@ -235,7 +235,7 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 // ENVOY_NOTIFICATIONS.
 func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 	w := startWorld(t)
-	heads := fanouttest.ContextHeads(t, w.operator.Conn())
+	heads := fanouttest.ContextHeads(t, w.ops)
 	const p = 0
 	r := w.replica(t, 0, adapterSettings)
 	a := r.acquire(t, p, "replica-a")
@@ -336,7 +336,7 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			write: func(t *testing.T) error {
 				h := w.createHead(t, heads, "ses_kinds_registered")
 				confirmed = h.commit(t, w)
-				rec, err := store.NewHeadRecords(store.LeaderBucket{Client: w.leader}, 1).Record(testnats.Context(t), confirmed, nil)
+				rec, err := store.NewHeadRecords(store.LeaderBucket{Client: w.ops.Leader(store.ContextRecordsStream)}, 1).Record(testnats.Context(t), confirmed, nil)
 				if err != nil || rec == nil {
 					t.Fatalf("the head-record adapter's record of the registration's commit: %v, %v", rec, err)
 				}
@@ -596,7 +596,7 @@ const headStoredMaxBytes = 91_250
 // and an owner's ordinary control write is still refused.
 func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T) {
 	w := startWorld(t)
-	heads := fanouttest.ContextHeads(t, w.operator.Conn())
+	heads := fanouttest.ContextHeads(t, w.ops)
 	const partition, partitions = 1, 2
 	conn, _ := w.rig.ConnectFanout(t, 0)
 	owner, err := scan.ActivateRouted(testnats.Context(t), conn, scan.Config{
@@ -635,7 +635,7 @@ func TestACommittedRegistrationIsConfirmedAtTheSoftLimitThenApplied(t *testing.T
 	if confirmationSize > headStoredMaxBytes {
 		t.Fatalf("the confirmation's head takes %d bytes in %s, past the %d a reservation holds", confirmationSize, bus.Stream, headStoredMaxBytes)
 	}
-	catchup, err := softlimit.New(bus.Stream, adapterSettings, statusBytes(w.leader, bus.Stream))
+	catchup, err := softlimit.New(bus.Stream, adapterSettings, statusBytes(w.ops.Leader(bus.Stream), bus.Stream))
 	if err != nil {
 		t.Fatalf("catch-up's writer of %s: %v", bus.Stream, err)
 	}
@@ -770,7 +770,7 @@ func (h *registrationHead) storedSize(revision uint64, data []byte, written map[
 // contextRecords is envoy_context_records as the operator writes it.
 func (w *world) contextRecords(t *testing.T) jetstream.KeyValue {
 	t.Helper()
-	kv, err := w.operator.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
+	kv, err := w.ops.JetStream("KV_"+native.ContextRecordsBucket).KeyValue(testnats.Context(t), native.ContextRecordsBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", native.ContextRecordsBucket, err)
 	}
@@ -782,7 +782,7 @@ func (w *world) contextRecords(t *testing.T) jetstream.KeyValue {
 func (w *world) sourcedHead(t *testing.T, subject string, value []byte) bus.SubjectMessage {
 	t.Helper()
 	return testwait.Until(t, "the bucket's source to store a head on "+subject, func() (bus.SubjectMessage, bool) {
-		msg, err := w.leader.LastBySubject(testnats.Context(t), bus.Stream, subject)
+		msg, err := w.ops.Leader(bus.Stream).LastBySubject(testnats.Context(t), bus.Stream, subject)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return msg, false
 		}
@@ -817,7 +817,7 @@ func (w *world) confirmation(t *testing.T, commit protocol.Source) (stored, sour
 	if err != nil {
 		t.Fatalf("encode the registration's confirmation: %v", err)
 	}
-	stored, err = w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
+	stored, err = w.ops.Leader(store.ContextRecordsStream).LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
 	if err != nil || !bytes.Equal(stored.Data, value) {
 		return stored, sourced, false
 	}

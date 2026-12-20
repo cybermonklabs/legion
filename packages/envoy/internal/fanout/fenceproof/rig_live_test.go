@@ -44,13 +44,16 @@ const (
 
 var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
+// world is the fence proof's cluster, with the account layout of fan-out's rig: fanout is a
+// connection as fan-out's storage user, ops the operator's connections to each store account, and
+// writer the test writer's JetStream.
 type world struct {
 	t                                 *testing.T
 	arm                               string
-	hub                               fanouttest.Hub
-	conn                              *natsgo.Conn
-	js                                jetstream.JetStream
-	leader                            *bus.Client
+	hub                               *fanouttest.Hub
+	fanout                            *natsgo.Conn
+	ops                               fanouttest.Operators
+	writer                            jetstream.JetStream
 	heads                             *fanouttest.Heads
 	notifications, mailboxes, durable string
 	authority                         store.AuthorityConfig
@@ -69,21 +72,21 @@ func (privateProjects) Visibility(string) native.ProjectVisibility {
 
 func newWorld(t *testing.T, arm string, expires bool) *world {
 	t.Helper()
-	hub := fanouttest.Cluster(t)
-	conn := testnats.Connect(t, hub.URL())
-	options := fanouttest.Options{}
-	if expires {
-		options.NotificationsAge = time.Second
-	}
-	fanouttest.Stores(t, conn, options)
-	w := &world{t: t, arm: arm, hub: hub, conn: conn, js: jetStream(t, conn), leader: &bus.Client{Conn: conn}}
-	w.heads = fanouttest.ContextHeads(t, conn)
 	cfg := scan.ConsumerConfig(0)
 	if arm == "router" {
 		cfg = router.ConsumerConfig()
 	}
+	hub := fanouttest.Cluster(t, fanouttest.RigConfig{Durables: []string{cfg.Durable}})
+	ops := hub.ConnectOperators(t)
+	options := fanouttest.Options{}
+	if expires {
+		options.NotificationsAge = time.Second
+	}
+	fanouttest.Stores(t, ops, options)
+	w := &world{t: t, arm: arm, hub: hub, fanout: hub.Connect(t, hub.Fanout), ops: ops, writer: jetStream(t, hub.Connect(t, hub.Writer))}
+	w.heads = fanouttest.ContextHeads(t, ops)
 	w.durable = cfg.Durable
-	if _, err := w.js.CreateConsumer(w.ctx(), bus.Stream, cfg); err != nil {
+	if _, err := ops.JetStream(bus.Stream).CreateConsumer(w.ctx(), bus.Stream, cfg); err != nil {
 		t.Fatal(err)
 	}
 	w.notifications = w.identity(bus.Stream)
@@ -118,7 +121,7 @@ func fenceRefused(err error) bool {
 
 func (w *world) identity(stream string) string {
 	w.t.Helper()
-	s, err := w.js.Stream(w.ctx(), stream)
+	s, err := w.ops.JetStream(stream).Stream(w.ctx(), stream)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -159,11 +162,11 @@ func (w *world) checkpoint(seq uint64) listenerwire.FanoutCheckpoint {
 
 func (w *world) publish(subject string) protocol.Source {
 	w.t.Helper()
-	ack, err := w.js.Publish(w.ctx(), subject, []byte(`{"test":"fence proof"}`))
+	ack, err := w.writer.Publish(w.ctx(), subject, []byte(`{"test":"fence proof"}`))
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	msg, err := w.leader.NextBySubject(w.ctx(), bus.Stream, subject, ack.Sequence)
+	msg, err := w.ops.Leader(bus.Stream).NextBySubject(w.ctx(), bus.Stream, subject, ack.Sequence)
 	if err != nil || msg.Sequence != ack.Sequence {
 		w.t.Fatalf("read source %d: %+v, %v", ack.Sequence, msg, err)
 	}
@@ -174,7 +177,7 @@ func (w *world) messages(stream, subject string) []bus.SubjectMessage {
 	w.t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(w.ctx(), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(w.ctx(), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -188,7 +191,7 @@ func (w *world) messages(stream, subject string) []bus.SubjectMessage {
 
 func (w *world) lastState(key string) (bus.SubjectMessage, bool) {
 	w.t.Helper()
-	msg, err := w.leader.LastBySubject(w.ctx(), stateStream, stateSubject(key))
+	msg, err := w.ops.Leader(stateStream).LastBySubject(w.ctx(), stateStream, stateSubject(key))
 	if errors.Is(err, bus.ErrNoMessage) {
 		return bus.SubjectMessage{}, false
 	}
@@ -206,7 +209,7 @@ func (w *world) move(enabled bool) {
 	// Each call moves a real leader, rather than asking its current leader to stay put.
 	streams := []string{bus.Stream, native.MailboxStream, stateStream}
 	stream := streams[w.moves%len(streams)]
-	info, err := w.js.Stream(w.ctx(), stream)
+	info, err := w.ops.JetStream(stream).Stream(w.ctx(), stream)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -240,7 +243,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 	}
 	for boundary := 1; boundary <= steps; boundary++ {
 		w.move(moving)
-		conn := testnats.Connect(w.t, w.hub.URL())
+		conn := w.hub.Connect(w.t, w.hub.Fanout)
 		c, err := store.NewContender(w.ctx(), conn, w.config(conn, partition, fmt.Sprintf("crash-%d-%d", partition, boundary)))
 		if err != nil {
 			w.t.Fatal(err)
@@ -287,7 +290,7 @@ func (w *world) copyWrite(c *fanouttest.HeadContext, src protocol.Source) protoc
 
 func (w *world) provePausedHolder(moving bool) {
 	t := w.t
-	oldConn := testnats.Connect(t, w.hub.URL())
+	oldConn := w.hub.Connect(t, w.hub.Fanout)
 	old := w.acquire(oldConn, 0, "paused-old-holder")
 	ackOwner := old
 	if w.arm == "router" {
@@ -334,13 +337,13 @@ func (w *world) provePausedHolder(moving bool) {
 		}
 	}
 	lastTerm := w.crashAcquisitions(0, old.Term(), moving)
-	newOwner := w.acquire(w.conn, 0, "completed-takeover")
+	newOwner := w.acquire(w.fanout, 0, "completed-takeover")
 	if newOwner.Term() <= lastTerm {
 		t.Fatalf("takeover term %d did not pass %d", newOwner.Term(), lastTerm)
 	}
 	if w.arm == "router" {
 		last := w.crashAcquisitions(store.RouterSlot, ackOwner.Term(), moving)
-		if next := w.acquire(w.conn, store.RouterSlot, "completed-router-takeover"); next.Term() <= last {
+		if next := w.acquire(w.fanout, store.RouterSlot, "completed-router-takeover"); next.Term() <= last {
 			t.Fatalf("router term %d did not pass %d", next.Term(), last)
 		}
 	}
@@ -392,7 +395,7 @@ func (w *world) provePausedHolder(moving bool) {
 	w.requireCopies(c, eligible.Seq)
 	// Fence cleanup must leave data sources beside the copy fence intact.
 	for _, source := range []protocol.Source{noRecipient, eligible} {
-		msg, err := w.leader.NextBySubject(w.ctx(), bus.Stream, source.Subject, source.Seq)
+		msg, err := w.ops.Leader(bus.Stream).NextBySubject(w.ctx(), bus.Stream, source.Subject, source.Seq)
 		if err != nil || msg.Sequence != source.Seq {
 			t.Fatalf("fence cleanup removed source %d: %+v, %v", source.Seq, msg, err)
 		}
@@ -401,7 +404,7 @@ func (w *world) provePausedHolder(moving bool) {
 
 func (w *world) headRevision(c *fanouttest.HeadContext) uint64 {
 	w.t.Helper()
-	bucket, err := w.js.KeyValue(w.ctx(), native.ContextRecordsBucket)
+	bucket, err := w.ops.JetStream(store.ContextRecordsStream).KeyValue(w.ctx(), native.ContextRecordsBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -418,12 +421,12 @@ func (w *world) headRevision(c *fanouttest.HeadContext) uint64 {
 
 func (w *world) proveStaleRetirement(moving bool) {
 	t := w.t
-	old := w.acquire(w.conn, 0, "paused-retirement-holder")
+	old := w.acquire(w.fanout, 0, "paused-retirement-holder")
 	c := w.heads.Context("ses_retirement", native.ProjectScopePerson, false, "INFRA")
 	c.Register(followed)
 	revision := w.headRevision(c)
 	last := w.crashAcquisitions(0, old.Term(), moving)
-	next := w.acquire(w.conn, 0, "retirement-takeover")
+	next := w.acquire(w.fanout, 0, "retirement-takeover")
 	if next.Term() <= last {
 		t.Fatalf("retirement takeover term %d did not pass %d", next.Term(), last)
 	}
@@ -450,7 +453,7 @@ func (w *world) proveStaleRetirement(moving bool) {
 // then the real arm resumes delivery.
 func (w *world) proveStaleAuthority(moving bool) {
 	t := w.t
-	old := w.acquire(w.conn, 0, "paused-authority-holder")
+	old := w.acquire(w.fanout, 0, "paused-authority-holder")
 	authority, err := old.AuthorityWriter(w.authority)
 	if err != nil {
 		t.Fatal(err)
@@ -458,7 +461,7 @@ func (w *world) proveStaleAuthority(moving bool) {
 	c := w.heads.Context("ses_authority", native.ProjectScopePerson, false, "INFRA")
 	c.Register(followed)
 	last := w.crashAcquisitions(0, old.Term(), moving)
-	next := w.acquire(w.conn, 0, "authority-takeover")
+	next := w.acquire(w.fanout, 0, "authority-takeover")
 	if next.Term() <= last {
 		t.Fatalf("authority takeover term %d did not pass %d", next.Term(), last)
 	}
@@ -484,14 +487,14 @@ func (w *world) proveStaleAuthority(moving bool) {
 
 func (w *world) proveExpiredFence() {
 	t := w.t
-	old := w.acquire(w.conn, 0, "expired-fence-holder")
+	old := w.acquire(w.fanout, 0, "expired-fence-holder")
 	authority, err := old.AuthorityWriter(w.authority)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldSeq := old.CopyFence().Seq
 	testwait.Until(t, "the copy fence to expire by the stream's age", func() (bool, bool) {
-		_, err := w.leader.LastBySubject(w.ctx(), bus.Stream, old.CopyFence().Subject)
+		_, err := w.ops.Leader(bus.Stream).LastBySubject(w.ctx(), bus.Stream, old.CopyFence().Subject)
 		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 			t.Fatal(err)
 		}
@@ -509,7 +512,7 @@ func (w *world) proveExpiredFence() {
 	if got := w.messages(bus.Stream, native.RetirementRequestSubject(0)); len(got) != 0 {
 		t.Fatalf("the stopped owner's retirement request is stored: %+v", got)
 	}
-	next := w.acquire(w.conn, 0, "new-fence-holder")
+	next := w.acquire(w.fanout, 0, "new-fence-holder")
 	if next.CopyFence().Seq <= oldSeq {
 		t.Fatalf("new fence sequence %d did not pass expired %d", next.CopyFence().Seq, oldSeq)
 	}
@@ -527,7 +530,11 @@ func (w *world) proveExpiredFence() {
 func (w *world) proveAbandonedBatch() {
 	t := w.t
 	proxy := testnats.StartProxy(t, w.hub.URLs()[0])
-	conn := testnats.Connect(t, proxy.URL())
+	conn, err := testnats.AwaitConnectSeed(t, proxy.URL(), "", w.hub.Fanout.Options(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
 	owner := w.acquire(conn, 0, "abandoned-batch-holder")
 	const key = "authority.0.PROOF"
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: "PROOF", Keys: []string{}})
@@ -581,7 +588,7 @@ func (w *world) startArm(fake *clocktest.Fake) *armRun {
 	var loops []func(context.Context) error
 	var closes []func()
 	if w.arm == "scan" {
-		conn := testnats.Connect(w.t, w.hub.URL())
+		conn := w.hub.Connect(w.t, w.hub.Fanout)
 		p, err := scan.Activate(w.ctx(), conn, cfg, 0)
 		if err != nil {
 			w.t.Fatal(err)
@@ -589,12 +596,12 @@ func (w *world) startArm(fake *clocktest.Fake) *armRun {
 		loops, closes = append(loops, p.Run), append(closes, p.Close)
 	} else {
 		rcfg := router.Config{Config: cfg}
-		ownerConn := testnats.Connect(w.t, w.hub.URL())
+		ownerConn := w.hub.Connect(w.t, w.hub.Fanout)
 		o, err := router.ActivateOwner(w.ctx(), ownerConn, rcfg, 0)
 		if err != nil {
 			w.t.Fatal(err)
 		}
-		routerConn := testnats.Connect(w.t, w.hub.URL())
+		routerConn := w.hub.Connect(w.t, w.hub.Fanout)
 		r, err := router.ActivateRouter(w.ctx(), routerConn, rcfg)
 		if err != nil {
 			o.Close()

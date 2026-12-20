@@ -41,11 +41,11 @@ const SurvivorStart = 4900 * time.Millisecond
 // it does not drop: just under store.DeleteTimeout, the slowest an answered delete can be.
 const AnsweredDeleteLate = store.DeleteTimeout - 100*time.Millisecond
 
-// AwaitRenewal waits, reading through js, for partition's owner to renew its liveness key next,
-// and answers the time the bucket stored the renewal.
-func AwaitRenewal(t testing.TB, js jetstream.JetStream, partition uint32) time.Time {
+// AwaitRenewal waits, reading as the operator of the liveness bucket's account, for partition's
+// owner to renew its liveness key next, and answers the time the bucket stored the renewal.
+func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
 	t.Helper()
-	liveness, err := js.KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
+	liveness, err := ops.JetStream("KV_"+topology.FanoutLivenessBucket).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
 	}

@@ -40,7 +40,7 @@ func (w *world) nonceKeys(t *testing.T, partition uint32) map[string]listenerwir
 	prefix := stateSubject(store.NonceKey(partition, ""))
 	out := map[string]listenerwire.FanoutNonce{}
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stateStream, prefix+">", next)
+		msg, err := w.ops.Leader(stateStream).NextBySubject(testnats.Context(t), stateStream, prefix+">", next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -333,7 +333,7 @@ func markerIDOf(t *testing.T, m native.FanoutMarker) string {
 // none there.
 func (w *world) messageAt(t *testing.T, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	msg, err := w.leader.NextBySubject(testnats.Context(t), stream, ">", seq)
+	msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, ">", seq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
 	}
@@ -351,7 +351,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -441,7 +441,7 @@ func (w *world) roleCopy(t *testing.T, role jetstream.JetStream, msgID string) u
 // where identity is "", as the operator: a stand-in for the new identity a restore writes.
 func (w *world) setMailboxIdentity(t *testing.T, identity string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}
@@ -456,7 +456,7 @@ func (w *world) setMailboxIdentity(t *testing.T, identity string) {
 		metadata[bus.StreamIDMetadataKey] = identity
 	}
 	cfg.Metadata = metadata
-	if _, err := w.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+	if _, err := w.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("set %s's identity to %q: %v", native.MailboxStream, identity, err)
 	}
 	if got := w.streamID(t, native.MailboxStream); got != identity {
@@ -478,13 +478,13 @@ func (w *world) restoreWithIdentity(t *testing.T, stream, identity string) {
 	cfg := *row.Stream
 	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
 	row.Stream = &cfg
-	if err := w.operator.DeleteStream(testnats.Context(t), stream); err != nil {
+	if err := w.ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s: %v", stream, err)
 	}
-	if _, err := reconcile.Apply(testnats.Context(t), w.operatorConn, []topology.Store{row}, reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(testnats.Context(t), w.ops.Conn(stream), []topology.Store{row}, reconcile.FixedNames); err != nil {
 		t.Fatalf("make %s again: %v", stream, err)
 	}
-	legacy, err := w.operatorConn.JetStream(testnats.MaxWait(t))
+	legacy, err := w.ops.Conn(stream).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
