@@ -63,10 +63,7 @@ type Hooks struct {
 	// record may have been stored for the visibility it names to decide a scope, zero for 60
 	// seconds.
 	VisibilityFreshness time.Duration
-	// UnansweredGrace is how long after its attempt ended an unanswered ordinary write that no
-	// read-back finds may still be stored, zero for 30 seconds.
-	UnansweredGrace time.Duration
-	PinnedURLs      []string
+	PinnedURLs          []string
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
@@ -89,7 +86,6 @@ func SetHooks(cfg *Config, h Hooks) {
 		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
-		unansweredGrace:     h.UnansweredGrace,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 	}
 }
@@ -126,6 +122,28 @@ func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
 		return 0, err
 	}
 	return records.admission.Unreflected(), nil
+}
+
+// CountedForTest is the bytes of s's ordinary writes that no reading reflects, and how many of them
+// wait for their source or a read-back, with no reading taken.
+func CountedForTest(s *Service) (uint64, int, error) {
+	records, err := s.records()
+	if err != nil {
+		return 0, 0, err
+	}
+	records.awaitingMu.Lock()
+	defer records.awaitingMu.Unlock()
+	return records.admission.Unreflected(), len(records.awaiting), nil
+}
+
+// AnswerStoreReadsForTest makes answer answer each stream message get s makes on its storage
+// connection (bus.Client.AnswerStreamReadsForTest), until the function it returns puts back the
+// answer it found.
+func AnswerStoreReadsForTest(s *Service, answer bus.StreamReadAnswer) (restore func()) {
+	s.mu.Lock()
+	store := s.store
+	s.mu.Unlock()
+	return store.AnswerStreamReadsForTest(answer)
 }
 
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of

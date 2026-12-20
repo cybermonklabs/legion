@@ -176,7 +176,7 @@ func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 		revision, err := conn.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
 		cancel()
-		s.settleOrdinary(write, err, ordinaryWrite{key: native.ContextSyncKey, after: last, body: body}, revision)
+		s.settleOrdinary(write, err, ordinaryWrite{key: native.ContextSyncKey, after: last, body: body, conn: conn}, revision)
 		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
 			continue
 		}

@@ -85,10 +85,7 @@ type hooks struct {
 	// a test sets the window to the stored times of the pass records and the newest message it
 	// writes, which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
-	// unansweredGrace takes the place of unansweredWriteGrace in the resolution of an unanswered
-	// ordinary write, so a test need not wait 30 seconds for a write it held back; zero keeps it.
-	unansweredGrace time.Duration
-	pinnedURLs      []string
+	pinnedURLs          []string
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {

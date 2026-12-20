@@ -835,6 +835,11 @@ type Client struct {
 	// (WithAfterPublishTransport) to land a read of the deployed subjects between a caller's one
 	// decision and the send it makes on that decision (PublishAckOn).
 	afterPublishTransport func(topic string, jetStream bool)
+	// streamReads, when set, answers each stream message get of the client in the place of the
+	// stream's leader (streamMessageGet). It is nil outside tests: a test sets it
+	// (AnswerStreamReadsForTest) to answer a read as a server that lost its quorum, or a copy that is
+	// behind, does.
+	streamReads atomic.Pointer[StreamReadAnswer]
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.

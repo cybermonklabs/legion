@@ -15,10 +15,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// ErrNoMessage is wrapped by the error of a read the stream's leader answered with no message:
+// ErrNoMessage is wrapped by the error of a read the stream answered with no message:
 // LastBySubject on a subject that holds none, NextBySubject past a filter's last message, and
-// MessageAt at a sequence that holds none. Only the leader's own answer is this error, so it
-// decides that the message is absent; any other error of a read decides nothing.
+// MessageAt at a sequence that holds none. It never proves the message absent: nats-server v2.15.4
+// gives the same answer for a load error and from a leader that lost its quorum
+// (server/jetstream_api.go). A caller proves absence only by a bound it reads after the miss that a
+// stale answer can only weaken, such as the stream's first sequence above the place searched.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // ErrNoStream is wrapped by the error of an operation that names a stream the server does not
