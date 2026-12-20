@@ -10,19 +10,17 @@
 package proxy
 
 import (
+	"encoding/base64"
+	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
-
-// lineField is one field of a logged line, nil where the line has none.
-func lineField(line logLine, name string) any {
-	return line.fields[name]
-}
 
 // callLineRules binds the rig's one name to the bound host in Authorization with no allow rule,
 // so every GitHub path a row sends is carried (testRules' kind allows one path alone).
@@ -33,62 +31,165 @@ func callLineRules() proxyrules.Rules {
 	}
 }
 
-// TestCallLineNamesCallerAccountRouteAndRateHeaders: a GET of a run's jobs on the GitHub API
-// host, sent through a proxy credential whose user is agent-secrets+S+M+I, writes one call line
-// naming S, M and I as session, machine and invocation, the route with the owner, the repository
-// and the run's number made placeholders, and the three x-ratelimit-* headers the service
-// answered with. The session is the proxy user's, never the grant's own (testSession): the
-// enrollment's session is every session of its box. The named revert:
-// proxy-call-line-session-from-grant.
+// TestCallLineNamesCallerAccountRouteAndRateHeaders: a routed grant's GET of acme/a on the GitHub
+// API host, a page of it, sent through a proxy credential whose user is
+// agent-secrets+S+M+I and carrying beta's placeholder, writes one call line naming S, M and I as
+// session, machine and invocation, the account the path names (acme) and acme's installation,
+// the route with the owner and the repository made placeholders and the query left out, and the
+// rate resource, remaining and used GitHub answered with. The session is the proxy user's, never
+// the grant's own (testSession): the enrollment's session is every session of its box. The named
+// revert: proxy-call-line-session-from-grant.
 func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
-	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
 	const session, machine, invocation = "01a27705-325e-7510-9ec9-632176d63b37", "sami-devbox", "0123456789abcdef"
-	if session == testSession {
-		t.Fatal("the row's session is the grant's own, so it could not tell the two apart")
-	}
-	user := cipheraddr.AirlockProxyUserFor(session, machine, invocation)
-	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{
-		"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"14000"}, "X-Ratelimit-Used": {"1000"},
-	}, `{"jobs":[]}`))
-	client := r.clientAs(r.addr, user, workerPlaceholder)
-	answer, body := r.get(client, "https://"+boundHost+"/repos/acme/a/actions/runs/9/jobs", "Authorization", "Bearer "+workerPlaceholder)
+	client := rr.clientAs(rr.addr, cipheraddr.AirlockProxyUserFor(session, machine, invocation), rr.password)
+	answer, body := rr.do(client, http.MethodGet, "https://"+boundHost+"/repos/acme/a?per_page=100&page=2", "", "Authorization", "token "+rr.holder(routedApp, "beta"))
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
 	}
-	line := r.logs.callsAtLeast(t, 1)[0]
+	line := rr.logs.callsAtLeast(t, 1)[0]
+	checkAccountLine(t, "a read of acme/a carrying beta's placeholder", line, routedApp, requests.GitHubSlot("acme"), "acme", "path", 7001)
 	for name, want := range map[string]any{
 		"session": session, "machine": machine, "invocation": invocation,
-		"route":              "/repos/{owner}/{repo}/actions/runs/{id}/jobs",
-		"ratelimit_resource": "core", "ratelimit_remaining": int64(14000), "ratelimit_used": int64(1000),
+		"route": "/repos/{owner}/{repo}", "ratelimit_resource": "core",
 	} {
-		if got := lineField(line, name); got != want {
+		if got := line.fields[name]; got != want {
 			t.Errorf("the call line's %s = %#v; want %#v (line %v)", name, got, want, line.fields)
 		}
+	}
+	remaining, counted := line.fields["ratelimit_remaining"].(int64)
+	used, _ := line.fields["ratelimit_used"].(int64)
+	if !counted || used < 1 || remaining+used != 5000 {
+		t.Errorf("the call line's ratelimit_remaining %v and ratelimit_used %v; want the stand's count of acme's calls, which sums to 5000", line.fields["ratelimit_remaining"], line.fields["ratelimit_used"])
 	}
 }
 
 // TestOldUserStillWorks: a client that names the plain user agent-secrets, as every agent-secrets
 // before the caller's user did, or any other user, is carried as it always was, and its line names
-// no session, machine or invocation, rather than an empty one or the grant's. Its route and rate
-// headers are named all the same.
+// no session, machine or invocation, rather than an empty one or the grant's. Its route is named
+// all the same, with a run's number made a placeholder and the query left out, and of GitHub's
+// rate headers the line names those the answer carried, here the resource alone.
 func TestOldUserStillWorks(t *testing.T) {
 	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `{}`))
 	for i, user := range []string{cipheraddr.AirlockProxyUser, "agent", "agent-secrets+only-one-part"} {
 		client := r.clientAs(r.addr, user, workerPlaceholder)
-		answer, body := r.get(client, "https://"+boundHost+"/repos/acme/a", "Authorization", "Bearer "+workerPlaceholder)
+		answer, body := r.get(client, "https://"+boundHost+"/repos/acme/a/actions/runs/9/jobs?per_page=100&page=2", "Authorization", "Bearer "+workerPlaceholder)
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("user %q: the call answered %d %q; want 200", user, answer.StatusCode, body)
 		}
 		line := r.logs.callsAtLeast(t, i+1)[i]
-		for _, name := range []string{"session", "machine", "invocation"} {
+		for _, name := range []string{"session", "machine", "invocation", "ratelimit_remaining", "ratelimit_used"} {
 			if got, named := line.fields[name]; named {
 				t.Errorf("user %q: the call line names %s=%#v; want no such field", user, name, got)
 			}
 		}
-		if got := lineField(line, "route"); got != "/repos/{owner}/{repo}" {
-			t.Errorf("user %q: the call line's route = %#v; want /repos/{owner}/{repo}", user, got)
+		for name, want := range map[string]any{"route": "/repos/{owner}/{repo}/actions/runs/{id}/jobs", "ratelimit_resource": "core"} {
+			if got := line.fields[name]; got != want {
+				t.Errorf("user %q: the call line's %s = %#v; want %#v", user, name, got, want)
+			}
 		}
+	}
+}
+
+// TestAGraphQLCallOfAGrantWithNoServesNamesItsRoute: a GraphQL call under a name of no serves,
+// which no chooser reads, is named by its operation and field all the same, from the one parse the
+// proxy makes of the body, and the body reaches the service byte for byte. The named revert:
+// proxy-call-line-graphql-route-unread.
+func TestAGraphQLCallOfAGrantWithNoServesNamesItsRoute(t *testing.T) {
+	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"X-Ratelimit-Resource": {"graphql"}}, `{"data":{}}`))
+	const document = `{"query":"query { viewer { login } }"}`
+	answer, body := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/graphql", document, "Authorization", "Bearer "+workerPlaceholder)
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
+	}
+	if sent := r.requests(); len(sent) != 1 || sent[0].Body != document {
+		t.Fatalf("the service was sent %+v; want the one body as written", sent)
+	}
+	if got := r.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query viewer" {
+		t.Errorf("the call line's route = %#v; want graphql query viewer", got)
+	}
+}
+
+// TestARefusalLineNamesTheCallersSession: a call the chooser refuses on a decrypted connection, a
+// routed grant's {viewer{login}} that names no account, writes its refusal line with the session,
+// the machine and the invocation the proxy user names, the session in place of the enrollment's;
+// a client naming the plain user gets the enrollment's session and no machine or invocation. The
+// named revert: proxy-refusal-line-session-from-grant.
+func TestARefusalLineNamesTheCallersSession(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	const session, machine, invocation = "refused-session", "refused-machine", "fedcba9876543210"
+	for _, row := range []struct {
+		user string
+		want map[string]any
+	}{
+		{cipheraddr.AirlockProxyUserFor(session, machine, invocation), map[string]any{"session": session, "machine": machine, "invocation": invocation}},
+		{"agent", map[string]any{"session": testSession, "machine": nil, "invocation": nil}},
+	} {
+		client := rr.clientAs(rr.addr, row.user, rr.password)
+		answer, body := rr.do(client, http.MethodPost, "https://"+boundHost+"/graphql", `{"query":"{viewer{login}}"}`, "Authorization", "token "+rr.holder(routedApp, "acme"))
+		checkRefused(t, rr.rig, "{viewer{login}} as "+row.user, answer, body, http.StatusBadRequest, refusedUnnamed)
+		records := rr.logs.refusals()
+		fields := records[len(records)-1].fields
+		for name, want := range row.want {
+			if got := fields[name]; got != want {
+				t.Errorf("user %q: the refusal line's %s = %#v; want %#v: %v", row.user, name, got, want, fields)
+			}
+		}
+	}
+}
+
+// TestARefusalOfTheProxyPortNamesTheProxyUsersCaller: a refusal the proxy port writes before any
+// connection is decrypted names the session, the machine and the invocation the proxy user names,
+// the session in place of the one the ended grant's row or the grant's enrollment names, as a
+// refusal on a decrypted connection does (refusalFields): the grant read of a CONNECT whose grant
+// its session revoked (serveProxy), a CONNECT whose target names no port (serveConnect), and
+// plain http to the bound host (servePlain). The named revert: build any of those refusals' calls
+// without the user; its row then names the grant's session, or none, and no machine or
+// invocation.
+func TestARefusalOfTheProxyPortNamesTheProxyUsersCaller(t *testing.T) {
+	const session, machine, invocation = "refused-session", "refused-machine", "0123456789abcdef"
+	user := cipheraddr.AirlockProxyUserFor(session, machine, invocation)
+	credential := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+workerPlaceholder)) + "\r\n"
+	revoked := &requests.EndedGrant{GrantID: "grant-revoked", SessionID: "revoked-session", RuntimeID: "revoked-runtime",
+		Why: requests.GrantRevoked, At: time.Date(2026, 12, 20, 7, 0, 0, 0, time.UTC)}
+	for _, row := range []struct {
+		name, code string
+		status     int
+		drive      func(t *testing.T, r *rig) proxyAnswer
+	}{
+		{"a CONNECT of a placeholder whose grant its session revoked", codeGrantNotLive, http.StatusProxyAuthRequired, func(t *testing.T, r *rig) proxyAnswer {
+			r.grants.refuseConnection(workerPlaceholder, revoked)
+			return connectAnswer(t, r, net.JoinHostPort(boundHost, "443"), credential)
+		}},
+		{"a CONNECT whose target names no port", codeConnectTarget, http.StatusBadRequest, func(t *testing.T, r *rig) proxyAnswer {
+			return connectAnswer(t, r, net.JoinHostPort(boundHost, "0"), credential)
+		}},
+		{"plain http to the bound host", codePlainHTTP, http.StatusForbidden, func(t *testing.T, r *rig) proxyAnswer {
+			return answeredBy(r.get(r.clientAs(r.addr, user, workerPlaceholder), "http://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, Options{})
+			got := row.drive(t, r)
+			if got.status != row.status {
+				t.Fatalf("the refusal answered %d %q; want %d", got.status, got.body, row.status)
+			}
+			records := linesNaming(r.logs.refusals(), got.id())
+			if len(records) != 1 {
+				t.Fatalf("the refusal wrote %d records naming its answer id; want 1: %v", len(records), r.logs.refusals())
+			}
+			fields := records[0].fields
+			if fields["code"] != row.code {
+				t.Errorf("the record's code is %v; want %s: %v", fields["code"], row.code, fields)
+			}
+			for name, want := range map[string]string{"session": session, "machine": machine, "invocation": invocation} {
+				if fields[name] != want {
+					t.Errorf("the record's %s is %#v; want %q, the proxy user's: %v", name, fields[name], want, fields)
+				}
+			}
+		})
 	}
 }
 
@@ -116,7 +217,7 @@ func TestARoutedCallLineNamesItsAccountInstallationAndGraphQLRoute(t *testing.T)
 		line := rr.logs.callsAtLeast(t, i+1)[i]
 		checkAccountLine(t, row.what, line, routedApp, requests.GitHubSlot(row.account), row.account, row.source, row.installation)
 		for name, want := range map[string]any{"session": "routed-session", "machine": "routed-machine", "invocation": "0123456789abcdef", "route": row.route} {
-			if got := lineField(line, name); got != want {
+			if got := line.fields[name]; got != want {
 				t.Errorf("%s: the call line's %s = %#v; want %#v", row.what, name, got, want)
 			}
 		}
