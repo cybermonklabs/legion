@@ -74,17 +74,13 @@ func (s *Service) runCollection(ctx context.Context) error {
 
 // collectContext collects the context whose head the caller read as h in a pass of that context
 // alone, every read and write on conn: the pinned connection of the registration attempt whose
-// admission count runs it, so that attempt spans one connection. force says the caller found that
-// the stream no longer holds the record of h's retirement, so that retirement counts as older than
-// the deletion age while the head in force is still that retirement. It answers why a step left the
-// context, a landing wait that passed landing_wait among them.
-func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head, force bool) error {
+// admission count runs it, so that attempt spans one connection. It dates a retirement as every pass
+// does, and answers why a step left the context, a landing wait that passed landing_wait among them.
+func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head) error {
 	p, err := s.collector().scanContext(ctx, conn, func() (*bus.Client, error) { return conn, nil }, h.sid, h.cid)
 	if err != nil {
 		return err
 	}
-	p.force = force
-	p.contexts[0].callerChange = h.change()
 	return p.steps(ctx)
 }
 
@@ -150,18 +146,16 @@ type collectedKey struct {
 // than refreshAge, young the count of those it found holding a value no older than that, each of
 // which keeps the head key, the head the steps decide from, the bucket source's API prefix the
 // second step's reads of ENVOY_NOTIFICATIONS found, under which the fourth step reads the head
-// subject's records, and the head that holds the pass's collection record. callerChange is the
-// change of the head collectContext's caller read.
+// subject's records, and the head that holds the pass's collection record.
 type collection struct {
-	sid, cid     string
-	callerChange string
-	scanned      time.Time
-	keys         []collectedKey
-	young        int
-	h            head
-	prefix       string
-	recorded     *head
-	state        collectionState
+	sid, cid string
+	scanned  time.Time
+	keys     []collectedKey
+	young    int
+	h        head
+	prefix   string
+	recorded *head
+	state    collectionState
 }
 
 // collectionPass is one collection pass: the client its scan and its waits read on, the connection
@@ -174,7 +168,6 @@ type collectionPass struct {
 	identity string
 	contexts []*collection
 	unnamed  int
-	force    bool
 	timedOut bool
 }
 
@@ -595,7 +588,7 @@ func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
 	}
 	a.h = h
 	now := s.now()
-	needed, headNeeded, err := p.needs(ctx, conn, a, now)
+	needed, storeAgain, headNeeded, err := p.needs(ctx, conn, a, now)
 	if err != nil {
 		return err
 	}
@@ -604,6 +597,9 @@ func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
 	for _, k := range a.keys {
 		if needed(k) {
 			kept++
+			if !storeAgain {
+				continue
+			}
 			if err := s.storeFenced(ctx, conn, a.sid, a.cid, k.key, nil, p.c.refreshAge, h.revision); err != nil {
 				return fmt.Errorf("store again the needed key %s: %w", k.key, err)
 			}
@@ -689,25 +685,29 @@ func (p *collectionPass) keyAgain(ctx context.Context, conn *bus.Client, k colle
 	return k, true, nil
 }
 
-// needs is which of the context's keys the head in force needs, and whether it needs its head key.
-// A head with no value names no key: a creation record's change was abandoned or has not
-// committed, and a marker or no message holds no commit. A retirement older than deleteAge needs
-// nothing. Any other head needs its authority parts, the texts of its follows and of its
-// registration's accepted set, and the texts that a commit of the last deleteAge touched.
-func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (func(collectedKey) bool, bool, error) {
+// needs is which of the context's keys the head in force needs, whether the step stores a needed key
+// again, and whether the head needs its head key. A head with no value names no key: a creation
+// record's change was abandoned or has not committed, and a marker or no message holds no commit. A
+// retirement older than deleteAge needs nothing, and a younger one keeps what it needs but stores
+// none of it again, so a retired context's keys age from the retirement on. Any other head needs its
+// authority parts, the texts of its follows and of its registration's accepted set, and the texts
+// that a commit of the last deleteAge touched.
+func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (needed func(collectedKey) bool, storeAgain, headNeeded bool, err error) {
 	none := func(collectedKey) bool { return false }
 	v := a.h.value
 	if v == nil {
-		return none, a.h.creation == nil, nil
+		return none, false, a.h.creation == nil, nil
 	}
+	storeAgain = true
 	if v.Status == listenerwire.CatchupStatusRetired {
 		passed, err := p.retirementPassed(ctx, conn, a, now)
 		if err != nil {
-			return nil, true, err
+			return nil, false, true, err
 		}
 		if passed {
-			return none, false, nil
+			return none, false, false, nil
 		}
+		storeAgain = false
 	}
 	keep := map[string]bool{}
 	for _, digest := range v.Follows {
@@ -719,7 +719,7 @@ func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collect
 	for _, k := range a.keys {
 		if k.kind == native.ContextTopicKeyToken && !keep[k.digest] {
 			if err := p.touched(ctx, conn, a, now, keep); err != nil {
-				return nil, true, err
+				return nil, false, true, err
 			}
 			break
 		}
@@ -732,33 +732,90 @@ func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collect
 			return k.part < v.Parts
 		}
 		return false
-	}, true, nil
+	}, storeAgain, true, nil
 }
 
-// retirementPassed reports whether the retirement in force took effect more than deleteAge ago: its
-// first record that is no collection record was stored before then, or the stream no longer holds
-// it, as the caller of a forced collection found for the same retirement.
+// retirementDating is what a pass dates the retirement in force by: the stored time of its record on
+// the head subject, zero once ENVOY_NOTIFICATIONS no longer holds it; the stored time of the head
+// key's own last message in the bucket; ENVOY_NOTIFICATIONS's first sequence; and restored_through
+// of its latest restore, 0 when it has no recovery record.
+type retirementDating struct {
+	record          time.Time
+	headWritten     time.Time
+	firstSeq        uint64
+	restoredThrough uint64
+}
+
+// passed reports whether the retirement took effect more than deleteAge before now: by its record
+// while the stream holds it; else only when the head key's own last message is older than
+// deleteAge, or when the stream's first sequence is above restored_through + 1, so the latest
+// restore's first sourced record has left by age. Otherwise the head waits.
+func (d retirementDating) passed(now time.Time, deleteAge time.Duration) bool {
+	if !d.record.IsZero() {
+		return now.Sub(d.record) > deleteAge
+	}
+	return now.Sub(d.headWritten) > deleteAge || d.firstSeq > d.restoredThrough+1
+}
+
+// retirementPassed reports whether the retirement in force took effect more than deleteAge ago
+// (retirementDating). It searches the head subject for the retirement's record from the
+// registration's pair mapped through ENVOY_NOTIFICATIONS's recovery chain, as the resolver's fourth
+// row maps it, or from sequence 1 when the chain does not reach the pair's registration_stream; a
+// collection record repeats the retirement and dates nothing.
 func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (bool, error) {
-	if p.force && a.callerChange != "" && a.h.change() == a.callerChange {
-		return true, nil
+	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
+	if err != nil {
+		return false, fmt.Errorf("read the recovery records of %s: %w", bus.Stream, err)
+	}
+	d := retirementDating{headWritten: a.h.at, firstSeq: notifications.FirstSequence}
+	if restore, ok := chain.Restore(); ok {
+		d.restoredThrough = restore.RestoredThrough
 	}
 	_, subject, err := headSubjects(a.sid, a.cid)
 	if err != nil {
 		return false, err
 	}
-	for from := recordSearchStart(a.h); ; {
-		record, found, err := p.c.s.nextRecord(ctx, conn, subject, from, a.prefix)
+	for from := retirementSearchStart(chain, a.h.value.Registration); ; {
+		record, found, err := p.c.s.nextRecord(ctx, conn, subject, from, sourcePrefix(notifications.Sources))
 		if err != nil {
 			return false, err
 		}
 		if !found {
-			return true, nil
+			break
 		}
 		from = record.seq + 1
 		if record.change() == a.h.change() && record.value.Collect == nil {
-			return now.Sub(record.at) > p.c.deleteAge, nil
+			d.record = record.at
+			break
 		}
 	}
+	return d.passed(now, p.c.deleteAge), nil
+}
+
+// retirementSearchStart is where the search for the record of a retirement under the registration
+// reg begins on its head subject: reg's pair mapped through chain to its identity now, or sequence 1
+// when the chain reaches no identity whose registration_stream is reg's, or reg names no pair.
+func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.CatchupHeadRegistration) uint64 {
+	if reg.Seq == nil {
+		return 1
+	}
+	identities := []string{chain.Identity}
+	for _, link := range chain.Links() {
+		identities = append(identities, link.From, link.To)
+	}
+	for _, identity := range identities {
+		if stream, err := native.RegistrationStream(identity); err != nil || stream != reg.Stream {
+			continue
+		}
+		if mapped, ok := chain.Map(identity, *reg.Seq); ok {
+			return max(mapped, 1)
+		}
+	}
+	return 1
 }
 
 // touched adds to keep each topic a commit of the last deleteAge touched, read from the head

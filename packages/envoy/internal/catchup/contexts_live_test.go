@@ -1751,3 +1751,48 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 		})
 	}
 }
+
+// Admission's count leaves a young retirement whose record is gone. A context registered with no
+// topic is retired, its authority part deleted, so its head key alone is left to judge, and the
+// retirement's record is deleted at once. A registration at the cap runs the count, whose collection
+// of the retired context finds no record, a head key whose own last message is young, and
+// ENVOY_NOTIFICATIONS's first sequence not above 1, so it keeps the head. With the clock moved 73
+// hours, the head key's own last message is more than 72 hours old, and the next count deletes it.
+func TestAdmissionsCountLeavesAYoungRetirementWhoseRecordIsGone(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	r.start("a", 0, replicaConfig{now: clock.now})
+	retired := r.contextOf(1, rigSession, 0)
+	retired.registered()
+	for index := 1; index < catchuptest.ContextCap; index++ {
+		r.contextOf(1, rigSession, index).registered()
+	}
+	retired.retired()
+	retirement := landedHead(t, r, retired)
+	kv, err := r.js.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := native.ContextAuthorityKey(retired.sid, retired.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Delete(testnats.Context(t), authority); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteMsg(testnats.Context(t), r.writer.Landed(retired.sid, retired.ctx, retirement.Revision)); err != nil {
+		t.Fatal(err)
+	}
+	syncNow(t, r)
+	r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
+	if h := r.writer.Head(retired.sid, retired.ctx); h.Marker || h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
+		t.Fatalf("the count at the cap collected the young retirement whose record is gone: %+v", h)
+	}
+	clock.advance(73 * time.Hour)
+	r.contextOf(1, rigSession, 1).registered(betaTopic)
+	headMarked(t, r, retired.ctx)
+}

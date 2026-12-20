@@ -124,7 +124,7 @@ func (s *Service) contextStateOf(ctx context.Context, sid, cid string) (contextS
 				return contextState{}, err
 			}
 			if state.retirementSeq == 0 {
-				if err := s.collectContext(ctx, s.store, h, true); err != nil {
+				if err := s.collectContext(ctx, s.store, h); err != nil {
 					return contextState{}, err
 				}
 				collected = h.change()
@@ -683,7 +683,7 @@ func (s *Service) prepareAcceptedHeads(ctx context.Context, conn *bus.Client, si
 			if seq != 0 {
 				continue
 			}
-			if err := s.collectContext(ctx, conn, h, true); err != nil {
+			if err := s.collectContext(ctx, conn, h); err != nil {
 				return nil, err
 			}
 			after, err := s.readHead(ctx, conn, sid, h.cid)

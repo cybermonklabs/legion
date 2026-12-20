@@ -2721,3 +2721,374 @@ func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testi
 	collectionPass(t, collector)
 	collectionDeleted(t, r, second, "72h")
 }
+
+// A retired context's keys are not stored again under its retirement (case 26e): the texts and the
+// authority part, the text the follow stored just before the retirement among them, keep their
+// revisions through the passes 49, 60 and 71 hours after the retirement, and the whole context goes
+// in the first pass after retirement + 72 hours.
+func TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.followed(betaTopic)
+	c.retired()
+	landedHead(t, r, c)
+	authority, err := native.ContextAuthorityKey(c.sid, c.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{collectionTopic(t, c.ctx, alphaTopic), collectionTopic(t, c.ctx, betaTopic), authority}
+	stored := map[string]uint64{}
+	for _, key := range keys {
+		stored[key] = collectionPresent(t, r, key).Sequence
+	}
+	collector := passCollector(a)
+	for _, hours := range []time.Duration{49, 60, 71} {
+		clock.offset.Store(int64(hours * time.Hour))
+		collectionPass(t, collector)
+		for _, key := range keys {
+			if msg := collectionPresent(t, r, key); msg.Sequence != stored[key] {
+				t.Errorf("the pass %d hours after the retirement stored %s again at %d, over %d", hours, key, msg.Sequence, stored[key])
+			}
+		}
+		if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
+			t.Fatalf("the pass %d hours after the retirement left the head %+v, want the retirement", hours, h)
+		}
+	}
+	clock.offset.Store(int64(73 * time.Hour))
+	collectionPass(t, collector)
+	for _, key := range keys {
+		collectionDeleted(t, r, key, "72h")
+	}
+	headMarked(t, r, c.ctx)
+}
+
+// scaledHour is an hour of the tests that date a retired head on the wall clock: the server stamps
+// every stored time a dating reads, and the collection clock moves all of them alike, so only the
+// wall clock sets a registration, a retirement, a part and a restore hours apart. It is the 150-hour
+// test's hour, longer than the 250 ms that the server's age check may lag a message's expiry.
+const scaledHour = 300 * time.Millisecond
+
+// scaledCollection is a replica's collection at R7's ages in scaled hours, its markers expiring after
+// 20 seconds, on a passClock that holds the service's time at each pass's start; each, where set,
+// runs before each pass.
+type scaledCollection struct {
+	t         *testing.T
+	a         *replica
+	clock     *passClock
+	collector *catchup.CollectorForTest
+	each      func()
+}
+
+func startScaledCollection(t *testing.T, r *rig, name string, member int) *scaledCollection {
+	t.Helper()
+	clock := &passClock{}
+	a := r.start(name, member, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: 48 * scaledHour, Delete: 72 * scaledHour, MarkerTTL: "20s"})
+	return &scaledCollection{t: t, a: a, clock: clock, collector: collector}
+}
+
+// pass runs each, then a collection pass whose service time is held at its start, and answers that
+// time.
+func (s *scaledCollection) pass() time.Time {
+	s.t.Helper()
+	if s.each != nil {
+		s.each()
+	}
+	at := s.clock.hold()
+	defer s.clock.release()
+	collectionPass(s.t, s.collector)
+	return at
+}
+
+// scaledAt waits until the wall clock reaches hours scaled hours after from.
+func scaledAt(t *testing.T, from time.Time, hours float64) {
+	t.Helper()
+	target := from.Add(time.Duration(hours * float64(scaledHour)))
+	testwait.Until(t, fmt.Sprintf("%v scaled hours after %s", hours, from.Format(time.StampMilli)), func() (bool, bool) {
+		due := !time.Now().Before(target)
+		return due, due
+	})
+}
+
+// scaledSince is how many scaled hours at is after from.
+func scaledSince(from, at time.Time) float64 {
+	return float64(at.Sub(from)) / float64(scaledHour)
+}
+
+// headGoesWithin runs a pass at each scaled hour from + first, from + first + 1 and on, and fails t
+// unless c's head key holds a value after each pass that started stays scaled hours after from or
+// earlier, and holds a deletion marker after a pass that started by from + by.
+func (s *scaledCollection) headGoesWithin(r *rig, c *contextClient, from time.Time, first, stays, by float64) {
+	s.t.Helper()
+	for hours := first; ; hours++ {
+		scaledAt(s.t, from, hours)
+		at := scaledSince(from, s.pass())
+		h := r.writer.Head(c.sid, c.ctx)
+		switch {
+		case h.Marker && at <= stays:
+			s.t.Fatalf("the pass %.2f scaled hours on deleted the head, which stays until %v", at, stays)
+		case h.Marker:
+			return
+		case h.Value == nil:
+			s.t.Fatalf("the pass %.2f scaled hours on left the head neither held nor marked: %+v", at, h)
+		case at > by:
+			s.t.Fatalf("the head of %s was still held %.2f scaled hours on, past %v: %+v", c.ctx, at, by, h)
+		}
+	}
+}
+
+// recordStoredAt is the stored time of ENVOY_NOTIFICATIONS's record of the revision c's head key
+// holds now, once it has landed.
+func recordStoredAt(t *testing.T, r *rig, c *contextClient) time.Time {
+	t.Helper()
+	seq := r.writer.Landed(c.sid, c.ctx, r.writer.Head(c.sid, c.ctx).Revision)
+	msg, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg.Time
+}
+
+// stagedPart stores, by a part request of a registration attempt of c that never sends its
+// manifest, one staged authority part under c's head, and answers the part's stored time.
+func stagedPart(t *testing.T, r *rig, c *contextClient) time.Time {
+	t.Helper()
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := newChangeID()
+	collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
+	key, err := native.ContextStagedKey(c.sid, c.ctx, change, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return collectionPresent(t, r, key).Time
+}
+
+// notificationsArchive is a snapshot of ENVOY_NOTIFICATIONS now, taken with its sources off.
+func notificationsArchive(t *testing.T, r *rig) testnats.StreamSnapshot {
+	t.Helper()
+	config := r.streamInfo(bus.Stream).Config
+	without := config
+	without.Sources = nil
+	if _, err := r.js.UpdateStream(testnats.Context(t), without); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := testnats.SnapshotStream(testnats.Context(t), r.operator, bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	return archive
+}
+
+// restoreNotificationsFrom restores ENVOY_NOTIFICATIONS from archive, which loses every message stored
+// after it: the stream made again with its catchup-retirements durable, a recovery record that names
+// the restore and gives the stream a new identity, and the next epoch's source of the bucket from
+// revision from, so the bucket's head written at from lands again. The test stops every replica first.
+func restoreNotificationsFrom(t *testing.T, r *rig, archive testnats.StreamSnapshot, from uint64) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	previous := r.writer.NotificationsIdentity()
+	epoch := nextHeadEpoch(t, r.streamInfo(bus.Stream).Config.Sources)
+	for attempt := 1; ; attempt++ {
+		if err := r.js.DeleteStream(ctx, bus.Stream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Fatal(err)
+		}
+		r.cluster.AwaitMetaApplied(t)
+		err := testnats.RestoreStream(ctx, r.operator, bus.Stream, archive)
+		if err == nil {
+			break
+		}
+		if attempt == 5 {
+			t.Fatalf("restore %s, attempt %d: %v", bus.Stream, attempt, err)
+		}
+	}
+	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, bus.Stream)
+	admin, err := r.operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirements := topology.CatchupRetirementsFixedSettings().Config
+	if _, err := admin.AddConsumer(bus.Stream, &retirements, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("make the restored stream's durable %s: %v", retirements.Durable, err)
+	}
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: fmt.Sprintf("test-written-notifications-restore-%d", epoch), PreviousStreamID: previous,
+		StreamID: fmt.Sprintf("notifications-restored-%d", epoch), RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+	})
+	catchuptest.AttachHeadSource(t, r.cluster, epoch, from)
+}
+
+// registeredAfterAnArchive archives ENVOY_NOTIFICATIONS, stores 12 notifications after the archive,
+// and registers c, so the registration's records lie above what the archive holds.
+func registeredAfterAnArchive(t *testing.T, r *rig, c *contextClient) testnats.StreamSnapshot {
+	t.Helper()
+	archive := notificationsArchive(t, r)
+	for range 12 {
+		r.writer.Notification("notifications.github.acme.collect.after.archive", []byte("stored after the archive"))
+	}
+	c.registered(alphaTopic)
+	landedHead(t, r, c)
+	return archive
+}
+
+// stopReplica stops a's service, so no replica runs while the test restores ENVOY_NOTIFICATIONS.
+func stopReplica(t *testing.T, a *replica) {
+	t.Helper()
+	if err := a.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A registration after an archive of ENVOY_NOTIFICATIONS, a restore of the stream from that archive
+// 50 hours later, then a retirement (case 26f), on scaled hours: the server stamps these times, and
+// the collection clock cannot move them apart. The restore loses the registration's records, so the
+// retirement's record lands below the registration's own sequence. The pass searches for it from the
+// registration's pair mapped through the recovery chain, finds it and dates the retirement by it: the
+// tail check answers retired, and the pass keeps the head and the context's text, though the text is
+// more than 72 hours old, until 72 hours after the retirement.
+func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	c := r.contextOf(1, rigSession, 0)
+	archive := registeredAfterAnArchive(t, r, c)
+	text := collectionTopic(t, c.ctx, alphaTopic)
+	registeredAt := collectionPresent(t, r, text).Time
+	scaledAt(t, registeredAt, 50)
+	stopReplica(t, a)
+	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
+	s := startScaledCollection(t, r, "b", 2)
+	c.retired()
+	retiredAt := recordStoredAt(t, r, c)
+	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
+		t.Errorf("the tail check of the retired context answered %+v, want retired", tail)
+	}
+	scaledAt(t, registeredAt, 73.5)
+	s.pass()
+	collectionPresent(t, r, text)
+	s.headGoesWithin(r, c, retiredAt, 69.5, 72, 74)
+}
+
+// A restore of ENVOY_NOTIFICATIONS 30 hours into a retirement (case 26h), on scaled hours: the server
+// stamps these times, and the collection clock cannot move them apart. The restore, from an archive
+// taken before the registration, loses the registration's and the retirement's records, and the
+// bucket's next epoch lands the retirement's head again, below the registration's own sequence. The
+// head stays until 72 hours after that record, though the retirement is more than 72 hours old
+// earlier, and goes in the first pass after that.
+func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	c := r.contextOf(1, rigSession, 0)
+	archive := registeredAfterAnArchive(t, r, c)
+	c.retired()
+	scaledAt(t, recordStoredAt(t, r, c), 30)
+	stopReplica(t, a)
+	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
+	relandedAt := recordStoredAt(t, r, c)
+	s := startScaledCollection(t, r, "b", 2)
+	s.headGoesWithin(r, c, relandedAt, 72-30+0.5, 72, 74)
+}
+
+// A part of a registration attempt that never sends its manifest, stored under a retired head 71
+// hours after the retirement (case 26j), on scaled hours: the server stamps these times, and the
+// collection clock cannot move them apart. The head stays while the part is 72 hours old or younger,
+// and goes within 74 hours of the part's write.
+func TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	s := startScaledCollection(t, r, "a", 0)
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.retired()
+	scaledAt(t, recordStoredAt(t, r, c), 71)
+	partAt := stagedPart(t, r, c)
+	s.headGoesWithin(r, c, partAt, 0.5, 72, 74)
+}
+
+// A restore of ENVOY_NOTIFICATIONS 30 hours into a retirement, and a part stored under the retired
+// head 71 hours after the retirement (case 26l), on scaled hours: the server stamps these times, and
+// the collection clock cannot move them apart. The head stays until the part is more than 72 hours
+// old, and goes within 74 hours of the part's write.
+func TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	c := r.contextOf(1, rigSession, 0)
+	archive := registeredAfterAnArchive(t, r, c)
+	c.retired()
+	retiredAt := recordStoredAt(t, r, c)
+	scaledAt(t, retiredAt, 30)
+	stopReplica(t, a)
+	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
+	s := startScaledCollection(t, r, "b", 2)
+	scaledAt(t, retiredAt, 71)
+	partAt := stagedPart(t, r, c)
+	s.headGoesWithin(r, c, partAt, 0.5, 72, 74)
+}
+
+// syncNow puts a nonce to h.sync as a test writer, so the source's record of it proves every head
+// written before it.
+func syncNow(t *testing.T, r *rig) {
+	t.Helper()
+	revision := uint64(0)
+	if msg, held := collectionKey(t, r, native.ContextSyncKey); held {
+		revision = msg.Sequence
+	}
+	r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), revision)
+}
+
+// ENVOY_NOTIFICATIONS, keeping records 72 scaled hours, is restored once 10 hours before a
+// retirement; parts of a registration attempt that never sends its manifest are stored under the
+// retired head 24 and 71 hours after it; and the stream is restored again 100 hours after it, from an
+// archive taken after the retirement's own record expired (case 26n). It runs on scaled hours: the
+// server stamps these times, and the collection clock cannot move them apart. A test writer's sync
+// before each pass keeps the heads provable once their records leave by age. The head stays until the
+// second restore's first sourced record, the head that the next epoch lands again, has left by age,
+// about 72 hours after the restore, and goes within 74 hours of the restore.
+func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testing.T) {
+	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+		if store.Stream != nil && store.Stream.Name == bus.Stream {
+			store.Stream.MaxAge, store.Stream.Duplicates = 72*scaledHour, scaledHour
+		}
+	}})
+	a := startScaledCollection(t, r, "a", 0)
+	a.each = func() { syncNow(t, r) }
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	landedHead(t, r, c)
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-notifications-restore-once", PreviousStreamID: r.writer.NotificationsIdentity(),
+		StreamID: "notifications-restored-once", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+	})
+	scaledAt(t, time.Now(), 10)
+	c.retired()
+	retiredAt := recordStoredAt(t, r, c)
+	var archive *testnats.StreamSnapshot
+	parts := 0
+	for hours := 0.5; hours < 100; hours++ {
+		scaledAt(t, retiredAt, hours)
+		switch {
+		case parts == 0 && hours > 24, parts == 1 && hours > 71:
+			stagedPart(t, r, c)
+			parts++
+		case archive == nil && hours > 80:
+			snapshot := notificationsArchive(t, r)
+			archive = &snapshot
+		}
+		a.pass()
+		if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Value == nil {
+			t.Fatalf("the pass %v scaled hours after the retirement deleted the head before the second restore", hours)
+		}
+	}
+	stopReplica(t, a.a)
+	restoreNotificationsFrom(t, r, *archive, r.writer.Head(c.sid, c.ctx).Revision)
+	relandedAt := recordStoredAt(t, r, c)
+	b := startScaledCollection(t, r, "b", 2)
+	b.each = a.each
+	b.headGoesWithin(r, c, relandedAt, 0.5, 72, 74)
+}
