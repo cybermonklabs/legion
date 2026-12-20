@@ -279,7 +279,7 @@ func resetBy(e ownEvent) (why string, testing bool, ok bool) {
 
 // resetApproval resets the approval of the task at ti to no, why (INFRA-3570 spec v117, R13: "An
 // event that resets the approval sets it to no when the event happens"). The steps of stale join the
-// task's reruns. The reset supersedes the reruns that ran at the old commit (supersedeReruns), then,
+// task's reruns. The reset withdraws the reruns' starts that have not run (supersedeReruns), then,
 // where the task stands at its merge, runs the first of the joined reruns again in place, whether or
 // not that first place moved (A6, LEGION's Q2, Q3, Q9 and points 1-3 of 23:31Z; Main's ruling of
 // 2026-12-20 06:16Z on the stall CHECK's S3OnMain found: a reset that owed nothing while a rerun ran
@@ -300,11 +300,11 @@ func (st *stepping) resetApproval(ti int, why string, stale []int64) {
 }
 
 // supersedeReruns withdraws, as superseded by a reset (core.EntrySuperseded), the starts of t's
-// reruns at the old commit: each start owed at a rerun place and not yet delivered, and each start
-// held for its agent at a rerun place (rerunWaits). A run already delivered at the first place of the
-// joined reruns is superseded by the start oweRerun then owes there: its report is refused, its key
-// unspent (HANDOFF_RUN_SUPERSEDED, supersedingEntry). A run delivered at a later place is superseded
-// when that place's start is owed again.
+// reruns at the old commit that have not run: each start owed at a rerun place and not yet
+// delivered, and each start held for its agent at a rerun place (rerunWaits). A run already
+// delivered is not withdrawn (Main's ruling of 2026-12-20 07:2xZ): at the first place of the joined
+// reruns it is that place's one start, so oweRerun owes no second, and a report of one at a later
+// place is judged by the existing rules (not current: rule 10, spent, moving no decision).
 func (st *stepping) supersedeReruns(t Task) {
 	for _, place := range t.Reruns {
 		step, ok := stepAt(t, place)

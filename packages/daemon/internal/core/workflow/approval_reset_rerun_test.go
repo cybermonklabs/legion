@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// A reset of the approval while a step runs again in place at the merge (Main's ruling of
-// 2026-12-20 06:16Z on the stall CHECK's S3OnMain found, with CHECK at 06:2xZ). The reset
-// supersedes each rerun in flight on the task and moots any owe or held start at the old head of its
-// reruns, then owes the new head of the joined reruns (joinReruns), whether or not that head moved.
-// A report of a run started before the reset is refused, its key unspent, and nothing is written.
-// Each case drives task a of the default steps' line (planner, implementer, tester 3, reviewer 4,
-// retro, merge 6) at its merge through Step, event by event, from abAtMerge.
+// A reset of the approval while a step runs again in place at the merge (Main's rulings of
+// 2026-12-20 06:16Z and 07:2xZ on the stall CHECK's S3OnMain found). The reset withdraws each owed
+// or held start at a rerun place and owes the first of the joined reruns (joinReruns), whether or
+// not that place moved; a run already in flight at that first place is its one start, so nothing new
+// is owed there. A report of a run in flight at a later place is judged by the existing rules: taken
+// as not current (rule 10, step.go), spent, moving no decision. Each case drives task a of the
+// default steps' line (planner, implementer, tester 3, reviewer 4, retro, merge 6) at its merge
+// through Step, event by event, from abAtMerge.
 
 // rrStep applies e to s and fails the test where the step refused it.
 func rrStep(t *testing.T, s State, e Event) (State, []Effect) {
@@ -63,8 +64,8 @@ func rrSpent(s State, key string) bool {
 // the tester and the reviewer stale, so the tester's place comes first in the reruns. Before the
 // fix the reset owed nothing, since the reruns were not empty, and the reviewer's report was not
 // current at a place that is not the reruns' head: nothing could move the task. With the fix the
-// tester's start at place 3 is owed, and the reviewer's report of the run the reset superseded is
-// refused with its key unspent.
+// tester's start at place 3 is owed; the reviewer's report of its earlier run is taken as not
+// current, its key spent, and moves no decision (no run ends, the reruns and the approval stay).
 func TestAResetWhileARerunRunsOwesTheNewHeadOfTheReruns(t *testing.T) {
 	t.Parallel()
 	s, effects := rrStep(t, abAtMerge(abYes("h2")), abReview(abAtMerge(abYes("h2")), abPerson(21, "dismissed", "h2")))
@@ -82,18 +83,19 @@ func TestAResetWhileARerunRunsOwesTheNewHeadOfTheReruns(t *testing.T) {
 	old := reviewerReport()
 	old.Key, old.Entry = "reviewer-rerun-old", 2
 	next, effects := Step(s, NewReport(400, old))
-	if refusalOf(effects) == "" || rrSpent(next, old.Key) || rrEndsAt(effects, 4) {
-		t.Fatalf("the reviewer's report of the superseded run: refused %q, key spent %v, run ended passed %v; want refused, unspent, nothing ended",
-			refusalOf(effects), rrSpent(next, old.Key), rrEndsAt(effects, 4))
+	a := next.Tasks[0]
+	if refusalOf(effects) != "" || !rrSpent(next, old.Key) || rrEndsAt(effects, 4) || endsFailed(effects) ||
+		!slices.Equal(a.Reruns, []int64{3, 4}) || a.At != 6 || next.PullRequest.Approval.Yes {
+		t.Fatalf("the reviewer's report of its earlier run: refused %q, key spent %v, ended %v, reruns %v, task at %d, approval %v; want taken as not current: unrefused, spent, nothing ended, reruns [3 4], at its merge, approval no",
+			refusalOf(effects), rrSpent(next, old.Key), rrEndsAt(effects, 4) || endsFailed(effects), a.Reruns, a.At, next.PullRequest.Approval.Yes)
 	}
 }
 
 // A reset while the reruns' head runs, that head unchanged by the reset: the tester runs again in
 // place after a new commit, its run in flight, a person approves meanwhile, and a second new commit
-// resets again. The tester's report of the run started at the old commit must not pass for the new
-// one: the reset owes the tester's start again, and the old run's report is refused, its key unspent.
-// Before the fix the reset owed nothing and the old report passed the step.
-func TestAResetWhileTheRerunsHeadRunsSupersedesThatRun(t *testing.T) {
+// resets again. The run in flight at the head is the head's one start, so the reset owes no second
+// start there and withdraws nothing, and that run stays current: its report passes the step.
+func TestAResetWhileTheRerunsHeadRunsKeepsThatRun(t *testing.T) {
 	t.Parallel()
 	start := abAtMerge(abYes("h2"))
 	s, effects := rrStep(t, start, abChange(abGitHub("h3"), "synchronize", true))
@@ -104,16 +106,17 @@ func TestAResetWhileTheRerunsHeadRunsSupersedesThatRun(t *testing.T) {
 	s, _ = rrStep(t, s, NewDelivered(260, owe))
 	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
 	s, effects = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", true))
-	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || rrOwed(effects, Tester, 3) == 0 {
-		t.Fatalf("after the second reset the reruns are %v and the tester's start at place 3 owed again %v; want reruns [3 4] and that start owed: %v",
-			a.Reruns, rrOwed(effects, Tester, 3) != 0, effectKinds(effects))
+	mooted := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectMoot })
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || rrOwed(effects, Tester, 3) != 0 || mooted {
+		t.Fatalf("after the second reset the reruns are %v, a second tester's start owed %v, a start withdrawn %v; want reruns [3 4], no second start, nothing withdrawn: %v",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, mooted, effectKinds(effects))
 	}
-	old := testerPass()
-	old.Key, old.Entry, old.Commit = "tester-rerun-old", 2, "h3"
-	next, effects := Step(s, NewReport(400, old))
-	if refusalOf(effects) == "" || rrSpent(next, old.Key) || rrEndsAt(effects, 3) {
-		t.Fatalf("the tester's report of the run the reset superseded: refused %q, key spent %v, run ended passed %v; want refused, unspent, nothing ended",
-			refusalOf(effects), rrSpent(next, old.Key), rrEndsAt(effects, 3))
+	run := testerPass()
+	run.Key, run.Entry, run.Commit = "tester-rerun", 2, "h3"
+	_, effects = Step(s, NewReport(400, run))
+	if refusalOf(effects) != "" || !rrEndsAt(effects, 3) {
+		t.Fatalf("the tester's report of the run in flight: refused %q, ended passed %v; want it current: taken, its run ended passed",
+			refusalOf(effects), rrEndsAt(effects, 3))
 	}
 }
 
