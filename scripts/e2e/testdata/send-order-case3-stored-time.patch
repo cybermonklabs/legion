@@ -32,9 +32,9 @@ diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.ts
 -      first === undefined && stream === undefined ? knownTakes.get(message.id) : undefined;
 +    // Mutant for the c-send-order case-3 control: no cached take places a stored copy.
 +    const observed: StreamPosition | undefined = undefined;
-     const content =
-       outputs === undefined && echo === undefined
-         ? [{ text: message.body, type: "text" as const }]
+     const bodyAlone = outputs === undefined && echo === undefined;
+     const content = bodyAlone
+       ? [{ text: message.body, type: "text" as const }]
 @@ -456,6 +472,12 @@ function mergeTranscript(
        continue;
      }
