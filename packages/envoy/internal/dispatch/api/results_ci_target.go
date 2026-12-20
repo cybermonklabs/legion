@@ -31,7 +31,7 @@ var ciTargetResultsDescription = routeDescriptionNumbers.Sprintf("A check that c
 	"ci names the effective records' execution kinds (executed, reused-local or reused-remote) in execution, the deciding job in job_name and job_url with its run_id, run_attempt and check_run_id, and the target reports used as evidence in reports. "+
 	"line is - Check <id> (before_merge): <state> at <sha>, from Bazel target <label>, followed by its case, configuration and execution kinds where they apply, then the detail's words; for a target the run did not select it is - Check <id> (before_merge): not due at <sha>: the pull request's run did not select Bazel target <label>; the merge group's run decides it.; and with no head it is - Check <id> (before_merge): Bazel target <label> has no result (<case>). "+
 	"The label and case keep all their words or the line says the Bazel target the check names instead, and a configuration none of whose words may stand reads the set the check names. "+
-	"A passing or failing head contributes a derived result whose id is ci-run:target:<check run id>:<document>:<block>:<repository>:<head>: it names the deciding report's verified check run, so an identical delivery retry derives the same result, though the explaining report may change, and a newer check run derives another. "+
+	"A passing or failing head contributes a derived result whose id is ci-run:target:<check run id>:<document>:<block>:<repository>:<head>, with <repository> lower-cased: it names the deciding report's verified check run, so an identical delivery retry derives the same result, though the explaining report may change, and a newer check run derives another. "+
 	"Its run names the target with its case, configuration and execution kinds, observed is the detail (ci.line holds the line), actor is {kind: github_app, id: github-actions}, and created_at is when the deciding report was stored.",
 	citarget.MaxTargetRows, citarget.MaxSelectionReports)
 
@@ -82,8 +82,9 @@ func targetCheckCI(ctx context.Context, q cireports.Querier, check displaymodel.
 	// As a job check's derived result is named by its check run, a target's is named by the
 	// deciding report's verified check run, qualified by the check and head, never by one report's
 	// append-only id: an identical delivery retry derives the same result, and a newer check run
-	// another one.
-	id := ciResultIDPrefix + "target:" + strconv.FormatInt(answer.CheckRunID, 10) + ":" + check.ArtifactID + ":" + check.BlockID + ":" + head.Repo + ":" + head.HeadSHA
+	// another one. The repository is lower-cased because the settler reads its subject's repository
+	// so, and check_states and check.state_changed must name the id a results read serves.
+	id := ciResultIDPrefix + "target:" + strconv.FormatInt(answer.CheckRunID, 10) + ":" + check.ArtifactID + ":" + check.BlockID + ":" + strings.ToLower(head.Repo) + ":" + head.HeadSHA
 	ci.Result = id
 	result := &displaymodel.CheckResult{ID: id, IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey, CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: check.Version, CheckSHA256: check.SHA256, Role: ciResultRole, Surface: check.Surface, Run: source, Observed: answer.Detail, CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: answer.State, Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: "github-actions"}, CreatedAt: answer.RecordedAt}
 	result.CommitRepo = &ci.Repo

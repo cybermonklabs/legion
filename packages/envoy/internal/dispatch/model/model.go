@@ -2227,9 +2227,10 @@ const (
 // (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
 // there. Result is the id of the derived displaymodel.CheckResult, set only for a pass or a fail:
 // `ci-run:<check run id>` for a job, or
-// `ci-run:target:<check run id>:<document>:<block>:<repository>:<head>` for a target, which names
-// the deciding report's verified check run, qualified by the check and head. A reader picks the
-// derived result of a head by this id, never by the words of Line.
+// `ci-run:target:<check run id>:<document>:<block>:<repository>:<head>` for a target, with
+// <repository> lower-cased, which names the deciding report's verified check run, qualified by the
+// check and head. A reader picks the derived result of a head by this id, never by the words of
+// Line.
 //
 // A check that names `ci_target` is read from the reports CI stored at the head, never from a
 // check run: Run and Target are its label, Test its case, Execution the effective records'

@@ -253,6 +253,34 @@ func TestAContradictoryDuplicateIsRefusedWhole(t *testing.T) {
 	appended(t, database, contradicting)
 }
 
+// TestAReportIsStoredInTheSpellingTheReadsCompare: a selection that names its target in Bazel's
+// main-repository spelling, in a configuration padded and named with ci, and a target report in a
+// configuration named with ci, are each read by a selector of the plain label and of race, the
+// configuration's key. A batch of the stored invocation that observes the target otherwise, in
+// another spelling of that configuration, is a contradiction.
+func TestAReportIsStoredInTheSpellingTheReadsCompare(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const label = "//x:y"
+	inAny, inRace := citarget.Selector{Target: label}, citarget.Selector{Target: label, Config: "race"}
+	selected(t, database, selectionHeader(widgets, headCommit, " race  ci ", 12), baseCommit, notSelected("@@"+label))
+	requireState(t, database, widgets, headCommit, inAny, citarget.StateNotSelected, "did not select")
+	requireState(t, database, widgets, headCommit, inRace, citarget.StateNotSelected, "did not select")
+
+	report := targetReport(widgets, baseCommit, 11, "invocation", "", label)
+	report.Configuration = "ci race"
+	appended(t, database, report)
+	requireState(t, database, widgets, baseCommit, inRace, citarget.StatePass)
+
+	contradicting := targetReport(widgets, baseCommit, 11, "invocation", label, label)
+	contradicting.Configuration = "race"
+	_, err := AppendTarget(t.Context(), database.Pool, project, contradicting)
+	var contradiction *ContradictionError
+	if !errors.As(err, &contradiction) || contradiction.Target != label {
+		t.Fatalf("a batch of the invocation that fails %s, its configuration spelled otherwise: %v, want a contradiction of %s", label, err, label)
+	}
+}
+
 // TestAReportMarksTheIssuesWhoseHeadItIs: a report at the head of an open pull request, or at one
 // of its former heads, marks the check states owed of the issue it is attributed to once, and so
 // do a selection report and a refusal at a bound there. A report at a commit that is no head marks

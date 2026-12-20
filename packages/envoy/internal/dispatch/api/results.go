@@ -737,6 +737,11 @@ type issueCheckResults struct {
 // (R3): its open ones there, or where none is open there the one that merged last there. Those
 // heads alone are its subjects, no check run of another repository is read for it, and where the
 // issue has no pull request there its `ci` is the case no_head and names that repository.
+// A check that names a Bazel target in `ci_target` is a check CI proves too: its `ci` at each of
+// those heads is derived from the reports CI stored at that head's commit (targetCheckCI), it
+// reads no check run, and its derived result's id is
+// ci-run:target:<check run id>:<document>:<block>:<repository>:<head>, with <repository>
+// lower-cased.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
 // The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -92,5 +94,34 @@ func TestTargetCheckStatesFollowStoredReports(t *testing.T) {
 	want(eachHeadH3, noResult)
 	if reads := counted.reads.Load(); reads != 0 {
 		t.Fatalf("the settler read the CI record %d times for a check a Bazel target proves", reads)
+	}
+}
+
+// TestATargetResultIDNamesTheRepositoryLowerCased: ACME-1's check t1 names a Bazel target, and
+// #70 is open at H1 in a repository stored as Acme/Widgets, where a pass of the target is stored.
+// The results route and the settler name one derived result,
+// ci-run:target:10:<document>:t1:acme/widgets:H1: the settler reads its subject's repository
+// lower-cased, so an id in the stored spelling would name in check.state_changed a result no
+// results read serves.
+func TestATargetResultIDNamesTheRepositoryLowerCased(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest sets the process-wide permission to create staged elements.
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	rig := newCheckStatesRig(t, checkStatesBlock("t1", `ci_target="`+targetLabel+`" negative_control="Fail the target."`, "CI's reports of the target prove the server."))
+	writeHead(t, rig.database, "Acme/Widgets", 70, eachHeadH1, "open", rig.issue)
+	if _, err := cireports.AppendTarget(t.Context(), rig.database.Pool, ciJobProject, targetReport(eachHeadH1, "tests", 10, "PASSED", "executed")); err != nil {
+		t.Fatalf("store the target report: %v", err)
+	}
+	want := ciResultIDPrefix + "target:10:" + rig.verification + ":t1:acme/widgets:" + eachHeadH1
+	served := checkOf(t, readResults(t, rig.handler, rig.issue), "t1")
+	if served.CI == nil || served.CI.Result != want || !slices.ContainsFunc(served.Results, func(result displaymodel.CheckResult) bool { return result.ID == want }) {
+		t.Fatalf("the results route serves ci=%+v and results %+v, want the derived result %s", served.CI, served.Results, want)
+	}
+	events := eventsOfCheck(settleOwed(t, rig), "t1", eachHeadH1)
+	if len(events) != 1 {
+		t.Fatalf("the settler published %v for t1 at H1, want one event", eventLines(events))
+	}
+	if results := events[0].Payload.Results; events[0].state() != "yes" || !slices.Equal(results, []string{want}) {
+		t.Fatalf("the settler published t1 %s at H1 by results %v, want yes by %s alone", events[0].state(), results, want)
 	}
 }

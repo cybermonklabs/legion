@@ -29,8 +29,12 @@ const oweHeads = `select check_states_owe_pull_request(h.repo, h.number) from (
 // immutable identity (*ContradictionError), then a batch that would store any target's row past
 // citarget.MaxTargetRows at the commit under the run's repository name. That refusal
 // (*BoundError) stores none of the batch's rows and commits a permanent overflow mark, under the
-// same name, for every target the batch carried.
+// same name, for every target the batch carried. It stores the run's configuration as
+// citarget.ConfigurationKey spells it: the reads compare that spelling, and the contradiction check
+// and the invocation's lock compare it too, so a batch in another spelling of it is the same
+// invocation.
 func AppendTarget(ctx context.Context, db Beginner, project string, report citarget.Report) (string, error) {
+	report.Configuration = citarget.ConfigurationKey(report.Configuration)
 	header, err := json.Marshal(report.Header)
 	if err != nil {
 		return "", fmt.Errorf("encode the report header: %w", err)
@@ -144,8 +148,11 @@ func AppendTarget(ctx context.Context, db Beginner, project string, report citar
 // and answers its report's id. Under the commit's selection-capacity lock (lockCapacity) it refuses
 // a report that would store the commit's selection report past citarget.MaxSelectionReports under
 // the run's repository name. That refusal (*BoundError) stores nothing of the report and commits
-// the commit's permanent overflow mark under the same name.
+// the commit's permanent overflow mark under the same name. It stores each target's label in
+// Bazel's main-repository spelling (citarget.NormalizeLabel) and the run's configuration as
+// citarget.ConfigurationKey spells it, the spellings the reads compare.
 func AppendSelection(ctx context.Context, db Beginner, project string, header citarget.Header, base string, targets []citarget.SelectedTarget) (string, error) {
+	header.Configuration = citarget.ConfigurationKey(header.Configuration)
 	encoded, err := json.Marshal(header)
 	if err != nil {
 		return "", fmt.Errorf("encode the selection header: %w", err)
@@ -156,7 +163,7 @@ func AppendSelection(ctx context.Context, db Beginner, project string, header ci
 		if err != nil {
 			return "", fmt.Errorf("encode the tags of %s: %w", target.Label, err)
 		}
-		labels, selected, tags = append(labels, target.Label), append(selected, target.Selected), append(tags, string(encodedTags))
+		labels, selected, tags = append(labels, citarget.NormalizeLabel(target.Label)), append(selected, target.Selected), append(tags, string(encodedTags))
 	}
 
 	tx, err := db.Begin(ctx)
