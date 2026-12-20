@@ -171,6 +171,10 @@ daemon_go_modules() {
   tar -C "$work/gomod/cache" -cf "$1" download
 }
 if [ "$dry" = false ]; then
+  # The run pack carries the history this checkout holds, and the Job's checkout has no shallow
+  # boundary, so a shallow checkout would send a history whose walk fails in the Job.
+  [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
+    refuse 'this checkout is shallow, and the Job needs its whole history: run `git fetch --unshallow origin` first'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
