@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -158,7 +158,7 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	st, dsn := storeBefore(t, joinMigrations...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
-	serial, err := plan.ParseSteps("planner implementer tester reviewer acceptance:owner")
+	serial, err := stepplan.ParseSteps("planner implementer tester reviewer acceptance:owner")
 	if err != nil {
 		t.Fatal(err)
 	}

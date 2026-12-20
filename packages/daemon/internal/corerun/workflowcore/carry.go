@@ -280,7 +280,9 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
 		return start{}, err
 	}
-	if s.reports, err = c.groupRowsOf(ctx, tx, on, o.GroupReports); err != nil {
+	// The reports a group's move carries are of the group's own task: for an input a group's attested
+	// failure returns, that is the attester's (o.Failed.Task, reported).
+	if s.reports, err = c.groupRowsOf(ctx, tx, reported, o.GroupReports); err != nil {
 		return start{}, err
 	}
 	switch {
