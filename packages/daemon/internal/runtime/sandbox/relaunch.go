@@ -1033,16 +1033,15 @@ func armOverlaysField(variant runtime.Variant) string {
 // and its role trades the identity for a token of its own (launch.brokersDispatch,
 // DISPATCH_TOKEN_BROKER). Under dispatch_token_broker, a launch that keeps a pod built before the
 // identity has none to trade until the pod's update round replaces the pod (keptPod.trades), so it
-// carries the transition token as a launch carries the bearer without the setting, the role
-// reading it through DISPATCH_TOKEN_FILE; with no transition token named, the launch is refused
+// carries the transition token as DISPATCH_TOKEN in its start command's Files, the role reading it
+// through DISPATCH_TOKEN_FILE; with no transition token named, the launch is refused
 // (dispatchAwaitsPodRound) with runtime.AwaitingPodRound, which is runtime.ErrAwaitingPodRound
 // naming the pod, and the supervisor waits for that round, charging nothing. The refusal names
 // the pod by the locator this launch's process in it would have had (locatorFor). The supervisor
 // keeps that locator on the claim, and the round opens over the pod and replaces it through that
 // locator where no claim records a process there. A launch never replaces a pod a round covers,
 // and the controller's pod, which no round covers, is never kept without the identity: its launch
-// replaces it for that drift (movedInPod). So under controller_only_exchange no brokered launch
-// keeps a pod without the identity.
+// replaces it for that drift (movedInPod).
 //
 // A launch that carries the transition token is counted, and logged naming the claim, the pod and
 // both counts, once its start is sent (launchedDispatchToken): those are the launches a deployment
