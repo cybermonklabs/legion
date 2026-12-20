@@ -24,6 +24,12 @@
 #                   with no deadline the TEST_TIMEOUT it was given is kept, and a deadline already
 #                   past gives 1 s, never 0, which would turn Go's alarm off;
 #   plain           with no option the inner runs with its arguments alone;
+#   shard           with --shard 1 3 the inner runs as shard 1 of 3 (TEST_TOTAL_SHARDS,
+#                   TEST_SHARD_INDEX and a TEST_SHARD_STATUS_FILE it can write), after the
+#                   inner's own -test.list named this shard's tests and every test it declares
+#                   into shard-tests.txt and declared-tests.txt, whose paths the check reads;
+#   shard refusals  an index past the count, a count of 1, a target Bazel shards too and a
+#                   listing that fails are refused, and the inner never runs;
 #   usage           no inner is refused.
 #
 # Run from anywhere: bash bazel/go/wrapper.test.sh
@@ -97,9 +103,29 @@ cat > "$work/check" <<SH
 printf '%s\n' "\$@" > '$work/check.args'
 cp "\$1" '$work/check.log'
 [ -z "\${CHECK_HANGS:-}" ] || sleep 30
+printf '%s\n' "\${GO_TEST_SHARD_TESTS:-unset}" "\${GO_TEST_DECLARED_TESTS:-unset}" > '$work/check.env'
 exit "\${CHECK_STATUS:-0}"
 SH
-chmod +x "$work/inner" "$work/late-inner" "$work/tagged-tests" "$work/check"
+# The stand-in of a rules_go test binary's sharding: its five tests, of which -test.list names
+# those whose position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX (all where the count is 1 or
+# less), as testsInShard deals them, and with LIST_FAILS fails; a run prints the shard it read and
+# whether the status file can be written, then its arguments.
+cat > "$work/sharded-inner" <<'SH'
+#!/usr/bin/env bash
+tests=(TestA TestB TestC TestD TestE)
+total=${TEST_TOTAL_SHARDS:-0}
+if [ "${1:-}" = -test.list ]; then
+  [ -z "${LIST_FAILS:-}" ] || exit 1
+  for i in "${!tests[@]}"; do
+    if [ "$total" -le 1 ] || [ $((i % total)) -eq "$TEST_SHARD_INDEX" ]; then echo "${tests[$i]}"; fi
+  done
+  exit 0
+fi
+touch "$TEST_SHARD_STATUS_FILE" && writable=yes || writable=no
+echo "shard: ${TEST_SHARD_INDEX:-unset} of ${TEST_TOTAL_SHARDS:-unset}, status file writable: $writable"
+printf 'arg: %s\n' "$@"
+SH
+chmod +x "$work/inner" "$work/late-inner" "$work/tagged-tests" "$work/check" "$work/sharded-inner"
 
 # run <name> <command>...: runs the command with the undeclared outputs at $work/<name>.outputs,
 # its stdout in $work/<name>.out, its stderr in $work/<name>.err and its status in
@@ -107,9 +133,9 @@ chmod +x "$work/inner" "$work/late-inner" "$work/tagged-tests" "$work/check"
 run() {
   local name=$1 status=0
   shift
-  rm -f "$work/check.args" "$work/check.log" "$work/tagged.args"
+  rm -f "$work/check.args" "$work/check.log" "$work/check.env" "$work/tagged.args"
   mkdir -p "$work/$name.outputs"
-  TEST_UNDECLARED_OUTPUTS_DIR=$work/$name.outputs "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
+  TEST_TMPDIR=$work/$name.tmp TEST_UNDECLARED_OUTPUTS_DIR=$work/$name.outputs "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
   echo "$status" > "$work/$name.status"
 }
 lines() { paste -sd ' ' - < "$1"; }
@@ -199,8 +225,38 @@ run plain "$wrapper" "$work/inner" -test.v
 check "it passes" "$(is "$(cat "$work/plain.status")" 0)"
 check "the inner runs with its arguments alone" "$(is "$(grep '^arg: ' "$work/plain.out" | paste -sd ' ' -)" 'arg: -test.v')"
 
+echo "shard"
+mkdir -p "$work/shard.tmp"
+run shard env TEST_TOTAL_SHARDS=0 TEST_SHARD_INDEX=0 "$wrapper" --shard 1 3 --check "$work/check" "$work/sharded-inner" -test.v
+check "it passes" "$(is "$(cat "$work/shard.status")" 0)"
+check "the inner runs as shard 1 of 3, and can write the status file rules_go touches" \
+  "$(contains "$(cat "$work/shard.out")" '^shard: 1 of 3, status file writable: yes$')"
+check "the inner runs with its arguments" "$(is "$(grep '^arg: ' "$work/shard.out" | paste -sd ' ' -)" 'arg: -test.v')"
+check "shard-tests.txt holds the tests the inner's -test.list names for shard 1 of 3" \
+  "$(is "$(lines "$work/shard.outputs/shard-tests.txt")" 'TestB TestE')"
+check "declared-tests.txt holds every test it declares" \
+  "$(is "$(lines "$work/shard.outputs/declared-tests.txt")" 'TestA TestB TestC TestD TestE')"
+check "the check reads both lists' paths" \
+  "$(is "$(lines "$work/check.env")" "$work/shard.outputs/shard-tests.txt $work/shard.outputs/declared-tests.txt")"
+check "it says how many of the tests the shard runs" "$(contains "$(cat "$work/shard.err")" 'shard 1 of 3: 2 of the 5 tests')"
+
+echo "shard refusals"
+run past_count "$wrapper" --shard 3 3 "$work/sharded-inner"
+check "an index past the count is refused" "$(is "$(cat "$work/past_count.status")" 2)"
+check "  and the inner never ran" "$(is "$(cat "$work/past_count.out")" "")"
+run one_shard "$wrapper" --shard 0 1 "$work/sharded-inner"
+check "a count of 1 is refused" "$(is "$(cat "$work/one_shard.status")" 2)"
+run bazel_shards env TEST_TOTAL_SHARDS=2 TEST_SHARD_INDEX=0 "$wrapper" --shard 0 2 "$work/sharded-inner"
+check "a target Bazel shards too is refused" "$(is "$(cat "$work/bazel_shards.status")" 2)"
+check "  naming both" "$(contains "$(cat "$work/bazel_shards.err")" 'give it shards or shard_count, not both')"
+check "  and the inner never ran" "$(is "$(cat "$work/bazel_shards.out")" "")"
+mkdir -p "$work/list_fails.tmp"
+LIST_FAILS=1 run list_fails "$wrapper" --shard 0 2 "$work/sharded-inner"
+check "a listing that fails fails the test" "$(is "$(cat "$work/list_fails.status")" 1)"
+check "  and the inner never ran" "$(is "$(cat "$work/list_fails.out")" "")"
+
 echo "usage"
 run usage "$wrapper" --check "$work/check"
 check "no inner is refused" "$(is "$(cat "$work/usage.status")" 2)"
 
-summary "wrapper.sh names a tag's tests before the inner runs, runs a check over the output of an inner that passed, keeps what an inner writes after a deadline's TERM, and gives the inner the seconds left of its deadline"
+summary "wrapper.sh names a tag's tests before the inner runs, runs an inner as one shard of its tests, runs a check over the output of an inner that passed, keeps what an inner writes after a deadline's TERM, and gives the inner the seconds left of its deadline"
