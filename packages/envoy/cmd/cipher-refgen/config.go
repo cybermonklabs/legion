@@ -13,6 +13,12 @@ import (
 const (
 	configDir  = envoyDir + "/internal/cipher/config"
 	brokerMain = envoyDir + "/cmd/cipherd"
+	// policyDir holds policy.Configuration, whose fields document the settings config.Config
+	// holds only through it (Config.PolicyConfiguration).
+	policyDir = envoyDir + "/internal/cipher/policy"
+	// podpersonDir holds the person pods' own package, which names the setting whose entries it
+	// parses (podperson.RosterSetting, ParseRosters), as a store's package names its own.
+	podpersonDir = envoyDir + "/internal/cipher/podperson"
 	// storeRegistryDir holds one file per secret store, <id>.go, and storeDir is that store's
 	// own package, which parses the store's own BROKER_* variables and documents them.
 	storeRegistryDir = envoyDir + "/internal/cipher/secretstore/backends"
@@ -77,11 +83,11 @@ var documentedVars = regexp.MustCompile(`^((?:BROKER_[A-Z0-9_]+)(?:, BROKER_[A-Z
 // readConfig reads every BROKER_* variable config.Load, cmd/cipherd, the shared secretstore
 // package and each backend's own package read — a secret store's and a caller identity
 // provider's (any BROKER_* name they spell out as a string is one they read): each one's
-// description from the doc comment that opens with its name (a Config field's, or a comment in
-// cmd/cipherd or in the backend's package), its default and accepted range from Load's own
-// tables, and the variables Load refuses because they were removed. It refuses a variable the
-// code reads that no comment documents, a comment that documents a variable nothing reads, and a
-// removed variable with no reason.
+// description from the doc comment that opens with its name (a Config or policy.Configuration
+// field's, or a comment in cmd/cipherd or in the backend's package), its default and accepted
+// range from Load's own tables, and the variables Load refuses because they were removed. It
+// refuses a variable the code reads that no comment documents, a comment that documents a variable
+// nothing reads, and a removed variable with no reason.
 func readConfig(root string) ([]variable, error) {
 	cfg, err := parseDir(root, configDir)
 	if err != nil {
@@ -111,9 +117,13 @@ func readConfig(root string) ([]variable, error) {
 	if err != nil {
 		return nil, err
 	}
-	// backends are the packages read beside config: cmd/cipherd, then the stores, then the
-	// identity providers.
-	backends := append(append([]*source{main}, stores...), providers...)
+	podpersons, err := parseDir(root, podpersonDir)
+	if err != nil {
+		return nil, err
+	}
+	// backends are the packages read beside config: cmd/cipherd, then the stores, the identity
+	// providers and the person pods' package.
+	backends := append(append(append([]*source{main}, stores...), providers...), podpersons)
 	vars := map[string]*variable{}
 	// doc is what the comment documenting a variable says, the variables it documents together, and
 	// where it is.
@@ -135,6 +145,19 @@ func readConfig(root string) ([]variable, error) {
 	}
 	for _, f := range ts.Type.(*ast.StructType).Fields.List {
 		addDocs(cfg, f.Doc)
+	}
+	// The settings Config holds only through its policy descriptor are documented on that
+	// descriptor's fields, as Config's own are on its.
+	policy, err := parseDir(root, policyDir)
+	if err != nil {
+		return nil, err
+	}
+	pts, _ := policy.typeSpec("Configuration")
+	if pts == nil {
+		return nil, fmt.Errorf("%s declares no Configuration", policyDir)
+	}
+	for _, f := range pts.Type.(*ast.StructType).Fields.List {
+		addDocs(policy, f.Doc)
 	}
 	for _, src := range backends {
 		for _, f := range src.files {

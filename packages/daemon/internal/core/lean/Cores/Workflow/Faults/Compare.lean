@@ -380,7 +380,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
   let t := s.tasks.getD ti default
   if onMain t && stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -388,7 +388,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,

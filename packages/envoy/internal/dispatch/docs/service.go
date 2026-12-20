@@ -19,8 +19,8 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -644,6 +644,14 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
+	// schemaRechecks counts the re-check's passes and the sockets they closed
+	// (recheckSchemaAdmissions); the test hooks serve it (SchemaRechecks).
+	schemaRechecks schemaRecheckCounts
+	// schemaRecheckWindow is the re-check's period (schemaRecheckPeriod); zero, which New leaves
+	// it, means the registry's live window, processes.LiveWindow. Only a test sets it, before it
+	// starts RunSchemaAdmission, to see the ticker's passes in milliseconds: a test that wrote
+	// processes.LiveWindow instead would change the window under every test beside it.
+	schemaRecheckWindow time.Duration
 	// renderings holds, for each resident room document, a weak pointer to the rendering state its
 	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
 	// resident reads, keyed by a weak pointer to that document (keepRendering).
@@ -2678,12 +2686,12 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
 // most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
 // lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
+// to the savepoint, and then releasing it, undoes the statement and the timeout alone, so the
+// transaction stays usable, and the settlement leaves the document to resume. Taken, the lock
+// moves to the transaction as the savepoint is released, and the previous lock_timeout, read
+// before the wait, is set again first: a setting made with set_config's local flag outlives a
+// released savepoint (as SET LOCAL does, writeAdvice), and the rest of the settlement runs under
+// the timeout it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
@@ -2709,12 +2717,18 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
-		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
-		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		// The failure aborted the transaction, and until the rollback has run Postgres takes no
+		// other statement in it, so the rollback goes on its own and the release after it. A pgx
+		// batch of the two would not do: pgx prepares each statement of a batch that its
+		// connection has not prepared before it runs any of them (QueryExecModeCacheStatement, the
+		// pool's default), and Postgres refuses to prepare the release in the aborted transaction
+		// (SQLSTATE 25P02).
+		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
+			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}

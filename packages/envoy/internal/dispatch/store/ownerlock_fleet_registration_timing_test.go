@@ -2,14 +2,13 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,12 +50,12 @@ func TestAnEarlierBuildsRegistrationIsRefusedWithinItsBoundOnTheClock(t *testing
 	go func() { registered <- store.ArriveAsAnEarlierBuildsRegistration(ctx, t, conn, uuid.NewString()) }()
 	err = testwait.Receive(t, "an earlier build's registration behind a transaction holding the gate to be refused at its lock_timeout", registered)
 	took := time.Since(began)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Where, "owner_lock_legacy_registration") {
-		t.Fatalf("an earlier build's registration behind a transaction holding the gate ended with %v after %v, want 55P03 lock_not_available inside owner_lock_legacy_registration",
-			err, took.Round(time.Millisecond))
+	state := store.ReadSQLState(err)
+	if !state.Is(pgerrcode.LockNotAvailable) || !strings.Contains(state.PgError().Where, "owner_lock_legacy_registration") {
+		t.Fatalf("an earlier build's registration behind a transaction holding the gate ended with %v after %v, want %s lock_not_available inside owner_lock_legacy_registration",
+			err, took.Round(time.Millisecond), pgerrcode.LockNotAvailable)
 	}
-	t.Logf("an earlier build's registration was refused after %v: %s (%s)", took.Round(time.Millisecond), pgErr.Message, pgErr.Where)
+	t.Logf("an earlier build's registration was refused after %v: %s (%s)", took.Round(time.Millisecond), state.PgError().Message, state.PgError().Where)
 	if bound := store.RegistrationGateBound + 3*time.Second; took > bound {
 		t.Errorf("an earlier build's registration was refused %v after it started, past its bound of %v and three seconds more, %v",
 			took.Round(time.Millisecond), store.RegistrationGateBound, bound)

@@ -29,6 +29,7 @@ go_library(
         "volumetrim.go",
         "volumeusage.go",
         "volumewalk.go",
+        "watchman.go",
         "workspaceread.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
@@ -36,6 +37,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/leakguard",
@@ -44,6 +46,7 @@ go_library(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redial",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shimwire",
@@ -82,12 +85,14 @@ go_test(
         "leak_check_test.go",
         "main_test.go",
         "memoryguard_agent_test.go",
+        "memoryguard_census_test.go",
         "memoryguard_linux_test.go",
         "memoryguard_live_test.go",
         "memoryguard_live_verdict_test.go",
         "memoryguard_reaping_test.go",
         "memoryguard_test.go",
         "memoryguard_warmup_test.go",
+        "memoryguard_watchman_test.go",
         "metadata_test.go",
         "metadata_tls_timeout_test.go",
         "namespace_test.go",
@@ -95,6 +100,7 @@ go_test(
         "process_linux_test.go",
         "processrig_orphan_test.go",
         "reaporphans_test.go",
+        "redial_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",
         "roleinit_microvm_helpers_test.go",
@@ -128,6 +134,8 @@ go_test(
         "volumetrimrows_test.go",
         "volumeusage_test.go",
         "volumewalk_test.go",
+        "watchman_env_test.go",
+        "watchman_test.go",
         "workspace_all_heads_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
@@ -155,10 +163,15 @@ go_test(
     ],  # keep
     # The TestPGDisk tests serve their clusters with the worker image's legion-testpg, which runs
     # the server in PGBIN and psql and pg_isready from PATH: the pinned PostgreSQL 18 tree of
-    # //bazel/postgres, so no leg installs one.
-    tools = ["postgresql_server"],  # keep
+    # //bazel/postgres, so no leg installs one. The pod's watchman's test runs the watchman the
+    # worker image pins, first on PATH, as the launcher finds it in a pod.
+    tools = [
+        "postgresql_server",
+        "watchman",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",

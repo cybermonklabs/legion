@@ -25,7 +25,7 @@ import (
 // of the resumed message before it.
 func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	// The store's own goroutines read its clock too (knownSessionRig's clock says which), so the
 	// test moves it under listenerClock's lock.
 	clock := &listenerClock{now: time.Now()}
