@@ -444,7 +444,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	// temporary is not yet a repository: git lists a remote from it as from none.
 	listing, err := remoteRefs(ctx, run, request, temporary, held, began.Add(request.bound()))
 	if err != nil {
-		return err
+		return fmt.Errorf("read the remote's object format: %v", err)
 	}
 	read := issue.clock.Now().Sub(began)
 	if err := steps.run(ctx, run, slices.Concat([]string{"git", "init", "--quiet"}, listing.objectFormatArgs(), []string{temporary}), source.env); err != nil {
