@@ -61,10 +61,8 @@ The bypass checker dispatches main with `migration-base` when a push's head has 
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
-An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train.
-The merge bot's CI is ci.yaml's push trigger, which names its branches `automation/merge-bot/**` alone: each staging's `automation/merge-bot/<UUIDv7>/<n>`.
-ci-route.sh routes such a push as `group` and refuses a push of any other branch; the bot binds the push run on its own branch, so it starts and cancels no run.
-The run follows the group route's rules: `private-names` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, pr-title does not run, and its concurrency group is its own, never cancelled.
+    name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1') && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')) || github.event_name == 'schedule'
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
@@ -194,17 +192,8 @@ A class that selected nothing still takes one leg: GitHub fails a job whose matr
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
-A tiny pull request that an approving review asks to merge starts 8 jobs: `gate`, `targets`, `pr-title`, `quality`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (48 on a pull request, with its gate, and 47 on a merge group's first attempt), so a change that starts more jobs is seen.
-
-## The checkout the legs take
-
-A leg checks out the commit `targets` checked out, from `targets`' own repository: `targets` packs its checkout's `.git` after its route check and its group-held stop, so a refused or released run uploads nothing, and before any step fetches into it; it keeps it as the `ci-source` artifact, and each leg downloads it, unpacks it and runs `git reset --hard`.
-The pack and the upload took 3 s of `targets` in run 50009761633, and every leg starts after `targets` ends.
-The legs once ran `actions/checkout` each, a fetch of the same commit at depth 1 from GitHub, about 150 MB.
-That fetch took 4 s or 23 s, about half the legs each, with no pattern in which: 34 legs of merge group run 49982771706 at 05:21Z on 2026-12-17 fetched in 3.3 s to 5.1 s (15 legs) or 18.6 s to 31.7 s (19 legs), and over 15 merge groups the checkout step's median was 24 s on test-arm64 and 26 s on test-x86_64.
-An artifact's download comes from GitHub's blob storage, at the rate the leg's cache restores get (about 130 MB/s).
-The repository is the same one `actions/checkout` would make: depth 1, no credentials kept, `origin` at this repository, and `HEAD` on the run's ref.
+group_if="(github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')"
+for drift in name if first-attempt push-arm needs secret verdict; do
 
 ## Slow tests and placements
 
@@ -218,6 +207,22 @@ The pull-request and references browser shards are selected by graph reach on pu
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
+
+## Test timeouts
+
+Each test that no tag `manual` takes out of CI carries its Bazel `timeout` in its BUILD call (or the `.bzl` call that declares it), by the rule INFRA-6469's owner session decided: the shortest category that holds twice its longest passing attempt in CI's runs of the last 7 days, so a timeout goes down only where that maximum is at most half the new category; a test those runs never passed keeps main's timeout. A passing attempt the cache served counts, once per stored execution: it reports the time of the CI execution that stored it.
+The timeouts of 2026-12-18 come from the build-event files of 292 `ci.yaml` runs of 2026-12-13 to 18 that ran tests (pull requests, merge groups that passed, failed or were cancelled, dispatches and scheduled runs), every such file on the box that measured them. A target written in a loop takes the longest of its group, and its line says so; 18 tests whose cache-served or own-run times reached more than half a shorter category keep main's timeout, as that session decided.
+A measurement holds only for the tree it ran on: a test whose package (its directory or one under it) main changed after the window ended, 2026-12-18 01:42:38Z, keeps main's timeout, since no run has passed its current tree; its line says so. That held back 308 of the lowerings, `dispatch_alone_test` among them, whose seven HNSW freeze rows #8940 added after the window and which a 300 s timeout failed in run 50319847239.
+A merge group's legs run at a load where a test takes two to three times its quiet time, so every lowered timeout also holds twice the slowest time its target recorded in any CI run in the data, any status, merge-group and pull-request legs included; the one target that fell short, `registry_test` (a failed attempt of 870.2 s in run 49518205898), keeps main's long.
+A test whose call gives neither a timeout nor a size runs under `short`, 60 s, not Bazel's `moderate` (`bazel/timeouts.bzl`), so a new test that runs longer fails by name as Bazel's TIMEOUT, as does a test that slows past its timeout.
+A `deadline` never raises the timeout: deadline.sh runs the test under the lesser of the two.
+`.bazelrc` gives each category the same seconds everywhere: 60, 300, 900 and 4200.
+
+On the `pull_request` route, `targets` runs `.github/scripts/ci-targets/timeout_raises.py` after `impacted.sh`, which writes the base's tests (`bazel query 'tests(//...)'` in the base's worktree, its server loaded by bazel-diff).
+It compares each test's timeout at the head (its `timeout`, or the one its `size` implies) with the base's, or with `short` for a test the base does not hold, and fails the job by name for each raise whose line that sets it carries no comment: `timeout = "long",  # <why>`, or a comment on the line above.
+It finds that line through the head rule's instantiation stack: the first `timeout =` line, from the BUILD file's call inward, past the macros under `bazel/`, which set no test's timeout.
+Where `impacted.sh` wrote no base, the check says UNKNOWN and passes, as the selection then runs every test.
+A lowered timeout needs no reason.
 
 ## The check-state targets
 
@@ -295,7 +300,7 @@ No script fetches the checkout's history after that: `edited-migrations-base.sh`
 Their reads of commits run with `GIT_NO_LAZY_FETCH=1`, as do the base readers' checks that the checkout holds the base (`with-legion-base.sh`, the daemon API contract check, `postgres-service-settings.sh` and the quality report): in a partial clone git otherwise fetches from origin any commit a read names that the checkout lacks, so a base off HEAD's and main's history would be fetched and used rather than refused.
 Git honours that variable from the 2024-04 security releases on (2.39.4, 2.43.4, 2.45.0, and Ubuntu's 2.43.0-1ubuntu7.x among them).
 A test that reads a file of the base or of another older commit gets it from origin through git's lazy fetch, so it runs outside Bazel's sandbox, which denies the network: every such reader is tagged `no-sandbox`, and the macros that run a test in the checkout (`step_test`, `harness_test` with `checkout = True`, `bun_test` and `bun_script_test` with `checkout = True`, `dispatch_build_test`) refuse a target without that tag.
-A sandboxed test reads no older commit's file: those that touch the checkout's git read its index alone (`bazel/bun/runner.sh`, `git_index = True`).
+A sandboxed test reads no older commit's file: those that touch the checkout's git read its index alone (`bazel/bun/runner.sh`, `git_index`).
 The x86_64 legs ran this way before the one fetch: their history step made the checkout a blobless partial clone, so validate's fetch of the base brought no file either.
 `actions/checkout`'s own `fetch-depth: 0` is not used for this: it fetches every branch and every tag of the repository, 9,736 branches and 6,473 tags on 2026-12-16, and release.yaml's `legion_build`, which checks out that way with `filter: blob:none`, spent 68 to 86 s in its checkout step in runs 49700963666, 49706653580 and 49732607768, where the one fetch of HEAD, main and the release tags took 4.4 s and 33 MB from a development machine against 52.8 s and 403 MB for every ref.
 
@@ -378,7 +383,7 @@ The checkout holds the base's commit (fetch-main-history.sh) and HEAD's files bu
 
 The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`; `private-names` is judged on the merge bot's staging push alone (below).
 It runs on every route that starts every job, and on no dispatch that names a job or a release.
-A re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
+A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry ("Re-run failed jobs", `gh run rerun <run-id> --failed`): its re-run attempt runs `pr-title`, `private-names` and `ci-ok` as attempt 1 does, but for ci-ok's step that accepts failures the group did not cause, which judges attempt 1 alone ([below](#a-failure-the-group-did-not-cause)), and keeps the jobs attempt 1 passed on the same tree, since a group's head does not move. A re-run helps only a group the queue still holds: a failed group stays while a later group that holds it can still pass, and is removed otherwise (CONTRIBUTING.md), and a group the queue no longer holds gets no verdict on any attempt ([the withheld verdict](group-held.md#the-withheld-verdict)). Only the merge bot's staging run refuses its re-run attempts, since the bot reads attempt 1 alone.
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
 
 The `ci-ok` job needs every other ci.yaml job but `quality`, the advisory quality report, whose check no ruleset requires; `private-names` and `daily-report` are among its needs: `private-names`, so that on a merge group and on the merge bot's staging push `ci-ok` posts only once the scan has ended; `daily-report`, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
@@ -392,7 +397,19 @@ Under `always()` on every route, as #9174 left it, a cancelled pull-request run 
 Over the day above, 89 cancelled runs ran such a `ci-ok`, 101 billed minutes (each job rounded up to a whole minute), each waiting for a runner 5.4 minutes at the median and 16.6 at most.
 The count is every first-attempt `ci-ok` of a cancelled ci.yaml run that started and ended neither `skipped` nor `cancelled`: `ci-ok` needs every other job, so in a run that ended `cancelled` such a `ci-ok` can only have started after the cancel, since one that started before it is cancelled with the run.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
-Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's staging push: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
+          want="job private-names carries \`name: \${{ $group_if && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (skipped)' }}\`: give it" ;;
+    if) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+          "    if: \${{ ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
+        want="job private-names carries \`if: ($group_if) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
+    # The shape before a merge group's failed jobs could be re-run: a re-run could not clear a
+    # scan that an infrastructure failure cut.
+    first-attempt) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+                     "    if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'"
+                   want="job private-names carries \`if: ((github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
+    # The shape before the merge bot's staging push: no run of the bot's push would post the check.
+    push-arm) replace "$root/.github/workflows/ci.yaml" "    if: ($group_if) || github.event_name == 'schedule'" \
+                "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
+              want="job private-names carries \`if: (github.event_name == 'merge_group') || github.event_name == 'schedule'\`: give it" ;;
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
