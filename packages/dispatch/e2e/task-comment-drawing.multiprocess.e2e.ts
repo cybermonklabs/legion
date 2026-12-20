@@ -20,31 +20,18 @@
  *   every step holds each `html` node's drawing to the predicate read off the editor's own tree,
  *   and each hidden comment's mark to the editor's selection.
  *
- * Each original mount retains its head-side assertions in this file, including the editor and
- * graph-excerpt reads. A negative shape of "Drawing predicate cases", of which the reference
- * takes nothing out, draws as the reference does.
+ * The editor, version, source-fallback, body and graph-excerpt reads are the one-process file's
+ * (`task-comment-drawing.e2e.ts`), which calls the same row helpers. A negative shape of "Drawing
+ * predicate cases", of which the reference takes nothing out, draws as the reference does and
+ * shows each of its comments.
  */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl, createIssue } from "./api";
 import { binaryB, webDistOf } from "./harness-processes";
-import { resetDatabase } from "./reset";
 import { searchPath } from "./search";
-import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expectPageBuild, formAtom, ordinalAtom } from "./task-drawing/builds";
-import {
-  latestReadOnlyRow,
-  liveRow,
-  versionBrowserParseRow,
-  versionTreeRow,
-} from "./task-drawing/drawing-editor-rows";
-import {
-  excerptKeptRow,
-  pickerBlockRow,
-  referencedByRow,
-} from "./task-drawing/drawing-excerpt-rows";
-import { failedSourceRow, pendingSourceRow } from "./task-drawing/drawing-source-rows";
 import {
   answerFormFixture,
   formFixtures,
@@ -55,12 +42,10 @@ import {
 import { holdsForm, placeCaretInTask, readStep } from "./task-drawing/keys";
 import {
   askCardQuestion,
-  expectCompleted,
   hoverPreview,
   inboxProjection,
   inboxQuestion,
   openPickerAskRow,
-  renderMode,
 } from "./task-drawing/mounts";
 import { closeBuilds, openBuilds, pageAt } from "./task-drawing/reference-builds";
 import { askRow, type SearchCases, searchRow } from "./task-drawing/reference-rows";
@@ -77,7 +62,6 @@ import {
   paintInputs,
   REFERENCED_WORDS,
   searchHit,
-  seedBodies,
   seedOriginAsks,
   seedOriginDocuments,
   seedReferencedDocuments,
@@ -104,7 +88,6 @@ import {
 } from "./task-drawing/transitions";
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
-import { asUser } from "./users";
 
 // Some shared row helpers use the round-robin proxy without pinning a process. Run them only
 // when both processes serve this tree, as in CI's dashboard run, not a cross-build run.
@@ -117,130 +100,6 @@ test.skip(
 // which `expectPageBuild` reads, is not in the database, so it is cleared here.
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
-});
-
-// The head-side reads of these mounts remain in the multiprocess run as well as the
-// one-process run; only the former comparison against the old build was removed.
-// SLOW(>=2s): fourteen documents written and opened in the live editor.
-test("task drawing/live: the live editor hides only the form's comment", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await liveRow(browser, info);
-});
-
-// SLOW(>=2s): documents written, closed and opened read-only.
-test("task drawing/latest-readonly: the closed document hides the form's comment", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await latestReadOnlyRow(browser, info);
-});
-
-// SLOW(>=2s): documents stored and opened as versions.
-test("task drawing/version-tree: a stored version hides the form's comment", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await versionTreeRow(browser, info);
-});
-
-// SLOW(>=2s): versions opened after their display trees are stripped.
-test("task drawing/version-browser-parse: a version parsed in the browser hides the form's comment", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await versionBrowserParseRow(browser, info);
-});
-
-// SLOW(>=2s): two asks exercise the pending and failed source fallbacks.
-test("task drawing/source-fallbacks: pending and failed previews hold their exact source", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await pendingSourceRow(browser, info);
-  await resetDatabase();
-  await failedSourceRow(browser, info);
-});
-
-// SLOW(>=2s): a comment, a message and a broadcast drawn with and without display trees.
-test("task drawing/body-controls: bodies keep the comment-dropping display reading", async ({
-  browser,
-}, info) => {
-  test.setTimeout(180_000);
-  const { fixture, issueKey, written } = await seedBodies();
-  const form = formOf(fixture);
-  const evidence = new RowEvidence(info, "task drawing/body-controls");
-  for (const { kind, tree } of written) {
-    expect(tree, `the ${kind}'s write answered its body tree`).toBeDefined();
-    expect(
-      htmlOccurrences((tree as DocumentJSON | undefined) ?? { type: "doc" }),
-      `${kind}: no html nodes`
-    ).toEqual([]);
-    evidence.add({ input: { mode: "DisplayBody tree", tree }, kind });
-  }
-  const turns = written
-    .filter(({ kind }) => kind !== "broadcast")
-    .map(({ id, kind }) => `${kind}:${id}`);
-  for (const stripped of [false, true]) {
-    const alice = await asUser(browser, "alice");
-    try {
-      if (stripped) await serveWithoutDisplayTrees(alice);
-      const page = await alice.newPage();
-      await page.goto(`/issues/${issueKey}/conversation`);
-      for (const turn of turns) {
-        const body = page.locator(`[data-turn="${turn}"] .dispatch-markdown`).first();
-        await expectCompleted(body, `the ${turn} body`);
-        const text = await shownText(body, `the ${turn} body`);
-        expect(markerAbsence(text, form), turn).toEqual([]);
-        evidence.add({
-          mount: `Conversation ${turn}`,
-          render: await renderMode(body),
-          shown: text,
-          stripped,
-        });
-      }
-      await page.goto("/agents/broadcasts");
-      const body = page
-        .locator(".dispatch-markdown")
-        .filter({ hasText: form.block?.text ?? "" })
-        .first();
-      await expectCompleted(body, "the broadcast body");
-      const text = await shownText(body, "the broadcast body");
-      expect(markerAbsence(text, form), "broadcast").toEqual([]);
-      evidence.add({
-        mount: "/agents/broadcasts",
-        render: await renderMode(body),
-        shown: text,
-        stripped,
-      });
-    } finally {
-      await alice.close();
-    }
-  }
-  await evidence.attach();
-});
-
-// SLOW(>=2s): graph excerpts opened and read in the Referenced by panel.
-test("task drawing/referenced-by: graph excerpts hide the form's comment", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await referencedByRow(browser, info);
-});
-
-// SLOW(>=2s): graph excerpts read in the block picker.
-test("task drawing/picker-block: block rows hide the form's comment", async ({ browser }, info) => {
-  test.setTimeout(300_000);
-  await pickerBlockRow(browser, info);
-});
-
-// SLOW(>=2s): graph excerpts whose comments must stay visible are read on each surface.
-test("task drawing/excerpt-kept: comments whose source does not prove hiding stay visible", async ({
-  browser,
-}, info) => {
-  test.setTimeout(300_000);
-  await excerptKeptRow(browser, info);
 });
 
 // SLOW(>=2s): thirteen asks, two contexts, and each ask's card picked on each.
