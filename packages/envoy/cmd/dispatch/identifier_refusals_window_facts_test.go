@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -308,6 +311,104 @@ func r4TextTreeFills(ctx context.Context, q r4FactReader) (string, error) {
 	return strings.Join(fills, ", "), nil
 }
 
+// r4EventLogResetOwed is what the database q reads still owed by the two readers of its event log
+// that key what they stored on an event's created_at, once a case has written another created_at
+// on an event they stored: to them that is a reset of the log. The keyword fill's cursor row keeps
+// the created_at of the event at its cursor (search_text_versions_fill.event_at), and its next
+// batch reads the log as reset where that event carries another (events.EventLogWasReset, read in
+// textversions/fill.go checkHoldAndLog, :671-689 at W 6cece6d2 and :675-693 at B 7e7470c1 and H):
+// it empties its tables and writes its cursor row again at no event, with a new token (empty,
+// :694-703 at W and :698-707 at B and H), and forgets the server's horizon (:246 at W, :247 at B
+// and H), whose next observation a second or more after its last write writes event_horizon again
+// (events/horizon.go:839 and persistHorizonSQL :183-188 at all three); until then the row's safe_at
+// is no created_at of the log. Each of those writes lands in whichever window is open when the fill
+// next wakes. The reading is empty once the fill's cursor stands at the newest event with the
+// created_at the log holds there, and event_horizon's safe_at is the created_at of the event at its
+// safe, as the table guard reads that row (identifierEventHorizonViolations); a table without its
+// row owes nothing.
+func r4EventLogResetOwed(ctx context.Context, q r4FactReader) (string, error) {
+	var cursor, safe *int64
+	var newest int64
+	var cursorAt, cursorEventAt, safeAt, safeEventAt *time.Time
+	if err := q.QueryRow(ctx, `select (select f.event_id from search_text_versions_fill f where f.id = 1),
+		       (select f.event_at from search_text_versions_fill f where f.id = 1),
+		       (select e.created_at from search_text_versions_fill f join events e on e.id = f.event_id where f.id = 1),
+		       coalesce((select max(id) from events), 0),
+		       (select h.safe from event_horizon h where h.id = 1),
+		       (select h.safe_at from event_horizon h where h.id = 1),
+		       (select e.created_at from event_horizon h join events e on e.id = h.safe where h.id = 1)`).
+		Scan(&cursor, &cursorAt, &cursorEventAt, &newest, &safe, &safeAt, &safeEventAt); err != nil {
+		return "", fmt.Errorf("read the keyword fill's cursor and the persisted event horizon against the event log: %w", err)
+	}
+	stamp := func(at *time.Time) string {
+		if at == nil {
+			return "no time"
+		}
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	var owed []string
+	if cursor != nil {
+		var at time.Time
+		if cursorAt != nil {
+			at = *cursorAt
+		}
+		switch {
+		case events.EventLogWasReset(*cursor, at, newest, cursorEventAt):
+			owed = append(owed, fmt.Sprintf("the keyword fill's cursor stands at event %d of %s, which the log holds at %s: the fill has yet to read the log as reset",
+				*cursor, stamp(cursorAt), stamp(cursorEventAt)))
+		case *cursor < newest:
+			owed = append(owed, fmt.Sprintf("the keyword fill's cursor stands at event %d, before the newest event %d", *cursor, newest))
+		}
+	}
+	if safe != nil && (safeEventAt == nil || !safeEventAt.Equal(*safeAt)) {
+		owed = append(owed, fmt.Sprintf("event_horizon holds safe %d at %s, which the log holds at %s: the server's horizon has yet to write it again",
+			*safe, stamp(safeAt), stamp(safeEventAt)))
+	}
+	return strings.Join(owed, "; "), nil
+}
+
+// r4EventLogReaders is a database whose event log's readers a case wakes: a test's pool, or a
+// store's.
+type r4EventLogReaders interface {
+	r4FactReader
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// r4EventLogResetPoll is how often r4AwaitEventLogReset reads and wakes: the horizon writes its row
+// at the first observation a second past its last write (horizonPersistEvery), so a wake each
+// quarter second brings that observation within a quarter second of the earliest it can write.
+const r4EventLogResetPoll = 250 * time.Millisecond
+
+// r4AwaitEventLogReset waits until r4EventLogResetOwed reads nothing owed on db, and fails naming
+// what is still owed once bound has passed. Each poll that finds work owed sends the notification
+// an event's insert sends (api.EventsChannel; the events_notify trigger, migration 0107, fires on
+// insert alone), which wakes the keyword fill's next pass and with it an observation of the
+// horizon: a write of an existing event's created_at wakes no reader, so without it the fill would
+// read the reset at the next event's insert, inside the window that insert belongs to.
+func r4AwaitEventLogReset(ctx context.Context, db r4EventLogReaders, bound, poll time.Duration) error {
+	start := time.Now()
+	for {
+		owed, err := r4EventLogResetOwed(ctx, db)
+		if err != nil {
+			return err
+		}
+		if owed == "" {
+			return nil
+		}
+		if time.Since(start) >= bound {
+			return fmt.Errorf("the event log's readers did not read the reset within %s: %s", bound, owed)
+		}
+		if _, err := db.Exec(ctx, `select pg_notify($1, '')`, api.EventsChannel); err != nil {
+			return fmt.Errorf("wake the event log's readers: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the event log's readers: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
 // r4ListenerDurableFor is the durable the listener command names from its environment: fixed
 // names use bus.ListenerDurable of ENVOY_MACHINE_ID.
 func r4ListenerDurableFor(env []string) (string, error) {
@@ -524,5 +625,71 @@ func TestR4TextTreeFillPendingNamesTheFill(t *testing.T) {
 	}
 	if pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, pid); err != nil || !strings.Contains(pending, "the measured read does not hold") {
 		t.Errorf("the opening check with a lost fill lease reads %q (%v), want a named refusal", pending, err)
+	}
+}
+
+// TestR4EventLogResetOwedNamesEachReaderOfTheReset holds the wait after a case's write of an
+// event's created_at (r4AwaitEventLogReset) to its two readers, on a database no Dispatch process
+// serves, so that no wake moves either: a keyword fill cursor and a persisted horizon that still
+// hold the event's former created_at are each named, and the wait fails at its bound naming both;
+// a cursor written again before the newest event is named; and nothing is owed once the cursor
+// stands at the newest event and both carry the created_at the log holds.
+func TestR4EventLogResetOwedNamesEachReaderOfTheReset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	var first, last int64
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('R4RESET', 'R4RESET', 'alice') returning key),
+		written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			select key, n, 'project.updated', '{"kind":"system","id":"r4-reset"}', '{}', false from project, generate_series(1, 2) n
+			returning id)
+		select min(id), max(id) from written`).Scan(&first, &last); err != nil {
+		t.Fatalf("seed two events: %v", err)
+	}
+	for _, seed := range []string{
+		`insert into search_text_versions_fill (id, event_id, event_at, rules) select 1, id, created_at, 2 from events where id = $1`,
+		`insert into event_horizon (id, safe, safe_at) select 1, id, created_at from events where id = $1`,
+	} {
+		if _, err := database.Pool.Exec(ctx, seed, last); err != nil {
+			t.Fatalf("seed the fill's cursor and the persisted horizon at the newest event: %v", err)
+		}
+	}
+	if owed, err := r4EventLogResetOwed(ctx, database.Pool); err != nil || owed != "" {
+		t.Fatalf("readers that stored the log as it stands read %q (%v), want nothing owed", owed, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update events set created_at = 'epoch' where id = $1`, last); err != nil {
+		t.Fatalf("write the epoch on the newest event: %v", err)
+	}
+	fill := fmt.Sprintf("the keyword fill's cursor stands at event %d of", last)
+	horizon := fmt.Sprintf("event_horizon holds safe %d at", last)
+	owed, err := r4EventLogResetOwed(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{fill, "which the log holds at 1970-01-01T00:00:00Z: the fill has yet to read the log as reset", horizon, "the server's horizon has yet to write it again"} {
+		if !strings.Contains(owed, want) {
+			t.Errorf("the reading %q does not name %q", owed, want)
+		}
+	}
+	err = r4AwaitEventLogReset(ctx, database.Pool, 300*time.Millisecond, 50*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "did not read the reset within 300ms") || !strings.Contains(err.Error(), fill) || !strings.Contains(err.Error(), horizon) {
+		t.Errorf("a reset no reader takes up must fail the wait at its bound naming both readers, got %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_text_versions_fill set event_id = $1, event_at = (select created_at from events where id = $1)`, first); err != nil {
+		t.Fatalf("write the fill's cursor again before the newest event: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update event_horizon set safe_at = 'epoch'`); err != nil {
+		t.Fatalf("write the persisted horizon again at the newest event's epoch: %v", err)
+	}
+	if owed, err := r4EventLogResetOwed(ctx, database.Pool); err != nil || owed != fmt.Sprintf("the keyword fill's cursor stands at event %d, before the newest event %d", first, last) {
+		t.Errorf("a cursor written again before the newest event reads %q (%v), want it named alone", owed, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_text_versions_fill set event_id = $1, event_at = 'epoch'`, last); err != nil {
+		t.Fatalf("move the fill's cursor to the newest event: %v", err)
+	}
+	if err := r4AwaitEventLogReset(ctx, database.Pool, time.Minute, 50*time.Millisecond); err != nil {
+		t.Errorf("readers that read the reset must end the wait at once, got %v", err)
 	}
 }
