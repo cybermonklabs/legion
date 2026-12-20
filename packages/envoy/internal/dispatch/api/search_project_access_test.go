@@ -78,6 +78,9 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		answering = custom
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
+	// The write checks' verdict here is what their meaning stage offers (another project's answered
+	// question), so a machine slower than a write's search budget must not decide it.
+	served.writeSearchBudget = meaningVerdictBound(t)
 	database.TextVersionsReachMargin = asOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
