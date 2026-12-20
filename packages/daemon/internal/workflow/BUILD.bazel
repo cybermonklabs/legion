@@ -360,6 +360,7 @@ go_test(
         "merge_state_read_line_test.go",
         "merged_chain_close_test.go",
         "merged_child_close_test.go",
+        "merged_fail_cover_test.go",
         "merged_gate_settle_test.go",
         "merged_new_work_test.go",
         "merger_owed_beside_read_test.go",
