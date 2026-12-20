@@ -66,6 +66,9 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · rfl
+  split
+  -- while a task verifies the rejoin is the wait for that verifying, which writes one task's wait
+  · rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
@@ -86,7 +89,7 @@ theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wai
     have hi' : i < st.s.tasks.length := hlen ▸ hi
     have hmem : st.s.tasks.getD i default ∈ st.s.tasks := by
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
-    rcases hd i with e | e <;> rw [e]
+    rcases hd i with e | ⟨-, e⟩ <;> rw [e]
     · exact h _ hmem
     · simp [WaitAttestation]
   unfold settleAttestations

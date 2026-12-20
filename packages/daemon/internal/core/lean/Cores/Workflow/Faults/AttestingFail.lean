@@ -64,7 +64,7 @@ theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at returnInputsCase 200 inputsFailReport
   obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ := h23 hv rfl hnl hf himp hin hfailed
-  obtain ⟨m, hm, hk⟩ := settle_soFar (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
+  obtain ⟨m, hm, hk⟩ := settle_soFarWait (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
   have h2 := congrArg Prod.snd hS
   have ht := congrArg (fun out : State × List Effect => out.1.tasks) hS
   simp only at h2 ht

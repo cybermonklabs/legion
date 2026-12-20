@@ -63,7 +63,7 @@ theorem doneOut_settle_differs :
       TaskDone ∧
     ((settle incompleteCase.s incompleteCase.«at»).1.tasks.getD 0 default).state = TaskRunning ∧
     ((settle incompleteCase.s incompleteCase.«at»).1.tasks.getD 0 default).pass = 1 := by
-  rw [settleWith_patched_at _ _ rfl]
+  rw [settleWith_patched_at _ _ rfl (by decide +kernel)]
   decide +kernel
 
 /-- A task that runs and waits for nothing. -/

@@ -42,7 +42,7 @@ theorem keepOut_settle_differs :
     ((settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter
       (·.task == "a")).length = 1 ∧
     ((settle rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter (·.task == "a")).length = 0 := by
-  rw [settleWith_patched_at _ _ rfl]
+  rw [settleWith_patched_at _ _ rfl (by decide +kernel)]
   decide +kernel
 
 /-- Along any chain of the pass's steps from `rejoinOwedCase`, `i` is left and `a` rejoins, so the pass ends with no
@@ -59,9 +59,12 @@ theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed
   have hX2 : X 2 = rejoinedFrom (X 1) 1 := (h1.1 (Or.inl (by decide +kernel))).1 (by decide +kernel)
   have hown : (X 0).s.owed = rejoinOwedCase.s.owed := by unfold Keeps3 at hK; rw [hK]
   have hid : ((X 0).s.tasks.getD 1 default).id = "a" := by rw [ht]; decide +kernel
+  -- no task of the case verifies, so the rejoin is the rejoin, not the wait for a verifying
+  have hv : aTaskVerifies (X 0).s.tasks = false := by rw [ht]; decide +kernel
   rw [← hend, hX2, hX1]
   unfold rejoinedFrom
-  dsimp only
+  simp only [hv, Bool.false_eq_true, ↓reduceIte]
+  try dsimp only
   rw [hown, hid]
   decide
 

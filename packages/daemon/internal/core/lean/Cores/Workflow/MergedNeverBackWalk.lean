@@ -768,6 +768,15 @@ theorem KeepsMerged.joinCarried {a x : Stepping} (h : KeepsMerged a x) : KeepsMe
   ok_unfold [Workflow.joinCarried]
   repeat' km_step
 
+theorem KeepsMerged.releaseVerifying {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
+  repeat' km_step
+
+theorem KeepsMerged.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
+    KeepsMerged a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' km_step
+
 theorem KeepsMerged.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsMerged a x) :
     KeepsMerged a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]
@@ -1105,14 +1114,17 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
     unfold lackingStep
     split
     · rename_i hc
-      simp only [Bool.and_eq_true] at hc
-      have hm : onMain t = false := by
-        have := hc.1
-        unfold returnsLacking at this
-        simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
-        exact this.1.1.2
-      have hm' := MergedNeverBack.onMain_at hq ht hm
-      exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
+      split
+      -- while a task verifies the pass holds the task: the wait writes only its wait
+      · exact ⟨KeepsMerged.waitVerifying hp, KeepsMerged.waitVerifying hq⟩
+      · simp only [Bool.and_eq_true] at hc
+        have hm : onMain t = false := by
+          have := hc.1
+          unfold returnsLacking at this
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+          exact this.1.1.2
+        have hm' := MergedNeverBack.onMain_at hq ht hm
+        exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
     · split
       · rename_i _ hc
         have hm : onMain t = false := by
@@ -1558,10 +1570,21 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
-      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨hi, -⟩
+      rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | heq | ⟨hi, -⟩
       · rw [heq]
         exact ⟨r, hR, hDmono, hy, fun u hu hud =>
           hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+      -- while a task verifies the rejoin holds the task: the wait writes only its wait
+      · rw [heq]
+        exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
+      -- while a task verifies the rejoin is `y` or the wait for that verifying
+      rcases Bool.eq_false_or_eq_true (aTaskVerifies y.s.tasks) with hv | hv
+      · rcases SettleAttest.rejoin_of_verifying y (taskIndex y.s.tasks t.id).1 hv with e | e
+        · rw [e]
+          exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+            hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+        · rw [e]
+          exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
       · rw [SettleAttest.rejoin_noop y _ hok']
@@ -1581,7 +1604,10 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
         rw [← MergedNeverBack.implements_of_line hline, MergedNeverBack.implements_of_line hlt]; exact himp
       have htasks : (Workflow.rejoinAttester y k).s.tasks =
           y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)) := by
-        rw [SettleAttest.rejoin_full y k hi hok']; rfl
+        rw [SettleAttest.rejoin_full y k hi hok']
+        unfold SettleAttest.rejoinedFrom
+        simp only [hv, Bool.false_eq_true, ↓reduceIte]
+        try rfl
       have hyl : y.s.tasks.length = r.length := hy.2.1
       have hrk : k < r.length := by rw [← hyl]; exact hti
       refine ⟨r.set k (SettleAttest.Rejoined (r.getD k default)), ⟨by simp [hR.1], fun i => ?_⟩, fun i hi' => ?_,
