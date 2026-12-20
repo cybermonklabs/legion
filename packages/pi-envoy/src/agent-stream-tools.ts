@@ -219,8 +219,8 @@ export interface OmpAgentStreamHost {
   readonly live: OmpLiveSource;
   /** When this binding of the extension loaded: a record dated later is this process's own,
    *  among them those the release writes on a resume before `session_start`, an interrupted
-   *  turn's end and a model or service tier (`sdk.ts:2523-2540`, `:4066-4080`, `:5597-5602`),
-   *  after it loads the extensions (`:2389`). */
+   *  turn's end and a model or service tier (`sdk.ts:2520-2537`, `:4063-4077`, `:5591-5596`),
+   *  after it loads the extensions (`:2386`). */
   readonly loadedAt: number;
 }
 
@@ -392,7 +392,7 @@ export class OmpAgentStreamTools {
   /**
    * Keeps each child an open `task` call of the file of `scope` requests and no record names: a
    * foreground child, whose call registers no job and whose progress no file keeps
-   * (`task/index.ts:2098`, `session/agent-session.ts:6271-6274` at the pinned release), so once
+   * (`task/index.ts:2098`, `session/agent-session.ts:6286-6289` at the pinned release), so once
    * its process ended only the call's arguments and the child's own file name it. That file lies
    * beside `parentFile`, at the first id the release gives the name that no other child of the
    * session holds: the name, then `-2`, `-3`, after the spawner's id and a dot for a child's own
@@ -533,7 +533,7 @@ export class OmpAgentStreamTools {
   /**
    * The host left the session for another with `/new`, `/resume` or a branch, each of which
    * cancels every job the session owns (`#cancelOwnAsyncJobs`, `session/agent-session.ts:
-   * 5296-5309`, at `:17910`, `:20250`, `:20736` and `:20881`): each of the session's own jobs
+   * 5310-5323`, at `:17966`, `:20304`, `:20790` and `:20935`): each of the session's own jobs
    * ends at `at`, no cancelled job writing a result, and each subagent run such a job holds is
    * cut there with the work below it (`AgentWork.jobsCancelled`).
    */

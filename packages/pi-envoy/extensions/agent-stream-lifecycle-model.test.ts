@@ -1,5 +1,5 @@
 // Oh My Pi's subagent lifecycle, proved by generated interleavings of the pinned release's own
-// events (`.omp-pin`, 18.18.6-sami.20261216-034156): a seeded generator drives the extension
+// events (`.omp-pin`, 18.18.6-sami.20261219-064046): a seeded generator drives the extension
 // through the stand-in process `../test/omp-lifecycle-host` with sequences only the release's own
 // order allows, and after every event a small model of what the release holds (the oracle) is read
 // against what a viewer of the session sees: the live subagents frame and a fresh replay, each
@@ -70,13 +70,13 @@ type Step =
    *  its spawner's bus, before its own extensions bind (`session/session-manager.ts:5867-5877`,
    *  `task/executor.ts:5077-5137`). */
   | { readonly k: "launch"; readonly agent: string }
-  /** The subagent's own binding of the extension: its `session_start` (`sdk.ts:2350-2380`). */
+  /** The subagent's own binding of the extension: its `session_start` (`sdk.ts:2347-2377`). */
   | { readonly k: "bind"; readonly agent: string }
   /** Its first run: `before_agent_start` ("prompt"), `agent_start` and the prompt
-   *  (`extensibility/extensions/types.ts:1274-1290`, `packages/agent/src/agent-loop.ts:716-722`). */
+   *  (`extensibility/extensions/types.ts:1274-1290`, `packages/agent/src/agent-loop.ts:726-732`). */
   | { readonly k: "begin"; readonly agent: string }
   /** A running subagent's call and its result: `tool_execution_end` before the result's
-   *  `message_end` (`packages/agent/src/agent-loop.ts:4344-4351`). */
+   *  `message_end` (`packages/agent/src/agent-loop.ts:4374-4381`). */
   | { readonly k: "work"; readonly agent: string }
   /** A command the session's agent or a running subagent moves to the background, as a job its
    *  process numbers (`async/job-manager.ts:1146`). */
@@ -84,7 +84,7 @@ type Step =
   /** That job ends: its owner's `async-result` (`session/async-job-delivery.ts:173-200`). */
   | { readonly k: "settle"; readonly job: string }
   /** The run's `agent_end`; `pause`, a stop that waits on its own running work
-   *  (`session/agent-session.ts:8811-8817`). */
+   *  (`session/agent-session.ts:8834-8840`). */
   | { readonly k: "end"; readonly agent: string; readonly stop: Stop; readonly pause: boolean }
   /** The run's end frame on its spawner's bus, once the run is finalized after its `agent_end`
    *  (`task/executor.ts:3231-3245`). */
@@ -92,31 +92,31 @@ type Step =
   /** The spawner's `async-result` of the subagent's task job. */
   | { readonly k: "deliver"; readonly agent: string }
   /** The session's message wakes an ended child: a wake turn, which registers a job and sends its
-   *  start frame before the run (`task/executor.ts:3545-3626`, `session/agent-session.ts:8420-8425`,
-   *  `:8223`, `:8232`). */
+   *  start frame before the run (`task/executor.ts:3545-3626`, `session/agent-session.ts:8443-8448`,
+   *  `:8245`, `:8254`). */
   | { readonly k: "wake"; readonly agent: string }
   /** The release parks an idle child: its session is disposed, recording `session_exit`
-   *  (`registry/agent-lifecycle.ts:1197-1211`, `session/agent-session.ts:10014-10020`). */
+   *  (`registry/agent-lifecycle.ts:1197-1211`, `session/agent-session.ts:10036-10042`). */
   | { readonly k: "park"; readonly agent: string }
   /** A message revives a parked child: its binding is made again with `before_agent_start`
    *  ("revive", `task/subagent-session-options.ts:519-531`), then a wake turn. */
   | { readonly k: "revive"; readonly agent: string }
   /** A switch to the other session file: `/new` to it while the host never served it
-   *  (`session/agent-session.ts:17895-18009`), else `/resume` (`:20033-20259`). Inside it, the
+   *  (`session/agent-session.ts:17951-18065`), else `/resume` (`:20087-20313`). Inside it, the
    *  abort of the turn of the session's agent ends each foreground child (`foregroundAborts`);
-   *  then the release cancels every job the session's agent owns (`:5296-5309`, `:17910`,
-   *  `:20250`), whose children end after `session_switch`, and, `update`, a background task's
+   *  then the release cancels every job the session's agent owns (`:5310-5323`, `:17966`,
+   *  `:20304`), whose children end after `session_switch`, and, `update`, a background task's
    *  progress comes between `session_before_switch` and `session_switch`. */
   | { readonly k: "switch"; readonly update: boolean }
   /** A person aborts the turn of the session's agent, which ends each foreground child first
    *  (`foregroundAborts`). */
   | { readonly k: "abort" }
-  /** `reload()`: a switch to the same file (`session/agent-session.ts:19971-19976`), whose abort
-   *  ends each foreground child (`:20043-20044`) and which cancels no job (`:20250`). */
+  /** `reload()`: a switch to the same file (`session/agent-session.ts:20025-20030`), whose abort
+   *  ends each foreground child (`:20097-20098`) and which cancels no job (`:20304`). */
   | { readonly k: "reload" }
   /** The process ends and a new one takes the session up: `clean`, an exit that records
    *  `session_exit` in each session it runs, then stops its binding
-   *  (`session/agent-session.ts:10014-10020`, `:6229`); else a kill, which records nothing. */
+   *  (`session/agent-session.ts:10036-10042`, `:6244`); else a kill, which records nothing. */
   | { readonly k: "restart"; readonly clean: boolean };
 
 /** A generated event: how long after its records its hooks arrive, and whether time passed past
@@ -143,7 +143,7 @@ interface ModelRun {
   /** Its last reply that ended a turn, its `agent_end`'s, and how it stopped, while that reply is
    *  still its own session's newest record: a reader after its process ended reads it as the
    *  run's end, since no record tells a pause on its own work from an end
-   *  (`session/agent-session.ts:8811-8833`). */
+   *  (`session/agent-session.ts:8834-8856`). */
   reply?: { readonly at: number; readonly stop: Stop } | undefined;
 }
 
@@ -486,8 +486,8 @@ function unframed(agent: ModelAgent): boolean {
 
 /** The steps by which the release ends each foreground child of the session inside an abort of
  *  the turn that waits on it, a switch's or a person's. The abort awaits the turn's loop
- *  (`session/agent-session.ts:17807-17809`), which awaits the `task` call
- *  (`packages/agent/src/agent-loop.ts:4783-4806`); the call aborts the child's session and awaits
+ *  (`session/agent-session.ts:17863-17865`), which awaits the `task` call
+ *  (`packages/agent/src/agent-loop.ts:4814-4837`); the call aborts the child's session and awaits
  *  it, reaps the jobs the child owns, then sends its end frame (`task/executor.ts:5384-5425`,
  *  `:3231-3245`), within its cleanup grace (`:231`). Each step is applied before the next is
  *  read. */
@@ -789,7 +789,7 @@ function advance(model: Model, event: Event, at: number): void {
 }
 
 /** A paused run goes on once the work it waited on hands it its result: the background result
- *  wakes it within the same run (`session/agent-session.ts:3104-3118`). */
+ *  wakes it within the same run (`session/agent-session.ts:3094-3108`). */
 function resume(agent: ModelAgent): void {
   const run = agent.runs.at(-1);
   if (run?.paused === true && run.end === undefined) run.paused = false;
@@ -832,7 +832,7 @@ class Trial {
   /** The polls of the children no binding of this run reports (`watchChildSession`). */
   readonly polls = new Set<() => void>();
   /** Whether the host hears nothing of the turn of the session's agent: a switch disconnects it
-   *  before its abort (`session/agent-session.ts:17907`, `:20043`). */
+   *  before its abort (`session/agent-session.ts:17963`, `:20097`). */
   #disconnected = false;
 
   constructor(
@@ -966,7 +966,7 @@ class Trial {
         advance(model, event, at);
         const agent = model.agent(event.agent);
         // The session is made, and records its model before the start frame goes out
-        // (`sdk.ts:5574-5578`, `task/executor.ts:5122-5135`).
+        // (`sdk.ts:5568-5572`, `task/executor.ts:5122-5135`).
         const journal = this.disk.journal(agent.file, agent.name);
         journal.made(at);
         journal.add({ modelId: "stand-in", provider: "stand-in", type: "model_change" }, at);
@@ -1058,7 +1058,7 @@ class Trial {
         if (!agent.foreground) return;
         // The foreground call returns once its child's frame is out; a switch's turn, whose
         // host is disconnected, keeps the result in the session left with no hook of it
-        // (`session/agent-session.ts:17814`).
+        // (`session/agent-session.ts:17870`).
         const details = {
           progress: [
             { assignment: `Task ${agent.name}`, id: agent.name, index: 0, status: event.status },
@@ -1155,7 +1155,7 @@ class Trial {
         advance(model, event, at);
         if (event.k === "switch") {
           // Each job of the session's agent is cancelled, and each completed one evicted, before
-          // `session_switch` (`session/agent-session.ts:5302-5303`, `:20250`,
+          // `session_switch` (`session/agent-session.ts:5316-5317`, `:20304`,
           // `async/job-manager.ts:899-907`).
           this.syncJobs(hookAt);
           main.jobs.recent = main.jobs.recent.filter((job) => job.status === "cancelled");

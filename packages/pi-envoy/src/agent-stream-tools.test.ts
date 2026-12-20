@@ -2006,7 +2006,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const file = path.join(scratch(), "Polled.jsonl");
     writeFileSync(file, "{}\n");
     let wholeReads = 0;
-    // The methods the release's file storage has (`session/session-storage.ts:2185-2217`).
+    // The methods the release's file storage has (`session/session-storage.ts:2207-2239`).
     const storage = {
       readText: (key: string) => {
         wholeReads += 1;

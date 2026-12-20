@@ -36,7 +36,7 @@ export interface HostModel {
 
 /**
  * The release's session storage, as far as these plugins read it (`SessionStorage`,
- * `session/session-storage.ts:474-960` at v18.18.6-sami.20261216-034156): a key is a path, a file
+ * `session/session-storage.ts:474-910` at v18.18.6-sami.20261219-064046): a key is a path, a file
  * under file storage and a row under SQL storage. Each read here is asynchronous, so none needs
  * the key loaded first; under SQL each reads the database, other processes' appends included
  * (`session/indexed-session-storage.ts:1529-1542`, `:1898-1945`).
@@ -68,7 +68,7 @@ export interface SessionContext {
   /** Which runner the event belongs to: the top-level session's is `main`, a `task` subagent's
    * `sub`. `id` is the host's agent registry id for that runner, and `parentId` the registry id
    * of the agent that spawned it, absent for a top-level session (`ExtensionAgentIdentity`,
-   * `extensibility/extensions/types.ts:635-658` at `v18.18.6-sami.20261216-034156`). */
+   * `extensibility/extensions/types.ts:635-658` at `v18.18.6-sami.20261219-064046`). */
   readonly agent?: {
     readonly kind: "main" | "sub";
     readonly id?: string;
@@ -113,7 +113,7 @@ export interface SessionContext {
     readonly getEntries: () => readonly unknown[];
     /**
      * The session's own storage (`SessionManager.getStorage`, `session/session-manager.ts:
-     * 9997-10000` at v18.18.6-sami.20261216-034156), which holds its subagents' transcripts under
+     * 9997-10000` at v18.18.6-sami.20261219-064046), which holds its subagents' transcripts under
      * keys beside its own, file and SQL storage alike. The declared `ReadonlySessionManager` omits
      * it (`:1085-1113`); the live manager the release hands an extension has it.
      */
@@ -337,7 +337,7 @@ export interface BeforeAgentStartEvent {
   readonly prompt: string;
   /** Why the run starts: a prompt, a parked subagent revived, or a run a message or a background
    *  result starts (`extensibility/extensions/types.ts:1273-1290` at
-   *  `v18.18.6-sami.20261216-034156`). Absent on a host without it. */
+   *  `v18.18.6-sami.20261219-064046`). Absent on a host without it. */
   readonly reason?: "prompt" | "revive" | "wake";
 }
 
@@ -863,7 +863,7 @@ export interface PiApi {
   readonly agents?: ExtensionAgentsApi;
   /**
    * The session's event bus (`ExtensionAPI.events`, `extensibility/extensions/types.ts:2437` at
-   * `v18.18.6-sami.20261216-034156`): `on` adds a listener of a channel, such as the lifecycle
+   * `v18.18.6-sami.20261219-064046`): `on` adds a listener of a channel, such as the lifecycle
    * frames of the session's subagents (`task:subagent:lifecycle`), and answers what removes it
    * (`utils/event-bus.ts:33-51`). Absent on a host without one.
    */

@@ -1,11 +1,11 @@
 // What this Oh My Pi process's own events say of the sessions it serves and of their subagents'
 // runs, kept once for the module: the release binds the extension's factory once for each session
-// it runs, a subagent's included (`sdk.ts:2350-2380` at 18.18.6-sami.20261216-034156, the release
+// it runs, a subagent's included (`sdk.ts:2347-2377` at 18.18.6-sami.20261219-064046, the release
 // `.omp-pin` names), and a subagent's hooks reach its own binding, never the session's. Each
 // binding reports its hooks through a handle of its own (`OmpLiveRuns.bind`), which owns the
 // servings it begins and lets go of them as the binding stops. A subagent's facts are kept with
 // the serving of the session it belongs to, so they go with that serving: the release names a
-// subagent only within the agent session that runs it (one output manager each, `sdk.ts:3202`,
+// subagent only within the agent session that runs it (one output manager each, `sdk.ts:3199`,
 // `task/output-manager.ts:43`, `:139-146`), so two root sessions of this process can each have a
 // subagent of one name.
 import type { AgentWorkEnd, AgentWorkOwned } from "@legion/pi-shared/agent-work";
@@ -23,10 +23,10 @@ import { fields, text } from "./omp-tool-kinds";
  *  finalized, after its `agent_end`, with the release's own judgment of how it went
  *  (`:3225-3244`), and `failed` for a run lost with its worker (`thread/executor-routing.ts:76-86`).
  *  A subagent's frames go on its spawner's bus, the session's for its own subagents and a
- *  subagent's own for those it spawns (`sdk.ts:3009`). */
+ *  subagent's own for those it spawns (`sdk.ts:3006`). */
 export const TASK_SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
 
-/** The registry id the release gives a top-level session's agent (`sdk.ts:4115-4121`), where the
+/** The registry id the release gives a top-level session's agent (`sdk.ts:4112-4118`), where the
  *  context names none. */
 export const MAIN_AGENT = "Main";
 
@@ -131,15 +131,15 @@ export interface OmpLiveBinding {
   ): void;
   /** Its `session_before_switch`, or its `session_before_branch` where `branch` says so, from
    *  `session`, which comes before the release's awaits of the move
-   *  (`session/agent-session.ts:20030-20146`, `:20663-20716`). */
+   *  (`session/agent-session.ts:20084-20200`, `:20717-20770`). */
   beforeSwitch(agent: OmpLiveAgent | undefined, session: string, branch: boolean): void;
   /** Its `session_switch` to `session` for `reason`: a new serving begins, but for a reload of the
    *  session it serves. The session left, where the release cancelled every job it owns first
    *  (`/new`, `/resume`). */
   switched(agent: OmpLiveAgent | undefined, session: string, reason: unknown): string | undefined;
   /** Its `session_branch` to `session`: a new serving begins. The session left, whose every job
-   *  the release cancelled as the branch made the new session (`session/agent-session.ts:20736`,
-   *  `:20881`). */
+   *  the release cancelled as the branch made the new session (`session/agent-session.ts:20790`,
+   *  `:20935`). */
   branched(agent: OmpLiveAgent | undefined, session: string): string | undefined;
   /** Its pass found the host serving `session`, with no event: a heal of the id. */
   served(agent: OmpLiveAgent | undefined, session: string): void;
@@ -180,7 +180,7 @@ export interface OmpLiveBinding {
   frame(data: unknown, at: number, hostFile?: string): void;
   /** Its `message_end` of `message`. The host queues a call's result for the session's journal
    *  behind that session's earlier writes before the extensions hear its `message_end`
-   *  (`session/agent-session.ts:7148-7153`, then `:7205`), so the branch may not hold it yet when
+   *  (`session/agent-session.ts:7165-7170`, then `:7222`), so the branch may not hold it yet when
    *  they do: a subagent's call takes its result from here, and its session's branch only
    *  confirms it. */
   messageEnded(agent: OmpLiveAgent | undefined, message: unknown): void;
@@ -325,12 +325,12 @@ export class OmpLiveRuns {
     /** The session a switch or a branch is leaving, from its `session_before_switch` or
      *  `session_before_branch` to its own event, and the id a pass since then found the host on
      *  and moved the session's serving to as a heal does. The move's event, which comes after the
-     *  host took its new id (`session/agent-session.ts:20136-20255`), moves that serving back
-     *  under the session left. A move another extension cancelled sends no event (`:20038-20040`,
-     *  `:20671-20673`), so a heal after it stands. The next `agent_start` of the top-level agent
+     *  host took its new id (`session/agent-session.ts:20190-20309`), moves that serving back
+     *  under the session left. A move another extension cancelled sends no event (`:20092-20094`,
+     *  `:20725-20727`), so a heal after it stands. The next `agent_start` of the top-level agent
      *  ends a switch, since a run starts only once a switch returned and a switch sends its event
-     *  before it returns (`:20254-20260`, `:20419`), but no branch, since a turn may start while a
-     *  branch's hook awaits (`:20675`): a cancelled branch is under way until the next move. */
+     *  before it returns (`:20309-20313`, `:20473`), but no branch, since a turn may start while a
+     *  branch's hook awaits (`:20729`): a cancelled branch is under way until the next move. */
     let leaving: string | undefined;
     let healedTo: string | undefined;
     let branching = false;
@@ -364,7 +364,7 @@ export class OmpLiveRuns {
       sub !== undefined && served() !== undefined ? sub.serving.agents.get(sub.id) : undefined;
     /** The host moved its top-level agent to `session`, which a new serving begins, but for a
      *  reload, a switch to the session it serves (`reload`, `session/agent-session.ts:
-     *  19971-19975`), whose serving goes on with every subagent bound to it. The session left,
+     *  20025-20029`), whose serving goes on with every subagent bound to it. The session left,
      *  where the move cancelled every job it owns (`cancels`). */
     const moved = (
       agent: OmpLiveAgent | undefined,
@@ -390,8 +390,8 @@ export class OmpLiveRuns {
     };
     /** The serving a hook of the top-level agent `main` names by the host's id `session`: while a
      *  move is under way, that of the session it leaves, wherever a pass moved it, since the host
-     *  may hold its new id before the move's own event (`session/agent-session.ts:17931`, then
-     *  `:18007-18013`) and a background job of the session left goes on reporting; else that of
+     *  may hold its new id before the move's own event (`session/agent-session.ts:17987`, then
+     *  `:18063-18069`) and a background job of the session left goes on reporting; else that of
      *  `session`, healing the id where `heal` says so (`#serving`). */
     const mainServing = (session: string, main: string, heal: boolean): Serving | undefined => {
       if (leaving !== undefined) return this.#sessions.get(healedTo ?? leaving);
@@ -403,7 +403,7 @@ export class OmpLiveRuns {
         if (own === undefined || mainOf(agent) !== undefined) return;
         const reply = event.messages?.findLast((message) => message.role === "assistant");
         // The run ended with its last reply, which the release stamps at that reply's
-        // `message_end` (`session/agent-session.ts:7144-7146`), before this hook comes.
+        // `message_end` (`session/agent-session.ts:7161-7163`), before this hook comes.
         const at = Number.isFinite(reply?.completedAt) ? Number(reply?.completedAt) : Date.now();
         this.#settled(own.session, own.id, at, event.willContinue, reply?.stopReason);
       },
@@ -481,8 +481,8 @@ export class OmpLiveRuns {
       },
       stop: () => {
         this.#listeners.delete(changed);
-        // A disposing session stops its binding (`session/agent-session.ts:10020`) before the
-        // release empties its entries (`:10214`, `session/session-manager.ts:9311-9328`), so its
+        // A disposing session stops its binding (`session/agent-session.ts:10042`) before the
+        // release empties its entries (`:10239`, `session/session-manager.ts:9311-9328`), so its
         // records are read from the storage from here on, which needs none of the results kept.
         // A run still open ran until then, an end its end frame can still judge.
         const own = served();
@@ -664,7 +664,7 @@ export class OmpLiveRuns {
   /** The serving of `session` by `main`. With none, the serving `main` had goes on under this id,
    *  its calls and subagents with it: the release moves a running session to a new id when
    *  another process takes its file (`session/session-manager.ts:3088`, `:3879-3925`;
-   *  `session/agent-session.ts:4654-4659`) and no event reports it. A session no serving went
+   *  `session/agent-session.ts:4670-4675`) and no event reports it. A session no serving went
    *  before, a fresh terminal's whose id comes after its `session_start`, begins one. */
   #serving(session: string, main: string, owner: object): Serving | undefined {
     if (session === "") return undefined;
@@ -733,7 +733,7 @@ export class OmpLiveRuns {
 
   /** The subagent `id`'s `agent_end` at `at`: its run ends, as its last reply's stop says until
    *  its end frame judges it, unless the release goes on with it (`willContinue`, which a stop
-   *  waiting on its background work also sets, `agent-session.ts:8811-8817`). */
+   *  waiting on its background work also sets, `agent-session.ts:8834-8840`). */
   #settled(
     session: string,
     id: string,

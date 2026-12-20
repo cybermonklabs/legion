@@ -75,7 +75,7 @@ export function entryTime(raw: unknown): number | undefined {
  *  terminal and ACP mapper keep such a call in progress while that job's state is `running`, and
  *  settle it on the job's end (`interactive-mode.ts`, `acp-event-mapper.ts` at the pinned
  *  release). Its id names a job only within one job manager, one root session's
- *  (`sdk.ts:2854-2862`), which numbers its jobs anew in each process (`bg_<n>`,
+ *  (`sdk.ts:2851-2859`), which numbers its jobs anew in each process (`bg_<n>`,
  *  `async/job-manager.ts:1146`) and never gives an id a live job holds to another
  *  (`:1140-1160`): so the id of an earlier process's job can name a new one, which
  *  `AgentWork.jobStarted` tells apart by when each started. */
@@ -269,7 +269,8 @@ export interface ChildKeeper<T extends ChildTimes> {
 
 /** Whether a record may give the child `id` a state, an end where `ending`: one whose runs this
  *  process's events give takes nothing from a record, but the end of a run only a lifecycle frame
- *  reported, whose end frame the release can drop (`thread/runtime-remote.ts:191-196`). */
+ *  reported, whose end frame the release can drop
+ *  (`thread/services/runtime-remote.ts:191-196`). */
 function recordGives<T extends ChildTimes>(
   keeper: ChildKeeper<T>,
   id: string,
@@ -291,7 +292,7 @@ function recordGives<T extends ChildTimes>(
  *   child's own records start (`processGone` with the child's scope): Oh My Pi cancels and reaps
  *   every job a subagent owns as that run ends, and a later run of a subagent it keeps alive,
  *   which a record that runs it again after its end shows (`AgentWork.ranAgain`), reaps none
- *   (`task/executor.ts:5417`, `:5456` and `:5461` at 18.18.6-sami.20261216-034156, the release
+ *   (`task/executor.ts:5417`, `:5456` and `:5461` at 18.18.6-sami.20261219-064046, the release
  *   `.omp-pin` names);
  * - a job snapshot ends the job it names, and gives the child a `task` job runs, which its
  *   `agentId` names, its state, end and outcome, each dated by the record;
@@ -726,7 +727,7 @@ export class BranchCalls<T extends ChildTimes> {
     if (at !== undefined && this.#scope !== undefined) this.#work.recorded(at);
     // A prompt runs the session it is handed to, and so does a delivery, an `async-result` or an
     // IRC message among them, that the session records as starting a turn (`startedTurn`,
-    // `session/session-entries.ts:499-500`, set at `session/agent-session.ts:6513-6519`); one
+    // `session/session-entries.ts:499-500`, set at `session/agent-session.ts:6531-6537`); one
     // recorded without a turn, as an IRC message to an idle session in plan mode
     // (`session/irc-bridge.ts:346-349`), runs nothing.
     const runs =
@@ -772,7 +773,7 @@ export class BranchCalls<T extends ChildTimes> {
 
   /** Gives the work a child's own session's newest record (`AgentWork.replied`): a reply that
    *  ended a turn, by its stop and the time the release stamped at its end
-   *  (`session/agent-session.ts:7144-7146`), else none. */
+   *  (`session/agent-session.ts:7161-7163`), else none. */
   #replied(entry: Record<string, unknown> | undefined, at: number | undefined): void {
     const child = this.#scope?.at(-1);
     if (child === undefined) return;

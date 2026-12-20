@@ -5,7 +5,7 @@ import { open, readFile } from "node:fs/promises";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 
 /** Sessions kept as files at their keys, with the methods the release's file storage has
- *  (`readText`, `readTextFrom`; `session/session-storage.ts:2185-2217`). */
+ *  (`readText`, `readTextFrom`; `session/session-storage.ts:2207-2239`). */
 export const fileSessionStorage: HostSessionStorage = {
   readText: (key) => readFile(key, "utf8"),
   readTextFrom: async (key, offset) => {

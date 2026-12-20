@@ -1397,7 +1397,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     // A host event can already have started a turn under the new id before the heartbeat
     // notices the move. Keep that turn, and one a heal finds running under the old id, since the
-    // conversation goes on in the moved session (`session/agent-session.ts:4654-4659`). An
+    // conversation goes on in the moved session (`session/agent-session.ts:4670-4675`). An
     // explicit session start resets even the same id.
     if (
       move === "heal" &&

@@ -1,6 +1,6 @@
 // A stand-in Oh My Pi process for the live view's lifecycle: one top-level session's binding of
 // the extension and each subagent's own binding of the same module, as the pinned release binds
-// the extension's factory once for each session it runs (`sdk.ts:2350-2380`), the session files
+// the extension's factory once for each session it runs (`sdk.ts:2347-2377`), the session files
 // its storage keeps, the host's job list (`session/async-job-views.ts:32-44`) and the lifecycle
 // frames on each spawner's bus (`task/executor.ts:3233-3244`, `:3615-3626`, `:5123-5135`). Every
 // record carries the time its caller names and every hook runs on the clock its caller sets, so a
@@ -130,7 +130,7 @@ export class Disk {
   }
 
   /** The files as file storage reads them (`readText`, `readTextFrom`;
-   *  `session/session-storage.ts:2185-2217`), from memory, so a read ends within the turns a
+   *  `session/session-storage.ts:2207-2239`), from memory, so a read ends within the turns a
    *  caller lets run. */
   readonly #files: HostSessionStorage = {
     readText: async (key) => this.#text(key),
@@ -220,7 +220,7 @@ export class JobList {
 
 /** One binding of the extension: the top-level session's or a subagent's, with the file its own
  *  records go to. `disposed`: the release disposed a subagent's session and emptied its entries
- *  (`session/agent-session.ts:10020`, `:10214`, `session/session-manager.ts:9311-9328`). */
+ *  (`session/agent-session.ts:10042`, `:10239`, `session/session-manager.ts:9311-9328`). */
 export class Binding {
   readonly jobs = new JobList();
   disposed = false;
@@ -237,7 +237,7 @@ export class Binding {
 
   /** A message the session records at `at`: its `message_start`, the record, its `message_end`.
    *  A reply carries the time it completed, which the release stamps at its `message_end` and
-   *  keeps in the record (`session/agent-session.ts:7144-7146`). */
+   *  keeps in the record (`session/agent-session.ts:7161-7163`). */
   async message(message: Fields, at: number): Promise<void> {
     const stamped = {
       ...message,
@@ -250,7 +250,7 @@ export class Binding {
   }
 
   /** A call `toolCallId` of `toolName`: the reply that makes it, then its start, which the release
-   *  journals before its extensions hear of it (`session/agent-session.ts:7175-7177`, `:6164-6176`). */
+   *  journals before its extensions hear of it (`session/agent-session.ts:7192-7194`, `:6179-6191`). */
   async call(toolCallId: string, toolName: string, args: Fields, at: number): Promise<void> {
     const intent = `Running ${toolName}`;
     await this.message(
@@ -273,8 +273,8 @@ export class Binding {
   }
 
   /** The call's result: its `tool_execution_end`, then the result's `message_start` and
-   *  `message_end`, after which the host appends it (`packages/agent/src/agent-loop.ts:4344-4351`,
-   *  `session/agent-session.ts:7148-7153`, `:7205`). */
+   *  `message_end`, after which the host appends it (`packages/agent/src/agent-loop.ts:4374-4381`,
+   *  `session/agent-session.ts:7165-7170`, `:7222`). */
   async result(toolCallId: string, toolName: string, details: Fields, at: number): Promise<void> {
     const content = [{ text: "", type: "text" }];
     await this.hook("tool_execution_end", {
@@ -480,7 +480,7 @@ async function pooledModule(slot: number): Promise<PooledModule> {
 }
 
 /** The `session_exit` record the release appends as it disposes a session
- *  (`session/agent-session.ts:6229`, `session/exit-diagnostics.ts:9`). */
+ *  (`session/agent-session.ts:6244`, `session/exit-diagnostics.ts:9`). */
 export const SESSION_EXIT = {
   customType: "session_exit",
   data: { kind: "normal", reason: "dispose" },
@@ -488,7 +488,7 @@ export const SESSION_EXIT = {
 } as const;
 
 /** Disposes a subagent's session at `at`: its `session_exit` record, then its `session_shutdown`
- *  (`session/agent-session.ts:10014-10020`), then its entries emptied. */
+ *  (`session/agent-session.ts:10036-10042`), then its entries emptied. */
 export async function dispose(binding: Binding, at: number): Promise<void> {
   binding.journal().add(SESSION_EXIT, at);
   await binding.hook("session_shutdown");

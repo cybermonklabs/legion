@@ -64,7 +64,7 @@ export function sessionBranch(jsonl: string): unknown[] {
 /** The key the release keeps a subagent's own session at, in the storage of the session that
  *  spawned it: that session's key without `.jsonl`, then `/<id>.jsonl` (`task/executor.ts:
  *  4416-4426`, `task/structured-subagent.ts:795-804`), as `artifactKey` joins them
- *  (`session/session-storage.ts:2843-2845`), the same under file and SQL storage for a key the
+ *  (`session/session-storage.ts:2870-2872`), the same under file and SQL storage for a key the
  *  release spells as a normalized path; a subagent's own subagent sits one level down, under the
  *  subagent's key (`task/structured-subagent.ts:814-821`). Undefined for an id that is no plain
  *  name. */
@@ -102,11 +102,11 @@ export async function readSessionBranch(
 
 /** Follows a child's own session that no binding of this process reports, another process's run
  *  or a worker thread's, for `OmpAgentStreamHost.watch`. The release's storage has no change event
- *  (`session/session-storage.ts:474-960`), so a poll every 250 ms of the size it holds at the key
+ *  (`session/session-storage.ts:474-910`), so a poll every 250 ms of the size it holds at the key
  *  puts a record the session gains in the bar within a second, also one made after the watch
  *  began: `readStoredSize` under SQL storage, a fresh read that sees every process's appends
  *  (`session/indexed-session-storage.ts:1529-1542`), else the size a read from past the end
- *  gives, one stat under file storage (`session/session-storage.ts:2212-2217`). */
+ *  gives, one stat under file storage (`session/session-storage.ts:2234-2239`). */
 export function watchChildSession(
   storage: () => HostSessionStorage | undefined,
   key: string,
