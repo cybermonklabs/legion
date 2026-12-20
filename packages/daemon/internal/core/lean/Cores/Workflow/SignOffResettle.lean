@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.C5Reach
+import Cores.Workflow.WaitsFrame
 
 /-!
 # The sign-off pass's re-settle (INFRA-6532 S4)
@@ -26,14 +27,6 @@ namespace Workflow.SignOffResettle
 
 open SettleFrame
 
-theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
-    taskIndex l id = taskIndex l' id := by
-  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
-    intro m
-    rw [List.findIdx?_map]
-    rfl
-  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
-
 /-- `SettleFrame.forIn_pos` read through a conclusion `Q`, so that the loop's body is the goal's. -/
 theorem forIn_pos_of {α β : Type} [Inhabited α] (l : List α) (init : β) (f : α → β → Id (ForInStep β))
     (P : Nat → β → Prop) (Q : β → Prop) (h0 : P 0 init)
@@ -45,45 +38,6 @@ theorem forIn_pos_of {α β : Type} [Inhabited α] (l : List α) (init : β) (f 
 theorem getD_range' {s k step n : Nat} (hn : n < (List.range' s k step).length) :
     (List.range' s k step).getD n default = s + step * n := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some, List.getElem_range']
-
-/-- An entry leaves the entered task waiting as it entered, or for its agent: an entry never waits for an
-attestation. -/
-theorem entry_wait {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} (hi : i < B.s.tasks.length)
-    (h : Entry B i T' mb c reason ended suffix s' effs) :
-    (s'.tasks.getD i default).wait = T'.wait ∨ (s'.tasks.getD i default).wait = WaitAgent := by
-  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect} (X : Task),
-      EntryOutput next last ra pre suf s' effs → next.tasks = B.s.tasks.set i X →
-        (X.wait = T'.wait ∨ X.wait = WaitAgent) →
-        ((s'.tasks.getD i default).wait = T'.wait ∨ (s'.tasks.getD i default).wait = WaitAgent) :=
-    fun {next _ _ _ _} X ho ht hX => by
-      rw [ho.1]
-      show ((next.tasks.getD i default).wait = T'.wait ∨ (next.tasks.getD i default).wait = WaitAgent)
-      rw [ht, getD_set_self hi]
-      exact hX
-  unfold Entry at h
-  dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact hout _ (h3 hh hc ha) rfl (Or.inl rfl)
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => hout _ ho rfl (by
-            first
-              | exact Or.inr rfl
-              | exact Or.inl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => hout _ ho rfl (Or.inl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl))))
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7
-          (fun ho => hout _ ho rfl (Or.inl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl))))
-          (fun ho => hout _ ho rfl (Or.inl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl))))
-    · exact hout _ (h2 hh hc) rfl (Or.inl rfl)
-  · exact hout _ (h1 hh) rfl (Or.inl rfl)
 
 /-- A move the gate holds writes the task's wait and heads alone: it keeps its place. -/
 theorem moveOn_held_at {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
@@ -115,66 +69,6 @@ theorem moveOn_held_line {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w 
   · rw [emit_eq]
   · rfl
 
-/-- **A move on leaves a task with no wait waiting for its attestation only where the merge's gate held it**, and then
-at the place it stood at, with its line kept: the gate's hold is the one write of `WaitAttestation`, since the entry a
-move makes leaves the entered task's wait as it was or waiting for its agent (`entry_wait`). -/
-theorem moveOn_wait {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) (hw0 : (x.s.tasks.getD j default).wait = "")
-    (hw : ((moveOn x j c n w).s.tasks.getD j default).wait = WaitAttestation) :
-    (passAttested x j).1 = true ∧
-      ((moveOn x j c n w).s.tasks.getD j default).«at» = (x.s.tasks.getD j default).«at» ∧
-      ((moveOn x j c n w).s.tasks.getD j default).line = (x.s.tasks.getD j default).line := by
-  have hF := (passAttested_frame x j).1
-  have hlt : j < (passAttested x j).2.s.tasks.length := by rw [hF.1.length]; exact hj
-  have hNp : ((passAttested x j).2.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
-  cases hp : (passAttested x j).1
-  · exfalso
-    have hwp : ((passAttested x j).2.s.tasks.getD j default).wait = "" := by
-      rw [(passAttested_through hj hp).2.1]
-    revert hw
-    unfold moveOn
-    dsimp only [Id.run, pure, bind]
-    generalize hq : passAttested x j = q at hp hwp hlt hNp hF
-    obtain ⟨held, st1⟩ := q
-    dsimp only at hp hwp hlt hNp ⊢
-    subst hp
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    generalize hT : st1.s.tasks.getD j default = T at hwp
-    have hM := same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM
-    have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
-    have hl2 : j < st2.s.tasks.length := by rw [hM.1]; exact hlt
-    have hN2 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1]; exact hNp
-    split
-    · intro hw
-      rw [emit_eq] at hw
-      dsimp only at hw
-      rw [(same_tellEnded _ n).1, (same_forgetRunningAgent _ _).1] at hw
-      show False
-      rw [show (putTask st2.s.tasks j { T with state := doneState st2.s T }).getD j default =
-        { T with state := doneState st2.s T } from by rw [putTask, getD_set_self hl2]] at hw
-      rw [show ({ T with state := doneState st2.s T } : Task).wait = T.wait from rfl, hwp] at hw
-      exact absurd hw (by decide)
-    · intro hw
-      rw [emit_eq] at hw
-      dsimp only at hw
-      show False
-      have hidB : (st2.s.tasks.getD j default).id = ({ T with «at» := T.«at» + 1 } : Task).id := by rw [hT2]
-      have hti : (taskIndex st2.s.tasks ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
-        rw [show ({ T with «at» := T.«at» + 1 } : Task).id = (st2.s.tasks.getD j default).id from hidB.symm,
-          taskIndex_nodup hN2 hl2]
-      obtain ⟨-, -, -, hE⟩ := enters (B := st2) hidB hti hl2 false c "" n
-      have hset : ({ st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } } : Stepping) =
-          { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } } := rfl
-      rw [hset] at hw
-      rcases entry_wait hl2 hE with he | he <;> rw [he] at hw
-      · rw [show ({ T with «at» := T.«at» + 1 } : Task).wait = T.wait from rfl, hwp] at hw
-        exact absurd hw (by decide)
-      · exact absurd hw (by decide)
-  · refine ⟨rfl, ?_, ?_⟩
-    · rw [moveOn_held_at hp, C5Reach.passAttested_at x j hj]
-    · rw [moveOn_held_line hp, C5Reach.passAttested_line x j hj]
-
 /-- What one re-settle does: nothing, a rejoin at the task's index, or a move of the task, which, as `settled` holds
 it, runs, waits for its attestation and stands at a step. -/
 theorem settleAttestationOf_cases (settled : State) (t : Task) (st : Stepping) :
@@ -195,7 +89,7 @@ theorem settleAttestationOf_cases (settled : State) (t : Task) (st : Stepping) :
 /-- The ids the sign-off pass's loop moved are distinct, where the tasks' ids are: each is the id of a task at its own
 index of the loop, in task order. -/
 theorem signOffMoved_nodup (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : (signOffMoved st).Nodup := by
-  unfold signOffMoved
+  unfold signOffMoved signOffWalk
   dsimp only [Id.run, pure, bind]
   split
   · exact List.nodup_nil
@@ -295,15 +189,15 @@ theorem resettleMoved_induct (K : Stepping → Prop)
           dsimp only at hto
           rw [if_pos hfound] at hto
           exact (Prod.mk.inj hto).1.symm
-        have htid : t.id = moved.getD n default := by rw [ht]; exact taskIndex_found hfound
+        have htid : t.id = moved.getD n default := by rw [ht]; exact SettleFrame.taskIndex_found hfound
         have hix : taskIndex b.s.tasks t.id = taskIndex st.s.tasks (moved.getD n default) := by
-          rw [htid]; exact taskIndex_ids hI _
+          rw [htid]; exact C5Frames.taskIndex_ids hI _
         have hti_st : (taskIndex st.s.tasks (moved.getD n default)).1 < st.s.tasks.length :=
           taskIndex_bound hfound
         have hti : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length := by
           rw [hix, length_of_ids hI]; exact hti_st
         have hbid : (b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default).id = moved.getD n default := by
-          rw [hix, getD_id hI]; exact taskIndex_found hfound
+          rw [hix, getD_id hI]; exact SettleFrame.taskIndex_found hfound
         simp only [↓reduceIte]
         rcases settleAttestationOf_cases st.s t b with he | he | ⟨hr, hw, hok, p, c, e, w, hp, he⟩ <;> rw [he]
         · exact ⟨_, rfl, hK, hI, fun i hi => hD i (hsub _ hi)⟩
@@ -312,7 +206,7 @@ theorem resettleMoved_induct (K : Stepping → Prop)
           have hcur : b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default = t := by
             rw [hix]
             have hd := hD (taskIndex st.s.tasks (moved.getD n default)).1 (by
-              rw [taskIndex_found hfound, hdrop]; exact List.mem_cons_self)
+              rw [SettleFrame.taskIndex_found hfound, hdrop]; exact List.mem_cons_self)
             rw [← ht] at hd
             exact hd.of_ne (by rw [hr]; exact running_ne_passed)
           subst hp
@@ -340,6 +234,63 @@ theorem resettleMoved_of (K : Stepping → Prop) (hRej : ∀ st ti, K st → K (
     · exact ⟨_, rfl, hRej _ _ hb⟩
     · exact ⟨_, rfl, hMove _ _ c e w p t _ hb⟩
 
+/-- **The sign-off pass's loop keeps every property its moves keep**: the move on of a task signed off at its
+acceptance, then the mark of the accepted place. -/
+theorem signOffLoop_of (K : Stepping → Prop)
+    (hMove : ∀ (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (p : Phase) (t : Task) (k : Nat),
+      K st → K (acceptedMove p t k (moveOn st ti c n w)))
+    (st : Stepping) (h : K st) : K (signOffLoop st) := by
+  unfold signOffLoop signOffWalk
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step) ((st, []) : Stepping × List String) _
+    (fun _ (r : Stepping × List String) => K r.1) (fun r => K r.1) h ?_ (fun _ hb => hb)
+  intro n _ r hr
+  try dsimp only
+  split
+  · exact ⟨_, rfl, hr⟩
+  · exact ⟨_, rfl, hMove _ _ _ _ _ _ _ _ hr⟩
+
+/-- **The sign-off pass's loop keeps every property its moves keep**, with what the loop knows of each move: the task
+stands at an index of the list, the ids are distinct, and the task is signed off there. -/
+theorem signOffLoop_signed (K : Stepping → Prop)
+    (hMove : ∀ (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) (p : Phase) (t : Task) (k : Nat),
+      K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup → st.s.tasks.getD ti default = t →
+      signedOff st.s t = true → K (acceptedMove p t k (moveOn st ti c n w)))
+    (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (signOffLoop st) := by
+  unfold signOffLoop signOffWalk
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).length = st.s.tasks.length := by simp [Std.Legacy.Range.size]
+  refine forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step) ((st, []) : Stepping × List String) _
+    (fun _ (r : Stepping × List String) => K r.1 ∧ r.1.s.tasks.map (·.id) = st.s.tasks.map (·.id))
+    (fun r => K r.1) ⟨h, rfl⟩ ?_ (fun _ hb => hb.1)
+  intro n hn r ⟨hK, hI⟩
+  have hn' : n < st.s.tasks.length := by rw [← hr]; exact hn
+  have hel : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).getD n default = n := by
+    rw [getD_range' hn]
+    simp
+  rw [hel]
+  have hlt : n < r.1.s.tasks.length := by rw [length_of_ids hI]; exact hn'
+  have hNr : (r.1.s.tasks.map (·.id)).Nodup := by rw [hI]; exact hN
+  try dsimp only
+  split
+  · exact ⟨_, rfl, hK, hI⟩
+  · rename_i hsigned
+    have hs : signedOff r.1.s (r.1.s.tasks.getD n default) = true := by simpa using hsigned
+    refine ⟨_, rfl, hMove _ _ _ _ _ _ _ _ hK hlt hNr rfl hs, ?_⟩
+    show (acceptedMove _ _ _ (moveOn r.1 n _ _ _)).s.tasks.map (·.id) = st.s.tasks.map (·.id)
+    rw [acceptedMove_s]
+    exact ((moveOn_frame r.1 n _ _ _ hlt hNr).1.1.2.2.1).trans hI
+
 /-- The sign-off pass keeps every property its loop keeps and every re-settle of the loop's output keeps. -/
 theorem settleSignOffs_of (K : Stepping → Prop) (st : Stepping) (hLoop : K (signOffLoop st))
     (hRes : ∀ moved, K (resettleMoved (signOffLoop st).s moved (signOffLoop st))) : K (settleSignOffs st) := by
@@ -352,31 +303,32 @@ theorem settleSignOffs_of (K : Stepping → Prop) (st : Stepping) (hLoop : K (si
 /-- The sign-off pass's loop keeps every task's id, where the ids are distinct. -/
 theorem signOffLoop_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     (signOffLoop st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  unfold signOffLoop
+  unfold signOffLoop signOffWalk
   dsimp only [Id.run, pure, bind]
   split
   · rfl
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size [0:st.s.tasks.length].step).length = st.s.tasks.length := by
-    simp [Std.Legacy.Range.size]
-  refine forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size [0:st.s.tasks.length].step) st _
-    (fun _ (r : Stepping) => r.s.tasks.map (·.id) = st.s.tasks.map (·.id))
-    (fun r => r.s.tasks.map (·.id) = st.s.tasks.map (·.id)) rfl ?_ (fun _ h => h)
-  · 
-      intro n hn r hI
-      have hn' : n < st.s.tasks.length := by rw [← hr]; exact hn
-      have hel : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size [0:st.s.tasks.length].step).getD n default = n := by
-        rw [getD_range' hn]
-        simp
-      rw [hel]
-      have hlt : n < r.s.tasks.length := by rw [length_of_ids hI]; exact hn'
-      have hNr : (r.s.tasks.map (·.id)).Nodup := by rw [hI]; exact hN
-      try dsimp only
-      split
-      · exact ⟨_, rfl, hI⟩
-      · refine ⟨_, rfl, ?_⟩
-        rw [acceptedMove_s]
-        exact (moveOn_frame r n _ _ _ hlt hNr).1.1.2.2.1.trans hI
+  have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).length = st.s.tasks.length := by simp [Std.Legacy.Range.size]
+  refine forIn_pos_of _ ((st, []) : Stepping × List String) _
+    (fun _ (r : Stepping × List String) => r.1.s.tasks.map (·.id) = st.s.tasks.map (·.id))
+    (fun r => r.1.s.tasks.map (·.id) = st.s.tasks.map (·.id)) rfl ?_ (fun _ h => h)
+  intro n hn r hI
+  have hn' : n < st.s.tasks.length := by rw [← hr]; exact hn
+  have hel : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).getD n default = n := by
+    rw [getD_range' hn]
+    simp
+  rw [hel]
+  have hlt : n < r.1.s.tasks.length := by rw [length_of_ids hI]; exact hn'
+  have hNr : (r.1.s.tasks.map (·.id)).Nodup := by rw [hI]; exact hN
+  try dsimp only
+  split
+  · exact ⟨_, rfl, hI⟩
+  · refine ⟨_, rfl, ?_⟩
+    show (acceptedMove _ _ _ (moveOn r.1 n _ _ _)).s.tasks.map (·.id) = st.s.tasks.map (·.id)
+    rw [acceptedMove_s]
+    exact ((moveOn_frame r.1 n _ _ _ hlt hNr).1.1.2.2.1).trans hI
 
 /-- **The sign-off pass keeps every property its loop keeps and the re-settle keeps**: the pass is the loop, then, on a
 plan that attests where the loop moved a task, the re-settle of the moved ids, which are distinct, on the state the loop
@@ -422,5 +374,13 @@ info: 'Workflow.SignOffResettle.resettleMoved_of' depends on axioms: [propext, C
 info: 'Workflow.SignOffResettle.settleSignOffs_of' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms settleSignOffs_of
+/--
+info: 'Workflow.SignOffResettle.signOffLoop_of' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms signOffLoop_of
+/--
+info: 'Workflow.SignOffResettle.signOffLoop_signed' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms signOffLoop_signed
 
 end Workflow.SignOffResettle

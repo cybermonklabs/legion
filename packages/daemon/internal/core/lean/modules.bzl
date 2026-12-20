@@ -633,6 +633,7 @@ MODULES = {
         "Cores.Workflow.SignOffEvent",
         "Cores.Workflow.SignOffEventCases",
         "Cores.Workflow.SignOffJoined",
+        "Cores.Workflow.SignOffResettle",
         "Cores.Workflow.SignOffRules",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
@@ -650,6 +651,7 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.WaitsFrame",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
@@ -1590,6 +1592,11 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.SignOffResettle": [
+        "Cores.Workflow.C5Reach",
+        "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.WaitsFrame",
+    ],
     "Cores.Workflow.SignOffRules": [
         "Cores.Workflow.AcceptedMark",
         "Cores.Workflow.SettleAttest",
@@ -1701,6 +1708,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
         "Cores.Workflow.ProgressStalls",
+    ],
+    "Cores.Workflow.WaitsFrame": [
+        "Cores.Workflow.ProofsSettle",
     ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressStalls",
