@@ -1169,9 +1169,13 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
-		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
+		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet. On
+		// main the report of the step's agent alone decides, so a GitHub approval does not pass the step
+		// without it (spec v135, "A review round": "No review on GitHub decides a round or passes the
+		// step"): an uncompleted row on main waits for the report, where off main a non-person approval
+		// passes without a Legion completion (the headless-approval path).
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
+		if row.Completed == 0 && (onMain(t) || row.Decision.State != DecisionApproved || row.Decision.Person) {
 			continue
 		}
 		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
