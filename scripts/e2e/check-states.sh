@@ -35,6 +35,13 @@
 #         is published yes after that read.
 #     In every row the stand-in's log holds no request attributable to state settlement, and the
 #     daemon holds the row's yes in its store, its engine logging that it holds it.
+#   - missed-delivery: one row (check_states_live_settlement_test.go): #n opens at H; two of a
+#     GitHub Actions suite's three check runs are posted completed with the suite's completion,
+#     which counts three (latest_check_runs_count), and the third is withheld. No settlement of #n
+#     comes in two minutes; then the third run's repair answer is published on the repository's
+#     notifications.github.<owner>.<repo>.ci.repair subject, as Dispatch's read of the suite's
+#     newest-attempt runs publishes it, the record holds all three runs, and one settlement of #n
+#     follows.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
 # each row of a group prints `== <row>`, what it drove and read, and `ok <row>` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
