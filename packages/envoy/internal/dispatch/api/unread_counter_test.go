@@ -22,11 +22,9 @@ import (
 // userAgentStatesQuery counts it; frozenUnreadDirectRepliesCTE, list_pages_test.go), after each
 // writer of the walk's inputs. As
 // agents_projection_test.go says of its two tables, the file names the counter in SQL text and
-// calls its fill (store.Store.FillUserAgentUnread) in the one row that races it, so on the base
-// tree every row's write runs and its comparison fails naming the table the base has not, once
-// that method is supplied for the file to build; each write is made through its route, or as SQL
-// in the statement text its writer sends, frozen below from 5273c550; and each row first checks
-// that its write moved the live count of the pairs it names.
+// calls its fill (store.Store.FillUserAgentUnread) in the one row that races it; each write is made
+// through its route, or as SQL in the statement text its writer sends, frozen below from 5273c550;
+// and each row first checks that its write moved the live count of the pairs it names.
 //
 // Each row but the derived corpus's (asOfCorpusDeriveRowName) runs on a clone of rosterTemplate,
 // whose three people hold direct threads to two roster sessions with read marks, Clears, pins and

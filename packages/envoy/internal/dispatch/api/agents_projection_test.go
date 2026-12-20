@@ -37,9 +37,7 @@ import (
 // holds the third, user_agent_unread, the same way.
 //
 // The tests name the head's tables and fill batches in SQL text, and reference one Go symbol the
-// base lacks, the boot's fill (store.Store.FillAgentProjection), in the row that races it: on the
-// base tree every row's write runs, and its comparison then fails naming the table or function the
-// base has not, once that method is supplied for the file to build.
+// base lacks, the boot's fill (store.Store.FillAgentProjection), in the row that races it.
 // Each write is made the way its writer makes it: through the route that writes it
 // (newTestServer), through the base's Go function where no route reaches it (storeRouteRoster,
 // graphcensus.BackfillAsks), or, for a pod of the older build, a fix-up the end-to-end seed
