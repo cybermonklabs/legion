@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"net/http/httptest"
 	"strconv"
@@ -148,7 +149,7 @@ func TestSlackHandler(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pub := &mockPublisher{err: tc.publishErr}
-			handler := SlackHandler(tc.secret, pub, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := SlackHandler(tc.secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 
 			body := []byte(tc.body)
 			req := httptest.NewRequest(tc.method, "/webhook/slack", strings.NewReader(tc.body))
@@ -200,7 +201,7 @@ func TestASlackPublishFailureNamesItsEventAndTopic(t *testing.T) {
 	logged := captureLog(t)
 	body := []byte(`{"type":"event_callback","event_id":"ev-9","team_id":"T01234567","event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello"}}`)
 	pub := &mockPublisher{err: fmt.Errorf("nats down")}
-	handler := SlackHandler("s", pub, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := SlackHandler("s", pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	req := httptest.NewRequest("POST", "/webhook/slack", strings.NewReader(string(body)))
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set("X-Slack-Request-Timestamp", ts)
