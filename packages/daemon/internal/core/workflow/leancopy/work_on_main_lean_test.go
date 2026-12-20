@@ -51,7 +51,14 @@ var wovWitnesses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.
 	"Workflow.Witnesses.WorkOnMainVerdict.guard_attester_review_passes_at_approval_head",
 	"Workflow.Witnesses.WorkOnMainVerdict.guard_reviewer_fail_off_main_tells_stuck",
 	"Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_none_off_main_tells_stuck",
-	"Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_head")
+	"Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_head",
+	"Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_naming_nothing",
+	"Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_naming_nothing",
+	"Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_beside_request",
+	"Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_beside_request",
+	"Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_pass_naming_refused",
+	"Workflow.Witnesses.WorkOnMainVerdict.control_tester_pass_naming_refused",
+	"Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_naming_without_verdict_taken")
 
 func TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request(t *testing.T) {
 	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request")
@@ -163,4 +170,25 @@ func TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_none_off_main_tells_s
 }
 func TestLean_Witnesses_WorkOnMainVerdict_guard_linked_tell_keys_on_decision_head(t *testing.T) {
 	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_head")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_case_integration_fail_verdict_naming_nothing(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_naming_nothing")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_control_integration_fail_verdict_naming_nothing(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_naming_nothing")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_case_integration_fail_verdict_beside_request(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_beside_request")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_control_integration_fail_verdict_beside_request(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_beside_request")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_case_reviewer_pass_naming_refused(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_pass_naming_refused")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_control_tester_pass_naming_refused(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.control_tester_pass_naming_refused")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_naming_without_verdict_taken(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_naming_without_verdict_taken")
 }
