@@ -55,21 +55,11 @@ type cuttableLeases struct {
 	afterRenewal atomic.Pointer[func()]
 }
 
-func beginTestLease(ctx context.Context, leases DurableLeases, opts pgx.TxOptions) (pgx.Tx, error) {
-	beginner, ok := leases.(interface {
-		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-	})
-	if !ok {
-		return nil, errors.New("the test lease pool cannot open a transaction")
-	}
-	return beginner.BeginTx(ctx, opts)
-}
-
 func (l *cuttableLeases) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	if l.cut.Load() {
 		return nil, errCutOff
 	}
-	tx, err := beginTestLease(ctx, l.pool, opts)
+	tx, err := l.pool.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}

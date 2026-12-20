@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -313,7 +314,7 @@ type holdReads struct {
 }
 
 func (r *holdReads) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := beginTestLease(ctx, r.DurableLeases, opts)
+	tx, err := r.DurableLeases.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +328,7 @@ type notedTakeTx struct {
 
 func (tx *notedTakeTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	tag, err := tx.Tx.Exec(ctx, sql, args...)
-	if strings.HasPrefix(sql, "insert into duty_holds") {
+	if dutytest.IsTake(sql) {
 		tx.reads.mu.Lock()
 		tx.reads.execs = append(tx.reads.execs, leaseExec{rows: tag.RowsAffected(), err: err})
 		tx.reads.mu.Unlock()

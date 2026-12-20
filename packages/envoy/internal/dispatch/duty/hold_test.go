@@ -493,22 +493,12 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 // unansweredRenewal records when each renewal reaches the wrapper on the hold's clock.
 // The second renewal stays unanswered until its context ends. All other statements reach the database.
 type unansweredRenewal struct {
-	duty.Holds
+	duty.Takes
 	clock      *clocktest.Fake
 	unanswered chan struct{}
 
 	mu   sync.Mutex
 	sent []time.Time
-}
-
-func (u *unansweredRenewal) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	beginner, ok := u.Holds.(interface {
-		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-	})
-	if !ok {
-		return nil, errors.New("the renewal test pool cannot open a transaction")
-	}
-	return beginner.BeginTx(ctx, opts)
 }
 
 func (u *unansweredRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -523,7 +513,7 @@ func (u *unansweredRenewal) Exec(ctx context.Context, sql string, args ...any) (
 			return pgconn.CommandTag{}, ctx.Err()
 		}
 	}
-	return u.Holds.Exec(ctx, sql, args...)
+	return u.Takes.Exec(ctx, sql, args...)
 }
 
 // requireRenewals checks the send time and count of the renewals so far.
@@ -544,7 +534,7 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	fake := clocktest.New(tickDue)
-	db := &unansweredRenewal{Holds: database.Pool, clock: fake, unanswered: make(chan struct{})}
+	db := &unansweredRenewal{Takes: database.Pool, clock: fake, unanswered: make(chan struct{})}
 	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Clock: fake}
 	hold := mustTakeHold(t, db, uuid.New(), opts)
 

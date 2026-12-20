@@ -9,12 +9,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// pausedTakeLeases is a lease pool whose take's transaction stalls until PostgreSQL ends it for
+// idling, or fails with an unrelated error (dutytest.PausedTakeTx). It reads the take's backend
+// through pool, a store pool of its own, because the reserved lease pool has only the one
+// connection the take holds. triggered is set once the take's insert has run.
 type pausedTakeLeases struct {
 	DurableLeases
 	pool      *store.Pool
@@ -23,44 +28,11 @@ type pausedTakeLeases struct {
 }
 
 func (p *pausedTakeLeases) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := beginTestLease(ctx, p.DurableLeases, opts)
+	tx, err := p.DurableLeases.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &pausedIntakeTake{Tx: tx, owner: p}, nil
-}
-
-type pausedIntakeTake struct {
-	pgx.Tx
-	owner *pausedTakeLeases
-}
-
-func (tx *pausedIntakeTake) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	tag, err := tx.Tx.Exec(ctx, sql, args...)
-	if err != nil || !strings.HasPrefix(sql, "insert into duty_holds") {
-		return tag, err
-	}
-	tx.owner.triggered.Store(true)
-	if tx.owner.failOther {
-		_, other := tx.Tx.Exec(ctx, `select 1 / 0`)
-		return tag, other
-	}
-	// CONTROL: let PostgreSQL's idle-transaction bound end the stalled take. Rather than race a
-	// fixed sleep against the bound, read the take's own backend on another connection until the
-	// server has ended it, so the test turns on the server acting, not on wall-clock timing.
-	var pid int32
-	if scanErr := tx.Tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); scanErr != nil {
-		return tag, scanErr
-	}
-	for {
-		var idle bool
-		if waitErr := tx.owner.pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and state = 'idle in transaction')`, pid).Scan(&idle); waitErr != nil {
-			return tag, waitErr
-		}
-		if !idle {
-			return tag, err
-		}
-	}
+	return &dutytest.PausedTakeTx{Tx: tx, Observer: p.pool, FailOther: p.failOther, Reached: func() { p.triggered.Store(true) }}, nil
 }
 
 // takeIdleShortDelivery is a short idle-transaction bound for the one delivery row that targets it.

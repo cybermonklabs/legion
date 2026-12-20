@@ -9,20 +9,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type stalledRollbackPool struct {
-	duty.Holds
-	pool    *store.Pool
+	duty.Takes
 	reached chan context.Context
 	release chan struct{}
 }
 
 func (p *stalledRollbackPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := p.pool.BeginTx(ctx, opts)
+	tx, err := p.Takes.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +53,7 @@ func TestARefusedTakeBoundsItsRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(time.Now())
-	pool := &stalledRollbackPool{Holds: database.Pool, pool: database.Pool, reached: make(chan context.Context, 1), release: make(chan struct{})}
+	pool := &stalledRollbackPool{Takes: database.Pool, reached: make(chan context.Context, 1), release: make(chan struct{})}
 	type answer struct {
 		hold *duty.Hold
 		err  error

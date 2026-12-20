@@ -4,66 +4,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-type pausedTakePool struct {
-	duty.Holds
-	pool      *store.Pool
-	failOther bool
-}
-
-func (p *pausedTakePool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := p.pool.BeginTx(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	return &pausedTakeTx{Tx: tx, pool: p.pool, failOther: p.failOther}, nil
-}
-
-type pausedTakeTx struct {
-	pgx.Tx
-	pool      *store.Pool
-	failOther bool
-}
-
-func (tx *pausedTakeTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	tag, err := tx.Tx.Exec(ctx, sql, args...)
-	if err != nil || !strings.HasPrefix(sql, "insert into duty_holds") {
-		return tag, err
-	}
-	if tx.failOther {
-		_, otherErr := tx.Tx.Exec(ctx, `select 1 / 0`)
-		return tag, otherErr
-	}
-	// CONTROL: let PostgreSQL end this idle transaction, as a paused process's would be. Rather
-	// than race a fixed sleep against the bound, read the take's own backend on another connection
-	// until the server has ended it, so the test turns on the server acting, not on wall-clock
-	// timing: it cannot flake on a loaded host.
-	var pid int32
-	if scanErr := tx.Tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); scanErr != nil {
-		return tag, scanErr
-	}
-	for {
-		var idle bool
-		if waitErr := tx.pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and state = 'idle in transaction')`, pid).Scan(&idle); waitErr != nil {
-			return tag, waitErr
-		}
-		if !idle {
-			break
-		}
-	}
-	return tag, err
-}
 
 // PostgreSQL can end a take's idle transaction after the process pauses. That expected abort is a
 // retryable warning: the error still names PostgreSQL's answer, a later try may take the hold, and
@@ -75,7 +24,7 @@ func TestATakeWhoseIdleTransactionWasEndedCanBeTriedAgain(t *testing.T) {
 	// idle-transaction timer on the take's own backend, which another test's load beside it could
 	// delay.
 	database := storetest.Open(t)
-	pool := &pausedTakePool{Holds: database.Pool, pool: database.Pool}
+	pool := &dutytest.PausedTakes{Takes: database.Pool}
 	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleShort})
 	var pgErr *pgconn.PgError
 	if hold != nil || !errors.Is(err, duty.ErrTakeIdleTimeout) || !errors.As(err, &pgErr) || pgErr.Code != "25P03" || duty.TakeErrorLevel(err) != slog.LevelWarn {
@@ -97,7 +46,7 @@ func TestATakeWhoseIdleTransactionWasEndedCanBeTriedAgain(t *testing.T) {
 func TestATakeStillReportsAnUnrelatedPostgresError(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	pool := &pausedTakePool{Holds: database.Pool, pool: database.Pool, failOther: true}
+	pool := &dutytest.PausedTakes{Takes: database.Pool, FailOther: true}
 	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleTestOff})
 	var pgErr *pgconn.PgError
 	if hold != nil || !errors.As(err, &pgErr) || pgErr.Code != "22012" || duty.TakeErrorLevel(err) != slog.LevelError {

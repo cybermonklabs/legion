@@ -42,9 +42,9 @@ func TestACIRecordWatchStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 		t.Fatalf("control: the take did not commit: %v", err)
 	}
 	// The take's answer is lost and its first lapse fails, so the take leaves a committed hold row
-	// that no hold here renews or frees. failed is atomic, so the stop's select, which runs after
-	// takeHold has recorded the unsettled take, sees it pending.
-	waitFor(t, func() bool { return leases.failed.Load() }, func() string {
+	// that no hold here renews or frees. The lapse's failure is recorded atomically, so the stop's
+	// select, which runs after takeHold has recorded the unsettled take, sees it pending.
+	waitFor(t, func() bool { return leases.lapse.Failed() }, func() string {
 		return "the CI record watch's first cleanup lapse to fail"
 	})
 	cancel()

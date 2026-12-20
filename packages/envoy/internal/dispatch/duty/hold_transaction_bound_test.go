@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -17,13 +16,12 @@ import (
 type takeBounds struct{ idle, lock int64 }
 
 type observingTakePool struct {
-	duty.Holds
-	pool   *store.Pool
+	duty.Takes
 	bounds chan takeBounds
 }
 
 func (p *observingTakePool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := p.pool.BeginTx(ctx, opts)
+	tx, err := p.Takes.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +60,7 @@ func TestARefusedTakeHasServerBoundsBeforeItLocksTheHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := &observingTakePool{Holds: database.Pool, pool: database.Pool, bounds: make(chan takeBounds, 1)}
+	pool := &observingTakePool{Takes: database.Pool, bounds: make(chan takeBounds, 1)}
 	hold, err := duty.TryHold(ctx, pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second})
 	if err != nil || hold != nil {
 		t.Fatalf("take of a live hold = %v, %v; want a refusal", hold, err)

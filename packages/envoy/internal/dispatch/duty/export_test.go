@@ -24,6 +24,11 @@ const (
 	// RenewHold is a hold's renewal statement, so a test can pick it out among the statements
 	// a hold sends.
 	RenewHold = renewHold
+	// TakeHold, LapseHold and LapseUnanswered are a hold's take and its two lapses, so a test can
+	// check that dutytest tells them apart as a double must (dutytest.IsTake, IsUnansweredLapse).
+	TakeHold        = takeHold
+	LapseHold       = lapseHold
+	LapseUnanswered = lapseUnanswered
 	// ReadPeriod is the SQL statement that reads whether a period has been served.
 	ReadPeriod = readPeriod
 )
