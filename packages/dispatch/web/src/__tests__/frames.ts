@@ -1,4 +1,6 @@
+import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
+import { FRAME_WAIT_MS } from "../components/after-components";
 
 /** One rendering frame. happy-dom runs animation frames as immediates, so this is one turn of the
  *  event loop. A row waits one out before it reads what a component does in a frame of its own: a
@@ -27,4 +29,57 @@ export async function frameAndTasks(): Promise<void> {
  *  it, is to be read after that. */
 export async function afterFrameAndTasks(): Promise<void> {
   await act(frameAndTasks);
+}
+
+/** Holds every animation frame the page asks for, and every timer of `FRAME_WAIT_MS` that stands
+ *  in for one where none comes (`afterComponents`), until the returned call runs them inside
+ *  `act`, but those cancelled meanwhile. A press whose write Dispatch refuses stays live until a
+ *  frame and a task after the refusal (`armHandOff`), so what a row does before that call comes
+ *  before that frame, under any load. Every other timer stays real. */
+export function holdFrames(): () => Promise<void> {
+  const realTimeout = window.setTimeout.bind(window);
+  const realClear = window.clearTimeout;
+  const realCancel = window.cancelAnimationFrame.bind(window);
+  const held = new Map<number, () => void>();
+  let next = 0;
+  /** Keeps `run` under an id no real frame or timer has, so a cancel of it cancels nothing else. */
+  const hold = (run: () => void): number => {
+    next -= 1;
+    held.set(next, run);
+    return next;
+  };
+  const asked = [
+    spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      hold(() => callback(performance.now()))
+    ),
+    spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...rest: unknown[]
+    ) =>
+      delay === FRAME_WAIT_MS && typeof handler === "function"
+        ? hold(() => handler(...rest))
+        : realTimeout(handler, delay, ...rest)) as typeof window.setTimeout),
+  ];
+  const cancels = [
+    spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      if (!held.delete(id)) realCancel(id);
+    }),
+    spyOn(window, "clearTimeout").mockImplementation((id) => {
+      if (typeof id !== "number" || !held.delete(id)) Reflect.apply(realClear, window, [id]);
+    }),
+  ];
+  return async () => {
+    for (const spy of asked) spy.mockRestore();
+    try {
+      await act(async () => {
+        for (const [id, run] of held) {
+          held.delete(id);
+          run();
+        }
+      });
+    } finally {
+      for (const spy of cancels) spy.mockRestore();
+    }
+  };
 }
