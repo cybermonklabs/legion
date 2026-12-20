@@ -451,10 +451,11 @@ func TestAnUnknownSessionAnswersSessionNotFound(t *testing.T) {
 // Every turn code the harness ends a turn with has an ACP stop reason in legionacp's table.
 func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 	t.Parallel()
-	if len(event.TurnCodes) == 0 {
+	codes := event.TurnCodes()
+	if len(codes) == 0 {
 		t.Fatal("event.TurnCodes lists no turn code")
 	}
-	for _, code := range event.TurnCodes {
+	for _, code := range codes {
 		if _, ok := legionacp.StopReason(string(code)); !ok {
 			t.Errorf("turn code %q has no stop reason in legionacp's table", code)
 		}
