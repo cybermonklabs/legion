@@ -36,11 +36,12 @@ import (
 // minutes.
 const MintAgainBefore = 5 * time.Minute
 
-// NewScopeTokenReleases is the counter of the releases a scope's token served
-// (Machine.ScopeTokenReleases), registered on r as broker_scope_token_releases_total.
+// NewScopeTokenReleases is the counter of the releases a scope's token served, each account's part
+// of a routed release among them (Machine.ScopeTokenReleases), registered on r as
+// broker_scope_token_releases_total.
 func NewScopeTokenReleases(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_scope_token_releases_total",
-		"Releases of an airlock name of a GitHub value-token profile, by the profile and the outcome: hit, served the token this broker holds for the release's scope; miss, minted the scope a token.")
+		"Releases of an airlock name of a GitHub value-token profile, and each account's part of a routed profile's, by the profile and the outcome: hit, served the token this broker holds for the release's scope; miss, minted the scope a token.")
 }
 
 // scopeUse is how one release of a name came by its value, as far as the scope tokens go.

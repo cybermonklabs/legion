@@ -1000,8 +1000,8 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
 `google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
-string, refused with its source, or a profile whose `github.value` is `app` behind no kind, refused
-alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
+string, refused with its source, or a profile whose `github.value` is `app`, or that has `serves`,
+behind no kind, refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
 An uppercase `github-app` secret, or a dotted one whose first label is not `github`, needs a
@@ -1017,7 +1017,7 @@ as a placeholder: a session's release of an earlier grant is answered `403 GRANT
 a new request for it `400 UNKNOWN_SECRET`. The release's own check of a dpop binding also refuses
 a stored secret's release, `403 MINTED_ONLY`, behind that policy rule. The profiles file is
 refused when that profile has no proxy block, or when a profile of kind `dpop` sets a `source`,
-`tier`, `requesters`, `maxGrant`, `github`, `google` or `allow` of its own.
+`tier`, `requesters`, `maxGrant`, `github`, `google`, `allow` or `serves` of its own.
 A profile's `requesters` may name a Google group as a `requesters` tag does, and a full load reads
 every group a profile names as it reads the stored secrets' groups. Against a source's list, a
 group entry is matched by that same group alone: a profile that names a person in the source's
@@ -1028,6 +1028,19 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
+
+A profile's `serves` names the GitHub repositories the airlock proxy chooses that secret for, each
+`OWNER/*` (every repository of the owner) or `OWNER/REPO`, compared without regard to case; such a
+profile is *routed*. The profiles file is refused for `serves` beside `github.value` `token` or
+`app`, an entry of another shape, an entry of an owner `github.accounts` does not name, an empty
+list, a routed profile with no `requesters` of its own and none on its source's entry in the file,
+and two routed profiles that serve one repository (`acme/*` and `acme/a`, or one entry twice) for a
+requester both name, naming both profiles and the repository. A routed profile behind no kind is
+`profile-source-not-proxied`. A request's target narrows a routed profile within its `serves`, and
+one outside it is refused `TARGET_REFUSED`. An airlock release of a routed `github-app` or
+`github-app-kms` profile of the installations form takes each account's token from the scope token
+of that account alone, which a value-token profile of the same source, permissions and repositories
+shares, so many grants cost GitHub one token for each account.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
