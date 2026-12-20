@@ -1,0 +1,13 @@
+# read-without-subscriber: a base push enables reads of known records without subscribers; violates owedOnlySubscribed.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -482,8 +482,8 @@
+   /// with a record and a subscriber owes a read (mergestate.Requester.Observe, basePushed).
+   action applyBaseEvent: bool = all {
+     net.bases.length() > 0,
+-    val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
++    val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
+     val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
+     all {
+       rec' = rec.keys().mapBy(i => if (known.contains(i)) { ...owe(rec.get(i)), interest: if (owing.contains(i)) 3 else 0 } else rec.get(i)),
+       inflight' = inflight.keys().mapBy(i =>

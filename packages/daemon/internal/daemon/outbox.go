@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -161,12 +162,22 @@ type outbox struct {
 	// mergeReads is the pass every merge read of this daemon spends its GET attempts from
 	// (mergeRead): eight a pass, across every issue whose read is pending.
 	mergeReads mergeReadPassCount
+	closeReads closeReadStreaks
 	// idleReleases is whether the deployment's idle release runs (attachIdleRelease sets it), so
 	// the idle rule for a pod with no live claim ends a start's wait for a pod built before its
 	// role. False is off (idle_minutes: 0, or a runtime with no issue pods), and then such a wait
 	// where no claim records a pod, a process in it or a launch that waits on it, is told to the
 	// controller (podlessWaitNotice).
 	idleReleases bool
+	// pauseStopViews is the daemon's one reading of the machines of an issue's claims
+	// (supervision.issueStopViews): the stops of a project's pauses they owe the store, and the
+	// first claim whose machine is in a decision. A release's teardown reads it under the
+	// runtime's pod lock, just before the transaction that commits the release, which reads the
+	// store's stopped rows itself (releaseIssue), and the release passes read its owed stops before
+	// their own transaction (workflowRuntime.owedPauseStops). attachIdleRelease sets it with
+	// idleReleases; a runner a test builds by hand leaves it nil, which reads no stop owed and no
+	// machine deciding.
+	pauseStopViews func(issue string) stopViews
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it. The merge-queue read uses applyMergeability,
 	// its head-bound prepare-and-apply callback. The conflict confirm follows an open head with
@@ -371,7 +382,7 @@ type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
+	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, fence store.PauseStopFence, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	ReleaseSuspendedClaim(ctx context.Context, project, issue string, token claim.Token, row int64) error
@@ -563,9 +574,10 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // finished refused with its kind's follow-up (permanentRefusal, finishRefused), a message to one
 // role that the listener refused for the message itself is finished with one ERROR line and no
 // follow-up but a notice of a pod no path can read's end on the record of that read
-// (messageRefused, refusedNoReaderEnd), and anything else is finished. A row whose finish or retry
-// fails is logged and left leased: its lease expires and the row is due again, so one row's failed
-// transaction never stops the rows after it.
+// (messageRefused, refusedNoReaderEnd), a leftover read of an issue out of the workflow that kept
+// failing past its bound is finished with one ERROR line (endsLeftover), and anything else is
+// finished. A row whose finish or retry fails is logged and left leased: its lease expires and the
+// row is due again, so one row's failed transaction never stops the rows after it.
 //
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
 // line about it carries it as the row keeps it (storetext.FarSideError, record.Store.RetryOutbox),
@@ -609,6 +621,9 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			}
 			return
 		}
+		if r.endsLeftover(ctx, row, err) {
+			return
+		}
 		if err := r.retry(ctx, row, err); err != nil {
 			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
@@ -622,6 +637,51 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err := r.finish(ctx, row); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
+}
+
+// leftoverLinkReadAttempts and leftoverGateSeedAge bound the failures of a read of an issue out of
+// the workflow (endsLeftover). Neither kind's executor reads the issue's state, and a failure that
+// lasts would retry it for ever. A link read's 24 attempts take about 12 hours on its backoff to an
+// hour (retryDelay), and the links are read again at a re-admission and at a next change. A gate
+// seed's day is counted from its queueing rather than by its attempts, which come a minute apart:
+// a next change keeps the root's gate and queues no seed, so the seed must outlive an outage of
+// Dispatch that the root re-enters after, and a re-admission registers its gates again.
+const (
+	leftoverLinkReadAttempts = 24
+	leftoverGateSeedAge      = 24 * time.Hour
+)
+
+// endsLeftover finishes row, and answers true, where it is a read of an issue out of the workflow
+// (or of no recorded issue) whose failure, cause, came past its kind's bound: a pull request link
+// read at its leftoverLinkReadAttempts-th failed attempt, or a gate seed whose failed attempt came
+// leftoverGateSeedAge or more after it was queued. It logs one ERROR line, naming the bound and the
+// last error, where the operator reads failed outbox rows. A wait is no failure, and a failed read
+// of the record answers false, so such a row retries.
+func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause error) bool {
+	var bound string
+	switch {
+	case row.Kind == record.OutboxKindPullRequestLinkRead && row.Attempts+1 >= leftoverLinkReadAttempts:
+		bound = fmt.Sprintf("%d failed attempts", leftoverLinkReadAttempts)
+	case row.Kind == record.OutboxKindGateSeed && r.now().Sub(row.CreatedAt) >= leftoverGateSeedAge:
+		bound = fmt.Sprintf("%dh after queueing", int(leftoverGateSeedAge.Hours()))
+	default:
+		return false
+	}
+	if errors.Is(cause, wait.ErrWaiting) {
+		return false
+	}
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil || (issue != nil && record.InWorkflow(*issue)) {
+		return false
+	}
+	kept := storetext.FarSideError(cause.Error())
+	if err := r.finish(ctx, row); err != nil {
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err, "cause", kept)
+		return true
+	}
+	r.log.Error("outbox row ends: its issue is out of the workflow and its read kept failing past its bound",
+		"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts+1, "queued_at", row.CreatedAt, "bound", bound, "error", kept)
+	return true
 }
 
 // deferral is the GitHub rate limit a row of kind would meet at now, if one stands (standingLimit),
@@ -1147,14 +1207,19 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
-// retry returns row to the outbox, due again after its backoff, or after the wait GitHub asks for
-// when cause carries GitHub's rate limit and asks for longer, or at the moment cause names when it
-// is a wait that knows when it ends (wait.Until) and that moment is still ahead: a lingering
-// tree's close waiting for a member's production check names the check's bound, and the row runs
-// again then rather than climbing its backoff for days. A named moment already past is the backoff's.
+// retry returns row to the outbox, due again after its backoff (retryDelay), or after the short
+// backoff (fault.Backoff) where cause is a close read that failed after another read answered
+// (answeredMeanwhile), or after the wait GitHub asks for when cause carries GitHub's rate limit
+// and asks for longer, or at the moment cause names when it is a wait that knows when it ends
+// (wait.Until) and that moment is still ahead: a lingering tree's close waiting for a member's
+// production check names the check's bound, and the row runs again then rather than climbing its
+// backoff for days. A named moment already past is the backoff's.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.nowFor(row.Kind)
-	delay := fault.Backoff(row.Attempts)
+	delay := retryDelay(row.Kind, row.Attempts)
+	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
+		delay = fault.Backoff(row.Attempts)
+	}
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
@@ -1164,6 +1229,26 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
 	return r.retryAt(ctx, row, nextAt, cause)
+}
+
+// readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)
+// rather than fault.BackoffMost's 64 s: the read of an issue's checks, which costs Dispatch its
+// GitHub listing of the issue's results, and the read of a linked pull request, a GitHub call of
+// its own. Retried every 64 s, a route that fails for hours spends that budget about once a minute
+// with nothing gained. Each still reads at once on an event that changes what it waits for: a waiting
+// close read is made due (workflow's askCloseReadAt), and each ask of a link read queues a fresh
+// row, which starts at one second.
+var readAgainKinds = []record.OutboxKind{record.OutboxKindCloseRead, record.OutboxKindPullRequestLinkRead}
+
+// retryDelay is how long after a failed attempt a row of kind runs again, attempts being the row's
+// failed attempts before this one: fault.BackoffUpTo's climb to workflow.ReadAgainMost for a kind
+// of readAgainKinds, and fault.Backoff for every other kind. A seed keeps fault.Backoff: it calls
+// Dispatch alone, and a step waits on its read.
+func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
+	if slices.Contains(readAgainKinds, kind) {
+		return fault.BackoffUpTo(attempts, workflow.ReadAgainMost)
+	}
+	return fault.Backoff(attempts)
 }
 
 // retryAt returns row to the outbox, due again at nextAt, with cause as its last error. The row
@@ -5970,14 +6055,39 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // A release takes the pod it was marked over or nothing (record.IssueRelease.PodUID): the pod its
 // check read and found clean, through a role or the pod's launcher, or the pod a person's
 // confirmation let go where no path could read it. Whether the runtime still holds that pod is
-// read under its pod lock, before the store is. Where the runtime no longer holds it, the store is
-// read without a commit (store.Store.IssueRelease), which cancels a release for two causes only,
+// read under its pod lock, before the store is. Where the release's workspace check read the disk
+// (teardownScope), the teardown then reads the stops of the project's pauses over the pod it takes,
+// the pod the check names, else the pod the runtime holds for the issue now (livePod), in two
+// halves, owed views first and the store's rows second, as the release passes read them. A pause
+// that began after the check can have stopped a role in the pod before the release's own role stop
+// reached it, and that role can have left a commit that only the read of every head counts.
+//
+//   - The claims' machines are read first, on their published views (pauseStopViews,
+//     supervision.issueStopViews), never waiting on a decision. A machine of the issue's claims in
+//     a decision at that reading keeps the pod, whatever the check's scope, as a replacement by
+//     issue gives itself up for one (issuePodKept): the decision can be a pause's stop it has not
+//     published yet. The teardown takes nothing, commits nothing and runs again on the row's
+//     backoff (wait.ErrWaiting, teardownDecidingWait), by which time the decision has ended. The
+//     stops the machines owe the store, whose records did not land, go to the commit.
+//   - The commit (store.Store.CommitIssueRelease) makes the one decision, handed the pod, whether
+//     the check read every head clean and the owed stops (store.PauseStopFence). It reads the
+//     store's stopped rows in its own transaction, and a stop that covers the pod, one a machine
+//     owes or one whose record committed before that commit, even after the reading of the views,
+//     cancels the release over any other check, with store.ReleaseCausePauseStopped, and commits
+//     nothing. A stop after it finds the release committed, which no stop undoes. Such a cancel
+//     records workflow.IdleHoldPauseStoppedAfterCheck, and its line names the issue, the pod, the
+//     scope of the check's read and that hold (pauseStoppedAfterCheckLine). The pod and its roles
+//     stay as any cancel leaves them, and the next pass decides the pod afresh, with the read of
+//     every head, since the stop covers it.
+//
+// Where the runtime no longer holds the pod the release was marked over, the store is read without
+// a commit (store.Store.IssueRelease), which cancels a release for two causes only,
 // store.ReleaseCauseOvertaken and store.ReleaseCauseUnauthorized (store.ReleaseCausePaused is the
 // workspace check's alone, IssueReleaseCheck), and the daemon changes one answer of it:
 // store.ReleaseActs for a mark that is neither committed nor recorded (!Committed && !PodTaken)
-// becomes a cancel with store.ReleaseCauseOvertaken, since the pod in the old pod's place is one
-// no read showed clean and no person confirmed, and a line says so. Every other answer stands, and
-// a cancel keeps the hold that releaseHold gives its cause:
+// becomes a cancel for store.ReleaseCauseOvertaken, since the pod in the old pod's place is one no
+// read showed clean and no person confirmed. A line names the pod and the scope of the check's
+// read. Every other answer stands, and a cancel keeps the hold that releaseHold gives its cause:
 //
 //   - store.ReleaseOver, a release whose mark no row holds any more, does nothing and records no
 //     hold;
@@ -5987,7 +6097,8 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 //     moved on, the issue left the workflow, its tree lingers or its cleanup is reserved, records
 //     workflow.IdleHoldUnauthorized;
 //   - store.ReleaseActs for a mark that is committed or recorded acts, since an earlier attempt was
-//     authorized to take that pod, and the teardown finishes the release as above.
+//     authorized to take that pod, and the teardown finishes the release as above, whatever the
+//     stops and the machines say now.
 //
 // A teardown of the release of a pod no role can use that took nothing records no pod release and
 // logs no release line, which would count one release twice, and logs instead that it found no
@@ -6029,29 +6140,55 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// it can fail once the pod is gone, and the teardown that runs again then acts and never
 	// cancels.
 	//
+	// Where the check read the disk, the teardown first reads the claims' machines on their views
+	// (stopViewsOf): a machine in a decision keeps the pod for this attempt (teardownDecidingWait),
+	// and the stops the machines owe go to the commit with the pod and the check's proof
+	// (store.PauseStopFence). The commit reads the store's stopped rows itself, after these views,
+	// so a stop whose record lands between the two is in one of them, and it decides the cancel for
+	// a stop of either.
+	//
 	// Where the runtime no longer holds the pod the release was marked over (record.IssueRelease.PodUID),
 	// that read commits nothing, since a committed release cannot be cancelled, and the daemon
 	// changes one answer of it only: store.ReleaseActs for a mark that is neither committed nor
-	// recorded (!Committed && !PodTaken) becomes a cancel with store.ReleaseCauseOvertaken.
-	// store.ReleaseOver, a cancel the store decided (store.ReleaseCauseOvertaken or
-	// store.ReleaseCauseUnauthorized, the only causes this read gives) and store.ReleaseActs for a
-	// committed or recorded mark keep their answers, and a cancel keeps the hold releaseHold gives
-	// its cause. The comment of releaseIssue says what each answer does.
+	// recorded (!Committed && !PodTaken) becomes a cancel for store.ReleaseCauseOvertaken.
+	// store.ReleaseOver, a cancel the store decided and store.ReleaseActs for a committed or
+	// recorded mark keep their answers, and a cancel keeps the hold releaseHold gives its cause.
+	// The comment of releaseIssue says what each answer does.
 	decision := first
+	scope := teardownScope(payload, !first.SuspendsNoRole)
 	authorize := func(ctx context.Context) (bool, error) {
-		gone := payload.PodUID != "" && !r.holdsPod(row.Issue, payload.PodUID)
-		read := r.trees.CommitIssueRelease
-		if gone {
-			read = r.trees.IssueRelease
+		pod := payload.PodUID
+		if pod != "" && !r.holdsPod(row.Issue, pod) {
+			inner, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
+			if err != nil {
+				return false, err
+			}
+			if inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
+				r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
+					"issue", row.Issue, "readPod", pod, "workspaceReadScope", scope)
+				inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
+			}
+			decision = inner
+			return inner.Act == store.ReleaseActs, nil
 		}
-		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflow)
+		var fence store.PauseStopFence
+		if scope != "" {
+			if pod == "" {
+				pod = livePod(r.supervisor.deps.Runtime, row.Issue)
+			}
+			views := r.stopViewsOf(row.Issue)
+			if views.deciding.token != "" {
+				return false, wait.Errorf("%s: issue %s, pod %q, the machine of claim %s", teardownDecidingWait, row.Issue, pod, views.deciding.token)
+			}
+			fence = store.PauseStopFence{Pod: pod, AllHeadsClean: scope == shimwire.ReadScopeAllHeads && !payload.ReadConfirmed, Owed: views.owed}
+		}
+		inner, err := r.trees.CommitIssueRelease(ctx, r.project, releasing, fence, record.OutOfWorkflow)
 		if err != nil {
 			return false, err
 		}
-		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
-			r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
-				"issue", row.Issue, "readPod", payload.PodUID)
-			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
+		if inner.Act == store.ReleaseCancel && inner.Cause == store.ReleaseCausePauseStopped {
+			r.log.Info(pauseStoppedAfterCheckLine,
+				"issue", row.Issue, "pod", pod, "workspaceReadScope", scope, "hold", workflow.IdleHoldPauseStoppedAfterCheck.String())
 		}
 		decision = inner
 		return inner.Act == store.ReleaseActs, nil
@@ -6114,7 +6251,8 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// the record (recordGivenUp) and finishes the steps below, and its last write is the settle, in
 	// place of the clear of the mark (settleGivenUp). A release that suspended no role records no
 	// roles. The release line follows the record's first write, and a retry whose record was
-	// already written logs it no second time (recordPodRelease).
+	// already written logs it no second time (recordPodRelease). The line names the read the
+	// release's workspace check made before it (teardownRead): its scope, the pod and what it found.
 	//
 	// unrecorded is the record's error where this teardown gave up on the record, and nil
 	// otherwise: the last write settles the release where it is set and clears the mark where it
@@ -6132,11 +6270,18 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			}
 			unrecorded = err
 		}
+		read := teardownRead(scope, payload.PodUID, payload.ReadConfirmed)
 		switch {
 		case wrote && decision.SuspendsNoRole:
 			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
-				"sandbox", sandboxName, "claims", claims)
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
+					"sandbox", sandboxName, "claims", claims}, read...)...)
+		case wrote && payload.ReadConfirmed:
+			// The check found no path of the pod that can read the workspace, and a person's
+			// confirmation let the release go on (declineRelease): the line says so, and never that
+			// the read found nothing.
+			r.log.Info("outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake",
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation}, read...)...)
 		case wrote:
 			// The check before the role stops read the workspace and found no commit on a working
 			// copy or a local bookmark that origin does not hold and no working-copy change, or
@@ -6144,7 +6289,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			// that found work cancelled the release): the line says so, which is what tells a
 			// reader of the log what every released pod held.
 			r.log.Info("outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation)
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation}, read...)...)
 		}
 	}
 	// The pod is gone, whichever act took it: the hold a project's pause had on it holds nothing
@@ -6184,6 +6329,86 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		return err
 	}
 	return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+}
+
+// teardownRead is the read the release's workspace check made before the teardown, as the release's
+// line names it in the words of the check's and the update round's lines (workspaceRead.attrs):
+// what it found, nothing that origin lacks, since a check that found work or failed cancelled the
+// release, but for a read that a person's confirmation let through (below), and the teardown waits
+// for the check (store.IssueRelease); its scope (teardownScope,
+// which releaseIssue reads once); and podUID, the pod it was made over, the pod the teardown takes
+// (record.IssueRelease.PodUID), the pod the pass read the runtime holding, whoever made the read,
+// and "" where the runtime could not name it. A release whose check read no disk (scope "") names
+// none. A check that found no path of the pod that can read it and went on by a person's
+// confirmation (confirmed, record.IssueRelease.ReadConfirmed) made a read that failed, so the line
+// says so and that the confirmation let it through, never that the read found nothing.
+func teardownRead(scope, podUID string, confirmed bool) []any {
+	switch {
+	case scope == "":
+		return []any{"workspaceRead", "none"}
+	case confirmed:
+		return []any{"workspaceRead", "failed", "workspaceReadScope", scope, "workspaceReadPod", podUID,
+			"workspaceReadError", "no path of the pod could read its workspace", "workspaceReadConfirmed", true}
+	}
+	return []any{"workspaceRead", "found no work", "workspaceReadScope", scope, "workspaceReadPod", podUID}
+}
+
+// readScopeUnrecorded is no read's scope and no row's value: it is only the word a release's
+// teardown logs for the scope of a row that binds a pod and names no scope, which a release older
+// than the row's scope field wrote over its launcher's read (teardownScope). A row's validation
+// refuses it (internal/record's IssueRelease.ReadScope), and nothing reads it as the read of every
+// head.
+const readScopeUnrecorded = "unrecorded"
+
+// teardownScope is the scope of the read the release's workspace check made before payload's
+// teardown (record.IssueRelease.ReadScope), and "" where the check read no disk. The teardown
+// reads it once, for its stop fence and for each of its lines. idle is whether the release is an
+// idle release, every one of which reads the disk first: its row with no scope is one the release
+// before wrote, whose check made the ordinary read. A release of a pod no claim owns whose row
+// names no scope and binds no pod read no disk, as one whose Sandbox keeps the volume; one whose
+// row binds a pod but names no scope is one the release before wrote over its launcher's read,
+// whose scope that release did not record (it read every head where a pause's hold stood), and
+// its scope is readScopeUnrecorded: a word of the teardown's lines alone, which the fence does not
+// read as the clean read of every head.
+func teardownScope(payload record.IssueRelease, idle bool) string {
+	switch {
+	case payload.ReadScope != "":
+		return payload.ReadScope
+	case idle:
+		return shimwire.ReadScopeOrdinary
+	case payload.PodUID != "":
+		return readScopeUnrecorded
+	}
+	return ""
+}
+
+// pauseStoppedAfterCheck is why a release's teardown takes nothing where a stop of a project's
+// pause covers the pod over a workspace check that did not read every head of its disk clean
+// (store.ReleaseCausePauseStopped, releaseIssue): the reason of the release's cancel
+// (cancelRelease, releaseHold), and the cause the teardown's line of that cancel names
+// (pauseStoppedAfterCheckLine).
+const pauseStoppedAfterCheck = "a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk"
+
+// pauseStoppedAfterCheckLine is the line the teardown writes where it cancels the release for such
+// a stop (releaseIssue's authorize), with the issue, the pod, the check's scope and the hold.
+const pauseStoppedAfterCheckLine = "outbox: " + pauseStoppedAfterCheck + "; the teardown takes nothing and the release is cancelled"
+
+// teardownDecidingWait is the wait of a release's teardown that found the machine of a claim of the
+// issue in a decision at its reading of the claims' views (releaseIssue's authorize, stopViewsOf): the
+// decision can be a pause's stop that the machine has not published, neither owed nor recorded, so
+// the teardown takes nothing and commits nothing, and its row runs again on the outbox's backoff
+// (wait.ErrWaiting), as a replacement by issue gives itself up for a machine in a decision
+// (issuePodKept).
+const teardownDecidingWait = "the release's teardown takes nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
+
+// stopViewsOf is the daemon's one reading of the machines of issue's claims (pauseStopViews,
+// supervision.issueStopViews), and none where no reading is wired: no stop owed and no machine
+// deciding.
+func (r *outbox) stopViewsOf(issue string) stopViews {
+	if r.pauseStopViews == nil {
+		return stopViews{}
+	}
+	return r.pauseStopViews(issue)
 }
 
 // issueSandboxName is the name the runtime holds issue's Sandbox under, and "" where there is
@@ -6793,12 +7018,32 @@ func basisReview(review dispatch.Review, approval dispatch.Approval) intake.Basi
 // again, and the seed writes a line for it too. A failed read, of any of the four, is the row's
 // error, and the row is retried on its backoff (permanentRefusal names no pending-basis seed): no
 // event waits on it.
+//
+// A read no step waits on is not made (workflow.PendingBasisSeedWaits): the fact would change
+// nothing, and a root's leave ends every such wait. The row finishes before the first call, and
+// after a failed read the same question is asked again, so the row a runner held when its root left
+// ends with the attempt that was in flight rather than retrying for ever. A wait that stands is read
+// whatever the root's state, since this read is what ends a wait a leave did not.
 func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, payload record.PendingBasisSeed) error {
 	if r.dispatch == nil {
 		return errors.New("pending-basis seed executor has no Dispatch client")
 	}
+	waits, err := r.pendingBasisSeedWaits(ctx, row.Issue, payload)
+	if err != nil {
+		return err
+	}
+	if !waits {
+		r.log.Info("outbox pending-basis seed finished without reading: no step waits on it",
+			"row", row.ID, "issue", row.Issue, "step", payload.Step, "ask", payload.Ask)
+		return nil
+	}
 	read, opens, err := readBasis(ctx, r.dispatch, payload, r.log)
 	if err != nil {
+		if waits, waitErr := r.pendingBasisSeedWaits(ctx, row.Issue, payload); waitErr == nil && !waits {
+			r.log.Info("outbox pending-basis seed finishes after its failed read: no step waits on it now",
+				"row", row.ID, "issue", row.Issue, "step", payload.Step, "ask", payload.Ask, "error", storetext.FarSideError(err.Error()))
+			return nil
+		}
 		return err
 	}
 	fact := intake.PendingBasisRead{Issue: row.Issue, Step: payload.Step, Generation: payload.Generation, RegisteredAt: payload.RegisteredAt,
@@ -6823,6 +7068,20 @@ func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, pay
 			"found", found)
 	}
 	return nil
+}
+
+// pendingBasisSeedWaits is whether a step of key still waits on seed's approval request at its
+// registration and generation (workflow.PendingBasisSeedWaits), read in one read-only transaction.
+func (r *outbox) pendingBasisSeedWaits(ctx context.Context, key string, seed record.PendingBasisSeed) (bool, error) {
+	var waits bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		waits, err = workflow.PendingBasisSeedWaits(ctx, r.records, tx, key, seed)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether a step of %s waits on approval request %s: %w", key, seed.Ask, err)
+	}
+	return waits, nil
 }
 
 // readBasis is Dispatch's state now of what seed's step waits on, closed (intake.BasisRead): the

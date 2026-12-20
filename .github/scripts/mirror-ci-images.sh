@@ -106,7 +106,7 @@ if ! command -v crane >/dev/null 2>&1; then
 fi
 
 pin_built() {
-  DOCKERFILE="$1" DIGEST="$2" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+  DOCKERFILE="$1" DIGEST="$2" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - <<'PY'
 import json
 import os
 import re
@@ -360,8 +360,9 @@ fi
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
 # it copies for, which PYTHONPATH names: the gate reads a row's upstream with the same two
 # functions, so a row it counts as the library/golang row is a row this script checks.
-# PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+# PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
+rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - <<'PY'
 import yaml
 
 from ci_images import BUILT, row_kind, upstream_parts

@@ -3870,6 +3870,136 @@
   "kind": "event"
  },
  {
+  "name": "delegated targeted message",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "event"
+ },
+ {
+  "name": "delegated targeted message: author.proven false",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":false,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "event"
+ },
+ {
+  "name": "delegated targeted message: author.proven null",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":null,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.proven number",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":1,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.proven string",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":\"true\",\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.proven object",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":{},\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.proven array",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":[],\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.act.session_proven false",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":false}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "event"
+ },
+ {
+  "name": "delegated targeted message: author.act.session_proven null",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":null}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.act.session_proven number",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":1}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.act.session_proven string",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":\"true\"}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.act.session_proven object",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":{}}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted message: author.act.session_proven array",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":[]}},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "event"
+ },
+ {
+  "name": "delegated targeted comment: author.proven false",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":false,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "event"
+ },
+ {
+  "name": "delegated targeted comment: author.proven null",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":null,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.proven number",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":1,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.proven string",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":\"true\",\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.proven object",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":{},\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.proven array",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":[],\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.act.session_proven false",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":false}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "event"
+ },
+ {
+  "name": "delegated targeted comment: author.act.session_proven null",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":null}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.act.session_proven number",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":1}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.act.session_proven string",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":\"true\"}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.act.session_proven object",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":{}}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
+  "name": "delegated targeted comment: author.act.session_proven array",
+  "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"comment.created\",\"actor\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":true}},\"notify\":true,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"author\":{\"kind\":\"session\",\"id\":\"ses_delegated\",\"proven\":true,\"act\":{\"session\":\"legion-daemon:CORE\",\"session_proven\":[]}},\"body\":\"@ses_target please look\",\"reply_to\":null,\"ask_id\":null,\"mentions\":[],\"deliveries\":[],\"created_at\":\"2026-09-12T00:00:00Z\",\"artifact_name\":\"\"}},\"delivery\":{\"attempt\":1,\"mode\":\"steer\",\"comment_id\":\"11111111-1111-4111-8111-111111111111\",\"target\":\"session:ses_target\"}}",
+  "kind": "recovered"
+ },
+ {
   "name": "targeted message: type message.created",
   "payload": "{\"event\":{\"id\":0,\"issue_key\":\"CORE-1\",\"artifact_id\":null,\"project\":\"\",\"seq\":0,\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":false,\"created_at\":\"0001-01-01T00:00:00Z\",\"payload\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"issue_key\":\"CORE-1\",\"author\":{\"kind\":\"user\",\"id\":\"alice\"},\"body\":\"Can this ship?\",\"target\":\"session:ses_target\",\"in_reply_to\":null,\"created_at\":\"2026-09-12T00:00:00Z\",\"deliveries\":[]}},\"delivery\":{\"attempt\":1,\"mode\":\"btw\"}}",
   "kind": "event"
