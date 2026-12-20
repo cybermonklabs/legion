@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
@@ -18,9 +19,6 @@ import (
 // resource link a line of text naming it; audio, which initialize does not offer, is refused.
 func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, source string) (event.Input, error) {
 	in := event.Input{DeliveryID: deliveryID, Source: event.SourceACP, Wake: wake == nil || *wake}
-	if in.DeliveryID == "" {
-		in.DeliveryID = uuid.NewString()
-	}
 	switch event.Source(source) {
 	case "", event.SourceACP:
 	case event.SourceEnvoy, event.SourceDispatch:
@@ -300,13 +298,52 @@ func usage(u event.Usage) *acp.Usage {
 	return out
 }
 
-// sendUpdate sends the client update about sid with meta as its _meta.legion.
-func (c *conn) sendUpdate(ctx context.Context, sid uuid.UUID, update acp.SessionUpdate, meta UpdateMeta) error {
-	n := acp.SessionNotification{SessionId: acp.SessionId(sid.String()), Update: update}
-	if err := setMeta(&n.Meta, meta); err != nil {
+// updateMeta is the Legion _meta of a session/update: the committed event it shows, or, for a
+// token delta, where the delta falls.
+type updateMeta struct {
+	seq        int64
+	delta      *legionacp.Delta
+	turn, step int
+	source     string
+	deliveryID string
+	checkpoint bool
+}
+
+func (m updateMeta) meta() (acp.Meta, error) {
+	var meta acp.Meta
+	values := map[string]any{}
+	if m.delta != nil {
+		values[legionacp.KeyDelta] = m.delta
+	} else {
+		values[legionacp.KeySeq] = m.seq
+	}
+	if m.turn != 0 {
+		values[legionacp.KeyTurn], values[legionacp.KeyStep] = m.turn, m.step
+	}
+	if m.source != "" {
+		values[legionacp.KeySource] = m.source
+	}
+	if m.deliveryID != "" {
+		values[legionacp.KeyDeliveryID] = m.deliveryID
+	}
+	if m.checkpoint {
+		values[legionacp.KeyCheckpoint] = true
+	}
+	for key, v := range values {
+		if err := meta.Set(key, v); err != nil {
+			return nil, err
+		}
+	}
+	return meta, nil
+}
+
+// sendUpdate sends the client update about sid with m as its Legion _meta.
+func (c *conn) sendUpdate(ctx context.Context, sid uuid.UUID, update acp.SessionUpdate, m updateMeta) error {
+	meta, err := m.meta()
+	if err != nil {
 		return err
 	}
-	return c.client().SessionUpdate(ctx, n)
+	return c.client().SessionUpdate(ctx, acp.SessionNotification{Meta: meta, SessionId: acp.SessionId(sid.String()), Update: update})
 }
 
 // replayer sends a session/load's replay: what the log holds, with no turn's end notified again
@@ -324,7 +361,7 @@ func (r replayer) checkpoint(ctx context.Context, ev event.Event) error {
 		return err
 	}
 	for _, u := range windowUpdates(cp.WindowItems) {
-		if err := r.c.sendUpdate(ctx, r.sid, u, UpdateMeta{Seq: ev.Seq, Checkpoint: true}); err != nil {
+		if err := r.c.sendUpdate(ctx, r.sid, u, updateMeta{seq: ev.Seq, checkpoint: true}); err != nil {
 			return err
 		}
 	}
@@ -333,21 +370,21 @@ func (r replayer) checkpoint(ctx context.Context, ev event.Event) error {
 
 func (r replayer) event(ctx context.Context, ev event.Event) error {
 	var updates []acp.SessionUpdate
-	meta := UpdateMeta{Seq: ev.Seq}
+	meta := updateMeta{seq: ev.Seq}
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := event.Decode[event.Input](ev.Body)
 		if err != nil {
 			return err
 		}
-		meta.Source, meta.DeliveryID = string(in.Source), in.DeliveryID
+		meta.source, meta.deliveryID = string(in.Source), in.DeliveryID
 		updates = inputUpdates(in.Items)
 	case event.KindModelReply:
 		reply, err := event.Decode[event.ModelReply](ev.Body)
 		if err != nil {
 			return err
 		}
-		meta.Turn, meta.Step = reply.Turn, reply.Step
+		meta.turn, meta.step = reply.Turn, reply.Step
 		updates = replyUpdates(reply.Items, false)
 	default:
 		if u, ok := callUpdate(ev); ok {

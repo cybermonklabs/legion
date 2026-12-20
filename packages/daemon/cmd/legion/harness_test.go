@@ -5,22 +5,35 @@ import (
 	"testing"
 )
 
-// `legion harness run` and `legion harness gateway` serve clients on a loopback address only:
-// any other --listen is refused before the log is opened, and a loopback one passes on to the
-// DSN file.
-func TestHarnessListensOnLoopbackOnly(t *testing.T) {
+// `legion harness run` and `legion harness gateway` serve on exactly one of --stdio and --listen,
+// a listener on a loopback address only and with a token file: any other set of flags is refused
+// before the log is opened, and a good one passes on to the DSN file.
+func TestHarnessServesOnStdioOrALoopbackListenerWithAToken(t *testing.T) {
 	t.Parallel()
-	missing := writeFile(t, "dsn", "") + ".missing"
+	token := writeFile(t, "token", "secret\n")
+	missing := token + ".missing"
 	for _, command := range []string{"run", "gateway"} {
-		for _, listen := range []string{"0.0.0.0:0", "[::]:0", "192.0.2.1:7000", "localhost:7000"} {
-			code, stdout, stderr := legionRun(t, "harness", command, "--listen", listen, "--postgres-dsn-file", missing)
-			if code != 1 || stdout != "" || !strings.Contains(stderr, "--listen") {
-				t.Errorf("harness %s --listen %s = %d, stdout %q, stderr %q; want 1 refusing the address", command, listen, code, stdout, stderr)
+		refused := map[string][]string{
+			"neither --stdio nor --listen":   {},
+			"both --stdio and --listen":      {"--stdio", "--listen", "127.0.0.1:0", "--token-file", token},
+			"a listener with no token file":  {"--listen", "127.0.0.1:0"},
+			"a token file on stdio":          {"--stdio", "--token-file", token},
+			"a listener on every address":    {"--listen", "0.0.0.0:0", "--token-file", token},
+			"a listener on every IPv6 one":   {"--listen", "[::]:0", "--token-file", token},
+			"a listener on another machine":  {"--listen", "192.0.2.1:7000", "--token-file", token},
+			"a listener named by a hostname": {"--listen", "localhost:7000", "--token-file", token},
+		}
+		for what, flags := range refused {
+			code, stdout, stderr := legionRun(t, append([]string{"harness", command, "--postgres-dsn-file", missing}, flags...)...)
+			if code != 1 || stdout != "" || strings.Contains(stderr, "read the DSN") {
+				t.Errorf("harness %s with %s = %d, stdout %q, stderr %q; want 1, refused before the DSN is read", command, what, code, stdout, stderr)
 			}
 		}
-		code, _, stderr := legionRun(t, "harness", command, "--listen", "127.0.0.1:0", "--postgres-dsn-file", missing)
-		if code != 1 || !strings.Contains(stderr, "read the DSN") {
-			t.Errorf("harness %s --listen 127.0.0.1:0 = %d, stderr %q; want it past the address, failing on the missing DSN file", command, code, stderr)
+		for _, flags := range [][]string{{"--stdio"}, {"--listen", "127.0.0.1:0", "--token-file", token}} {
+			code, _, stderr := legionRun(t, append([]string{"harness", command, "--postgres-dsn-file", missing}, flags...)...)
+			if code != 1 || !strings.Contains(stderr, "read the DSN") {
+				t.Errorf("harness %s %v = %d, stderr %q; want it past the flags, failing on the missing DSN file", command, flags, code, stderr)
+			}
 		}
 	}
 }

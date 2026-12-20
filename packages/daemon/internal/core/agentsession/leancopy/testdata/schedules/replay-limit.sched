@@ -1,0 +1,13 @@
+# ReviewA2's limit run. The turn reaches its cost limit while call-3 runs: call-3 is killed,
+# call-4 never starts, and the turn ends cost_limit. The limit has no log record, so a new holder
+# that replays the log sees the turn_ended without it, and must not resume the turn (RunTool for
+# call-4, then CallModel).
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-3" executor "call-4" executor
+tool_planned 4 "call-3"
+tool_started 5 "call-3"
+limit_reached 1
+tool_planned 6 "call-4"
+tool_result 7 "call-3" cancelled
+turn_ended 8 1 cost_limit
