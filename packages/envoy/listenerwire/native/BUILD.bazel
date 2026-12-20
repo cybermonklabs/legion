@@ -100,6 +100,10 @@ go_tagged_test(
     of = "native_test",
     deadline = 600,
     tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts

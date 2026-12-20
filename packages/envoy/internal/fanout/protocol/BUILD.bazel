@@ -40,6 +40,8 @@ go_test(
         # keep
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
     ],
+    deadline = 600,  # keep
+    tagged = "natslive",  # keep
     deps = [
         ":protocol",
         "//packages/envoy/internal/bus",

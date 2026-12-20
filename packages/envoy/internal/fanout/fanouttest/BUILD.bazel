@@ -167,8 +167,8 @@ go_test(
         "permissions_live_test.go",
         "stores_live_test.go",
     ],
-    # Under --config=natslive with ENVOY_FANOUT_TEST_CLUSTER=image its cluster is three NATS
-    # containers (testnats.StartImageCluster).
+    deadline = 600,  # keep
+    tagged = "natslive",  # keep
     tags = [
         "no-sandbox",
         "requires-network",

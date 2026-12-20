@@ -34,6 +34,12 @@ go_test(
         "rig_live_test.go",
         "router_live_test.go",
     ],
+    deadline = 600,  # keep
+    tagged = "natslive",  # keep
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":router",
         "//packages/envoy/internal/bus",

@@ -6,7 +6,12 @@ go_test(
         "fenceproof_live_test.go",
         "rig_live_test.go",
     ],
-    # Cluster runs three HubImage containers when CI sets ENVOY_FANOUT_TEST_CLUSTER=image.
+    # Its cluster is three HubImage containers, the clustered hub's server, which the test legs
+    # pull with the test container images; it reaches the runner's Docker outside the sandbox.
+    deadline = 600,  # keep
+    env = {"ENVOY_FANOUT_TEST_CLUSTER": "image"},  # keep
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
+    tagged = "natslive",  # keep
     tags = [
         "no-sandbox",
         "requires-network",
