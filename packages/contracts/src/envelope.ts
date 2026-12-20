@@ -115,8 +115,8 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  * arriving again and may be dropped: every Dispatch key (the idempotency key Dispatch supplies),
  * a webhook key that is the source plus the upstream's delivery id, a GitHub CI copy key
  * `github-ci.<delivery>`, and a key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other
- * key is not a dedupe key at all, because its producer can give two distinct events one: the MCP bridge's content hash
- * (LEGION-423), the Go daemon's outbox row id, which restarts with each new store (LEGION-426).
+ * key is not a dedupe key at all, because its producer can give two distinct events one: the MCP
+ * bridge's content hash, the Go daemon's outbox row id, which restarts with each new store.
  * Every host decides its own dedupe by this rule. In Go it also decides the MsgId a JetStream
  * publish of an envelope on its own topic is stored under
  * (`contracts.DedupeKeyNamesTheUpstreamEvent`, `bus.envelopeMsgID`): the dedupe key and topic for

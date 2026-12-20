@@ -1504,12 +1504,9 @@ func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *tes
 }
 
 // A subject inside a repository's filter does not prove the event is that repository's: the
-// subject is the publisher's word, and a repository whose name holds a dot (`sjawhar/legion.x`)
-// once published under more segments than an owner and a name, which `sjawhar/legion`'s filter
-// took. The payload's repository decides, as the shipped daemon's does (reducers.ts
-// registerPrFenced: a pull request whose repository is not its issue's is not registered), so
-// another repository's pull request on `sjawhar/legion`'s own pull request subject is acknowledged
-// and never reaches a handler.
+// subject is the publisher's word. The payload's repository decides, so another repository's pull
+// request on `sjawhar/legion`'s own pull request subject is acknowledged and never reaches a
+// handler.
 func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
