@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -175,22 +176,38 @@ func suppliedValues(t *testing.T) map[string]string {
 }
 
 // The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
-// production's settings with INFRA-4843's approval check build them: a `Legion verification` run of
-// App 5341240, the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID names, is left out, and one of App
-// 5341305, Dispatch's own App (DISPATCH_APP_ID, which posts the merge window's runs), is not;
-// legion-verdict is left out by DISPATCH_VERDICT_APP_ID's App. Mutant: the verification entry keyed
-// on DISPATCH_APP_ID (the 5341240 run counts; fails).
+// production's settings with INFRA-4843's approval check build them: the approval check is keyed on
+// both of its settings, the name DISPATCH_MERGE_WINDOW_APPROVAL_CHECK gives (`Legion verification`
+// in the fixture) by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID gives (5341240), so a run of that
+// name by that App is left out and one by App 5341305, Dispatch's own App (DISPATCH_APP_ID, which
+// posts the merge window's runs), is not; legion-verdict is left out by DISPATCH_VERDICT_APP_ID's
+// App. Production alone sets neither approval setting, so no approval run is on its list. Mutant:
+// the approval entry keyed on DISPATCH_APP_ID (the 5341240 run counts; fails).
 func TestTheDispatchChecksOfProductionLeaveOutTheVerificationWritersRun(t *testing.T) {
 	t.Parallel()
-	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile), readSettingsFile(t, approvalCheckFile))
-	for name, value := range suppliedValues(t) {
-		values[name] = value
+	production := readSettingsFile(t, productionGitHubLoopsFile)
+	checksOf := func(files ...settingsFile) (cievents.DispatchChecks, map[string]string) {
+		t.Helper()
+		values := settingsFileValues(files...)
+		for name, value := range suppliedValues(t) {
+			values[name] = value
+		}
+		boot, err := resolveBootConfig(bootEnvironment(values))
+		if err != nil {
+			t.Fatalf("the server refuses %s: %v", files[len(files)-1].path, err)
+		}
+		return dispatchChecks(boot), values
 	}
-	boot, err := resolveBootConfig(bootEnvironment(values))
-	if err != nil {
-		t.Fatalf("the server refuses production with the approval check: %v", err)
+	checks, values := checksOf(production, readSettingsFile(t, approvalCheckFile))
+	approval := values["DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"]
+	approvalApp, err := strconv.ParseInt(values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], 10, 64)
+	if err != nil || approval == "" {
+		t.Fatalf("the approval check fixture gives check %q and App %q: %v", approval, values["DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"], err)
 	}
-	checks := dispatchChecks(boot)
+	dispatchApp, err := strconv.ParseInt(values["DISPATCH_APP_ID"], 10, 64)
+	if err != nil || dispatchApp == approvalApp {
+		t.Fatalf("DISPATCH_APP_ID=%q, the approval App %d: want two Apps", values["DISPATCH_APP_ID"], approvalApp)
+	}
 	verdictApp, err := strconv.ParseInt(values["DISPATCH_VERDICT_APP_ID"], 10, 64)
 	if err != nil {
 		t.Fatalf("DISPATCH_VERDICT_APP_ID=%q: %v", values["DISPATCH_VERDICT_APP_ID"], err)
@@ -200,15 +217,18 @@ func TestTheDispatchChecksOfProductionLeaveOutTheVerificationWritersRun(t *testi
 		app   int64
 		holds bool
 	}{
-		{"Legion verification", 5341240, true},
-		{"Legion verification", 5341305, false},
+		{approval, approvalApp, true},
+		{approval, dispatchApp, false},
 		{"legion-verdict", verdictApp, true},
-		{"merge-window", 5341305, true},
+		{"merge-window", dispatchApp, true},
 		{"ci-ok", 15368, false},
 	} {
 		if got := checks.Holds(row.name, row.app); got != row.holds {
 			t.Errorf("Dispatch's own checks %+v hold a run %q of App %d: %t, want %t", checks, row.name, row.app, got, row.holds)
 		}
+	}
+	if alone, _ := checksOf(production); alone.Holds(approval, approvalApp) {
+		t.Errorf("production's settings alone, which set no approval check, give Dispatch's own checks %+v, which hold a run %q of App %d", alone, approval, approvalApp)
 	}
 }
 

@@ -1,11 +1,9 @@
 package cievents
 
-import "github.com/sjawhar/envoy/internal/contracts"
-
-// MergeOrderCheck is the check run the merge window posts in its order step, which a ruleset can
-// require in place of contracts.MergeWindowCheck (mergewindow.OrderCheckRunName, which a test holds
-// equal to it).
-const MergeOrderCheck = "Legion merge order"
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
 
 // DispatchCheck is one check run Dispatch writes on a head itself: its name, compared exactly as
 // GitHub names a check run, and the App that posts it, where 0 is any App.
@@ -23,15 +21,18 @@ type DispatchCheck struct {
 type DispatchChecks []DispatchCheck
 
 // NewDispatchChecks is the DispatchChecks of a deployment: the merge window's own runs by name
-// alone, by any App (contracts.MergeWindowCheck, MergeOrderCheck, contracts.MergeBotCheck);
+// alone, by any App (mergewindow.CheckRunName, OrderCheckRunName and BotCheckRunName);
 // legion-verdict (contracts.LegionVerdictCheck) by verdictApp (DISPATCH_VERDICT_APP_ID); and the
-// verification writer's check, verificationCheck (`Legion verification` in production), by
-// verificationApp. An App id of 0 or an empty name leaves that entry out.
-func NewDispatchChecks(verdictApp int64, verificationCheck string, verificationApp int64) DispatchChecks {
-	checks := DispatchChecks{{Name: contracts.MergeWindowCheck}, {Name: MergeOrderCheck}, {Name: contracts.MergeBotCheck}}
+// approval check the verification writer posts, approval, keyed on both its name
+// (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK, `Legion verification` today) and its App
+// (DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), so a rename of the check changes the settings and no
+// code. A verdictApp of 0 leaves legion-verdict out of the list, and an approval check with either
+// part unset leaves it out too.
+func NewDispatchChecks(verdictApp int64, approval mergewindow.ApprovalCheck) DispatchChecks {
+	checks := DispatchChecks{{Name: mergewindow.CheckRunName}, {Name: mergewindow.OrderCheckRunName}, {Name: mergewindow.BotCheckRunName}}
 	for _, check := range []DispatchCheck{
 		{Name: contracts.LegionVerdictCheck, AppID: verdictApp},
-		{Name: verificationCheck, AppID: verificationApp},
+		{Name: approval.Name, AppID: approval.AppID},
 	} {
 		if check.Name != "" && check.AppID > 0 {
 			checks = append(checks, check)

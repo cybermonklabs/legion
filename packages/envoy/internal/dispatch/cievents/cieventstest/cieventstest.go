@@ -1,0 +1,290 @@
+// Package cieventstest writes GitHub's CI deliveries into Dispatch's CI record for a test, as the
+// CI-lane intake writes them: each delivery as the listener's copy of it, applied by the build's
+// handlers (cievents.Default, cievents.ApplyBatch) in one transaction that also marks the check
+// states owed at each head it changed (cievents.MarkOwed), as the intake's commit does. A test of a
+// reader of the record (the results routes, the check states settler, the merge bot gate, the merge
+// window) seeds the record through it rather than writing the record's tables by hand, so the rows
+// are the ones the handlers write.
+package cieventstest
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// GitHubActionsApp is GitHub Actions' App: its id and its slug.
+const (
+	GitHubActionsApp     = int64(15368)
+	GitHubActionsAppSlug = "github-actions"
+)
+
+// epoch is the stream epoch every seeded message names, in microseconds as the intake reads it.
+const epoch = int64(1766000000000000)
+
+// Run is one check run a test writes. Status "" is completed; Conclusion is GitHub's word, "" for a
+// run that has not completed. AppID 0 is GitHub Actions, AppSlug "" its slug for GitHub Actions and
+// "app-<id>" for another App. StartedAt zero is one minute before CompletedAt, or the Writer's
+// clock where both are zero; CompletedAt zero, for a completed run, is a minute after StartedAt.
+type Run struct {
+	Repo, SHA, Name string
+	ID, SuiteID     int64
+	AppID           int64
+	AppSlug         string
+	Status          string
+	Conclusion      string
+	StartedAt       time.Time
+	CompletedAt     time.Time
+	URL             string
+	Title, Summary  string
+}
+
+// Suite is one check suite of a head, completed with Count runs in its newest attempt. A suite of
+// GitHub Actions (AppID 0) also has one attempt of a workflow run (RunID, Path, Event), completed,
+// so the record holds every fact the selection reads of it. Event "" is pull_request, Path "" is
+// .github/workflows/ci.yaml, and RunID 0 is the suite's id plus one.
+type Suite struct {
+	Repo, SHA   string
+	ID          int64
+	AppID       int64
+	AppSlug     string
+	Count       int
+	RunID       int64
+	Path, Event string
+	StartedAt   time.Time
+}
+
+// Writer writes deliveries into pool's record, each at the next stream sequence.
+type Writer struct {
+	t    testing.TB
+	pool *store.Pool
+	seq  atomic.Uint64
+	now  time.Time
+}
+
+// New is a Writer of pool's record. Its clock starts an hour before the test.
+func New(t testing.TB, pool *store.Pool) *Writer {
+	return &Writer{t: t, pool: pool, now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
+}
+
+// Runs writes each of runs as its check_run delivery, in one batch.
+func (w *Writer) Runs(runs ...Run) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(runs))
+	for _, run := range runs {
+		raws = append(raws, w.raw(contracts.GithubCheckRun, run.Repo, runAction(run), map[string]any{
+			"action": runAction(run), "check_run": w.runObject(run), "repository": repository(run.Repo),
+		}))
+	}
+	w.apply(raws)
+}
+
+// Suite writes s as its completed check_suite delivery and, for a GitHub Actions suite, its
+// workflow run's completed workflow_run delivery, in one batch.
+func (w *Writer) Suite(s Suite) {
+	w.t.Helper()
+	app, slug := appOf(s.AppID, s.AppSlug)
+	started := s.StartedAt
+	if started.IsZero() {
+		started = w.now
+	}
+	raws := []cievents.Raw{w.raw(contracts.GithubCheckSuite, s.Repo, "completed", map[string]any{
+		"action": "completed", "repository": repository(s.Repo),
+		"check_suite": map[string]any{
+			"id": s.ID, "head_sha": s.SHA, "head_branch": "feature", "status": "completed", "conclusion": "success",
+			"latest_check_runs_count": s.Count, "app": map[string]any{"id": app, "slug": slug},
+			"updated_at": stamp(started.Add(2 * time.Minute)), "pull_requests": []any{},
+		},
+	})}
+	if app == GitHubActionsApp {
+		run, path, event := s.RunID, s.Path, s.Event
+		if run == 0 {
+			run = s.ID + 1
+		}
+		if path == "" {
+			path = ".github/workflows/ci.yaml"
+		}
+		if event == "" {
+			event = "pull_request"
+		}
+		raws = append(raws, w.raw(contracts.GithubWorkflowRun, s.Repo, "completed", map[string]any{
+			"action": "completed", "repository": repository(s.Repo),
+			"workflow_run": map[string]any{
+				"id": run, "run_attempt": 1, "check_suite_id": s.ID, "head_sha": s.SHA, "head_branch": "feature",
+				"path": path, "event": event, "status": "completed", "conclusion": "success",
+				"run_started_at": stamp(started), "updated_at": stamp(started.Add(2 * time.Minute)),
+			},
+		}))
+	}
+	w.apply(raws)
+}
+
+// Head writes runs and, for each suite they name, that suite whole: a GitHub Actions suite with its
+// workflow run, each counting the runs of it among runs, so the record holds the head with no gap.
+func (w *Writer) Head(runs ...Run) {
+	w.t.Helper()
+	w.Runs(runs...)
+	type key struct {
+		repo, sha string
+		suite     int64
+	}
+	counts := map[key]int{}
+	var order []key
+	apps := map[key]Run{}
+	for _, run := range runs {
+		k := key{run.Repo, run.SHA, run.SuiteID}
+		if run.SuiteID == 0 {
+			continue
+		}
+		if counts[k] == 0 {
+			order = append(order, k)
+			apps[k] = run
+		}
+		counts[k]++
+	}
+	for _, k := range order {
+		w.Suite(Suite{Repo: k.repo, SHA: k.sha, ID: k.suite, AppID: apps[k].AppID, AppSlug: apps[k].AppSlug, Count: counts[k],
+			StartedAt: apps[k].StartedAt})
+	}
+}
+
+func (w *Writer) runObject(run Run) map[string]any {
+	app, slug := appOf(run.AppID, run.AppSlug)
+	status, conclusion := run.Status, any(run.Conclusion)
+	if status == "" {
+		status = "completed"
+	}
+	if status != "completed" || run.Conclusion == "" {
+		conclusion = nil
+	}
+	started, completed := run.StartedAt, run.CompletedAt
+	switch {
+	case started.IsZero() && completed.IsZero():
+		started = w.now
+	case started.IsZero():
+		started = completed.Add(-time.Minute)
+	}
+	if status == "completed" && completed.IsZero() {
+		completed = started.Add(time.Minute)
+	}
+	url := run.URL
+	if url == "" {
+		url = fmt.Sprintf("https://github.com/%s/runs/%d", run.Repo, run.ID)
+	}
+	object := map[string]any{
+		"id": run.ID, "head_sha": run.SHA, "name": run.Name, "status": status, "conclusion": conclusion,
+		"started_at": stamp(started), "completed_at": nil, "html_url": url,
+		"app":    map[string]any{"id": app, "slug": slug},
+		"output": map[string]any{"title": nullable(run.Title), "summary": nullable(run.Summary)},
+	}
+	if status == "completed" {
+		object["completed_at"] = stamp(completed)
+	}
+	if run.SuiteID != 0 {
+		object["check_suite"] = map[string]any{"id": run.SuiteID}
+	}
+	return object
+}
+
+// raw is the listener's copy of a delivery of event for repo, with the GitHub body body, at the
+// Writer's next stream sequence.
+func (w *Writer) raw(event, repo, action string, body map[string]any) cievents.Raw {
+	w.t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		w.t.Fatalf("cieventstest: encode the %s delivery: %v", event, err)
+	}
+	seq := w.seq.Add(1)
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		w.t.Fatalf("cieventstest: %q is no owner/name", repo)
+	}
+	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
+		Event: event, Delivery: fmt.Sprintf("cieventstest-%s-%d-%d", event, time.Now().UnixNano(), seq), Body: body,
+	}, encoded)
+	envelope.Topic = cievents.CICopySubject(owner, name, event, action)
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		w.t.Fatalf("cieventstest: encode the %s envelope: %v", event, err)
+	}
+	return cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: w.now.Add(time.Duration(seq) * time.Second)}
+}
+
+// apply applies raws in one transaction, marks the check states owed at each head they changed,
+// and commits, as the intake's commit does; a message the handlers park or refuse fails the test.
+func (w *Writer) apply(raws []cievents.Raw) {
+	w.t.Helper()
+	ctx := w.t.Context()
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		w.t.Fatalf("cieventstest: begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	results, err := cievents.ApplyBatch(ctx, tx, cievents.Default(), raws)
+	if err != nil {
+		w.t.Fatalf("cieventstest: apply: %v", err)
+	}
+	var applied []cievents.Applied
+	for index, result := range results {
+		if result.Err != nil || result.Parked != "" || result.Refused != "" {
+			w.t.Fatalf("cieventstest: message %d (%s) was not applied: %+v", index, raws[index].Subject, result)
+		}
+		applied = append(applied, result.Applied...)
+	}
+	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
+		w.t.Fatalf("cieventstest: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		w.t.Fatalf("cieventstest: commit: %v", err)
+	}
+}
+
+func runAction(run Run) string {
+	if run.Status == "" || run.Status == "completed" {
+		return "completed"
+	}
+	return "created"
+}
+
+func appOf(id int64, slug string) (int64, string) {
+	if id == 0 {
+		id = GitHubActionsApp
+	}
+	if slug == "" {
+		slug = fmt.Sprintf("app-%d", id)
+		if id == GitHubActionsApp {
+			slug = GitHubActionsAppSlug
+		}
+	}
+	return id, slug
+}
+
+func repository(repo string) map[string]any {
+	_, name, _ := strings.Cut(repo, "/")
+	return map[string]any{"id": repositoryID(repo), "full_name": repo, "name": name, "default_branch": "main"}
+}
+
+// repositoryID is a stable positive id of repo.
+func repositoryID(repo string) int64 {
+	var id int64 = 7
+	for _, b := range []byte(strings.ToLower(repo)) {
+		id = (id*31 + int64(b)) % 1_000_000_007
+	}
+	return id + 1
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func nullable(text string) any {
+	if text == "" {
+		return nil
+	}
+	return text
+}

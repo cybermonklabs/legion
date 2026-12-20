@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // SelectionInput gives the selection each run the record holds, field by field, and for each
@@ -89,7 +90,7 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
 	const legionApp, verdictApp, windowApp = 5341240, 5341241, 5341305
-	checks := NewDispatchChecks(verdictApp, "Legion verification", legionApp)
+	checks := NewDispatchChecks(verdictApp, mergewindow.ApprovalCheck{Name: "Legion verification", AppID: legionApp})
 	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	run := func(id int64, name string, app int64) cievidence.CheckRun {
 		return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,
@@ -117,5 +118,26 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]
 	if got.Case != cichecks.CaseAbsent || !strings.Contains(got.Detail, "Dispatch writes") {
 		t.Errorf("a Legion verification success of App %d reads %+v; want absent, saying a run Dispatch writes proves no check", legionApp, got)
+	}
+}
+
+// The approval check is keyed on its settings' name and App, never on a fixed name: renamed
+// `Dispatch verification`, a run of that name by the approval App is left out, and a `Legion
+// verification` run of the same App then stays; with either setting unset no approval run is on
+// the list. Mutant: the fixed name `Legion verification` (the renamed run counts; fails).
+func TestTheApprovalCheckIsKeyedOnItsSettings(t *testing.T) {
+	t.Parallel()
+	const app = 5341240
+	renamed := NewDispatchChecks(0, mergewindow.ApprovalCheck{Name: "Dispatch verification", AppID: app})
+	if !renamed.Holds("Dispatch verification", app) || renamed.Holds("Legion verification", app) {
+		t.Errorf("the approval check renamed Dispatch verification gives %+v; want its run of App %d listed and Legion verification not", renamed, app)
+	}
+	for _, unset := range []mergewindow.ApprovalCheck{{AppID: app}, {Name: "Legion verification"}, {}} {
+		checks := NewDispatchChecks(0, unset)
+		for _, name := range []string{"Legion verification", "Dispatch verification"} {
+			if checks.Holds(name, app) {
+				t.Errorf("the approval check %+v, with a setting unset, lists a run %q of App %d: %+v", unset, name, app, checks)
+			}
+		}
 	}
 }
