@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises"
 import {
-  AGENT_STREAM_LIMITS,
   type AgentStreamControlMessage,
   type AgentStreamHistoryPage,
   agentStreamFramesSubject,
@@ -20,6 +19,7 @@ import {
   type CodexRowContext,
   type CodexToolItemEvent,
   callArguments,
+  codexChildPicture,
   codexChildRows,
   codexRow,
 } from "./codex-rows"
@@ -325,8 +325,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       const { key, thread } = named
       let found = subagents.pictureRow(thread, key)
       if (found === undefined) {
-        const row = (await childRows(thread))?.find((each) => agentStreamKey(each.message) === key)
-        if (row?.picture !== undefined) subagents.keepPictureRow(thread, key, row.picture)
+        const path = subagents.path(thread)
+        const body = path === undefined ? undefined : await readFile(path).catch(() => undefined)
+        const picture = body === undefined ? undefined : codexChildPicture(body, key)
+        if (picture !== undefined) subagents.keepPictureRow(thread, key, picture)
         found = subagents.pictureRow(thread, key)
       }
       const bytes = found === undefined ? undefined : await readFileLine(found.path, found.line)
@@ -345,18 +347,18 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     const rows = await childRows(cursor.thread)
     if (rows === undefined) return undefined
     const handed = cursor.end === undefined ? rows : rows.slice(0, cursor.end)
-    // A page holds at most the newest `historyMessages` of the rows it is handed.
-    for (const { message, picture } of handed.slice(-AGENT_STREAM_LIMITS.historyMessages)) {
-      const key = agentStreamKey(message)
-      if (picture !== undefined && key !== null)
-        subagents.keepPictureRow(cursor.thread, key, picture)
-    }
-    return publisher.adapterPage(
+    const { page, start } = publisher.adapterPage(
       sessionID,
       handed.map((row) => row.message),
       (start) => mint(codexCursorBody({ end: start, thread: cursor.thread })),
       subagents.ended(cursor.thread),
     )
+    for (const { message, picture } of handed.slice(start)) {
+      const key = agentStreamKey(message)
+      if (picture !== undefined && key !== null)
+        subagents.keepPictureRow(cursor.thread, key, picture)
+    }
+    return page
   }
 
   function answerCursor(

@@ -29,6 +29,7 @@ import {
   kinds,
   NEAR_STOPPED_OUTPUTS,
   NOW,
+  OTHER_STOPPED_OUTPUTS,
   older,
   padding,
   type RowFrame,
@@ -725,6 +726,23 @@ test.each(NEAR_STOPPED_OUTPUTS)(
       await host.watch()
       await host.follow(path, directory)
       expect(resultStatusIn(rows(host.frames()), CUT_POLL)).toBe("completed")
+    } finally {
+      await host.stop()
+    }
+  },
+)
+
+test.each(OTHER_STOPPED_OUTPUTS)(
+  "reads a stopped %s whose whole output is %p as incomplete in the session's rows",
+  async (toolName, output) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout(interruptWith(output, toolName)))
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      expect(resultStatusIn(rows(host.frames()), CUT_POLL)).toBe("incomplete")
     } finally {
       await host.stop()
     }

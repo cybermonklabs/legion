@@ -6,7 +6,7 @@ import {
   type AgentStreamHistorySource,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
-import { type FileLine, fileLineAt, lineDigest } from "../file-lines"
+import { type FileLine, fileLineAt, lineBytes } from "../file-lines"
 import { processStarted } from "../session-identity"
 import type { CodexAgentStream } from "./codex-agent-stream"
 import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
@@ -119,18 +119,11 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
 
 const decoder = new TextDecoder()
 
-/** The words of `line`, read from `file` by its byte range, refused where its bytes are not the
- *  ones the live view read. */
+/** The words of `line`, read from `file` by its byte range (`lineBytes`), refused where the file
+ *  ends inside it or its bytes are not the ones the live view read. */
 async function lineAt(file: FileHandle, line: FileLine): Promise<string> {
-  const body = Buffer.allocUnsafe(line.bytes)
-  for (let used = 0; used < line.bytes; ) {
-    const { bytesRead } = await file.read(body, used, line.bytes - used, line.start + used)
-    if (bytesRead === 0) {
-      throw new RolloutChanged("the rollout ends inside a line the live view read")
-    }
-    used += bytesRead
-  }
-  if (lineDigest(body) !== line.digest) {
+  const body = await lineBytes(file, line)
+  if (body === undefined) {
     throw new RolloutChanged("a line of the rollout is no longer the one the live view read")
   }
   return decoder.decode(body)

@@ -261,12 +261,24 @@ export const NEAR_STOPPED_OUTPUTS = [
   ["aborted by user after 45.0s, then resumed"],
 ] as const
 
-/** `INTERRUPT` with the cut `write_stdin`'s output (line 35) written as `output`. */
-export function interruptWith(output: string): string[] {
+/** `INTERRUPT` with the cut call's output (line 35) written as `output` and its tool named
+ *  `toolName`, whose default is the recorded call's own. */
+export function interruptWith(output: string, toolName = "write_stdin"): string[] {
   return INTERRUPT.map((raw) => {
     const line = JSON.parse(raw)
-    return line.payload.call_id === CUT_POLL && line.payload.type === "function_call_output"
-      ? JSON.stringify({ ...line, payload: { ...line.payload, output } })
+    if (line.payload.call_id !== CUT_POLL) return raw
+    if (line.payload.type === "function_call_output") {
+      return JSON.stringify({ ...line, payload: { ...line.payload, output } })
+    }
+    return line.payload.type === "function_call"
+      ? JSON.stringify({ ...line, payload: { ...line.payload, name: toolName } })
       : raw
   })
 }
+
+/** The other outputs Codex writes for a stopped call (core/src/tools/parallel.rs:516-524 at
+ *  rust-v0.171.0), with the tool that writes each form. */
+export const OTHER_STOPPED_OUTPUTS = [
+  ["exec_command", "Wall time: 45.0 seconds\naborted by user"],
+  ["write_stdin", "aborted before dispatch"],
+] as const

@@ -8,6 +8,7 @@ import {
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
+import type { LineAt } from "../file-lines"
 import type { TakenMessage } from "../taken-messages"
 import {
   type CodexDeliveries,
@@ -1269,13 +1270,9 @@ export interface TranscriptFollower {
 
 const TRANSCRIPT_POLL_MS = 500
 
-/** Where a completed line of a transcript was read (`followTranscript`). */
-export interface TranscriptLineAt {
-  /** The byte of the file the line starts at. */
-  readonly start: number
-  /** The line's bytes, without its newline. They belong to the follower and stay as they are only
-   *  for the call they are handed to. */
-  readonly body: Uint8Array
+/** Where a completed line of a transcript was read (`followTranscript`). Its bytes belong to the
+ *  follower and stay as they are only for the call they are handed to. */
+export interface TranscriptLineAt extends LineAt {
   /** The file the line was read from, as its open handle named it. */
   readonly file: { readonly dev: number; readonly ino: number }
 }

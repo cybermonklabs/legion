@@ -2,6 +2,12 @@ import { createHash } from "node:crypto"
 import { type FileHandle, open } from "node:fs/promises"
 import { rememberBoundedEntry } from "./bounded-set"
 
+/** A line of a file as it was read: the byte it starts at, and its bytes without its newline. */
+export interface LineAt {
+  readonly start: number
+  readonly body: Uint8Array
+}
+
 /** A line of a file: the byte it starts at, its length in bytes without its newline, and the
  *  sha256 of those bytes, by which a later read tells that line from any other bytes there. */
 export interface FileLine {
@@ -15,11 +21,8 @@ export function lineDigest(body: Uint8Array): string {
   return createHash("sha256").update(body).digest("base64")
 }
 
-/** Each line of the file bytes `body`, the last one too where no newline ends it: the byte it
- *  starts at and its bytes without its newline. */
-export function* fileLines(
-  body: Uint8Array,
-): Generator<{ readonly start: number; readonly body: Uint8Array }> {
+/** Each line of the file bytes `body`, the last one too where no newline ends it. */
+export function* fileLines(body: Uint8Array): Generator<LineAt> {
   for (let start = 0; start < body.length; ) {
     const newline = body.indexOf(0x0a, start)
     const stop = newline === -1 ? body.length : newline
@@ -33,19 +36,25 @@ export function fileLineAt(body: Uint8Array, start: number): FileLine {
   return { bytes: body.length, digest: lineDigest(body), start }
 }
 
-/** The bytes of `line` read from the file at `path` alone, or undefined where that file no longer
- *  holds those bytes there or cannot be read. */
+/** The bytes of `line` read from `file`, or undefined where the file ends inside it or no longer
+ *  holds those bytes there. */
+export async function lineBytes(file: FileHandle, line: FileLine): Promise<Uint8Array | undefined> {
+  const body = Buffer.allocUnsafe(line.bytes)
+  for (let used = 0; used < line.bytes; ) {
+    const { bytesRead } = await file.read(body, used, line.bytes - used, line.start + used)
+    if (bytesRead === 0) return undefined
+    used += bytesRead
+  }
+  return lineDigest(body) === line.digest ? body : undefined
+}
+
+/** The bytes of `line` read from the file at `path` alone (`lineBytes`), or undefined where that
+ *  file no longer holds them there or cannot be read. */
 export async function readFileLine(path: string, line: FileLine): Promise<Uint8Array | undefined> {
   let file: FileHandle | undefined
   try {
     file = await open(path, "r")
-    const body = Buffer.allocUnsafe(line.bytes)
-    for (let used = 0; used < line.bytes; ) {
-      const { bytesRead } = await file.read(body, used, line.bytes - used, line.start + used)
-      if (bytesRead === 0) return undefined
-      used += bytesRead
-    }
-    return lineDigest(body) === line.digest ? body : undefined
+    return await lineBytes(file, line)
   } catch {
     return undefined
   } finally {

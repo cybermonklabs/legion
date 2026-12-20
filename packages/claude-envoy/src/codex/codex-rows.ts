@@ -1,5 +1,6 @@
+import { agentStreamKey } from "@legion/pi-shared/agent-stream"
 import { redactFields } from "../claude-transcript-events"
-import { type FileLine, fileLineAt, fileLines } from "../file-lines"
+import { type FileLine, fileLineAt, fileLines, type LineAt } from "../file-lines"
 import type { CodexToolItem } from "./codex-tool-items"
 import {
   type CodexCallEnd,
@@ -80,6 +81,9 @@ export interface CodexRow {
   readonly message: CodexRowMessage
   /** The Dispatch message a person's row is, which the publisher keeps beside its message. */
   readonly dispatchMessageId: string | undefined
+  /** The message lists pictures (`images`, its own or its tool's), each read again from the
+   *  row's line. */
+  readonly pictured?: true
 }
 
 /** The arguments a nested call's row shows, from the record Codex completed for it. */
@@ -167,6 +171,7 @@ export function codexRow(
     case "user":
       return {
         dispatchMessageId: event.dispatchMessageId,
+        ...(event.card === undefined && event.images !== undefined && { pictured: true }),
         message:
           event.card === undefined
             ? {
@@ -255,6 +260,7 @@ export function codexRow(
       }
       return {
         dispatchMessageId: undefined,
+        ...(event.images !== undefined && { pictured: true }),
         message: {
           content: [{ text: item?.type === "command" ? item.output : event.output, type: "text" }],
           role: "toolResult",
@@ -308,6 +314,45 @@ export interface CodexChildRow {
   readonly picture?: FileLine
 }
 
+/** Each event of the subagent's rollout `body` with the line it was read from, by one reader, so
+ *  a forked child's copied history is skipped (`transcriptReader`). */
+function* childEvents(
+  body: Uint8Array,
+): Generator<{ readonly event: CodexTranscriptEvent; readonly line: LineAt }> {
+  const read = transcriptReader()
+  const decoder = new TextDecoder()
+  for (const line of fileLines(body)) {
+    const text = decoder.decode(line.body)
+    for (const event of text === "" ? [] : read(text)) {
+      const items =
+        event.kind === "attachment-notes"
+          ? event.items.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
+          : [event]
+      for (const item of items) yield { event: item, line }
+    }
+  }
+}
+
+/** Where the row `key` of the subagent's rollout `body` is, where that row lists pictures. Only
+ *  that row is drawn: a row's key needs no other row, and a result names its tool by its call. */
+export function codexChildPicture(body: Uint8Array, key: string): FileLine | undefined {
+  const names = new Map<string, string>()
+  const context: CodexRowContext = { model: undefined, paths: [] }
+  for (const { event, line } of childEvents(body)) {
+    if (event.kind === "tool-call") names.set(event.callId, event.name)
+    if (event.kind !== "user" && event.kind !== "tool-result") continue
+    const identity =
+      event.kind === "user"
+        ? { role: "user", streamId: event.id, timestamp: 0 }
+        : { role: "toolResult", timestamp: 0, toolCallId: event.callId }
+    if (agentStreamKey(identity) !== key) continue
+    const toolName = event.kind === "tool-result" ? names.get(event.callId) : undefined
+    const row = codexRow(event, event.at, context, toolName === undefined ? {} : { toolName })
+    return row.pictured === true ? fileLineAt(line.body, line.start) : undefined
+  }
+  return undefined
+}
+
 /**
  * The rows of the subagent `thread`'s rollout `body`, oldest first, read by the session's reader
  * and drawn by its projection, each at its own time or a millisecond after the row before it. A
@@ -316,22 +361,7 @@ export interface CodexChildRow {
  * of its own. Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
  */
 export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[] {
-  const read = transcriptReader()
-  const decoder = new TextDecoder()
-  const events: {
-    readonly event: CodexTranscriptEvent
-    readonly line: { readonly start: number; readonly body: Uint8Array }
-  }[] = []
-  for (const line of fileLines(body)) {
-    const text = decoder.decode(line.body)
-    for (const event of text === "" ? [] : read(text)) {
-      const items =
-        event.kind === "attachment-notes"
-          ? event.items.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
-          : [event]
-      for (const item of items) events.push({ event: item, line })
-    }
-  }
+  const events = [...childEvents(body)]
   const names = new Map<string, string>()
   const items = new Map<string, CodexToolItem>()
   for (const { event } of events) {
@@ -353,13 +383,11 @@ export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[
     if (added.length > 0) context = { ...context, paths: [...context.paths, ...new Set(added)] }
   }
   const rows: CodexChildRow[] = []
-  const push = (
-    row: CodexRow,
-    line: { readonly start: number; readonly body: Uint8Array },
-    pictured = false,
-  ): void => {
+  const push = (row: CodexRow, line: LineAt) => {
     const message = { ...row.message, thread }
-    rows.push(pictured ? { message, picture: fileLineAt(line.body, line.start) } : { message })
+    rows.push(
+      row.pictured === true ? { message, picture: fileLineAt(line.body, line.start) } : { message },
+    )
   }
   for (const { event, line } of events) {
     switch (event.kind) {
@@ -373,11 +401,9 @@ export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[
         if (event.paths !== undefined) learn(event.paths)
         push(codexRow(event, place(event.at), context), line)
         break
-      case "user": {
-        const pictured = event.card === undefined && event.images !== undefined
-        push(codexRow(event, place(event.at), context), line, pictured)
+      case "user":
+        push(codexRow(event, place(event.at), context), line)
         break
-      }
       case "assistant":
       case "reasoning":
         push(codexRow(event, place(event.at), context), line)
@@ -399,8 +425,7 @@ export function codexChildRows(body: Uint8Array, thread: string): CodexChildRow[
           ...(toolName !== undefined && { toolName }),
           ...(item !== undefined && { item }),
         }
-        const pictured = toolName !== undefined && event.images !== undefined
-        push(codexRow(event, place(event.at), context, facts), line, pictured)
+        push(codexRow(event, place(event.at), context, facts), line)
         break
       }
       case "tool-item": {

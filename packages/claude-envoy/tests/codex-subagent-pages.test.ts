@@ -13,6 +13,8 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import { CodexSubagents } from "../src/codex/codex-subagents"
+import * as fileLines from "../src/file-lines"
 import { historyRequest, replayRequest } from "./agent-stream-harness"
 import {
   CUT_POLL,
@@ -26,6 +28,7 @@ import {
   kinds,
   NEAR_STOPPED_OUTPUTS,
   NOW,
+  OTHER_STOPPED_OUTPUTS,
   older,
   padding,
   type RowFrame,
@@ -297,9 +300,9 @@ test.each(spawningTasks)(
   },
 )
 
-/** How the `write_stdin` of `CUT_POLL` reads on the card and the page of the task the recorded
- *  session starts, whose own rollout goes on with the interrupted turn of `interrupt`. */
-async function taskWriteStdin(interrupt: readonly string[]) {
+/** How the call of `toolName` with id `CUT_POLL` reads on the card and the page of the task the
+ *  recorded session starts, whose own rollout goes on with the interrupted turn of `interrupt`. */
+async function taskWriteStdin(interrupt: readonly string[], toolName = "write_stdin") {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
   await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
@@ -311,16 +314,16 @@ async function taskWriteStdin(interrupt: readonly string[]) {
   try {
     await host.watch()
     await host.follow(path, directory)
-    const card = await until("the task's write_stdin on its card", () => {
+    const card = await until(`the task's ${toolName} on its card`, () => {
       const listed = host.frames().findLast((frame) => frame.kind === "subagents")
       const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
-      return task?.recentCalls?.some((call) => call.toolName === "write_stdin") === true
+      return task?.recentCalls?.some((call) => call.toolName === toolName) === true
         ? task
         : undefined
     })
     const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
     return {
-      card: card.recentCalls?.find((call) => call.toolName === "write_stdin")?.status,
+      card: card.recentCalls?.findLast((call) => call.toolName === toolName)?.status,
       page: resultStatusIn(rows(page.frames), CUT_POLL),
     }
   } finally {
@@ -341,6 +344,16 @@ test.each(NEAR_STOPPED_OUTPUTS)(
     expect(await taskWriteStdin(interruptWith(output))).toEqual({
       card: "completed",
       page: "completed",
+    })
+  },
+)
+
+test.each(OTHER_STOPPED_OUTPUTS)(
+  "reads a task's stopped %s whose whole output is %p as incomplete on its card and its page",
+  async (toolName, output) => {
+    expect(await taskWriteStdin(interruptWith(output, toolName), toolName)).toEqual({
+      card: "incomplete",
+      page: "incomplete",
     })
   },
 )
@@ -732,7 +745,7 @@ async function taskPicture(directory: string, view: readonly string[] = TASK_VIE
     (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
   )
   const image = result?.kind === "tool-result" ? result.result.images?.[0] : undefined
-  return { host, image, page }
+  return { cursor: card.transcript, host, image, page }
 }
 
 // A task's page lists the pictures its rows hold as the session's rows do, each under a locator
@@ -878,9 +891,45 @@ test("answers a picture on the newest page of a task once the pages asked after 
   try {
     const newest = pictures[0]?.[0]
     expect(newest).toMatchObject({ bytes: 70 })
-    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(newest?.cursor ?? ""))
-    expect(piece.image.data).toBe(PICTURE)
+    const hashed = spyOn(fileLines, "lineDigest")
+    try {
+      const piece = await host.ask<AgentStreamImagePiece>(historyRequest(newest?.cursor ?? ""))
+      expect(piece.image.data).toBe(PICTURE)
+      expect(hashed).toHaveBeenCalledTimes(2)
+    } finally {
+      hashed.mockRestore()
+    }
   } finally {
+    await host.stop()
+  }
+})
+
+// The byte budget can return fewer rows than the message cap: only those rows keep picture
+// lines, so loading a page evicts no earlier page's picture for a row it did not return.
+test("keeps picture lines only for the task rows returned when the page's byte budget fills first", async () => {
+  const large = manyViews(150).map((raw) => {
+    const line = JSON.parse(raw)
+    if (line.payload.type !== "function_call_output") return raw
+    return JSON.stringify({
+      ...line,
+      payload: {
+        ...line.payload,
+        output: [...line.payload.output, { text: "w".repeat(8_000), type: "input_text" }],
+      },
+    })
+  })
+  const { cursor, host } = await taskPicture(directories(), large)
+  const kept = spyOn(CodexSubagents.prototype, "keepPictureRow")
+  try {
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(cursor ?? ""))
+    const pictures = rows(page.frames).flatMap((frame) =>
+      frame.kind === "tool-result" ? (frame.result.images ?? []) : [],
+    )
+    expect(page.frames.length).toBeLessThan(AGENT_STREAM_LIMITS.historyMessages)
+    expect(pictures.length).toBeGreaterThan(0)
+    expect(kept).toHaveBeenCalledTimes(pictures.length)
+  } finally {
+    kept.mockRestore()
     await host.stop()
   }
 })
