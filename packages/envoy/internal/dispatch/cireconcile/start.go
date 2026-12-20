@@ -20,8 +20,8 @@ import (
 // App: each query after the first waits, before it is sent, five times the duration of the query
 // before it (githubapp.GraphQLWait), so the read's last query holds back nothing after it. It is
 // an average, not a ceiling: a query of 1 second, its wait of 5 and a query of 9.5 take 10.5
-// seconds of GraphQL time in 16. The merge window's reconcile allows itself 20
-// (delivery.WindowGraphQLTimePerMinute), which leaves 30 for delivery's search and other reads.
+// seconds of GraphQL time in 16. Every installation query, these too, also waits for room in the
+// App's shared GraphQL time (githubapp.GraphQLTime, ratelimit.GraphQLBudget).
 const RollupGraphQLTimePerMinute = 10 * time.Second
 
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's
@@ -280,12 +280,12 @@ func (read *rollupRead) fail(err error) {
 // takes the same one), groups the heads by the installation the token is of, in the batch's order,
 // and asks about each group's heads in queries of at most rollupsPerQuery (queryRollups). Before
 // each query after the first it waits the share of GitHub's GraphQL time the query before it
-// leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock, as the merge
-// window's reconcile waits between its own; no wait follows the last query. Then it reads the
-// shared limits on the token's scopes, as a head's read does (takeUpHead), and leaves the pause a
-// REST request leaves (pace): the queries are within the pass's bound, and the pass's first request
-// waits nothing. RollupShare states the read's share of the pass and every way the read ends
-// (askRollups).
+// leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock, and the client
+// waits for room in the App's shared GraphQL time besides; no wait follows the last query. Then
+// it reads the shared limits on the token's scopes, as a head's read does (takeUpHead), and leaves
+// the pause a REST request leaves (pace): the queries are within the pass's bound, and the pass's
+// first request waits nothing. RollupShare states the read's share of the pass and every way the
+// read ends (askRollups).
 //
 // A token that fails other than as RollupShare says leaves its repository's heads unread, and the
 // read goes on. queryRollups says what of an answer leaves one head unread.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -314,11 +315,12 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 					want, recorded.Strikes, wantStrikes)
 			}
 			for _, other := range []string{GraphQLScope, installation, GraphQLInstallationScope(7)} {
-				if other == want {
+				// A secondary limit holds the App's scope too (TestASecondaryLimitHoldsEveryReadersQueries).
+				if other == want || (shape.secondary && other == GraphQLScope) {
 					continue
 				}
 				if _, found, err := limits.Get(ctx, other); err != nil || found {
-					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's, shared with its REST calls, and a primary one its GraphQL budget alone",
+					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's and the App's, shared with the installation's REST calls, and a primary one the installation's GraphQL budget alone",
 						other, found, err)
 				}
 			}
@@ -1094,5 +1096,111 @@ func TestARepositorysInstallationIsLookedUpAgainAfterTheTTL(t *testing.T) {
 	}
 	if got := fake.count("GET /repos/acme/web/installation"); got != 2 {
 		t.Fatalf("installation lookups past the TTL = %d, want 2", got)
+	}
+}
+
+// Two processes' clients, each querying with its own installation's token, one query after the
+// other for five minutes, keep together to the shared GraphQL budget: at most
+// ratelimit.GraphQLBudget of GraphQL time in any ratelimit.GraphQLWindow, as GitHub saw the
+// queries arrive. Each answer takes three seconds on the clients' limit clock, which moves to each
+// wait as soon as it is armed, so the five minutes take no time of the machine's. They still use
+// the budget: 16 queries of three seconds fit in each window. Fails without the shared budget: the
+// two send a query every three seconds, 60 s of GraphQL time in every minute.
+func TestTwoClientsTogetherKeepToTheGraphQLBudget(t *testing.T) {
+	const took = 3 * time.Second
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	clock := clocktest.New(start)
+	clock.MoveAtEachArm(t)
+	fake := startLimitGitHub(t)
+	_, a, b := twoProcesses(t, fake, WithRateLimitClock(clock))
+	ctx := context.Background()
+	tokenA, err := a.Token(ctx, 7)
+	if err != nil {
+		t.Fatalf("A's token: %v", err)
+	}
+	tokenB, err := b.Token(ctx, 8)
+	if err != nil {
+		t.Fatalf("B's token: %v", err)
+	}
+	var mu sync.Mutex
+	var arrived []time.Time
+	fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) {
+		mu.Lock()
+		arrived = append(arrived, clock.Now())
+		mu.Unlock()
+		clock.Advance(took)
+		fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
+	}})
+	readers := []struct {
+		client *Client
+		token  string
+	}{{a, tokenA}, {b, tokenB}}
+	for end := start.Add(5 * time.Minute); clock.Now().Before(end); {
+		for _, reader := range readers {
+			if _, _, _, err := reader.client.GraphQL(ctx, reader.token, "query { viewer { login } }", nil); err != nil {
+				t.Fatalf("a query at %s: %v", clock.Now().Sub(start), err)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for k, at := range arrived {
+		var spent time.Duration
+		for _, before := range arrived[:k+1] {
+			if before.After(at.Add(-ratelimit.GraphQLWindow)) {
+				spent += took
+			}
+		}
+		if spent > ratelimit.GraphQLBudget {
+			t.Fatalf("the queries GitHub got in the window up to %s took %s together, past the budget of %s", at.Sub(start), spent, ratelimit.GraphQLBudget)
+		}
+	}
+	if len(arrived) < 75 {
+		t.Fatalf("GitHub got %d queries of %s in five minutes; want at least 75, the budget's room", len(arrived), took)
+	}
+}
+
+// A secondary limit GitHub answers one process's query with holds every process's queries, with
+// any installation's token, for GitHub's retry-after, else the minute GitHub asks for: GitHub
+// counts the App's GraphQL time together (ratelimit.GraphQLBudget). Fails where the limit holds
+// only the installation whose token met it: B's query with installation 8's token is sent.
+func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
+	wording := `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}`
+	for _, row := range []struct {
+		name   string
+		answer graphQLAnswer
+		// wait is the hold the App's scope should carry.
+		wait time.Duration
+	}{
+		{"with a retry-after", graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": stagedRetryAfter}, body: wording}, time.Hour},
+		{"worded alone", graphQLAnswer{status: http.StatusForbidden, body: wording}, time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := startLimitGitHub(t)
+			database, a, b := twoProcesses(t, fake)
+			ctx := context.Background()
+			tokenA, err := a.Token(ctx, 7)
+			if err != nil {
+				t.Fatalf("A's token: %v", err)
+			}
+			tokenB, err := b.Token(ctx, 8)
+			if err != nil {
+				t.Fatalf("B's token: %v", err)
+			}
+			fake.answerGraphQL(row.answer)
+			if _, _, _, err := a.GraphQL(ctx, tokenA, "query { viewer { login } }", nil); err == nil {
+				t.Fatal("A's query met no limit; want GitHub's secondary limit")
+			}
+			if wait := ratelimittest.RecordedWait(t, database, GraphQLScope); wait < row.wait-time.Minute/2 || wait > row.wait+time.Minute/2 {
+				t.Fatalf("the App's scope %s holds %s, want about %s, GitHub's own wait", GraphQLScope, wait, row.wait)
+			}
+			fake.answerGraphQL(graphQLAnswer{status: http.StatusOK, body: `{"data":{"viewer":{"login":"dispatch"}}}`})
+			sent := fake.count("POST /graphql", tokenB)
+			_, _, _, err = b.GraphQL(ctx, tokenB, "query { viewer { login } }", nil)
+			requireHeld(t, err, "B's query with installation 8's token inside A's secondary limit")
+			if got := fake.count("POST /graphql", tokenB); got != sent {
+				t.Fatalf("GitHub got %d queries with installation 8's token inside the secondary limit, want none", got-sent)
+			}
+		})
 	}
 }
