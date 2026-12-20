@@ -9,8 +9,10 @@ body: |-
     promisor remote and the read that waited, for example `this partial clone's promisor remote,
     origin, which git fetches each object the clone lacks from, sent nothing for 120 s: the parent
     of commit 1a2b3c4's file notes.md could not be read: git cat-file ran 120 s and was stopped
-    after 120 s with no answer`. A deployment that names a shared public leak check still runs
-    that check first, and it reads the same push with no bound.
+    after 120 s with no answer`. The guard's read of each commit's identities and message also no
+    longer runs git's rename detection, which in a partial clone fetched a moved file from the
+    promisor that the read does not need. A deployment that names a shared public leak check still
+    runs that check first, and it reads the same push with no bound.
 time: 2026-12-20T08:20:34Z
 custom:
     Issue: INFRA-6484

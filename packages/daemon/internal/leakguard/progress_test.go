@@ -15,51 +15,66 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// bloblessPush is a push from a blobless clone, holding no blob at all, of one commit that adds
-// heldLine to notes.md, which holds parent in the commit's parent; the clone's promisor, origin,
-// also the push's destination, holds that parent. The clone lacks the parent's notes.md, so the
-// read of the line the commit adds asks git for it, and git fetches it from origin
-// (Guard.fileLines). It also answers that blob.
+// bloblessPush is a push from a blobless clone (bloblessClone) of one commit that adds heldLine to
+// notes.md, which holds parent in the commit's parent; the clone's promisor, origin, also the
+// push's destination, holds that parent. The clone lacks the parent's notes.md, so the read of the
+// line the commit adds asks git for it, and git fetches it from origin (Guard.fileLines). It also
+// answers that blob.
 func bloblessPush(t *testing.T, parent string) (fixturegit.Runner, PushRequest, string) {
 	t.Helper()
+	fixture, repo, promisor, base, parentFile := bloblessClone(t, parent)
+	head := commitOver(t, fixture, repo, base, "notes.md", parent+heldLine, "a line for the runner")
+	return fixture, mainPush(repo, base, head, "origin", promisor), parentFile
+}
+
+// bloblessClone is repo, a blobless clone, holding no blob at all, of promisor, whose main is one
+// commit, base, of notes.md holding parent. The clone lacks that file, parentFile.
+func bloblessClone(t *testing.T, parent string) (fixture fixturegit.Runner, repo, promisor, base, parentFile string) {
+	t.Helper()
 	root := t.TempDir()
-	fixture := fixturegit.Isolated(t, t.TempDir())
-	seed, repo := filepath.Join(root, "seed"), filepath.Join(root, "repo")
+	fixture = fixturegit.Isolated(t, t.TempDir())
+	seed := filepath.Join(root, "seed")
+	repo = filepath.Join(root, "repo")
 	fixture.Run(root, fixturegit.InitWorkTree(seed, "main")...)
 	noAutoMaintenance(fixture, "git", seed)
-	base := commitHeldFile(t, fixture, seed, "notes.md", parent)
-	promisor := destinationAt(t, fixture, seed, "main")
+	base = commitHeldFile(t, fixture, seed, "notes.md", parent)
+	promisor = destinationAt(t, fixture, seed, "main")
 	fixture.Run(promisor, "git", "config", "uploadpack.allowFilter", "true")
 	fixture.Run(promisor, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
 	fixture.Run(root, "git", "clone", "--quiet", "--no-checkout", "--filter=blob:none", "file://"+promisor, repo)
 	noAutoMaintenance(fixture, "git", repo)
-	// The commit is made without a checkout, which would fetch the parent's file.
-	ours := filepath.Join(t.TempDir(), "notes.md")
-	if err := os.WriteFile(ours, []byte(parent+heldLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	blob := fixture.Run(repo, "git", "hash-object", "-w", ours)
-	tree := fixture.Run(repo, "sh", "-c", `printf '100644 blob %s\tnotes.md\n' "$1" | git mktree`, "_", blob)
-	head := fixture.Run(repo, "git", "commit-tree", tree, "-p", base, "-m", "a line for the runner")
-	parentFile := fixture.Run(repo, "git", "rev-parse", base+":notes.md")
+	parentFile = fixture.Run(repo, "git", "rev-parse", base+":notes.md")
 	if _, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, "git", "cat-file", "-e", parentFile); err == nil {
-		t.Fatalf("the clone holds the parent's notes.md, %s, so the read would fetch nothing", short(parentFile))
+		t.Fatalf("the clone holds the parent's notes.md, %s, so a read of it would fetch nothing", short(parentFile))
 	}
-	return fixture, mainPush(repo, base, head, "origin", promisor), parentFile
+	return fixture, repo, promisor, base, parentFile
 }
 
-// promisorThrough points the clone of req at bin/upload-pack as its promisor's upload-pack, a
+// commitOver is a commit in repo over base whose tree is one file, name, holding text. It is made
+// without a checkout, which would fetch base's files.
+func commitOver(t *testing.T, fixture fixturegit.Runner, repo, base, name, text, message string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blob := fixture.Run(repo, "git", "hash-object", "-w", file)
+	tree := fixture.Run(repo, "sh", "-c", `printf '100644 blob %s\t%s\n' "$1" "$2" | git mktree`, "_", blob, name)
+	return fixture.Run(repo, "git", "commit-tree", tree, "-p", base, "-m", message)
+}
+
+// promisorThrough points the clone in dir at bin/upload-pack as its promisor's upload-pack, a
 // script of body.
-func promisorThrough(t *testing.T, fixture fixturegit.Runner, req PushRequest, body string) {
+func promisorThrough(t *testing.T, fixture fixturegit.Runner, dir, body string) {
 	t.Helper()
 	bin := t.TempDir()
 	writeProgram(t, bin, "upload-pack", body)
-	fixture.Run(req.Dir, "git", "config", "remote.origin.uploadpack", shQuote(filepath.Join(bin, "upload-pack")))
+	fixture.Run(dir, "git", "config", "remote.origin.uploadpack", shQuote(filepath.Join(bin, "upload-pack")))
 }
 
-// uploadPack is the real git-upload-pack beside the fixture's git.
-func uploadPack(fixture fixturegit.Runner, req PushRequest) string {
-	return filepath.Join(fixture.Run(req.Dir, "git", "--exec-path"), "git-upload-pack")
+// uploadPack is the real git-upload-pack beside the fixture's git, as git in dir finds it.
+func uploadPack(fixture fixturegit.Runner, dir string) string {
+	return filepath.Join(fixture.Run(dir, "git", "--exec-path"), "git-upload-pack")
 }
 
 // In a blobless clone the read of what a push adds takes each file it lacks from the clone's
@@ -69,7 +84,7 @@ func TestAPushReadInABloblessCloneFetchesWhatItLacksFromItsPromisor(t *testing.T
 	t.Parallel()
 	fixture, req, parentFile := bloblessPush(t, "one\n")
 	log := filepath.Join(t.TempDir(), "upload-pack.log")
-	promisorThrough(t, fixture, req, "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack(fixture, req))+" \"$@\"\n")
+	promisorThrough(t, fixture, req.Dir, "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack(fixture, req.Dir))+" \"$@\"\n")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.stallBound = time.Minute
 	wantReport(t, guard.Push(bound(t), req), heldReport)
@@ -78,6 +93,38 @@ func TestAPushReadInABloblessCloneFetchesWhatItLacksFromItsPromisor(t *testing.T
 	}
 	if _, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(req.Dir, "git", "cat-file", "-e", parentFile); err != nil {
 		t.Errorf("the clone still lacks the parent's notes.md, %s, after the read: %v", short(parentFile), err)
+	}
+}
+
+// The read of a commit's identities, parents and message (Guard.commitFields) fetches no file in a
+// blobless clone. The commit moves notes.md, which the clone lacks, to moved.md and changes one of
+// its 400 lines: git show computes the commit's diff even with --no-patch, and its rename detection
+// would fetch notes.md to compare the two. The promisor's upload-pack runs through a recorder,
+// which no call reaches, and the clone still lacks notes.md after the read.
+func TestACommitsIdentityReadInABloblessCloneFetchesNoFile(t *testing.T) {
+	t.Parallel()
+	var text strings.Builder
+	for line := range 400 {
+		text.WriteString("line " + strconv.Itoa(line) + "\n")
+	}
+	fixture, repo, _, base, parentFile := bloblessClone(t, text.String())
+	moved := strings.Replace(text.String(), "line 7\n", "line seven\n", 1)
+	head := commitOver(t, fixture, repo, base, "moved.md", moved, "notes moved")
+	log := filepath.Join(t.TempDir(), "upload-pack.log")
+	promisorThrough(t, fixture, repo, "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack(fixture, repo))+" \"$@\"\n")
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	fields, err := guard.commitFields(bound(t), repo, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fields[3] != base || fields[4] != "notes moved\n" {
+		t.Errorf("the read answered the parents %q and the message %q, want %q and %q", fields[3], fields[4], base, "notes moved\n")
+	}
+	if calls := countLines(t, log); calls != 0 {
+		t.Errorf("the read ran the promisor's upload-pack %d times, want none: it fetched a file", calls)
+	}
+	if _, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, "git", "cat-file", "-e", parentFile); err == nil {
+		t.Errorf("the clone holds notes.md, %s, after the read, which fetched it", short(parentFile))
 	}
 }
 
@@ -101,8 +148,8 @@ func TestAPushReadWhosePromisorSendsSlowlyIsNotStopped(t *testing.T) {
 	}
 	fixture, req, _ := bloblessPush(t, parent.String())
 	times := filepath.Join(t.TempDir(), "times")
-	promisorThrough(t, fixture, req, "date +%s%N >> "+shQuote(times)+"\nexport LC_ALL=C\nexec 3>&1\n"+
-		shQuote(uploadPack(fixture, req))+" \"$@\" | while :; do\n"+
+	promisorThrough(t, fixture, req.Dir, "date +%s%N >> "+shQuote(times)+"\nexport LC_ALL=C\nexec 3>&1\n"+
+		shQuote(uploadPack(fixture, req.Dir))+" \"$@\" | while :; do\n"+
 		"\tsaid=$(dd bs=4096 count=1 2>&1 >&3)\n"+
 		"\tcase $said in \"0+0 records in\"*) break ;; esac\n"+
 		"\tsleep 1\n"+
@@ -144,7 +191,7 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 	// The stand-in takes git's request and never answers, as a promisor whose server hangs; its
 	// sleep is in the process group of the git the guard started, which a stop must end.
 	pids := filepath.Join(t.TempDir(), "sleep")
-	promisorThrough(t, fixture, req, "sleep 86400 &\necho $! >"+shQuote(pids)+"\nwait\n")
+	promisorThrough(t, fixture, req.Dir, "sleep 86400 &\necho $! >"+shQuote(pids)+"\nwait\n")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.stallBound = stall
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

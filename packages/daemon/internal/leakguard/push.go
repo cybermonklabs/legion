@@ -579,19 +579,9 @@ func zeroSHA(sha string) bool {
 // engine's path rules and a rule file's path-scoped allowlist read, and the path or the line as its
 // text; an added line carries the line of the file it is added at as its FirstLine.
 func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *blobBatch, emit func(Record) error) error {
-	// git writes the separator for itself, as %x00 in the format: an argument of this process's
-	// own holding a zero byte is a child that cannot be started at all. %P comes before the
-	// body, which is the one field that can hold a newline, so the parents are read without a
-	// second git.
-	const separator = "%x00"
-	out, err := g.git(ctx, dir, "show", "--no-patch", "--no-color",
-		"--format="+separator+"%an <%ae>"+separator+"%cn <%ce>"+separator+"%P"+separator+"%B"+separator, commit)
+	parts, err := g.commitFields(ctx, dir, commit)
 	if err != nil {
 		return err
-	}
-	parts := strings.Split(out, "\x00")
-	if len(parts) < 5 {
-		return fmt.Errorf("git show %s answered no identity, parents and message", short(commit))
 	}
 	object, err := batch.object(commit, "commit")
 	if err != nil {
@@ -625,6 +615,29 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 		return g.mergeLines(ctx, dir, commit, parents, emit)
 	}
 	return g.fileLines(ctx, dir, "commit", commit, len(parents), emit)
+}
+
+// commitFields is what git show formats of commit, split at the zero bytes it writes before and
+// after each field: the author's identity, the committer's, the parents and the message, at 1 to 4.
+// git show computes a commit's diff even with --no-patch, and in a partial clone the rename
+// detection of a commit that deletes a file and adds a like one fetches the deleted file from the
+// promisor to compare the two; the read needs no file, so it runs none (--no-renames).
+func (g *Guard) commitFields(ctx context.Context, dir, commit string) ([]string, error) {
+	// git writes the separator for itself, as %x00 in the format: an argument of this process's
+	// own holding a zero byte is a child that cannot be started at all. %P comes before the
+	// body, which is the one field that can hold a newline, so the parents are read without a
+	// second git.
+	const separator = "%x00"
+	out, err := g.git(ctx, dir, "show", "--no-patch", "--no-renames", "--no-color",
+		"--format="+separator+"%an <%ae>"+separator+"%cn <%ce>"+separator+"%P"+separator+"%B"+separator, commit)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(out, "\x00")
+	if len(parts) < 5 {
+		return nil, fmt.Errorf("git show %s answered no identity, parents and message", short(commit))
+	}
+	return parts, nil
 }
 
 // eachField hands each field of r that ends in delim to fn, delim included where it has one, as
