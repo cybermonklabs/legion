@@ -2801,3 +2801,35 @@ test("a field the consumer sources read of its own parent is in the declared rea
     });
   expect(undeclared).toEqual([]);
 });
+
+// What fetch rejects with when it got no answer from the daemon, as each runtime a session may run
+// under answers it: Bun 1.4 a TypeError, Bun 1.3 a plain Error whose code for a refused port is
+// `ConnectionRefused`, and for a name that does not resolve `ConnectionRefused` and
+// `FailedToOpenSocket` on alternate lookups (measured on Bun 1.4.4 and 1.3.14). A refusal or an
+// unresolved name reached no daemon; a reset may have reached it. Either way `claims/ready` asks
+// again.
+test.each([
+  ["Bun 1.4, refused", TypeError, "ECONNREFUSED", "refused"],
+  ["Bun 1.3, refused", Error, "ConnectionRefused", "refused"],
+  ["Bun 1.3, a name that did not resolve", Error, "FailedToOpenSocket", "refused"],
+  ["Bun 1.4, a name that did not resolve", TypeError, "ENOTFOUND", "refused"],
+  ["Bun 1.4, reset", TypeError, "ECONNRESET", "dropped"],
+  ["Bun 1.3, reset", Error, "ECONNRESET", "dropped"],
+] as const)(
+  "a fetch that got no answer from the daemon (%s) is read as unreachable and its ready asked again",
+  async (_, Thrown, code, reading) => {
+    const failed = Object.assign(new Thrown("Unable to connect"), { code });
+    expect(daemonUnreachable(failed)).toBe(reading);
+    let attempts = 0;
+    await callReadyWithRetry(
+      "claims/ready",
+      async () => {
+        attempts += 1;
+        if (attempts === 1) throw failed;
+      },
+      { log: () => undefined },
+      async () => undefined
+    );
+    expect(attempts).toBe(2);
+  }
+);
