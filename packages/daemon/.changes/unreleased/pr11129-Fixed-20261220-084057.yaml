@@ -6,8 +6,7 @@ body: >-
     fetch timed out and the change's task waited. Now only the read right before the move and the
     move itself snapshot, so a start whose working copy already stands at the branch takes no
     snapshot, and the start runs within `slow_command_timeout_seconds` (300 s by default), as the
-    adoption of a working copy does. The adoption reads the working copy once without a snapshot
-    and snapshots it only in its change.
+    adoption of a working copy does.
 time: 2026-12-20T08:40:57Z
 custom:
     Issue: pr11129

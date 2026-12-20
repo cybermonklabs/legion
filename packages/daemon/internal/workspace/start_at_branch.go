@@ -37,8 +37,13 @@ const refusedCommitsShown = 3
 //     them, before the fetch. leftBehindRevset subtracts mergedHead's ancestry, so the merged head —
 //     a squash merge's head, a commit the branch no longer reaches and no bookmark holds once a
 //     fetch has moved the branch off it — is not named as work left behind whatever a fetch did to
-//     the branch before this read. An edit no jj command has snapshotted yet is in neither read: it
-//     is in step 6's.
+//     the branch before this read. These reads see jj's recorded state alone, and so give up what a
+//     snapshotting command does before it reads: the workspace is colocated (a git worktree), so
+//     such a command takes in an edit no jj command has snapshotted yet, takes in a HEAD a git
+//     command moved since jj's last command (a new working copy on that commit), and refuses a
+//     working copy gone stale. None of the three is in these reads. A move still meets each before
+//     it runs: step 6's read snapshots, so it names an edit or a commit git made, both outside the
+//     ancestry of the parents read here, and fails on a stale working copy.
 //  2. It fetches bookmark and base from origin, with the environment jj runs in, which is the role's
 //     own, so the fetch uses the role's git credential as the role's own fetch does. A tracked local
 //     bookmark that did not move since its last push moves to origin's commit. A fetch moves
@@ -57,9 +62,11 @@ const refusedCommitsShown = 3
 //     so is a commit origin does not hold: a bookmark origin has no row of, which the fetch finds
 //     nothing of and still exits 0, and a local bookmark on another commit than origin's, a move
 //     never pushed.
-//  4. Where the working copy's one parent is already the bookmark's commit, it changes nothing. That
-//     is a fresh workspace, which provisioning starts at the bookmark, and a second call. Nothing
-//     moves, so nothing can be left behind, and such a start takes no snapshot.
+//  4. Where the working copy's one parent, as jj last recorded it, is already the bookmark's
+//     commit, it changes nothing. That is a fresh workspace, which provisioning starts at the
+//     bookmark, and a second call. Nothing moves, so nothing can be left behind, and such a start
+//     takes no snapshot: a HEAD git moved or a stale working copy since jj's last command is first
+//     seen by the next snapshotting command, the adoption's change.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
 //     the old working copy is no working copy, and the idle release and the pod update round count
 //     only work a working copy or a bookmark reaches (WorkRevset): they would no longer count that
