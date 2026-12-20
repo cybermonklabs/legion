@@ -5,6 +5,7 @@ import Cores.Workflow.ProgressKept
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.ProgressWrites
 import Cores.Workflow.ProgressHeldBlocked
+import Cores.Workflow.SettleHolds
 
 /-!
 # The close of a fact leaves a next move for each open task (INFRA-6532)

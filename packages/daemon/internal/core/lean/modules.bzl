@@ -1262,6 +1262,7 @@ MODULES = {
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWhole",
         "Cores.Workflow.ProgressWrites",
+        "Cores.Workflow.SettleHolds",
     ],
     "Cores.Workflow.ProgressEntry": [
         "Cores.Workflow.C5Frames",
