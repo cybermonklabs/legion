@@ -1761,6 +1761,20 @@ theorem noRerun {t : Task} {p : Int64} (h : phaseAt t ≠ Merging ∨ t.reruns =
   · exact h hm
   · rw [h] at hh; exact absurd hh (by simp)
 
+/-- **The entry's withdrawal leaves the task no held start.** `enterReady`'s owe path runs `mootAgentTask st t.id`
+first (`Step.lean:254`), whose waits are `st.s.agentWaiters.filter (·.task != t.id)` (`mootAgentTask_spec`); Go does
+the same, and `oweRerun` forgets the task's running agent before any stale step holds (`core/workflow/approval.go` at
+CoreDeletions-2's fa84a527). `RerunW` reads `w.task = u.id` first, so where no wait of the state names `u`, no wait is
+a held start of `u`'s stale step: the occupant the entry remembers names a task with none. -/
+theorem noRerunW_of_none {s : State} {u : Task} (h : ∀ w ∈ s.agentWaiters, w.task ≠ u.id) :
+    ∀ w ∈ s.agentWaiters, ¬ (MergeRerunAt u w.place ∧ RerunW s u w.place w) :=
+  fun w hw hc => h w hw hc.2.1
+
+/-- No wait of a list filtered of a task's names that task. -/
+theorem none_of_filter {ws : List AgentWaiter} {u : Task} :
+    ∀ w ∈ ws.filter (·.task != u.id), w.task ≠ u.id := fun w hw =>
+  by simpa using (List.mem_filter.mp hw).2
+
 /-- A verifying or done task that waits for nothing carries what it must. -/
 theorem carried_finished {s : State} {t : Task} (hst : t.state = TaskVerifying ∨ t.state = TaskDone)
     (hw : t.wait = "") : Carried s t := by
@@ -2071,7 +2085,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason }
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
-        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep, noRerunW_of_none (by exact none_of_filter)⟩⟩) n
       split
       · exact emit_keeps hR _
       · exact hR
