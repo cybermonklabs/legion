@@ -271,12 +271,12 @@ func canonicalRefusal(words, command []string, usage string) string {
 }
 
 // footer is the Legion footer of a comment or review the agent posts in answer to question with
-// call seq: the agent's session and phase, which the daemon's review intake reads
-// (intake.PullRequestReview.LegionSession); for a review, head, the head the agent's recorded
-// round read (Agent.Head), which a review App's review decides a round by
-// (intake.PullRequestReview.LegionHead), and "" for a comment, whose footer names none; and the
-// answer key, <question>.<seq>, by which a restart finds it (Lookup). json.Marshal escapes `>`,
-// so nothing in it ends the comment early.
+// call seq: the agent's session and phase, which name the writer to a person reading the thread;
+// for a review, head, the head the agent's recorded round read (Agent.Head), and "" for a comment,
+// whose footer names none; and the answer key, <question>.<seq>, by which a restart finds it
+// (Lookup). The daemon reads neither the session nor the head from a footer: it records whose
+// review it is, and at which head, where the review is submitted. json.Marshal escapes `>`, so
+// nothing in it ends the comment early.
 func footer(agent Agent, question string, seq int, head string) string {
 	encoded, err := json.Marshal(struct {
 		Session string `json:"session"`
@@ -818,7 +818,7 @@ const reviewNamesNoPullRequest = "the gh tool reads the head of the pull request
 // on, whether it submits one at all, and the reason it is refused before anything runs, "" for
 // none. A review is any `pr review` (--approve, --request-changes or --comment, bare or with a
 // body), a gh api POST creating or submitting one (apiReviewCreate), and a gh api PUT replacing a
-// submitted one's body (apiReviewBody), whose last footer is the one the review intake reads; a
+// submitted one's body (apiReviewBody), whose last footer names the review's head; a
 // call asking for help submits nothing, and neither does a form parseArgs cannot read, which
 // withFooter refuses. A review's dismissal and every comment are no review.
 //
@@ -854,7 +854,6 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	}
 	if head == "" {
 		return pullRequest{}, true, "your record names no head your round read (your role's phases row records no commit it completed against), " +
-			"and a review decides a round only when its footer names the head it read and that head is the pull request's current one, " +
 			"so a review from here would decide nothing and is not submitted. The round waits for the reviewer itself; answer with that."
 	}
 	if key == "pr review" {
@@ -890,8 +889,8 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 var apiReviewCreate = regexp.MustCompile(`^repos/([^/]+/[^/]+)/pulls/([^/]+)/reviews(?:/[^/]+/events)?$`)
 
 // apiReviewBody is a gh api endpoint that replaces a submitted review's body with a PUT: the body
-// the review intake reads the review's last Legion footer from, so the head its earlier footer
-// named is lost unless the new body names one. $1 is the pull request's repository, $2 its number.
+// whose last Legion footer names the review's head, so the head its earlier footer named is lost
+// unless the new body names one. $1 is the pull request's repository, $2 its number.
 var apiReviewBody = regexp.MustCompile(`^repos/([^/]+/[^/]+)/pulls/([^/]+)/reviews/[^/]+$`)
 
 // graphQLMutation finds a mutation operation in a GraphQL document.

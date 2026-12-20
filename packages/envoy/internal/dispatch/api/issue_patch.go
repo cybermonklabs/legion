@@ -164,6 +164,9 @@ type issueWriteCall struct {
 	// step is what the write of one step of a status change (status_change.go) or of R25's fix
 	// (parent_status_fix.go) carries beside the PATCH's fields, or nil for a PATCH.
 	step *issueWriteCallStep
+	// outageEnd binds the dedicated outage close's effect and recovery to this standard issue
+	// write. It is nil for every ordinary status write.
+	outageEnd *outageEndWrite
 	// writeID is the UUID of a marked status write (POST /api/v2/issues/{key}/status-writes),
 	// which writeIssue stores on the write's own issue event (model.IssueEventPayload.WriteID) and
 	// on no other event it appends: not on the asks' events of a close or a reopen, nor on the
@@ -575,7 +578,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if hold, err = s.patchHold(ctx, pool, call, targets, parentKey, p0, dependencyWrite); err != nil {
 			return issueWriteResult{}, err
 		}
-		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, hold.steps...)
+		steps := hold.steps
+		if call.outageEnd != nil {
+			// The outage's project owner, which its close locks (outageEndWrite.prepare), is held
+			// first, as a create takes the project's lock before an issue's.
+			steps = append([]store.HoldStep{store.HoldOwners(store.ProjectOwner(call.outageEnd.project))}, steps...)
+		}
+		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, steps...)
 		if err == nil {
 			break
 		}
@@ -595,6 +604,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	defer hold.reserved.Release()
 	defer tx.Rollback(ctx)
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return issueWriteResult{}, err
+			}
+			return issueWriteResult{}, nil
+		}
+	}
 	if name != "" {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
@@ -1083,6 +1104,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if !changed {
+		if call.outageEnd != nil {
+			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+				return call.outageEnd.queue(ctx, b)
+			}); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 		// Nothing was written, so the row the advice read is the stored one.
 		if err := ledger.Commit(ctx); err != nil {
 			return issueWriteResult{}, err
@@ -1403,6 +1431,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}); err != nil {
 				return issueWriteResult{}, err
 			}
+		}
+	}
+	if call.outageEnd != nil {
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+			return call.outageEnd.queue(ctx, b)
+		}); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {

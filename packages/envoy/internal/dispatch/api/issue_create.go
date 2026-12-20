@@ -88,11 +88,22 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createIssueFrom(w, r, input)
+	s.createIssueFrom(w, r, input, nil)
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read.
-func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
+// outageCreate is supplied only by the authenticated server-internal outage route.
+// After queues its mapping and effect with the new issue in the ledger transaction.
+type outageCreate struct {
+	Item    int64
+	Comment string
+	Before  func(context.Context, pgx.Tx) (bool, error)
+	Retry   func()
+	After   func(b *store.WriteBatch, key, assignee string) error
+}
+
+// createIssueFrom is the create both versions of POST issues make of the body each has read, with
+// outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -102,8 +113,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
+	if outage == nil {
+		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
 		return
 	}
 	actor := caller.actor
@@ -258,9 +275,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// Check after answering an external ref Dispatch already imported, which makes
 	// no new issue and changes no priority, and before the near-copy gate, which writes a
 	// near_copy_checks row at its 409, and before everything else the create writes.
-	if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if outage == nil {
+		if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// A create that inherits P0 also permits the parent's architect. Ask first on the
 	// pool, before the near-copy gate; only the check in the transaction grants authority.
@@ -322,7 +341,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
-	if input.External == "" {
+	if outage == nil && input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
 			chain, err := refs.IssueAncestors(r.Context(), s.deps.Store.Pool, parentKey)
@@ -368,6 +387,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// decision above are made once. A busy rank attempt must unwind its entire ledger and
 	// transaction before waiting. Derived assignee state belongs to that attempt too.
 	rankKey := store.IssueRankKey(input.Project)
+	var heldOwner *store.Owner
 	for {
 		rankBusy := func() bool {
 			assignee := assignee
@@ -381,10 +401,28 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			parentProject, parentAssignee := begun.parentProject, begun.parentAssignee
 			number, artifactID := begun.number, begun.artifactID
 			boardParent := ""
-			p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return false
+			if outage != nil {
+				retry, err := outage.Before(r.Context(), tx)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return false
+				}
+				if retry {
+					if err := rollbackOnItsOwnContext(r.Context(), tx); err != nil {
+						s.writeHandlerError(w, r, err)
+						return false
+					}
+					outage.Retry()
+					return false
+				}
+			}
+			var p0Role string
+			if outage == nil {
+				p0Role, err = refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return false
+				}
 			}
 			if parentKey != "" {
 				// The p0 check of a new issue with no priority under a P0 parent again, under the
@@ -514,7 +552,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			// The project's stored default is the chain's last step, and this update already holds the
 			// project row: the decision moves below it so the create takes no round trip and no lock of
 			// its own for it.
-			if assignee == nil && !input.Unassigned {
+			switch {
+			case outage != nil:
+				// The outage issue goes to the project's default as this transaction read it, under the
+				// project lock; the column is not null and never empty (20261111210103).
+				assignee = &projectDefaultAssignee
+			case assignee == nil && !input.Unassigned:
 				assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 			}
 			// The rank lock where the create takes it, tried rather than waited for inside the
@@ -664,6 +707,29 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return false
 			}
+			var outageComment *model.Event
+			if outage != nil {
+				// A write that names an issue holds its key's owner lock before it reads whether the
+				// issue exists, so a status write or a comment naming this key while the create runs
+				// holds it: it is tried here, and a holder sends the attempt back to wait for it outside
+				// any transaction (below) and begin again.
+				try, err := store.TryOwnerLocks(r.Context(), tx, store.IssueOwner(key))
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return false
+				}
+				if len(try.Taken) == 0 {
+					held := store.IssueOwner(key)
+					heldOwner = &held
+					_ = rollbackOnItsOwnContext(r.Context(), tx)
+					return true
+				}
+				outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return false
+				}
+			}
 			nearCopyRecord.issue = key
 			// A near copy let in because its refusal's row could not be confirmed (recordInTx) writes its
 			// row in this transaction, under the id the refusal used: the create and the row that replaces
@@ -680,6 +746,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 					return false
 				}
 			}
+			if outage != nil {
+				if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+					return outage.After(b, key, projectDefaultAssignee)
+				}); err != nil {
+					s.writeHandlerError(w, r, err)
+					return false
+				}
+			}
 			if err := ledger.Commit(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
 				return false
@@ -689,6 +763,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			// transaction is durable.
 			s.deps.Docs.ScheduleSettlement(artifactID)
 			s.publish(r.Context(), *event)
+			if outageComment != nil {
+				s.publish(r.Context(), *outageComment)
+			}
+			if outage != nil {
+				WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+				return false
+			}
 			if !recordInTx {
 				s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 			}
@@ -715,7 +796,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 		// The wait for the rank lock, outside any transaction: the hold takes it and gives it back
 		// at once, rolled back on a context of its own, and the create begins its attempt again.
-		tx, err := s.beginHolding(r.Context(), store.HoldKeys(rankKey))
+		wait := store.HoldKeys(rankKey)
+		if heldOwner != nil {
+			wait, heldOwner = store.HoldOwners(*heldOwner), nil
+		}
+		tx, err := s.beginHolding(r.Context(), wait)
 		if err == nil {
 			err = rollbackOnItsOwnContext(r.Context(), tx)
 		}
