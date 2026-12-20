@@ -12,6 +12,9 @@
 //     (WorkflowJobAckHandler, effect ci_job_ack), so they are not parked.
 //   - record.go reads a head's record (Read): its runs, whether the record knows the head, and the
 //     gaps that keep a name from reading as passed (Head.Missing, Head.Touched).
+//   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
+//     required check judged as GitHub's required check judges it, every other name by the
+//     selection (cichecks.Select), and a name a gap touches unread.
 //
 // Every row keeps the facts the repair reads its due times from (first_stored_at, the delivery and
 // message times, the newest read's time, status and phase), and the stream position of the message

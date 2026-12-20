@@ -8,16 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// GET /api/v1/ci-reconcile/passes. What a pass records and how a row with no end time is read
-// are the cireconcile package's own tests (internal/dispatch/cireconcile/passes_test.go); these
-// are the route: what it answers, in what order, how far back, and to whom.
+// GET /api/v1/ci-reconcile/passes: what it answers, in what order, how far back and to whom, and
+// how it reads a row with no end time (recentCIPasses). Each test writes the rows directly, as a
+// build that runs the CI reconcile pass writes them.
 
 // openCIPass writes the row a pass writes when it starts, started the given time ago and never
 // ended, and answers its id: what a pass still running leaves, and what a process killed in the
@@ -146,7 +145,7 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 	t.Helper()
 	// The lease pool is handed out as reservations, one per caller that can be inside a lease
 	// statement at the same moment (`store.LeaseCallers`), so this hold takes a name of its own
-	// as the server's CI reconcile loop does.
+	// as a CI reconcile loop does.
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("the lease pool: %v", err)
@@ -160,7 +159,7 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		duty.Exclusive(t.Context(), nil, leases, cireconcile.Lease, time.Time{}, 0, func(context.Context) {
+		duty.Exclusive(t.Context(), nil, leases, ciReconcileLease, time.Time{}, 0, func(context.Context) {
 			close(held)
 			<-let
 		})
@@ -191,8 +190,8 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	if len(passes) != 1 || passes[0].ID != running {
 		t.Fatalf("the route answered %+v, want the one open pass %d", passes, running)
 	}
-	if passes[0].State != string(cireconcile.PassStateRunning) {
-		t.Fatalf("the open pass reads %q, want %q", passes[0].State, cireconcile.PassStateRunning)
+	if passes[0].State != string(ciPassRunning) {
+		t.Fatalf("the open pass reads %q, want %q", passes[0].State, ciPassRunning)
 	}
 	if passes[0].Counts != nil {
 		t.Errorf("a running pass carries counts %+v, want none", passes[0].Counts)
@@ -202,7 +201,7 @@ func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 // The same open row, the newest there is, of a process that has stopped heartbeating, with the
 // lease still held by a session the database has not reaped: it reads as a pass that ended
 // without completing. Only the heartbeat can decide this one, and the route decides nothing of
-// its own -- this is the cireconcile rule reaching a caller through HTTP. The server's live window
+// its own -- this is recentCIPasses' rule reaching a caller through HTTP. The server's live window
 // is a second (testServerOptions' processLiveWindow), shorter than the heartbeat's five seconds.
 func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T) {
 	t.Parallel()
@@ -220,9 +219,64 @@ func TestCIReconcilePassesShowsAKilledPassAsEndedWithoutCompleting(t *testing.T)
 	if len(passes) != 1 || passes[0].ID != killed {
 		t.Fatalf("the route answered %+v, want the one open pass %d", passes, killed)
 	}
-	if passes[0].State != string(cireconcile.PassStateAbandoned) {
+	if passes[0].State != string(ciPassAbandoned) {
 		t.Fatalf("the killed pass reads %q, want %q: its heartbeat is 5s old and the live window is %s",
-			passes[0].State, cireconcile.PassStateAbandoned, liveWindow)
+			passes[0].State, ciPassAbandoned, liveWindow)
+	}
+}
+
+// An open pass a newer pass has overtaken reads as ended without completing, though its process is
+// live and the lease is held: one process runs one pass at a time and the lease keeps the
+// processes to one pass between them, so only the newest row can be a pass still running. The
+// newer row, of another live process under the same lease, is the control: it reads running.
+func TestCIReconcilePassesReadsAnOvertakenOpenPassAsEndedWithoutCompleting(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
+	overtaken := openCIPass(t, database, seedServerProcess(t, database, 0), 2*time.Minute)
+	running := openCIPass(t, database, seedServerProcess(t, database, 0), time.Minute)
+	holdCIReconcileLease(t, database)
+
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	passes := decodeBody[[]ciPassView](t, response)
+	if len(passes) != 2 || passes[0].ID != running || passes[1].ID != overtaken {
+		t.Fatalf("the route answered %+v, want the running pass %d, then the overtaken pass %d", passes, running, overtaken)
+	}
+	if passes[0].State != string(ciPassRunning) || passes[1].State != string(ciPassAbandoned) {
+		t.Fatalf("the passes read %q then %q, want %q then %q", passes[0].State, passes[1].State, ciPassRunning, ciPassAbandoned)
+	}
+}
+
+// The rows outlive the process that wrote them: a process deletes its registry row when its drain
+// ends, and the route still answers its passes. An ended pass answers the outcome and counts it
+// recorded, and an open one, though it is the newest row and the lease is held, reads as ended
+// without completing, since a process the registry no longer holds runs nothing.
+func TestCIReconcilePassesReadsThePassesOfAProcessThatLeftTheRegistry(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})
+	gone := seedServerProcess(t, database, 0)
+	ended := endedCIPass(t, database, gone, 2*time.Hour, "complete")
+	open := openCIPass(t, database, gone, time.Minute)
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, gone); err != nil {
+		t.Fatalf("deregister %s: %v", gone, err)
+	}
+	holdCIReconcileLease(t, database)
+
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/ci-reconcile/passes", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	passes := decodeBody[[]ciPassView](t, response)
+	if len(passes) != 2 || passes[0].ID != open || passes[1].ID != ended {
+		t.Fatalf("the route answered %+v, want the open pass %d, then the ended pass %d", passes, open, ended)
+	}
+	if passes[0].State != string(ciPassAbandoned) {
+		t.Errorf("the open pass of a deregistered process reads %q, want %q", passes[0].State, ciPassAbandoned)
+	}
+	if passes[1].Instance != gone || passes[1].State != "complete" || passes[1].Counts == nil {
+		t.Errorf("the ended pass of a deregistered process reads %+v, want instance %s, complete, with its counts", passes[1], gone)
 	}
 }
 

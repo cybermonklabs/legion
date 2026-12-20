@@ -84,8 +84,8 @@ const leaseHeld = `
 
 // LeaseHeld reports whether some session of the database holds name's lease right now. It is the
 // read a diagnostic makes of a loop that holds its lease for as long as its pass runs: the CI
-// reconcile's record of its passes reads a row with no end time as a pass still running only
-// while this answers true, among other things (cireconcile.RecentPasses).
+// reconcile passes routes read a row with no end time as a pass still running only while this
+// answers true, among other things (api's recentCIPasses).
 //
 // It is a snapshot and never a guard. The lease can be taken or given back the moment after the
 // read, and nothing here reserves it: a caller that needs the lease takes it with Exclusive,

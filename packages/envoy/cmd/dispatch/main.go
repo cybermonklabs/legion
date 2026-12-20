@@ -37,11 +37,9 @@ func runDispatch(startup *startupState) {
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
-	closeWatch, ok := startup.buildAppContext()
-	if !ok {
+	if !startup.buildAppContext() {
 		return
 	}
-	defer closeWatch()
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
