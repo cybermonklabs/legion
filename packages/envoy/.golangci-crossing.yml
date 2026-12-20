@@ -12,8 +12,7 @@
 #
 # `go run ./cmd/dispatch-modules write` makes its three depguard rules between the "Module rules"
 # markers, from the module notes, the trees that are Dispatch's code whatever a note claims inside
-# them (every path of the root module's R11, and the trees that move with Dispatch though no note
-# claims them yet: dispatchTrees in cmd/dispatch-modules/crossing.go) and the shared kits
+# them (dispatchTrees in cmd/dispatch-modules/crossing.go) and the shared kits
 # (cmd/dispatch-modules/shared-kits.txt):
 #
 #   - dispatch-reaches-envoy-through-public-packages: a file of Dispatch's code imports no package
@@ -26,12 +25,10 @@
 # cmd/dispatch-modules/crossing.txt: the importing file's path and the text of one import's refusal
 # by one rule, so any other refused import in that file is still a finding. Both lists only shrink:
 # `check` fails on a line whose import no longer stands and on a kit that no file of Dispatch's
-# code imports, and `check --base` on a line or a kit that the base does not hold, but for one
-# that a carried map rewrites: a move map that the head adds, that names the list among its
-# non_go_targets, and that moves the line's importing file or imported package (a file_rename, a
-# go_decl_extract or a file_split) or renames the kit (a file_rename). `check` also fails where
-# the committed sections decide otherwise than write's, so change a note or a list and run write
-# rather than edit those sections.
+# code imports, and `check --base` on a line or a kit that the base does not hold, but for a
+# carried map's rewrite (shrinkOnly in cmd/dispatch-modules/shrink.go says which). `check` also
+# fails where the committed sections decide otherwise than write's, so change a note or a list and
+# run write rather than edit those sections.
 #
 # These rules are a file of their own because they read test files: run.tests is true here alone,
 # so the module rules and the forbidigo rule of .golangci-boundaries.yml keep their settings. No

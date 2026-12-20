@@ -21,12 +21,12 @@ import (
 const internalDir = tables.EnvoyTree + "/internal"
 
 // dispatchTrees are the trees under packages/envoy that are Dispatch's code whatever a note claims
-// inside them: every path of the root module's R11, and the rows of the spec's table "Envoy's
-// imports of Dispatch" that move with Dispatch (the code-rule analyzers and the test helpers only
-// Dispatch's code imports). Reading the table's rows as Dispatch's before a note claims them keeps
-// that claim from turning their imports into new crossing lines, which the shrink-only list would
-// refuse. The crossing rules read each that exists as Dispatch's, and its packages under internal/
-// as Dispatch's packages.
+// inside them: Dispatch's server, its commands and libraries, and the load test, which move to
+// dispatch/ whole; and the code-rule analyzers and the test helpers only Dispatch's code imports,
+// which move with it though no note claims them yet. Reading those as Dispatch's before a note
+// claims them keeps that claim from turning their imports into new crossing lines, which the
+// shrink-only list would refuse. The crossing rules read each that exists as Dispatch's, and its
+// packages under internal/ as Dispatch's packages.
 var dispatchTrees = []string{
 	"internal/dispatch", "cmd/dispatch", "cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"cmd/merge-window", "cmd/merge-window-replay", "cmd/ci-report", "dispatchblocks", "dispatchbody", "steprecord", "subjectforms",

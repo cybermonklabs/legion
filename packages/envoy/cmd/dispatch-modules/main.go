@@ -24,10 +24,8 @@
 // them, whatever its build constraint. It prints a warning, which leaves its status as it is, for
 // what a move leaves and the next write drops. check --exact also fails where a byte of a
 // generated section, of the list or of a sorted list differs from write's. --base also fails on a
-// line of the crossing list or a kit name that the base commit's list does not hold, but for one
-// that a carried map rewrites: a move map that the head's registry adds, that names the list among
-// its non_go_targets, and that moves the line's importing file or imported package (a file_rename,
-// a go_decl_extract or a file_split) or renames the kit (a file_rename).
+// line of the crossing list or a kit name that the base commit's list does not hold, but for a
+// carried map's rewrite (shrinkOnly says which).
 //
 // patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
 // ... wildcard loads, in the list's order: the lint's input.

@@ -15,15 +15,16 @@ import (
 const movesRegistry = "tools/moves/registry"
 
 // shrinkOnly is check --base's rule: the crossing list and the kit list only shrink against the
-// base, the commit base names. A line of the crossing list passes where the base's list holds a line
-// of the same importer, import and rule, whatever its remover, and a kit where the base's list names
-// it. A line or a kit that the base lacks passes only where a carried map rewrites it: a move map
-// that the head's registry holds and the base's does not, and that names the list among its
-// non_go_targets. Such maps rewrite a base line to a head line of the same rule and remover whose
-// importer, imported package or both they move (movesFile, movesPackage), and a base kit to the
-// name that a file_rename pair moves it to. Where the base holds no such list, the list is new and
-// refuses nothing. It reads the base and the base's registry with git, and the head's maps from the
-// checkout.
+// base, the commit base names. A line of the crossing list passes where the base's list holds a
+// line of the same importer, import and rule, whatever its remover, and a kit where the base's list
+// names it. A line or a kit that the base lacks passes only where a carried map rewrites it: a move
+// map that the head's registry holds and the base's does not, and that names the list among its
+// non_go_targets by the list's own path (a directory or a glob there names no list here, so such a
+// map exempts nothing). Such maps rewrite a base line to a head line of the same rule and remover
+// whose importer, imported package or both they move (movesFile, movesPackage), and a base kit to
+// the name that a file_rename pair moves it to. Where the base holds no such list, the list is new
+// and refuses nothing. It reads the base and the base's registry with git, and the head's maps from
+// the checkout.
 func (c *checker) shrinkOnly(set *tables.Set, m *model, base string) {
 	if _, err := c.git("rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}"); err != nil {
 		c.fail("--base %s names no commit of the checkout: %v", base, err)

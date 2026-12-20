@@ -25,7 +25,7 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 		want, absent []string
 	}{
 		// tables refuses a claimed directory or Go file whose name starts with _, so these cases sit in
-		// trees no claim holds: R11's cmd/spec-check, which is Dispatch's code, and cmd/listener.
+		// trees no claim holds: cmd/spec-check, which is Dispatch's code, and cmd/listener.
 		{name: "a Dispatch file in a directory whose name starts with _ imports one of Envoy's packages",
 			files: map[string]string{tables.EnvoyTree + "/cmd/spec-check/_x/x.go": "package x\n\nimport _ \"" + own("internal/bus") + "\"\n"},
 			want:  []string{noLine("cmd/spec-check/_x/x.go", "internal/bus", reachesRule)}},
@@ -34,7 +34,7 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 			want:  []string{noLine("cmd/listener/_x/x.go", "internal/dispatch/asks", stayRule)}},
 		{name: "a Dispatch file whose name starts with _, which Go leaves out, imports one of Envoy's packages",
 			files: map[string]string{tables.EnvoyTree + "/cmd/spec-check/_x.go": "package main\n\nimport _ \"" + own("internal/bus") + "\"\n"}},
-		{name: "a file of subjectforms, which root R11 names though no note claims it, imports one of Envoy's packages",
+		{name: "a file of subjectforms, Dispatch's library though no note claims it, imports one of Envoy's packages",
 			files: map[string]string{tables.EnvoyTree + "/subjectforms/subjectforms.go": "package subjectforms\n\nimport _ \"" + own("internal/bus") + "\"\n"},
 			want:  []string{noLine("subjectforms/subjectforms.go", "internal/bus", reachesRule)}},
 		{name: "a test file of a test-only package under internal/dispatch that no note claims imports one of Envoy's packages",
@@ -55,7 +55,7 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 		{name: "a claimed test file beside a package no module holds imports one of Envoy's packages",
 			imports: map[string]string{tables.EnvoyTree + "/internal/weborigin/dispatch_one_test.go": "internal/bus"},
 			want:    []string{noLine("internal/weborigin/dispatch_one_test.go", "internal/bus", reachesRule)}},
-		{name: "a command of R11's list imports one of Envoy's packages",
+		{name: "a command of Dispatch's that no note claims imports one of Envoy's packages",
 			imports: map[string]string{tables.EnvoyTree + "/cmd/spec-check/main.go": "internal/bus"},
 			want:    []string{noLine("cmd/spec-check/main.go", "internal/bus", reachesRule)}},
 		{name: "a Dispatch test file imports one of Cipher's packages",
@@ -68,11 +68,11 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 			imports: map[string]string{dispatchDir + "/asks/asks_test.go": "internal/clock"}},
 		{name: "a test file of the code that stays imports one of Envoy's packages",
 			imports: map[string]string{tables.EnvoyTree + "/cmd/listener/main_test.go": "internal/bus"}},
-		{name: "a file of internal/lint, Dispatch's by the spec's table, imports a Dispatch package",
+		{name: "a file of internal/lint, Dispatch's though no note claims it, imports a Dispatch package",
 			imports: map[string]string{tables.EnvoyTree + "/internal/lint/zz/zz.go": "internal/dispatch/text"}},
 		{name: "a Dispatch test file imports a package of internal/lint",
 			imports: map[string]string{dispatchDir + "/asks/asks_test.go": "internal/lint/zz"}},
-		{name: "a file of cmd/code-rules, Dispatch's by the spec's table, imports one of Envoy's packages",
+		{name: "a file of cmd/code-rules, Dispatch's though no note claims it, imports one of Envoy's packages",
 			imports: map[string]string{tables.EnvoyTree + "/cmd/code-rules/main.go": "internal/bus"},
 			want:    []string{noLine("cmd/code-rules/main.go", "internal/bus", reachesRule)}},
 		{name: "a test file of the code that stays imports a package of internal/lint",

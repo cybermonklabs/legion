@@ -200,7 +200,7 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		dispatchDir + "/usecases/group/op/op.go": "package op\n\n" + imports("github.com/jackc/pgx/v5", d("usecases/other"), d("asks"), d("model")),
 		dispatchDir + "/usecases/other/other.go": "package other\n\n" + imports(d("usecases/group/op"), d("text")),
 		// A test file of a package no module holds and the module infra, both of the code that stays,
-		// and a command of R11's list, which is Dispatch's.
+		// and a command of Dispatch's that no note claims.
 		tables.EnvoyTree + "/internal/pglisten/pglisten_test.go": "package pglisten\n\n" + imports(d("text"), d("outbox/outboxtest"), own("dispatchwire"), own("internal/clock")),
 		tables.EnvoyTree + "/cmd/spec-check/main.go":             "package main\n\n" + imports(own("internal/pglisten"), own("internal/cipher/oauthwire"), d("text")),
 		tables.EnvoyTree + "/infra/go.mod":                       "module " + fixtureMod + "/infra\n\ngo 1.26\n",

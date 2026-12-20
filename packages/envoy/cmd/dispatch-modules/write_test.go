@@ -476,7 +476,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 }
 
 // crossingRepo is the fixture of the crossing rules: lib and asks, asks with a claim of test files
-// alone beside a package no module holds; a command of R11's list; a kit, which asks' clock.go
+// alone beside a package no module holds; a command of Dispatch's that no note claims; a kit, which asks' clock.go
 // imports; Envoy's bus; one of Cipher's packages; a command of the code that stays, with a test
 // file; and the module infra. Each other Go file imports the package that imports names for it, and
 // lists are written over the fixture's. lib claims cmd/dispatch, so that ./cmd/dispatch/..., which

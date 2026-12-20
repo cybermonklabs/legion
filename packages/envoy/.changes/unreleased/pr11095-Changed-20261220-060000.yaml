@@ -4,8 +4,8 @@ body: |-
   packages/envoy in both directions, test files and infra/ included, with a lint file of its own,
   .golangci-crossing.yml, which runs with test files loaded for each module, for linux/arm64 and
   darwin/arm64, under each tag set of go_build_tags.py. dispatch-modules write generates its three
-  rules from the module notes, every path of the root module's R11, whole, the trees that are
-  Dispatch's code though no note claims them yet, and the shared kits of
+  rules from the module notes, the trees that are Dispatch's code whatever a note claims inside
+  them, and the shared kits of
   cmd/dispatch-modules/shared-kits.txt; each crossing import that stands is
   a line of cmd/dispatch-modules/crossing.txt, one for each importing file and imported package,
   naming its remover. check reads every Go file's imports whatever its build constraint, and
