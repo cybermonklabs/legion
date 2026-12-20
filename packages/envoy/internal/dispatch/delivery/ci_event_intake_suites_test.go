@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -38,25 +39,25 @@ func TestCheckSuiteAndWorkflowRunMessagesParkedBeforeThisBuildAreAppliedOnce(t *
 	testwait.Until(t, "the parked suite and workflow run to be replayed", func() (int, bool) {
 		return r.parkedCount(""), r.parkedCount("") == 0
 	})
-	position := func(query string) (int64, int64) {
+	position := func(query string) (int64, int64, time.Time) {
 		t.Helper()
 		var seq, stored int64
-		var first any
+		var first time.Time
 		if err := r.pool.QueryRow(context.Background(), query).Scan(&seq, &stored, &first); err != nil {
 			t.Fatalf("%s: %v", query, err)
 		}
-		return seq, stored
+		return seq, stored, first
 	}
 	suiteQuery := `select stream_seq, stream_epoch, first_stored_at from ci_check_suites where check_suite_id = 77`
-	if seq, stored := position(suiteQuery); seq != 3 || stored != epoch {
-		t.Errorf("the replayed suite sits at (%d, %d), want the parked message's (%d, 3)", stored, seq, epoch)
+	if seq, stored, first := position(suiteQuery); seq != 3 || stored != epoch || !first.Equal(parkedPublished(3)) {
+		t.Errorf("the replayed suite sits at (%d, %d) first stored %s, want the parked message's (%d, 3) and %s", stored, seq, first, epoch, parkedPublished(3))
 	}
-	if seq, stored := position(`select stream_seq, stream_epoch, first_stored_at from ci_workflow_runs where run_id = 88 and run_attempt = 1`); seq != 4 || stored != epoch {
-		t.Errorf("the replayed attempt sits at (%d, %d), want the parked message's (%d, 4)", stored, seq, epoch)
+	if seq, stored, first := position(`select stream_seq, stream_epoch, first_stored_at from ci_workflow_runs where run_id = 88 and run_attempt = 1`); seq != 4 || stored != epoch || !first.Equal(parkedPublished(4)) {
+		t.Errorf("the replayed attempt sits at (%d, %d) first stored %s, want the parked message's (%d, 4) and %s", stored, seq, first, epoch, parkedPublished(4))
 	}
 	again := r.publish(suite)
 	r.awaitAckFloor(again)
-	if seq, _ := position(suiteQuery); seq != 3 {
+	if seq, _, _ := position(suiteQuery); seq != 3 {
 		t.Errorf("a copy of the replayed suite delivery moved its row to sequence %d, want it refused as applied, at 3", seq)
 	}
 	var claims int

@@ -608,7 +608,7 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 // The build registers the check_run handler (effect ci_check_run, version 1), the check_suite and
 // workflow_run handlers (ci_check_suite and ci_workflow_run, version 1) and the workflow_job
 // acknowledgement (effect ci_job_ack), whose apply writes nothing: it takes no transaction at all.
-func TestTheBuildRegistersTheCheckRunAndWorkflowJobHandlers(t *testing.T) {
+func TestTheBuildRegistersEachCIHandler(t *testing.T) {
 	t.Parallel()
 	for _, want := range []Handler{CheckRunHandler(), CheckSuiteHandler(), WorkflowRunHandler(), WorkflowJobAckHandler()} {
 		handlers := Default().Handlers(want.Kind)

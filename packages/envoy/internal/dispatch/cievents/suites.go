@@ -38,7 +38,8 @@ func init() { Register(CheckSuiteHandler()) }
 //   - A marker stores the suite body_omitted; a read answer with a body begun after the marker
 //     clears it. GitHub's 404 or 410 to the suite's own read marks it gone; a delivery or a 200
 //     answer clears it.
-//   - Every message writes the suite's facts as the check_run handler does (rowFacts).
+//   - Every message writes the suite's facts by facts.go's rules (laneFacts, rowFacts), the rules
+//     the check_run handler keeps in a copy of its own in runs.go.
 func CheckSuiteHandler() Handler {
 	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 1, Apply: applyCheckSuite, Lock: lockCheckSuites}
 }

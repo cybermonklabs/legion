@@ -17,8 +17,8 @@ type verifyCase struct {
 }
 
 // goodRun is a run in which every delivery has its one outcome: a check run applied with its run's
-// row, a workflow job acknowledged, a workflow run parked at its copy's place, and a push, which
-// no CI copy stands for, ignored.
+// row, a workflow job acknowledged, a workflow run applied, a status parked at its copy's place,
+// and a push, which no CI copy stands for, ignored.
 func goodRun() verifyCase {
 	at := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	const epoch = 1_766_088_000_000_000
@@ -28,16 +28,19 @@ func goodRun() verifyCase {
 			{GUID: "job-1", Event: "workflow_job", SHA256: "sum-job-1", Status: 202, Time: at},
 			{GUID: "wfr-1", Event: "workflow_run", SHA256: "sum-wfr-1", Status: 200, Time: at},
 			{GUID: "push-1", Event: "push", SHA256: "sum-push-1", Status: 202, Time: at},
+			{GUID: "st-1", Event: "status", SHA256: "sum-st-1", Status: 200, Time: at},
 		},
 		copies: []copyLine{
 			{GUID: "run-1", Kind: "check_run", SHA256: "sum-run-1", Epoch: epoch, Sequence: 10, RunID: 90_000_000_000},
 			{GUID: "job-1", Kind: "workflow_job", SHA256: "sum-job-1", Epoch: epoch, Sequence: 11},
 			{GUID: "wfr-1", Kind: "workflow_run", SHA256: "sum-wfr-1", Epoch: epoch, Sequence: 12},
+			{GUID: "st-1", Kind: "status", SHA256: "sum-st-1", Epoch: epoch, Sequence: 14},
 		},
 		facts: map[string]dbFacts{
 			"run-1": {Effects: map[string]int{"ci_check_run": 1}},
 			"job-1": {Effects: map[string]int{"ci_job_ack": 1}},
-			"wfr-1": {Parked: []parkedRow{{Kind: "workflow_run", Reason: "no_handler", Seq: 12, Epoch: epoch}}},
+			"wfr-1": {Effects: map[string]int{"ci_workflow_run": 1}},
+			"st-1":  {Parked: []parkedRow{{Kind: "status", Reason: "no_handler", Seq: 14, Epoch: epoch}}},
 		},
 		runs: map[int64]bool{90_000_000_000: true},
 	}
@@ -78,12 +81,15 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"applied and parked", "run-1", func(c *verifyCase) {
 			c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_check_run": 1}, Parked: []parkedRow{{Kind: "check_run", Reason: "poison", Seq: 10}}}
 		}},
-		{"parked as poison", "wfr-1", func(c *verifyCase) { c.facts["wfr-1"].Parked[0].Reason = "poison" }},
-		{"parked at another sequence", "wfr-1", func(c *verifyCase) { c.facts["wfr-1"].Parked[0].Seq = 99 }},
-		{"parked twice", "wfr-1", func(c *verifyCase) {
-			f := c.facts["wfr-1"]
+		{"parked as poison", "st-1", func(c *verifyCase) { c.facts["st-1"].Parked[0].Reason = "poison" }},
+		{"parked at another sequence", "st-1", func(c *verifyCase) { c.facts["st-1"].Parked[0].Seq = 99 }},
+		{"parked twice", "st-1", func(c *verifyCase) {
+			f := c.facts["st-1"]
 			f.Parked = append(f.Parked, f.Parked[0])
-			c.facts["wfr-1"] = f
+			c.facts["st-1"] = f
+		}},
+		{"a workflow run parked, not applied", "wfr-1", func(c *verifyCase) {
+			c.facts["wfr-1"] = dbFacts{Parked: []parkedRow{{Kind: "workflow_run", Reason: "no_handler", Seq: 12}}}
 		}},
 		{"a held claim", "job-1", func(c *verifyCase) {
 			f := c.facts["job-1"]
@@ -91,7 +97,7 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 			c.facts["job-1"] = f
 		}},
 		{"no check run row", "run-1", func(c *verifyCase) { c.runs = map[int64]bool{} }},
-		{"nothing sent", "UNKNOWN", func(c *verifyCase) { c.sent = c.sent[3:] }},
+		{"nothing sent", "UNKNOWN", func(c *verifyCase) { c.sent = c.sent[3:4] }},
 		{"no copy seen", "UNKNOWN", func(c *verifyCase) { c.copies = nil }},
 		{"one GUID sent twice", "run-1", func(c *verifyCase) { c.sent = append(c.sent, c.sent[0]) }},
 	} {

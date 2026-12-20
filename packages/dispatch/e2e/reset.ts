@@ -63,6 +63,12 @@ const tables = [
   "ci_event_parked",
   "ci_event_gaps",
   "ci_event_held",
+  // The CI record of check suites, their workflow runs' attempts and workflow jobs (migration
+  // 20261220005523_ci_suites): no foreign key reaches them, and a row a scenario left would serve as
+  // the next scenario's suite, attempt or job of the same id, and so its count and its gaps.
+  "ci_check_suites",
+  "ci_workflow_runs",
+  "ci_workflow_jobs",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.

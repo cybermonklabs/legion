@@ -23,13 +23,15 @@ const (
 	GapBodyOmitted = "body_omitted"
 	// GapGone: GitHub answered 404 or 410 to a read of the run or suite itself.
 	GapGone = "gone"
-	// GapSuiteMissing: a stored run names a suite the record does not hold, while a completed
-	// workflow-run attempt of that suite is stored.
+	// GapSuiteMissing: a stored run names a suite the record does not hold, while the newest
+	// workflow-run attempt of that suite the record holds is stored completed.
 	GapSuiteMissing = "suite_missing"
-	// GapSuiteRunning: a stored run names a suite the record does not hold, and no completed
-	// workflow-run attempt of that suite is stored: GitHub sends a GitHub Actions suite's
-	// check_suite only once it completes, so this gap is normal while the suite runs (plan D15's
-	// running-suite gap).
+	// GapSuiteRunning: the suite runs (plan D15's running-suite gap): a stored run names a suite
+	// the record does not hold and the newest attempt of that suite it holds is not completed (or
+	// none is held), or the record holds the suite but not completed by its newest attempt
+	// (CurrentCompletion false: in progress, or completed by an earlier attempt). GitHub sends a
+	// GitHub Actions suite's check_suite only once it completes, so this gap is normal while the
+	// suite runs.
 	GapSuiteRunning = "suite_running"
 	// GapNoWorkflowRun: a GitHub Actions suite with no workflow-run attempt whose check_suite_id is
 	// its id.
@@ -232,11 +234,12 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //   - a run the record holds unresolved, stored from a marker with no read since (body omitted),
 //     or gone: a run of known name touches its own name; a gone run touches every name of its
 //     suite; a run the record knows no name or suite of touches every name;
-//   - a stored run names a suite the record does not hold (GapSuiteRunning while no completed
-//     workflow-run attempt of the suite is stored, else GapSuiteMissing);
+//   - a stored run names a suite the record does not hold (GapSuiteRunning while the newest
+//     workflow-run attempt of the suite the record holds is not completed, else GapSuiteMissing);
 //   - a GitHub Actions suite with no workflow-run attempt, or whose attempts do not run from 1
 //     without a hole (the run keeps its newest 100, so a suite holding 100 counts from its oldest);
-//   - a suite short of its runs (ShortOf);
+//   - a suite held but not completed by its newest attempt (GapSuiteRunning: CurrentCompletion);
+//   - a suite completed by its newest attempt and short of its runs (ShortOf);
 //   - a suite stored from a marker with no read since, or gone.
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head.
@@ -338,18 +341,31 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 			continue
 		}
 		reason := GapSuiteRunning
-		if slices.ContainsFunc(bySuite[id], func(a attemptRow) bool { return a.Status == statusCompleted }) {
+		if attempts := bySuite[id]; len(attempts) > 0 && attempts[len(attempts)-1].Status == statusCompleted {
 			reason = GapSuiteMissing
 		}
 		h.Missing = append(h.Missing, Gap{SuiteID: id, Reason: reason})
 	}
 	for _, s := range h.Suites {
 		if strconv.FormatInt(s.AppID, 10) == contracts.GithubActionsAppID {
-			if reason := attemptsGap(s.Workflow); reason != "" {
+			reason, below := attemptsGap(s.Workflow)
+			if below > 0 {
+				held, err := heldBelow(ctx, q, s.Workflow.RunID, s.ID, below)
+				if err != nil {
+					return err
+				}
+				if held {
+					reason = ""
+				}
+			}
+			if reason != "" {
 				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: reason})
 			}
 		}
-		if ShortOf(s, *h) {
+		switch {
+		case !CurrentCompletion(s, *h):
+			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteRunning})
+		case ShortOf(s, *h):
 			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteShort})
 		}
 	}
@@ -359,21 +375,37 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 
 // attemptsGap is the gap of a GitHub Actions suite's attempts, "" where they are whole: none
 // (GapNoWorkflowRun), or numbers that do not run from 1 without a hole (GapAttemptMissing). A run
-// keeps its newest maxAttempts attempts, so a suite holding that many counts from its oldest.
-func attemptsGap(w *Workflow) string {
+// keeps its newest maxAttempts attempts, so a suite holding that many counts from its oldest. below
+// is the suite's lowest attempt where its one hole is below it, 0 otherwise: those attempts may be
+// another suite's (heldBelow).
+func attemptsGap(w *Workflow) (reason string, below int) {
 	if w == nil || len(w.Attempts) == 0 {
-		return GapNoWorkflowRun
+		return GapNoWorkflowRun, 0
 	}
 	first := w.Attempts[0].Number
-	if first != 1 && len(w.Attempts) < maxAttempts {
-		return GapAttemptMissing
-	}
 	for i, attempt := range w.Attempts {
 		if attempt.Number != first+i {
-			return GapAttemptMissing
+			return GapAttemptMissing, 0
 		}
 	}
-	return ""
+	if first != 1 && len(w.Attempts) < maxAttempts {
+		return GapAttemptMissing, first
+	}
+	return "", 0
+}
+
+// heldBelow reports whether the record holds each attempt of workflow run run below below under a
+// suite other than suiteID: GitHub may give an attempt a suite of its own (V7-5 (c); unobserved:
+// the re-runs dispatch://INFRA-3663/artifact/facts-suite-count-md read stay in one suite), and then
+// the attempts below it are that run's, not a hole of this suite (plan D5). A hole no suite of the
+// run holds stays a gap.
+func heldBelow(ctx context.Context, q store.Queryer, run, suiteID int64, below int) (bool, error) {
+	var held int
+	if err := q.QueryRow(ctx, `select count(distinct run_attempt) from ci_workflow_runs
+		where run_id = $1 and check_suite_id <> $2 and run_attempt < $3`, run, suiteID, below).Scan(&held); err != nil {
+		return false, fmt.Errorf("read the attempts of workflow run %d below %d: %w", run, below, err)
+	}
+	return held == below-1, nil
 }
 
 // suite is the row as the reader serves it, with the attempts whose own check_suite_id is its id,

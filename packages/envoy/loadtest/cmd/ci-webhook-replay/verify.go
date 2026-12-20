@@ -15,13 +15,14 @@ import (
 )
 
 // ciKinds are the events whose copies dispatch-ci reads, each with the effect Dispatch's build
-// claims for one in applied_deliveries (internal/dispatch/cievents: runs.go, jobs_ack.go), or ""
-// for a kind it has no handler for, which it parks with reason no_handler.
+// claims for one in applied_deliveries (internal/dispatch/cievents: runs.go, suites.go,
+// workflow_runs.go, jobs_ack.go), or "" for a kind it has no handler for, which it parks with
+// reason no_handler.
 var ciKinds = map[string]string{
 	"check_run":    "ci_check_run",
 	"workflow_job": "ci_job_ack",
-	"workflow_run": "",
-	"check_suite":  "",
+	"workflow_run": "ci_workflow_run",
+	"check_suite":  "ci_check_suite",
 	"status":       "",
 }
 
@@ -44,8 +45,9 @@ type dbFacts struct {
 // for each mismatch; none means every delivery matched. A delivery answered 2xx must have exactly
 // one copy on the stream, a copy whose kind is its event and whose payload is the body sent, and
 // exactly one outcome: for check_run one ci_check_run claim and the run's ci_check_runs row
-// (runs, by check-run id), for workflow_job one ci_job_ack claim, and for the other kinds one
-// ci_event_parked row with reason no_handler at the copy's stream epoch and sequence; no other CI
+// (runs, by check-run id), for check_suite, workflow_run and workflow_job one claim of the kind's
+// effect, and for the other kinds one ci_event_parked row with reason no_handler at the copy's
+// stream epoch and sequence; no other CI
 // claim, no other parked row and no held row. A delivery not answered 2xx is a mismatch itself,
 // and so is any copy or row of it. No CI delivery, or no copy at all, is a mismatch: an empty
 // reading is never a pass.

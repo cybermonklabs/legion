@@ -82,6 +82,15 @@ func TestASuiteKeepsItsWorkflowFileEventRunAndAttemptsWithFirstStarts(t *testing
 		t.Errorf("after an answer with no default branch and a null conclusion: default %t, conclusion %q; want true kept and the conclusion cleared",
 			onDefault, conclusion)
 	}
+	unbranched := answer.object(t)
+	unbranched["head_branch"], unbranched["updated_at"] = nil, githubTime(stamp(100))
+	applyEach(t, pool, deliveryOf(t, contracts.GithubWorkflowRun, mustJSON(t, map[string]any{
+		"action": "completed", "workflow_run": unbranched, "repository": testRepository("main"),
+	}), seq.take()))
+	read()
+	if onDefault {
+		t.Error("a newer delivery with a null head branch left the run marked as the default branch's")
+	}
 }
 
 // Attempts are rows of their own: a delivery of an older attempt that arrives after a newer one
@@ -109,6 +118,9 @@ func TestAStaleAttemptChangesNothingAndANewAttemptQueuesTheSuiteAgain(t *testing
 	suite := mustSuite(t, head, 7002)
 	if CurrentCompletion(suite, head) || suite.NewestAttempt != 2 {
 		t.Fatalf("after attempt 2 queued the suite = current %t, newest attempt %d; want running again at attempt 2", CurrentCompletion(suite, head), suite.NewestAttempt)
+	}
+	if gap, ok := head.Touched("build"); !ok || gap.Reason != GapSuiteRunning || gap.SuiteID != 7002 {
+		t.Fatalf("after attempt 2 queued Touched(build) = %+v, %t; want suite 7002's running gap", gap, ok)
 	}
 
 	stale := one
@@ -182,6 +194,11 @@ func TestASuiteRepairAndASuiteDeliveryEndByUpdatedAtInEitherOrder(t *testing.T) 
 		}
 		if !readAt.Equal(stamp(60)) {
 			t.Errorf("%s: an equal answer's read = %s, want %s recorded", order, readAt, stamp(60))
+		}
+		// The completed state held is the delivery's, at its own sequence; an equal answer moves no
+		// position (D3).
+		if want := int64(2 + i); seq != want {
+			t.Errorf("%s: after an equal answer the suite sits at sequence %d, want the delivery's %d", order, seq, want)
 		}
 		newer := deliver
 		newer.conclusion, newer.updated = "success", stamp(70)

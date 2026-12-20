@@ -44,7 +44,8 @@ func init() { Register(WorkflowRunHandler()) }
 //     attempt older than the 100 the record holds is not stored.
 //   - A marker is acknowledged and stores nothing: a workflow_run marker is W1-D's alone, whose
 //     repair reads the run (plan D7, need 5).
-//   - Every message writes the attempt's facts as the check_run handler does (rowFacts).
+//   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), the rules
+//     the check_run handler keeps in a copy of its own in runs.go.
 func WorkflowRunHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
 }
@@ -387,8 +388,9 @@ func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
 
 // merge is held with the members the message's run carries (plan D4): a member's value replaces it,
 // an explicit null clears it, and a member it does not carry leaves it; run_started_at only fills a
-// start held as none, and on_default_branch moves only where the message carries both the run's
-// head branch and the repository's default branch.
+// start held as none, and on_default_branch moves where the message carries the run's head branch:
+// cleared by a null one, and set from a branch where the message also names the repository's
+// default branch.
 func (in incomingAttempt) merge(held attemptState) attemptState {
 	s := held
 	run := in.fields
@@ -401,7 +403,10 @@ func (in incomingAttempt) merge(held attemptState) attemptState {
 	_ = run.text("conclusion", &s.Conclusion)
 	if raw, ok := run["head_branch"]; ok {
 		_ = run.text("head_branch", &s.HeadBranch)
-		if in.branch != nil && !isNull(raw) {
+		switch {
+		case isNull(raw):
+			s.OnDefaultBranch = false
+		case in.branch != nil:
 			s.OnDefaultBranch = s.HeadBranch != "" && s.HeadBranch == *in.branch
 		}
 	}

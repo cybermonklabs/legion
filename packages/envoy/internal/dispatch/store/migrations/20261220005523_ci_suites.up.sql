@@ -1,7 +1,7 @@
 -- 20261220005523_ci_suites.up.sql
 --
 -- Dispatch's CI record of check suites, their workflow runs and workflow jobs (INFRA-3663, plan
--- plan-ci-from-events v12.5, W2-E2). Only the CI-lane intake writes these tables
+-- plan-ci-from-events v12.6, W2-E2). Only the CI-lane intake writes these tables
 -- (internal/dispatch/cievents), from the GitHub deliveries the listener publishes on the CI lane and
 -- the repair and backfill answers Dispatch publishes there. Each stream sequence is kept beside its
 -- stream epoch (microseconds since the Unix epoch), as in ci_check_runs.
@@ -21,8 +21,9 @@
 --   lists_pull_request   the suite's pull_requests member listed at least one pull request.
 --   updated_at           GitHub's updated_at of the state held.
 --   completed_attempt    the newest workflow-run attempt of the suite the record held when the intake
---                        stored a completed state of it (plan D5: lane order decides at an equal second
---                        or a null start); null while the suite is not stored completed.
+--                        stored a completed state of it, or applied that state again (plan D5: lane
+--                        order decides at an equal second or a null start); null while the suite is
+--                        not stored completed.
 --   body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
 --   read_at, read_status, read_phase, stream_seq, stream_epoch, delivery
 --                        as in ci_check_runs.
