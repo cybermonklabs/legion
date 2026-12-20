@@ -666,7 +666,8 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 		running, waiting = ladders(rig.w)
 		return running == 0 && waiting == 0 || rig.reads.Load() > reads
 	}) {
-		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads", waiting, running)
+		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads; the wait for them gave up %s before the test binary's deadline",
+			waiting, running, testwait.Margin)
 	}
 	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 	if got := rig.reads.Load(); got != reads {
