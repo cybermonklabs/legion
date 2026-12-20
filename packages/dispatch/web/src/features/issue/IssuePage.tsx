@@ -35,6 +35,7 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { useMarginSidebarBox, useMarginSidebarComing } from "../issue-page/margin-slot";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { PlanTab } from "../plan/PlanTab";
 import {
@@ -326,13 +327,29 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  // The sidebar's place: beside the body from 1280 px, folded under the header from 761 to
-  // 1279 px, after the body at 760 px and below. The header draws the groups into this box.
+  // The sidebar's place (the design's Part 2, 11.2): never between the header and the body where
+  // a column beside it can hold it. While the margin is a column, the sidebar stands in it,
+  // above Comments and Pinned (`useMarginSidebarBox`), and the body keeps the page's column;
+  // with the margin collapsed to its rail, beside the body where the page's column holds both
+  // (60rem), else above it. From 761 to 1279 px it stands under the header folded to one line of
+  // its group names (`SidebarFold`); at 760 px and below, after the body. The header draws the
+  // sidebar's groups into whichever box this is, and opens the fold when a press of its own
+  // opens an editor in it (the "⋯" menu's Set the parent).
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const besideTheBody = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
-  const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
-  const foldsSidebar = !besideTheBody && !afterTheBody;
+  const marginSidebar = useMarginSidebarBox();
+  // The margin's own code is fetched after the first paint, and the box it offers this page's
+  // sidebar comes with it (`useMarginSidebarComing`). Until then the page draws no sidebar at
+  // all: one drawn in the page's own column now is one the margin takes into its own the moment
+  // that code lands, and every property moves with it - the approval's state, Approve and
+  // Request changes among them (row 26 of Verification).
+  const marginSidebarComing = useMarginSidebarComing();
+  const desktopLayout = useMediaQuery(SIDEBAR_BESIDE_BODY_QUERY);
+  const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
+  // Whether the page folds the sidebar's groups to one line under the header, from 761 to 1279
+  // px (`SidebarFold`). A sidebar the page has not drawn yet is folded nowhere.
+  const foldsSidebar =
+    !marginSidebarComing && marginSidebar === null && !desktopLayout && !phoneLayout;
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -572,14 +589,17 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
 
   return (
-    <section ref={page}>
+    // A container, so the sidebar stands beside the body only where the page's own column has
+    // room for both (60rem). The section is the page's own element, which says what scrolls it
+    // (`theBoxThatScrollsIt`).
+    <section className="@container" ref={page}>
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}
         onRevealSidebar={() => setSidebarOpen(true)}
         priorityWrite={priorityWrite}
-        sidebar={sidebar}
+        sidebar={marginSidebarComing ? null : (marginSidebar ?? sidebar)}
         sidebarFolded={foldsSidebar && !sidebarOpen}
         state={issueState}
       />
@@ -612,19 +632,24 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <div
         className={
-          besideTheBody ? "flex flex-row items-start gap-8" : "flex min-w-0 flex-col gap-4"
+          marginSidebar === null && desktopLayout
+            ? "flex flex-col gap-4 @min-[60rem]:flex-row @min-[60rem]:items-start @min-[60rem]:gap-8"
+            : "flex flex-col gap-4"
         }
       >
         {foldsSidebar ? (
           <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
-        ) : (
-          // After the body at 760 px and below: first in the document, drawn last, and kept out
-          // of scroll anchoring so the body's growth above it does not move the reader.
+        ) : marginSidebarComing || marginSidebar !== null ? null : (
+          // On a phone (under 761 px) the aside is first in the document but drawn after the
+          // column (`order-last`), and kept out of scroll anchoring so the column's growth above
+          // it does not move the reader. From 80rem, with the margin collapsed to its rail, it
+          // stands beside the column where the page's column holds both (60rem), else above it,
+          // where the column's growth does not move it, so that branch keeps the default.
           <aside
             aria-label="Issue properties"
             className={
-              besideTheBody
-                ? `order-last w-[22rem] shrink-0 border-l pl-6 ${borderDefault}`
+              desktopLayout
+                ? `border-b pb-4 @min-[60rem]:order-last @min-[60rem]:w-[22rem] @min-[60rem]:shrink-0 @min-[60rem]:border-b-0 @min-[60rem]:border-l @min-[60rem]:pb-0 @min-[60rem]:pl-6 ${borderDefault}`
                 : `order-last border-t pt-4 [overflow-anchor:none] ${borderDefault}`
             }
             data-issue-sidebar-slot=""
