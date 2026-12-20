@@ -436,11 +436,12 @@ func (s operatorServer) Info(ctx context.Context, name string) (*jetstream.Consu
 	return consumer.CachedInfo(), nil
 }
 
-func (s operatorServer) Delete(ctx context.Context, name string) error {
-	if err := s.stream.DeleteConsumer(ctx, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return err
+func (s operatorServer) Delete(ctx context.Context, name string) (bool, error) {
+	err := s.stream.DeleteConsumer(ctx, name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 // operatorCleanup is the operator's `envoy-infra consumer-names cleanup` of logical in the rig
