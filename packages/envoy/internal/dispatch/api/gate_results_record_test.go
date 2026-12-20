@@ -353,8 +353,7 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 // results stay read: a lower pull request that conflicts with #70 is judged. A failed read of the
 // bucket leaves the results not read.
 func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	r := newPartCIGateRigOf(t, true)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
 		t.Fatalf("with #70's record lacking its suite's facts the gate answers %+v (%v); want read, c1 failing", got, err)
@@ -370,8 +369,7 @@ func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
 // head, the gate takes #70's subject alone (gateResultsOf), so it reads no record of #72, neither in
 // the read at the head, whose commit #72's is not, nor in the ordinary read, and logs no gap of it.
 func TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
 		"Each part's server builds at its head.\n:::\n")
@@ -477,8 +475,7 @@ func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
 // does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails): the read itself, its comparison, the
 // resolve of the issue's repository and the issue's attributed heads.
 func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	r := newPartCIGateRig(t)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || got.CIHeads != 3 {
 		t.Fatalf("with no step failed the gate answers %+v (%v); want a read with CIHeads 3", got, err)

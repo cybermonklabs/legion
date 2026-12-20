@@ -198,6 +198,10 @@ type Caller struct {
 	// Person is the person that session acts for. A Caller names a person or a service, never
 	// both and never neither: an answer that names no person names the service it is.
 	Person string
+	// PersonPod is whether the broker minted this token for a person's pod, which acts for its
+	// person but is never the person themselves: a reader that takes an act as the person's own
+	// decision refuses it (Dispatch's answers, approvals, declines and hand-ons of the person's asks).
+	PersonPod bool
 	// Service is the service a caller that names no person is, as the broker's own
 	// configuration names it: the fleet the machine presenting the token belongs to, the
 	// service a read entry names, the account of an account entry naming no person, which the
@@ -315,8 +319,14 @@ type Options struct {
 	// caller. New refuses a Verifier without one rather than letting a release lose the bound
 	// quietly.
 	Address func(r *http.Request) string
-	// HTTP sends the introspection; nil is a client bounded at introspectTimeout.
+	// HTTP sends the introspection; nil is a client bounded at introspectTimeout, or, with WaitArm
+	// set, a client with no Timeout of its own.
 	HTTP *http.Client
+	// WaitArm bounds each introspection in introspectTimeout's place. A test of the broker's
+	// answers passes testwait.BoundArm, so a local stub broker answering late on a loaded runner
+	// is not taken for a broker that cannot be reached; a test of the bound itself passes none.
+	// nil keeps introspectTimeout.
+	WaitArm WaitArm
 	// AddressLimit is each source address's introspection bucket; the zero value is
 	// DefaultAddressLimit.
 	AddressLimit ratelimit.Limit
@@ -361,6 +371,8 @@ type Verifier struct {
 	cache     *answerCache
 	flight    singleflight.Group
 	now       func() time.Time
+	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
+	arm WaitArm
 
 	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
 	// servesResults is Options.ServesResults, whether it lets a results answer through; and
@@ -426,6 +438,9 @@ func New(options Options) (*Verifier, error) {
 	client := options.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: introspectTimeout}
+		if options.WaitArm != nil {
+			client = &http.Client{}
+		}
 	}
 	now := options.Now
 	if now == nil {
@@ -438,6 +453,7 @@ func New(options Options) (*Verifier, error) {
 		account:   options.Account,
 		origins:   origins,
 		http:      client,
+		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
