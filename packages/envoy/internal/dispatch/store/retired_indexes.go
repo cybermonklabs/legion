@@ -107,9 +107,11 @@ var ErrIndexRetirementHeld = errors.New("another session holds the index retirem
 // ErrIndexRetirementDeferred is what RetireIndexes answers, joined to the reason, where it left a
 // retired index or a leftover of one standing for a later try: one of its drops waited past
 // pgmigrate.IndexBuildLockTimeout for a lock another session holds (a *pgmigrate.LockTimeoutError,
-// which errors.As finds in the answer); an index build of the retired index's table is in
-// progress, which may own a leftover the catalog reads as not valid; or an index stands again
-// after its drop, being made again by some session.
+// which errors.As finds in the answer), or Postgres's deadlock check ended it in a cycle with a
+// maintenance backend before its lock watch could cancel that backend (a
+// *pgmigrate.DeadlockWithMaintenanceError, which errors.As finds too); an index build of the
+// retired index's table is in progress, which may own a leftover the catalog reads as not valid;
+// or an index stands again after its drop, being made again by some session.
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
 
 // RetireIndexes drops each index this release retires (retiredIndexes) and each verified leftover of
@@ -133,6 +135,10 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // and watches them as it watches a migration's, so a maintenance statement that holds the table, a
 // vacuum, holds the drop up for at most that bound; the drop then answers
 // ErrIndexRetirementDeferred joined to its *pgmigrate.LockTimeoutError, and the next try drops it.
+// A drop that Postgres's deadlock check ends in a cycle with a maintenance backend, before its watch
+// could cancel that backend, is deferred the same way, joined to its
+// *pgmigrate.DeadlockWithMaintenanceError: it marked nothing, and the next try defers while that
+// backend's index build is in progress and drops the index once it has ended.
 // A drop that is cut short after it marked the index not valid (a stop of the process, whose end of
 // ctx has pgx send the backend a cancel; a lock timeout in its later waits; a restart of the
 // database; or a cancel of its backend) leaves the index standing, not valid, and the next try's
@@ -341,7 +347,9 @@ func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex
 // dropRetiredIndex drops next, an index of index's table, on conn through the runner's concurrent
 // drop (pgmigrate.Locking.ExecIndexDrop), logging its start, as next.what says, and its end with how
 // long it took. A lock wait that timed out answers ErrIndexRetirementDeferred joined to the runner's
-// *pgmigrate.LockTimeoutError.
+// *pgmigrate.LockTimeoutError, and a deadlock with a maintenance backend answers it joined to the
+// runner's *pgmigrate.DeadlockWithMaintenanceError: neither marked the index, and a later try
+// drops it.
 //
 // Its last check of the catalog runs on the drop's own session once ExecIndexDrop has set it up,
 // just before the drop is sent (the IndexDrop's Before), and sends no drop where it fails: while
@@ -383,7 +391,8 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 			return true, nil
 		}
 		var timedOut *pgmigrate.LockTimeoutError
-		if errors.As(err, &timedOut) {
+		var deadlock *pgmigrate.DeadlockWithMaintenanceError
+		if errors.As(err, &timedOut) || errors.As(err, &deadlock) {
 			return false, deferredRetirementError(err)
 		}
 		if errors.Is(err, ErrIndexRetirementDeferred) {
@@ -395,19 +404,19 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 	return false, nil
 }
 
-// deferredRetirementError joins ErrIndexRetirementDeferred to the reason a drop timed out, the
-// runner's *pgmigrate.LockTimeoutError. It renders its message when it is read, not when it is
-// made, so the holders' diagnosis that DiagnoseLockTimeout fills on the *pgmigrate.LockTimeoutError
-// after the attempt returns (finishIndexBuildSession) reaches the message; a fmt.Errorf wrap would
-// write its message once, before that diagnosis exists, and leave it out (pgmigrate's
-// DiagnoseLockTimeout doc).
+// deferredRetirementError joins ErrIndexRetirementDeferred to the reason a drop was deferred: the
+// runner's *pgmigrate.LockTimeoutError, or its *pgmigrate.DeadlockWithMaintenanceError. It renders
+// its message when it is read, not when it is made, so the holders' diagnosis that
+// DiagnoseLockTimeout fills on a *pgmigrate.LockTimeoutError after the attempt returns
+// (finishIndexBuildSession) reaches the message; a fmt.Errorf wrap would write its message once,
+// before that diagnosis exists, and leave it out (pgmigrate's DiagnoseLockTimeout doc).
 func deferredRetirementError(err error) error {
 	return deferredRetirement{err}
 }
 
 // deferredRetirement is ErrIndexRetirementDeferred joined to the reason a drop was deferred, whose
 // message is built when it is read. Unwrap returns both, so errors.Is finds the sentinel and
-// errors.As finds the *pgmigrate.LockTimeoutError.
+// errors.As finds the *pgmigrate.LockTimeoutError or the *pgmigrate.DeadlockWithMaintenanceError.
 type deferredRetirement struct{ reason error }
 
 func (d deferredRetirement) Error() string {
