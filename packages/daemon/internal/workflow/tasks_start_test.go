@@ -450,11 +450,24 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								defectStands("before the merge", 0, false)
 								merges("c")
 								defectStands("after the merge", 0, false)
-								// No merger completes here, so the change starts at the completion's fallback (changeDue).
+								// No merger completes here, so the change is due at the completion's fallback (changeDue).
+								// The retro beside c's merge is still open then, and an open run holds the change (R22):
+								// the read starts none, and the retro's report, which ends the last open run, starts it.
 								engine.cfg.Clock = func() time.Time { return stepClock.Add(MergerCompletionBound) }
 								mustSpend(t, "the read of the checks after the merge", apply("read", passingRead(root.Key, root.Generation)))
+								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation || issue.NextChange != 0 {
+									t.Fatalf("%s after the read stands at generation %d with next change %d, want the change held while the retro beside c's merge is open",
+										root.Key, issue.Generation, issue.NextChange)
+								}
+								open := openRunsNow(t, pool, root.Key)
+								if len(open) != 1 || open[0].Role != claim.RoleImplementer {
+									t.Fatalf("the open runs of %s after the read = %+v, want the retro beside c's merge alone", root.Key, open)
+								}
+								mustTake(t, "the report of the retro beside c's merge", apply("retro-c", intake.RetroReport{Issue: root.Key,
+									Claim: open[0].Claim, Generation: root.Generation,
+									PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
 								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation+1 || issue.NextChange != root.Generation+1 {
-									t.Fatalf("%s after the read stands at generation %d with next change %d, want the change %d started",
+									t.Fatalf("%s after the retro's report stands at generation %d with next change %d, want the change %d started",
 										root.Key, issue.Generation, issue.NextChange, root.Generation+1)
 								}
 								defectStands("once the next change started", root.Generation+1, false)
@@ -671,9 +684,11 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 }
 
 // The gate's opening writes its rows in one order for every plan: the branch row, the status of
-// the phase the first task's step puts the issue in, the plan node, the start of that step, and the
-// notice of the gate's opening. A root whose Dispatch status is todo opens its gate on a plan of one
-// task, and on a plan of two whose second task needs the first, so one task starts in each.
+// the phase the first task's step puts the issue in, the plan node, the notice of the gate's
+// opening, and the start of that step, which the engine hands to the workflow core and the core
+// decides at the fact's settle, after the move's own rows. A root whose Dispatch status is todo
+// opens its gate on a plan of one task, and on a plan of two whose second task needs the first, so
+// one task starts in each.
 //
 // The fault it catches is a plan of several that writes its node before the first task's status
 // (its control: the node written before the ready tasks start, which puts plan_record before
@@ -701,7 +716,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 
 			firstStep(t, pool, engine, root.Key)
 
-			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "supervise", "notice"})
+			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "notice", "supervise"})
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)

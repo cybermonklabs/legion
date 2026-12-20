@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // giveUpsNow is the clock of the give-up route tests: every give-up is recorded before it, and
@@ -63,7 +64,7 @@ func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, calls *
 	t.Helper()
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
 	calls = &giveUpCalls{}
 	prepare := func(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 		calls.prepared.Add(1)

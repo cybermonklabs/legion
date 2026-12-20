@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -173,7 +174,7 @@ func workflowRunsOfOneCommit(rawQuery string) bool {
 // workflowRunsOfCommit names the workflow-runs reads of commit (a sha, perhaps abbreviated) in
 // owner/repo. The web app joins a commit's check runs to those runs by check suite (newestCheckRuns
 // in GitHubLink.tsx), reading the check runs first, so after the check runs change, a workflow-runs
-// answer from before the change would key a new run's check as an App's.
+// answer from before the change would key a new run's check without its workflow.
 func workflowRunsOfCommit(owner, repo, commit string) func(path string) bool {
 	prefix := "/repos/" + owner + "/" + repo + "/actions/runs?"
 	return func(path string) bool {
@@ -220,13 +221,15 @@ func (u *undecodable) Unwrap() error { return u.err }
 // ProxyREST answers GET Prefix<path> with GitHub's answer to GET /<path>, read with an
 // installation token of the App installation covering the path's repository. A workflow-runs or
 // check-runs read GitHub answers 200 is trimmed to workflowRuns or checkRuns, and a body that does
-// not decode as such is 502 GITHUB_UPSTREAM. A GitHub 5xx or a read with no answer becomes 502
-// GITHUB_UPSTREAM, and a rate limit 503 GITHUB_RATE_LIMITED with Retry-After. Other GitHub
-// answers pass through.
+// not decode as such is 502 GITHUB_UPSTREAM. A GitHub 5xx, read rate limit or read with no answer
+// serves a kept answer up to ten minutes after validation. Without one, a 5xx or a read with no
+// answer becomes 502 GITHUB_UPSTREAM, and a limit becomes 503 GITHUB_RATE_LIMITED with Retry-After.
+// Other GitHub answers pass through.
 // A method other than GET is 405; a path, name or query the proxy does not read is 404
 // GITHUB_PATH_REFUSED. A missing or suspended installation is 404 GITHUB_APP_NOT_INSTALLED and a
-// deployment without an App key is 503 GITHUB_TOKEN_UNAVAILABLE.
-// Each 5xx logs at WARN, except when the reader closed its request first
+// deployment without an App key is 503 GITHUB_TOKEN_UNAVAILABLE. Token failures are not served
+// from cache.
+// Each 5xx and each kept answer logs at WARN, except when the reader closed its request first
 // (accesslog.ClosedByClient). The caller has already established that a person is asking.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client) {
 	proxyREST(w, r, client, proxyResponses)
@@ -313,7 +316,19 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
 	})
-	if limited, ok := githubapp.AsRateLimit(err); ok {
+	if answer.failedStatus != 0 || answer.limited != nil || answer.failedErr != nil {
+		seconds := int64(answer.keptAge / time.Second)
+		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
+		const kept = "dispatch: GitHub proxy served a kept answer"
+		switch {
+		case answer.limited != nil:
+			slog.Warn(kept, "path", target, "age_seconds", seconds, "limit", answer.limited)
+		case answer.failedErr != nil:
+			slog.Warn(kept, "path", target, "age_seconds", seconds, "error", answer.failedErr)
+		default:
+			slog.Warn(kept, "path", target, "age_seconds", seconds, "status", answer.failedStatus)
+		}
+	} else if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)
 		return
 	}

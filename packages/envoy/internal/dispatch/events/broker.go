@@ -511,11 +511,12 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // delivery receipt, an anchor refresh, settings or per-viewer bookkeeping, a targeted message the
 // session it names already had through the synchronous listener send, an ask edit that only moved
 // the version it names, a rewrite of an already closed ask's resolution, a document version nobody
-// named, an issue update that moved only the priority the issue resolves to or the issue that
-// priority comes from: a write to another issue above it appends that one, which asks nobody
-// anything and which one write appends on every issue under it that takes its priority from it,
-// or an issue update whose cause is another issue's board move, which rewrote its rank and kept
-// its place.
+// named, a check state stored before the process that publishes it started (the backlog a release
+// that withheld check.state_changed left), an issue update that moved only the priority the issue
+// resolves to or the issue that priority comes from: a write to another issue above it appends that
+// one, which asks nobody anything and which one write appends on every issue under it that takes
+// its priority from it, or an issue update whose cause is another issue's board move, which rewrote
+// its rank and kept its place.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
@@ -603,6 +604,14 @@ func Quiet(e model.Event) bool {
 		// reads the resolution the live read does. The ask was closed before the event and stays
 		// closed after it, so nobody is told again that it closed.
 		if quietAskResolution(e.Payload) {
+			return true
+		}
+	case model.CheckStateChangedEventType:
+		// The first start of a release that appends the event publishes each state a release
+		// that withheld it stored before that start (model.CheckStateChangedEventPayload.Quiet):
+		// one event per check of every open head, none of them a change anybody made now, so no
+		// follower of the issue is shown them. A change of state is not quiet.
+		if quietCheckState(e.Payload) {
 			return true
 		}
 	case "artifact.version":
@@ -694,6 +703,21 @@ func quietAskResolution(payload any) bool {
 	case map[string]any:
 		// Quiet is omitempty, so the decoded field is absent unless the rewrite set it.
 		quiet, _ := resolution["quiet"].(bool)
+		return quiet
+	default:
+		return false
+	}
+}
+
+// quietCheckState reports whether a check.state_changed marks itself a backlog state
+// (model.CheckStateChangedEventPayload.Quiet), from either payload shape.
+func quietCheckState(payload any) bool {
+	switch state := payload.(type) {
+	case model.CheckStateChangedEventPayload:
+		return state.Quiet
+	case map[string]any:
+		// Quiet is omitempty, so the decoded field is absent unless the settle set it.
+		quiet, _ := state["quiet"].(bool)
 		return quiet
 	default:
 		return false
