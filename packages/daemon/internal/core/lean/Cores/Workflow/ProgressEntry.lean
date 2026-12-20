@@ -618,15 +618,20 @@ theorem Contract0.parts {s : State} (h : Contract0 s) :
     TasksContract s ∧ s.runningAgentsKnown = true ∧ (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧
       EntriesBelow s ∧ RunsApart s ∧ NoMergeWaits s := by
   unfold Contract0 Contract at h
-  obtain ⟨h1, h2, -, h4, h5, h6, h7, h8, ⟨h9, h11⟩, h10⟩ := h
+  obtain ⟨h1, h2, -, h4, ⟨h5, -⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩ := h
   exact ⟨⟨h1, h4, h5, h10⟩, h2, h6, h7, h8, h9, h11⟩
+
+/-- `Contract0`'s rerun places (`RerunPlaces`). -/
+theorem Contract0.rerunPlaces {s : State} (h : Contract0 s) : RerunPlaces s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.1.2
 
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
-    (h11 : NoMergeWaits s) : Contract0 s := by
+    (h11 : NoMergeWaits s) (h12 : RerunPlaces s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, h5, h6, h7, h8, ⟨h9, h11⟩, h10⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -634,6 +639,15 @@ theorem Contract0.apart {s : State} (h : Contract0 s) : OwesApart s := h.parts.2
 theorem Contract0.below {s : State} (h : Contract0 s) : EntriesBelow s := h.parts.2.2.2.2.1
 theorem Contract0.runsApart {s : State} (h : Contract0 s) : RunsApart s := h.parts.2.2.2.2.2.1
 theorem Contract0.noMergeWaits {s : State} (h : Contract0 s) : NoMergeWaits s := h.parts.2.2.2.2.2.2
+
+/-- The rerun places read only the tasks' views (each task's line and reruns). -/
+theorem rerunPlaces_view {a b : State} (ht : b.tasks.map view = a.tasks.map view) (h : RerunPlaces a) :
+    RerunPlaces b := by
+  intro u hu p hp
+  obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
+  obtain ⟨-, hl, -, -, -, -, -, -, -, -, hrr⟩ := view_eq hv
+  rw [← Rows.stepAt_congr hl]
+  exact h t htm p (hrr ▸ hp)
 
 /-- No held start of `b` is a merge's where each is one of `a`'s. -/
 theorem noMergeWaits_sub {a b : State} (h : NoMergeWaits a) (hs : ∀ w ∈ b.agentWaiters, w ∈ a.agentWaiters) :
@@ -644,14 +658,15 @@ theorem noMergeWaits_sub {a b : State} (h : NoMergeWaits a) (hs : ∀ w ∈ b.ag
 contract's other parts are given. -/
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) : Contract0 b := by
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h12 : RerunPlaces b) :
+    Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
-  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11
+  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
     (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) : Contract0 b :=
-  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 h11
+  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 h11 (rerunPlaces_view ht h.rerunPlaces)
 
 /-- `Contract0` reads the tasks' views, the running steps' flag, the waits, the owed starts, the open runs, the
 generation, the runs and the entries. -/
@@ -1429,7 +1444,10 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       Idle u ∧ (stepAt u u.«at»).2 = true ∧
           (∀ w ∈ b.agentWaiters, ¬ (MergeRerunAt u w.place ∧ RerunW b u w.place w)) ∨
         u.state = TaskRunning ∧ u.wait = WaitJoin ∧ (phaseAt u = Merging → u.reruns = []))
-    (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q) (hc : (u.id, u.«at») ∈ Q ∧ Waits b u ∨ Carried b u) : Core Q b := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q) (hc : (u.id, u.«at») ∈ Q ∧ Waits b u ∨ Carried b u)
+    (hrp : u.reruns = (a.tasks.getD i default).reruns ∨
+        ∀ p ∈ u.reruns, (stepAt u p).2 = true ∧ (stepAt u p).1.phase ≠ Merging := by
+      first | exact Or.inl rfl | (left; simp_all)) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
   have hkey : b.tasks.map key3 = a.tasks.map key3 := by
@@ -1464,7 +1482,16 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       exact hne (by rw [← hjv, ← getD_of_lt hj, hid])
     rw [ht]
     simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne hij]
-  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => ew ▸ hm),
+  -- the written task's rerun places: those it kept, on the same line, or its own
+  have hrpb : RerunPlaces b := by
+    intro v hv p hp
+    rcases hcases v hv with rfl | ⟨hva, -⟩
+    · rcases hrp with e | hr
+      · rw [Rows.stepAt_congr hl]
+        exact h.contract.rerunPlaces _ (getD_mem hi) p (e ▸ hp)
+      · exact hr p hp
+    · exact h.contract.rerunPlaces v hva p hp
+  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => ew ▸ hm) hrpb,
     ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
@@ -1539,11 +1566,14 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
         u.state = TaskRunning ∧ u.wait = WaitJoin ∧ (phaseAt u = Merging → u.reruns = []))
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q)
     (hc : (u.id, u.«at») ∈ Q ∧ u.wait ≠ WaitAgent ∨
-      (InvAt P st.s → Carried { st.s with tasks := putTask st.s.tasks i u } u)) :
+      (InvAt P st.s → Carried { st.s with tasks := putTask st.s.tasks i u } u))
+    (hrp : u.reruns = (st.s.tasks.getD i default).reruns ∨
+        ∀ p ∈ u.reruns, (stepAt u p).2 = true ∧ (stepAt u p).1.phase ≠ Merging := by
+      first | exact Or.inl rfl | (left; simp_all)) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
   exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
-    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI)
+    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp
 
 theorem grows_putTask (st : Stepping) (i : Nat) (u : Task) :
     Grows st { st with s.tasks := putTask st.s.tasks i u } := grows_of_eq rfl rfl
@@ -1631,7 +1661,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   split
   all_goals
     refine emit_keeps (clearRejoinedRound_keeps
-      (putTask_keeps (P := (T.id, T.«at») :: P) (Q := P) ?base ?len _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) _ _ _) _
+      (putTask_keeps (P := (T.id, T.«at») :: P) (Q := P) ?base ?len _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+        (Or.inr fun p hp => absurd hp (by simp))) _ _ _) _
     case base => first | exact emit_keeps h1 _ | exact h1
     case len => first | (rw [hmt]; exact hti) | (simp only [emit_eq]; rw [hmt]; exact hti)
     all_goals try (first | (rw [hmt, hT]) | (simp only [emit_eq]; rw [hmt, hT]))

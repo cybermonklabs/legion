@@ -349,6 +349,20 @@ def OneMerge (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id) ∧
     ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges u = true → u.id ∉ t.needs
 
+/-- Since S3 (INFRA-3570 R13, R24), every place a task still has to run again at its merge (`reruns`) is a step of its
+line, and no merge: the core writes `reruns` only by `joinReruns` (`Step.lean`: places of the line, from the old reruns
+and the stale places, which are step places before the task's merge, `stalePlaces`), by dropping the first after its
+pass (`rerunPassed`) and by clearing them (`clearReruns`, `rejoinAttester`); every core event keeps it. The loaded state
+has it by the loader premise 'loaded reruns are non-merge steps' (LEGION's yes, 2026-12-20 18:32Z; a premise of the
+P1-P3 class): S3's Go loads `Task.Reruns` from the plan row (`corerun/workflowcore/load.go:297-299` at CoreDeletions-2's
+095e77b9), whose only writer is the core's save (`record/plan_tasks.go:293-306`, `SetTaskReruns`, from
+`save.go:195-196`); CoreDeletions-2's Go test (a round trip, a carried re-admission, a plan version that changes the
+line, and a planted writer that must fail) backs it. -/
+def RerunPlaces (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ p ∈ t.reruns, (stepAt t p).2 = true ∧ (stepAt t p).1.phase ≠ Merging
+
+instance (s : State) : Decidable (RerunPlaces s) := by unfold RerunPlaces; infer_instance
+
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
@@ -397,9 +411,10 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). -/
+(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). Since S3 every place a task
+still has to run again at its merge is a step of its line that is no merge (`RerunPlaces`). -/
 def Contract (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ (OneMerge s ∧ RerunPlaces s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 

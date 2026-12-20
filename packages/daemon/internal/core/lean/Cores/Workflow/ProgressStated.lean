@@ -47,9 +47,11 @@ namespace Progress
 /-- The loader's contract the statement reads: every part of `Contract` (`Progress.lean`) but `OwesApart`. Its part
 `NoMergeWaits` (no held start is a merge's) the loader keeps because the core's wait is the one writer of a wait for an
 agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
-(`ProgressEntry.waitAgent_keeps`). -/
+(`ProgressEntry.waitAgent_keeps`). Its part `RerunPlaces` (every place a task still has to run again is a step that is
+no merge) is the loader premise 'loaded reruns are non-merge steps' (LEGION's yes, 2026-12-20 18:32Z; `Progress.lean`'s
+`RerunPlaces` cites the Go and its test); every core event keeps it. -/
 def ContractL (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ (OneMerge s ∧ RerunPlaces s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
