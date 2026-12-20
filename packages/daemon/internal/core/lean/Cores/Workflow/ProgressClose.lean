@@ -436,12 +436,13 @@ theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       rw [hF] at this; exact absurd this (by decide)
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
-  rcases hwt with h | ⟨-, h | h | h⟩
+  rcases hwt with h | ⟨-, h | h | h⟩ | ⟨hp, -⟩
   · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
   · obtain ⟨i, hi⟩ := hheld hrun h
     exact held_next hI hC hR hB i t ht hrun h hi
   · exact NextMove.join hrun h
   · exact absurd (Or.inr ⟨hrun, h⟩) hA
+  · exact absurd (hrun.symm.trans hp) (by decide)
 
 /-- A task that is not done as a need (`NeedDone`) is open and has not passed: a passed task is done as a need on the
 attesting plan `Carried` puts it on. -/
