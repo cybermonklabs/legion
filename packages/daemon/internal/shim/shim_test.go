@@ -1847,20 +1847,32 @@ func TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH(t *testing.T) {
 // An empty undescribed working copy the previous phase role left, as a `jj split` of its work into
 // a described commit leaves one, becomes the incoming phase role's, and the described commit under
 // it keeps its id and its author.
+//
+// The workspace is colocated, a git worktree, so a role can commit with git itself: `git commit`
+// moves git's HEAD past the described working copy, and no jj command has run since. The adoption's
+// read takes that HEAD in with its snapshot, as every jj command that snapshots does, and finds the
+// working copy jj puts on the git commit undescribed, so it re-authors it. A read without the
+// snapshot found the old working copy described and ran `jj new`, whose own snapshot put an
+// undescribed working copy on the git commit and the new one over it: that undescribed commit
+// stayed under the next role's work, and the push of the branch refuses a commit with no
+// description.
 func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t *testing.T) {
 	useCommandBudget(t)
 	jj := fixturegit.CompiledJJ(t)
 	for _, tc := range []struct {
 		name       string
-		leave      []string // what the previous role ran once README.md was written, nil for nothing
-		pushed     string   // the previous role's described commit before the adoption, "" for none
-		empty      bool     // whether the working copy the previous role left holds no change
-		reauthored bool     // whether the adoption re-authors that working copy rather than start a fresh one
+		leave      []string   // what the previous role ran once README.md was written, nil for nothing
+		git        [][]string // the git commands the previous role ran after leave, with no jj command after
+		pushed     string     // the previous role's described commit before the adoption, "" for none
+		empty      bool       // whether the working copy the previous role left holds no change
+		reauthored bool       // whether the adoption re-authors that working copy rather than start a fresh one
 		ran        string
 	}{
 		{name: "a described working copy", leave: []string{"describe", "-m", "feat: the pushed change"}, pushed: "@", ran: "log\nnew\n"},
 		{name: "an undescribed working copy", reauthored: true, ran: "log\nmetaedit\n"},
 		{name: "an empty working copy a split left", leave: []string{"split", "-m", "feat: the pushed change", "README.md"}, pushed: "@-", empty: true, reauthored: true, ran: "log\nmetaedit\n"},
+		{name: "a described working copy git committed past", leave: []string{"describe", "-m", "feat: the described change"},
+			git: [][]string{{"add", "-A"}, {"commit", "--quiet", "-m", "feat: committed with git"}}, ran: "log\nmetaedit\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The test process's environment (a devbox's jj configuration, a pod's workspace and
@@ -1890,6 +1902,9 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 			}
 			if tc.leave != nil {
 				jjAs("implementer", tc.leave...)
+			}
+			for _, args := range tc.git {
+				fixturegit.Isolated(t, home).Run(workspace, append([]string{"git"}, args...)...)
 			}
 			var change string
 			if tc.reauthored {
@@ -1936,6 +1951,9 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 					t.Fatalf("the re-authored working copy is %q (change id, empty), want %q: the change the previous role left, holding what it held", got, want)
 				}
 			}
+			if undescribed := jjAs("implementer", "log", "-r", `(::@- ~ root()) & description(exact:"")`, "--no-graph", "-T", `commit_id ++ "\n"`); undescribed != "" {
+				t.Fatalf("the adoption left commits with no description under the working copy, which the push of the branch refuses: %q", undescribed)
+			}
 			if tc.pushed == "" {
 				return
 			}
@@ -1944,6 +1962,55 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 				t.Fatalf("the adopted working copy's parent is %q, want the described commit %s kept, authored by implementer", parent, pushed)
 			}
 		})
+	}
+}
+
+// Each jj command run without --ignore-working-copy first snapshots the working copy, which on the
+// checkout of a large repository under a slow filesystem takes about a minute. The adoption of the
+// issue's own working copy snapshots in its read of whether the working copy is described, which
+// must take in a HEAD a git command moved (TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne),
+// and in the change it runs, and nowhere else. Here the shim's jj writes a file into the working
+// copy before each command, so each command that snapshots records an operation.
+func TestAdoptWorkingCopySnapshotsTheWorkingCopyOnlyToReadAndChangeIt(t *testing.T) {
+	useCommandBudget(t)
+	jj := fixturegit.CompiledJJ(t)
+	home, workspace := t.TempDir(), t.TempDir()
+	fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
+		Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
+	snapshots := func() int {
+		t.Helper()
+		command := exec.Command(jj, "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "-R", workspace)
+		command.Dir = workspace
+		command.Env = fixtureenv.Isolated(home)
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("jj op log: %v", err)
+		}
+		return strings.Count(string(output), "snapshot working copy\n")
+	}
+	bin := t.TempDir()
+	edit := "mktemp " + shellprefix.Literal(filepath.Join(workspace, "edit-XXXXXX")) + " >/dev/null\n"
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\n"+edit+"PATH=\"${PATH#*:}\" exec "+shellprefix.Literal(jj)+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	before := snapshots()
+
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	cfg := config(t, path, child)
+	cfg.Env = append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
+	if got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult); !ok || !got.OK {
+		t.Fatalf("the shim answered %#v, want a successful adoption", got)
+	}
+	if got := snapshots() - before; got != 2 {
+		t.Fatalf("the adoption took %d snapshots of the working copy, want 2, its read's and its change's", got)
 	}
 }
 

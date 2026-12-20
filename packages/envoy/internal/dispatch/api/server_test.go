@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -84,17 +85,19 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
 // binary made for itself (Open's, the server's, stays on the server), and inside it through
-// testnats.Main, which removes the NATS server the CI verification tests share. The contract rows'
-// broker databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so
-// no broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share, where they built one, under go test (removeCountedWalkBuild);
-// under Bazel they run the one their target declares, which it leaves in place.
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
+// binary that the walks of the list of terms share, where they built one, under go test
+// (removeCountedWalkBuild); under Bazel they run the one their target declares, which it leaves in
+// place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Run(func() int { return testnats.Main(m) })
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -261,9 +264,15 @@ type testServerOptions struct {
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
 	answerer Answerer
+	// goingFrozenSearch is the card's frozen seeding search (Deps.GoingFrozenSearch); nil, as a
+	// deployment has it, seeds every card from the local search.
+	goingFrozenSearch *GoingFrozenSearch
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
+	// largeFileStorage is DISPATCH_LARGE_FILE_STORAGE, the place the deployment keeps files larger
+	// than an upload may be; empty is the deployment that names none.
+	largeFileStorage string
 	// lifetime is the lifetime Register runs the server on, building on it the delivery hub GET
 	// /ws/live serves and the event stream relay every events subscription reads. Nil is the
 	// test's own context (t.Context()), which ends before the cleanups that wait those
@@ -292,7 +301,7 @@ type testServerOptions struct {
 	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
-	// (xid_window_test.go) pass a storetest.XidTracer.
+	// (xid_window_test.go) pass an xidwindowtest.XidTracer.
 	tracer pgx.QueryTracer
 	// liveSocketAge is the server's Deps.LiveSocketAge: nil draws each socket's age as
 	// production does.
@@ -407,7 +416,7 @@ type testServerOptions struct {
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
-	projectRepositoryReaders []string
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -674,7 +683,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
+		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
+		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
 		TestModels:               options.testModels,
@@ -1274,6 +1285,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
