@@ -569,7 +569,7 @@ func (c *watchedConn) begin() {
 	c.lastTag.Store(0)
 	c.quiet.Store(false)
 	c.active.Store(true)
-	c.roundTrips.Store(1)
+	c.roundTrips.Add(1)
 	if c.watch.spansAfter > 0 {
 		c.cand.spanStart = epoch
 		c.scheduleSpan()
