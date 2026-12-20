@@ -959,6 +959,13 @@ go_library(
 # api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
+# The test that imports every architecture note of the checkout (headArchitectureNotes reads
+# .dispatch/architecture/*.md under repositoryRoot, the runfiles' root under Bazel). It runs in
+# api_architecture_notes_test alone, whose data is //:dispatch_architecture: api_test skips it, and
+# a group part whose group holds it leaves it out of its -test.run, so of the parts that run a
+# database an edit to a note reaches that part alone.
+ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
+
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
 # each search statement reads with and without its access tests. While another database on the
 # same server created, indexed and dropped a temporary table in a loop, as the other tests of a
@@ -1060,6 +1067,8 @@ go_test(
         "approve_only_state_routes_test.go",
         "approve_only_token_test.go",
         "approve_policy_test.go",
+        "architecture_dependency_kinds_test.go",
+        "architecture_head_notes_test.go",
         "architecture_source_older_clients_test.go",
         "architecture_source_test.go",
         "artifact_changes_named_test.go",
@@ -2094,11 +2103,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
-    # that need no database, the dispatch command's test and the access-plan check, each a part of
-    # its own below.
+    # that need no database, the dispatch command's test, the access-plan check and the
+    # architecture notes' test, each a part of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ARCHITECTURE_NOTES + CORPUS_MEASUREMENTS),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2361,30 +2370,32 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
 )
 
-# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
+# The tags of api_pg_stat_test, api_norace_test, api_access_plan_test, api_dispatch_cli_test and
+# api_architecture_notes_test, none of which a row of .github/ci/test-times.json measures above
+# 600 s uncached: the first two have rows under 600 s, the other three none. They are api_test's
+# without slow, which is only for a test above 600 s. A part gives these in place of the tags it
+# would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each takes the database-skip count over its own run (check). Each leaves the dispatch command's
-# test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
-# one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
-# -test.run makes it compile the group's whole pattern again for every test and subtest it
-# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
-# above 600 s uncached.
+# Each takes the database-skip count over its own run (check). Each leaves out of its -test.run
+# list any of the dispatch command's test, the access-plan check and the architecture notes' test
+# that its group holds, and names no -test.skip: go test keeps one compiled pattern
+# (testing/internal/testdeps.MatchString), so a -test.skip beside the -test.run makes it compile
+# the group's whole pattern again for every test and subtest it matches. Tools belong to each
+# target. Both are slow: .github/ci/test-times.json measures them above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI + ACCESS_PLAN]),
+        anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI + ACCESS_PLAN + ARCHITECTURE_NOTES]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -2406,7 +2417,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN]),
+        anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI + ACCESS_PLAN + ARCHITECTURE_NOTES]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -2467,6 +2478,22 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_architecture_notes_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_NOTES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//:dispatch_architecture"],
+    deadline = 900,
+    env = {},
+    race = "on",
+    tags = _API_PART_TAGS,
 )
 
 # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with

@@ -566,7 +566,7 @@ filegroup(
 # Every architecture note, which //packages/envoy/cmd/architecture-check:architecture_notes judges
 # whole (.github/actions/architecture-check/action.yml, inputs.path.default), among which
 # //.github/scripts:dispatch_boundary reads the module notes, and which the tests of
-# cmd/dispatch-modules and internal/dispatch/tables read in the checkout.
+# cmd/dispatch-modules, internal/dispatch/tables and internal/dispatch/api read in the checkout.
 # keep
 filegroup(
     name = "dispatch_architecture",
@@ -575,6 +575,7 @@ filegroup(
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/architecture-check:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],
 )

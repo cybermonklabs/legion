@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"strings"
 	"testing"
 
@@ -12,13 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// blockRefProbeRestatement is the migration that restates graph_edges with the block_ref probe
-// read by the tuple's source alone, and blockRefProbeKindTest the probe's test of the kind, which
-// the kind control takes out.
-const (
-	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	blockRefProbeKindTest    = "projected.kind = edge.stated and "
-)
+// blockRefProbeKindTest is the block_ref probe's test of the kind, which the kind control takes
+// out.
+const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
 // edgeReaders is the reader matrix the inbound edge read is held over, six readers: no
 // credential, which proves no author, as the deployment's shared bearer; alice, who owns the
@@ -209,23 +204,14 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-// migrationText is the embedded text of migration name's up file.
-func migrationText(t *testing.T, name string) string {
-	t.Helper()
-	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
-	if err != nil {
-		t.Fatalf("read migration %s: %v", name, err)
-	}
-	return string(text)
-}
-
 // The inbound edge read (refs.Edges, direction in, which sends readEdgeRows' statement) answers,
 // into an issue, a document and a comment, for each reader of the matrix (edgeReaders), exactly
 // what it answered through graph_edges as the migration before its restatement states it
 // (blockRefProbeBefore): the test reads every answer through the view as the database migrated
-// it, then restates the view with that migration's own text in the same transaction, which it
-// rolls back, and reads every answer again. The fixture (seedEdgeReaders) plants links into each
-// target from nodes reserved for another author and from a private project.
+// it, then restates the view as that migration states it, with the eighth column the reads select
+// (viewBeforeText), in the same transaction, which it rolls back, and reads every answer again.
+// The fixture (seedEdgeReaders) plants links into each target from nodes reserved for another
+// author and from a private project.
 //
 // Reserved: no reader of the matrix reads a link from the reserved block or the reserved comment
 // through either view; their author, other-author, the plants' control, reads both through both.
@@ -248,15 +234,16 @@ func migrationText(t *testing.T, name string) string {
 // It is not vacuous: every reader reads the public block's link into each target, neither view
 // answers the block whose block_refs row holds another kind, and the view restated with its
 // probe's test of the kind taken out answers that block for every reader (the kind control), so
-// the comparison can fail.
+// the comparison can fail. The control restates the view statement of kindsRestatement, the last
+// restatement, which holds blockRefProbeRestatement's probe and the eighth column.
 func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	restatement := migrationText(t, blockRefProbeRestatement)
+	restatement := graphEdgesStatement + viewText(t, kindsRestatement)
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", blockRefProbeRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", kindsRestatement, blockRefProbeKindTest, count)
 	}
 	readers := append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor)
 
@@ -281,7 +268,7 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 		}
 	}
 	migrated := read()
-	restate("as "+blockRefProbeBefore+" states it", migrationText(t, blockRefProbeBefore))
+	restate("as "+blockRefProbeBefore+" states it", graphEdgesStatement+viewBeforeText(t))
 	before := read()
 	restate("with its probe's test of the kind taken out", strings.Replace(restatement, blockRefProbeKindTest, "", 1))
 	withoutKind := read()
