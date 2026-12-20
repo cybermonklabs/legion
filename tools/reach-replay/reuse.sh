@@ -215,7 +215,11 @@ check() {
   echo "bash $BASH_VERSION"
   git --version
   python3 --version
-  bazel=$(bazel --version 2>&1) || bazel="failed: ${bazel//$'\n'/ }"
+  # bazelisk writes its download lines to stderr; the version alone goes on stdout.
+  if ! bazel=$(bazel --version 2> "$SCRATCH/tmp/bazel-version.err"); then
+    bazel=failed
+    cat "$SCRATCH/tmp/bazel-version.err"
+  fi
   echo "bazel --version: $bazel"
   if command -v gcloud > /dev/null; then gcloud --version | head -1; fi
   echo "cpus $(nproc) cgroup-memory $(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo unknown)"

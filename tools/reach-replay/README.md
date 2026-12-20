@@ -13,7 +13,7 @@ Environment variables of `reuse.sh`:
 | --- | --- |
 | `COMMITS` | The bases, as space-separated `label=sha` pairs. Each sha is a full 40-character commit id, each label is unique (`[A-Za-z0-9._-]+`). |
 | `EDITS` | A file with one repository path per line, blank lines ignored. Each path gets one edit at each base. |
-| `JOB_NAME` | The name of the run, such as the Kubernetes Job's name. Every edit and the positive control carry it, so no cache holds their results from an earlier run. |
+| `JOB_NAME` | The name of the run. In a Kubernetes Job it is the Job's name, which the cluster makes from the manifest's `metadata.generateName` (a fixed `metadata.name` is refused), so the pod reads it from its `job-name` label through the downward API. Every edit and the positive control carry it, so no cache holds their results from an earlier run. |
 | `CHECK` | `1` for the cheap check below. |
 | `OUTPUT` | Optional: a `gcloud storage` prefix that each output file is copied to as it is written. Without it, the output stays in the files and the log. |
 | `SCRATCH` | Optional, default `/scratch`: `$SCRATCH/src` must be a git repository whose `origin` serves the bases (`git fetch --depth=1 origin <sha>`); output goes to `$SCRATCH/out`. |
