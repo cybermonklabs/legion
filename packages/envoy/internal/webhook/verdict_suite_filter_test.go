@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"fmt"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"slices"
 	"testing"
 )
@@ -47,7 +48,7 @@ func TestTheVerdictAppSettingKeepsItsRuleBesideTheHoldingSuiteFilter(t *testing.
 	recorded := func(verdictAppID string) (suites, runs []string) {
 		t.Helper()
 		rec := &mockRecorder{}
-		handler := GitHubHandler("s", "@legion", verdictAppID, &mockPublisher{}, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", verdictAppID, &mockPublisher{}, rec, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		for i, d := range deliveries {
 			postDelivery(t, handler, "check_suite", fmt.Sprintf("d-suite-%d", i), suite(d.id, d.app, d.status, d.conclusion), nil)
 		}

@@ -9,6 +9,7 @@ import {
   brokerNatsCredential,
 } from "@legion/envoy-client/nats-credential"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   type Authenticator,
@@ -39,12 +40,15 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true)
 })
 
-/** A broker whose token exchange mints a random token that lives two seconds, kept in `minted`. */
+/** A broker whose token exchange mints a random token that lives two seconds, kept in `minted`.
+ *  Each broker of this file listens at an address of its own, out of reach on Linux of a client of
+ *  another test that still dials its port at 127.0.0.1 (`loopbackHost`), so `minted` counts only
+ *  this case's trades. None reads a body: a trade is a form POST. */
 function shortTokenBroker() {
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -57,7 +61,7 @@ function shortTokenBroker() {
     },
   })
   servers.push(server)
-  return { url: `http://127.0.0.1:${server.port}`, minted }
+  return { url: server.url.origin, minted }
 }
 
 /** One turn of the real event loop, which the fake clock does not hold: every promise the code
@@ -199,7 +203,7 @@ test("a pod session registered past the trade deadline still comes up, admitted"
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       if (refusals === 0) {
         refusals += 1
@@ -229,7 +233,7 @@ test("a pod session registered past the trade deadline still comes up, admitted"
   const credential = brokerNatsCredential(
     {
       HOME: home,
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
@@ -265,9 +269,11 @@ test("a pod session registered past the trade deadline still comes up, admitted"
  *  the broker to pass connections to, and from then on hands each one to that broker. The broker
  *  that is down and the broker that answers are at one address without that port ever being let
  *  go: a freed port is any process's to take, and a broker started on it later could find it taken
- *  and fail to start, or the row's trade reach whatever took it. */
-async function heldBrokerAddress(): Promise<{ url: string; answer(port: number): void }> {
-  let broker: number | undefined
+ *  and fail to start, or the row's trade reach whatever took it. It listens at an address of its
+ *  own, out of reach on Linux of a client of another test that still dials its port at 127.0.0.1
+ *  (`loopbackHost`), as the broker it hands connections to does. */
+async function heldBrokerAddress(): Promise<{ url: string; answer(broker: URL): void }> {
+  let broker: URL | undefined
   const sockets = new Set<Socket>()
   const held = (socket: Socket): Socket => {
     sockets.add(socket)
@@ -280,7 +286,7 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(port: number):
       client.resetAndDestroy()
       return
     }
-    const upstream = held(connect(broker, "127.0.0.1"))
+    const upstream = held(connect(Number(broker.port), broker.hostname))
     upstream.on("error", () => client.destroy())
     client.on("error", () => upstream.destroy())
     client.pipe(upstream)
@@ -288,7 +294,8 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(port: number):
   })
   const listening = Promise.withResolvers<void>()
   front.once("error", listening.reject)
-  front.listen(0, "127.0.0.1", listening.resolve)
+  const host = loopbackHost()
+  front.listen(0, host, listening.resolve)
   await listening.promise
   servers.push({
     stop: () => {
@@ -299,9 +306,9 @@ async function heldBrokerAddress(): Promise<{ url: string; answer(port: number):
   const address = front.address()
   if (address === null || typeof address === "string") throw new Error("the front has no TCP port")
   return {
-    url: `http://127.0.0.1:${address.port}`,
-    answer: (port) => {
-      broker = port
+    url: `http://${host}:${address.port}`,
+    answer: (url) => {
+      broker = url
     },
   }
 }
@@ -318,7 +325,7 @@ test("a channel server's start waits through a broker that drops every connectio
   const minted: string[] = []
   const broker = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -349,7 +356,7 @@ test("a channel server's start waits through a broker that drops every connectio
   const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
     if (!String(line).includes("trading again")) return
     refused += 1
-    if (refused === 1) address.answer(broker.port as number)
+    if (refused === 1) address.answer(broker.url)
   })
   try {
     const fake = fakeDial()
@@ -384,7 +391,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const minted: string[] = []
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: () => {
       const token = fixtureSecret("channel")
       minted.push(token)
@@ -403,7 +410,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const credential = brokerNatsCredential(
     {
       HOME: home,
-      AGENT_SECRETS_URL: `http://127.0.0.1:${server.port}`,
+      AGENT_SECRETS_URL: server.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
     },
