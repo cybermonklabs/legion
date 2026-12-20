@@ -740,7 +740,7 @@ type fitCandidate struct {
 }
 
 // takeStop is where fit's take stops for excess, moving no node: the first pass's next candidate,
-// and, where that pass takes none, the second pass's place in later.
+// and, where that pass takes none, the second pass's place in later (pastFallbacks).
 func takeStop(candidates []fitCandidate, fallback int, later []fitCandidate, excess int) [2]int {
 	saved, took := 0, false
 	for fallback < len(candidates) && saved < excess {
@@ -805,57 +805,24 @@ func (s *documentSpeller) fit(room int) (bool, error) {
 		}
 		saved := 0
 		var touched []int
-		take := func(index int, n *ladderNode) {
-			n.bound = true
-			saved += max(n.upper, 1)
-			if len(touched) == 0 || touched[len(touched)-1] != index {
-				touched = append(touched, index)
-			}
-		}
 		for fallback < len(candidates) && saved < excess {
 			c := candidates[fallback]
 			fallback++
 			if c.node.toFallback() {
-				take(c.block, c.node)
+				c.node.bound = true
+				saved += max(c.node.upper, 1)
+				touched = appendBlock(touched, c.block)
 			}
 		}
-		if len(touched) == 0 {
-			kept := later[:0]
-			for at, c := range later {
-				if saved < excess {
-					if c.node.pastFallback() {
-						take(c.block, c.node)
-					}
-				} else {
-					kept = append(kept, later[at:]...)
-					break
-				}
-				if c.node.at < len(c.node.ladder)-1 {
-					kept = append(kept, c)
-				}
-			}
-			later = kept
-		}
-		if len(touched) == 0 {
-			return false, nil
-		}
-		for _, index := range touched {
-			s.blocks[index].build()
-			if err := trial.refresh(index); err != nil {
+		if len(touched) > 0 {
+			if err := s.readBound(trial, touched, base); err != nil {
 				return false, err
 			}
+			continue
 		}
-		if err := trial.emptyCodeBetween(); err != nil {
+		stepped, err := s.pastFallbacks(trial, &later, base, room, excess)
+		if err != nil || !stepped {
 			return false, err
-		}
-		if err := s.shorten(trial, touched, base); err != nil {
-			return false, err
-		}
-		for _, index := range touched {
-			s.blocks[index].reading = blockReading{}
-			if err := trial.refresh(index); err != nil {
-				return false, err
-			}
 		}
 	}
 	if err := trial.emptyCode(); err != nil {
@@ -865,6 +832,118 @@ func (s *documentSpeller) fit(room int) (bool, error) {
 	return true, nil
 }
 
+// appendBlock is touched with the block at index, where it does not end with that block already:
+// candidates come block by block, so a block's candidates are taken in a row.
+func appendBlock(touched []int, index int) []int {
+	if len(touched) == 0 || touched[len(touched)-1] != index {
+		touched = append(touched, index)
+	}
+	return touched
+}
+
+// readBound writes again each touched block whose nodes the bound moved, shortens it to the
+// release before's bytes for it (shorten), and writes it again for its next reading.
+func (s *documentSpeller) readBound(trial *boundRendering, touched []int, base map[int]int) error {
+	for _, index := range touched {
+		s.blocks[index].build()
+		if err := trial.refresh(index); err != nil {
+			return err
+		}
+	}
+	if err := trial.emptyCodeBetween(); err != nil {
+		return err
+	}
+	if err := s.shorten(trial, touched, base); err != nil {
+		return err
+	}
+	for _, index := range touched {
+		s.blocks[index].reading = blockReading{}
+		if err := trial.refresh(index); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pastFallbacks steps nodes past their fallback, one rung each from the document's end, where
+// every node took its fallback and the rendering still passes room: as many as their fallbacks'
+// upper bounds (ladderNode.upper) say cover excess. A step past a fallback can save far more than
+// that, so once the steps bring the rendering within room, the fewest of them, in their order, that
+// do are found by halves and kept. It reports whether a node stepped.
+func (s *documentSpeller) pastFallbacks(trial *boundRendering, later *[]fitCandidate, base map[int]int, room, excess int) (bool, error) {
+	var steps []fitCandidate
+	var touched []int
+	for saved, at := 0, 0; at < len(*later) && saved < excess; at++ {
+		if c := (*later)[at]; c.node.movesPastFallback() {
+			steps = append(steps, c)
+			saved += max(c.node.upper, 1)
+			touched = appendBlock(touched, c.block)
+		}
+	}
+	if len(steps) == 0 {
+		return false, nil
+	}
+	var held []nodeRung
+	for _, index := range touched {
+		for _, n := range s.blocks[index].nodes {
+			held = append(held, nodeRung{n.at, n.bound})
+		}
+	}
+	apply := func(count int) (int, error) {
+		at := 0
+		for _, index := range touched {
+			for _, n := range s.blocks[index].nodes {
+				n.at, n.bound = held[at].at, held[at].bound
+				at++
+			}
+		}
+		for _, c := range steps[:count] {
+			c.node.at++
+			c.node.bound = true
+		}
+		if err := s.readBound(trial, touched, base); err != nil {
+			return 0, err
+		}
+		return trial.excess(room, nil)
+	}
+	over, err := apply(len(steps))
+	if err != nil {
+		return false, err
+	}
+	if over <= 0 && len(steps) > 1 {
+		fewer, enough, last := 0, len(steps), len(steps)
+		for enough-fewer > 1 {
+			last = (fewer + enough) / 2
+			if over, err = apply(last); err != nil {
+				return false, err
+			}
+			if over <= 0 {
+				enough = last
+			} else {
+				fewer = last
+			}
+		}
+		if last != enough {
+			if _, err := apply(enough); err != nil {
+				return false, err
+			}
+		}
+	}
+	kept := (*later)[:0]
+	for _, c := range *later {
+		if c.node.at < len(c.node.ladder)-1 {
+			kept = append(kept, c)
+		}
+	}
+	*later = kept
+	return true, nil
+}
+
+// shorten steps on, from each touched block's end, the nodes the bound took (stepBound) until the
+// block is no longer than the release before's bytes for it (base). The bytes a step saves are
+// predicted (savedBy) without the escapes and padding the renderer writes around them, so a batch
+// of steps can take more than the block needs: once a batch brings the block within those bytes,
+// the fewest of its steps that do, in their order, are found by halves and kept.
 func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map[int]int) error {
 	for _, index := range touched {
 		span, measured := base[index]
@@ -872,39 +951,66 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 			continue
 		}
 		b := s.blocks[index]
-		shortest := len(s.parts[index].bytes)
-		var best []int
-		for {
-			length := len(s.parts[index].bytes)
-			if length < shortest {
-				shortest, best = length, b.rungs()
-			} else if best == nil {
-				best = b.rungs()
+		read := func() error {
+			b.build()
+			if err := trial.refresh(index); err != nil {
+				return err
 			}
-			moved := false
-			for over := length - span; over > 0; {
-				saved, ok := b.stepBound()
+			return trial.emptyCodeBetween()
+		}
+		shortest, best := len(s.parts[index].bytes), b.rungs()
+		for len(s.parts[index].bytes) > span {
+			start := b.rungs()
+			var steps []int
+			for over := len(s.parts[index].bytes) - span; over > 0; {
+				at, saved, ok := b.stepBound()
 				if !ok {
 					break
 				}
-				moved = true
+				steps = append(steps, at)
 				over -= max(saved, 1)
 			}
-			if !moved {
+			if len(steps) == 0 {
 				break
 			}
-			b.build()
-			if err := trial.refresh(index); err != nil {
+			if err := read(); err != nil {
 				return err
 			}
-			if err := trial.emptyCodeBetween(); err != nil {
-				return err
+			if length := len(s.parts[index].bytes); length > span {
+				if length < shortest {
+					shortest, best = length, b.rungs()
+				}
+				continue
 			}
+			replay := func(count int) error {
+				b.setRungs(start)
+				for _, at := range steps[:count] {
+					b.nodes[at].at++
+				}
+				return read()
+			}
+			fewer, enough, last := 0, len(steps), len(steps)
+			for enough-fewer > 1 {
+				last = (fewer + enough) / 2
+				if err := replay(last); err != nil {
+					return err
+				}
+				if len(s.parts[index].bytes) <= span {
+					enough = last
+				} else {
+					fewer = last
+				}
+			}
+			if last != enough {
+				if err := replay(enough); err != nil {
+					return err
+				}
+			}
+			break
 		}
 		if len(s.parts[index].bytes) > shortest {
 			b.setRungs(best)
-			b.build()
-			if err := trial.refresh(index); err != nil {
+			if err := read(); err != nil {
 				return err
 			}
 		}
@@ -913,24 +1019,24 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 }
 
 // stepBound steps one of the block's nodes the bound took one byte rung, from the block's end:
-// each down to its removal first, then each between two texts to one space. It reports the bytes
-// the step saves (savedBy) and whether one stepped.
-func (b *blockSpeller) stepBound() (int, bool) {
+// each down to its removal first, then each between two texts to one space. It reports the node
+// it stepped, the bytes the step is predicted to save (savedBy) and whether one stepped.
+func (b *blockSpeller) stepBound() (int, int, bool) {
 	for at := len(b.nodes) - 1; at >= 0; at-- {
 		if n := b.nodes[at]; n.bound && n.at < n.removal() {
 			saved := n.savedBy(n.at + 1)
 			n.at++
-			return saved, true
+			return at, saved, true
 		}
 	}
 	for at := len(b.nodes) - 1; at >= 0; at-- {
 		if n := b.nodes[at]; n.bound && n.at < len(n.ladder)-1 && n.ladder[len(n.ladder)-1] == rungSpace {
 			saved := n.savedBy(n.at + 1)
 			n.at++
-			return saved, true
+			return at, saved, true
 		}
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 // baseBytes is the bytes the release before writes for each top-level block of the document as

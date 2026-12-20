@@ -170,6 +170,77 @@ func TestRawTitleRestoreLeavesBoundTitlesAtTheirReferences(t *testing.T) {
 	requireReadsBack(t, before, &Node{Type: "doc", Children: []*Node{b.tree}})
 }
 
+// A block the bound shortens to the release before's bytes for it keeps the fewest of its steps,
+// from its end, that bring it within them, though the steps' predicted savings leave out what the
+// renderer writes around a node: here the HTML value's removal saves its escaped text and the space
+// it trims, one byte more than predicted, so the title before it keeps its fallback.
+func TestShortenKeepsTheFewestStepsThatBringABlockWithinItsBytes(t *testing.T) {
+	t.Parallel()
+	tree := roundTripDoc(roundTripParagraph(roundTripText("see "), roundTripLink("x", "p\n\nq"), roundTripText(" and "),
+		roundTripHTML("<b title=\"a\n*a* *b* *c*\">"), roundTripText(" end")))
+	EnsureBlockIDs(tree)
+	s, err := spellDocument(tree, maxSpanCells, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial := newBoundRendering(s)
+	b := s.blocks[0]
+	title, html := b.nodes[0], b.nodes[1]
+	for _, n := range b.nodes {
+		n.toFallback()
+		n.bound = true
+	}
+	html.at = html.removal()
+	b.build()
+	if err := trial.refresh(0); err != nil {
+		t.Fatal(err)
+	}
+	span := len(s.parts[0].bytes)
+	html.at = slices.Index(html.ladder, rungFallback)
+	b.build()
+	if err := trial.refresh(0); err != nil {
+		t.Fatal(err)
+	}
+	if over, predicted := len(s.parts[0].bytes)-span, html.savedBy(html.removal()); predicted >= over {
+		t.Fatalf("the HTML value's removal is predicted to save %d of the %d bytes over, want fewer", predicted, over)
+	}
+	if err := s.shorten(trial, []int{0}, map[int]int{0: span}); err != nil {
+		t.Fatal(err)
+	}
+	if title.rung() != rungFallback || html.rung() != rungRemoval {
+		t.Fatalf("shorten left the title at %v and the HTML value at %v, want the title at its fallback and the value removed", title.rung(), html.rung())
+	}
+	if got := len(s.parts[0].bytes); got != span {
+		t.Fatalf("shorten wrote %d bytes, want %d", got, span)
+	}
+}
+
+// Where every node took its fallback and the document still passes its room, nodes step past their
+// fallbacks from the document's end, and only as many as the room needs: a removal saves more than
+// its fallback's upper bound predicts, so here removing the last title alone fits, and the title
+// before it keeps its fallback.
+func TestStepsPastTheFallbackStopWhereTheDocumentFits(t *testing.T) {
+	t.Parallel()
+	filler := strings.TrimSpace(strings.Repeat("filler text ", 30))
+	var blocks []*Node
+	for range 20 {
+		blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
+	}
+	blocks = append(blocks, roundTripParagraph(roundTripLink("x", "p\n\nq"), roundTripText(" "), roundTripLink("y", "a \"b\" c\n\n\"d\"")))
+	tree := roundTripDoc(blocks...)
+	EnsureBlockIDs(tree)
+	keptFallback := "[x](https://u.test \"p  q\") [y](https://u.test)\n"
+	prefix := strings.Repeat(filler+"\n\n", 20)
+	room := len(prefix+keptFallback) + 6
+	spelling, _, _ := spelledWith(t, tree, room)
+	if !spelling.Fits || spelling.Markdown != prefix+keptFallback {
+		t.Fatalf("Spell() within %d bytes fits %v and ends %q, want the first title's fallback and the second title removed", room, spelling.Fits, spelling.Markdown[max(0, len(spelling.Markdown)-80):])
+	}
+	if got := lossKeys(spelling.Losses); !slices.Equal(got, []string{"title/line-break/bound", "title/removed/bound"}) {
+		t.Fatalf("Spell() losses = %v", got)
+	}
+}
+
 func renderedRestoreBlock(t *testing.T, b *blockSpeller) (*renderer, blockPlace) {
 	t.Helper()
 	b.build()
