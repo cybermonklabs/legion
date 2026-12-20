@@ -238,12 +238,10 @@ type heldDurable struct {
 	// settled is hold's settlement, made with it (takeHold) and shared by every delivery made under
 	// it (intakeDelivery.markSettled).
 	settled *atomic.Bool
-	// tookUnanswered is whether this intake's last take of the hold got no answer
-	// (duty.ErrTakeUnanswered), so the database may run it and leave a row naming this intake's
-	// holder with no hold here to renew or free it. The stop lapses such a row (stop,
-	// duty.LapseHeldBy). An answered take, which either holds or finds the hold held live, clears
-	// it. It is atomic: the stop reads it on the run's goroutine, and nothing else writes it.
-	tookUnanswered atomic.Bool
+	// unsettledTake is whether the last take may have landed and its cleanup failed
+	// (duty.ErrTakeUnsettled). The run retries that cleanup before its next hold read and at
+	// stop; an answered take clears it. Only the run goroutine reads and writes this flag.
+	unsettledTake bool
 	// recorded is the token the hold's row records (intakeHoldToken): the deliver subject the last
 	// holder made the durable deliver to, which may be this intake's own, and the start a take-over
 	// that deleted the durable and did not create it again recorded.
@@ -475,30 +473,29 @@ func (d *heldDurable) run(ctx context.Context) {
 	}
 }
 
-// lapseUnansweredTake frees what a take whose answer never reached this intake may have left: a
-// row naming this intake's holder, live for intakeHoldTTL, which no hold here renews or frees
-// (duty.ErrTakeUnanswered). It lapses that row, so a standby takes the durable over at its next
-// try rather than one TTL later, and leaves a row of another holder, or none, alone
-// (duty.LapseHeldBy). It runs on a context of its own, bounded by intakeHoldRenew on the hold's
-// clock: it is one statement, and it must reach the database even where the stop's budget has run
-// out, as the release of a held hold does. A take still in flight holds its row until it commits,
-// and the statement waits for it there.
-func (d *heldDurable) lapseUnansweredTake() {
-	if !d.tookUnanswered.Swap(false) {
-		return
+// lapseUnansweredTake frees what an unsettled take may have left (duty.ErrTakeUnsettled). A
+// concurrent take must settle before the lapse checks its holder
+// (duty.LapseHeldBy). The lapse runs on a context of its own, bounded by intakeHoldRenew on the
+// hold's clock. A failed lapse remains pending for the next try or the stop.
+func (d *heldDurable) lapseUnansweredTake() bool {
+	if !d.unsettledTake {
+		return true
 	}
 	holdName := intakeHoldName(d.name)
-	ctx, cancel := d.holdClock.WithTimeout(context.WithoutCancel(context.Background()), intakeHoldRenew)
+	ctx, cancel := d.holdClock.WithTimeout(context.Background(), intakeHoldRenew)
 	defer cancel()
 	lapsed, err := duty.LapseHeldBy(ctx, d.leases, holdName, d.holder)
-	switch {
-	case err != nil:
+	if err != nil {
 		d.tuning.log.Error("dispatch delivery: lapse the hold a take with no answer may have taken",
 			"name", d.name, "hold", holdName, "error", err)
-	case lapsed:
-		d.tuning.log.Warn("dispatch delivery: a take with no answer had taken the intake's hold; lapsed it as the intake stopped",
+		return false
+	}
+	d.unsettledTake = false
+	if lapsed {
+		d.tuning.log.Warn("dispatch delivery: settled a possible hold from an unanswered take",
 			"name", d.name, "hold", holdName)
 	}
+	return true
 }
 
 // stopDeliveringWithin stops this intake's subscription, giving the handlers still running budget
@@ -561,13 +558,17 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
 // takeHold takes the durable's hold when no holder holds it live, keeping the token its row
-// records, and sets d.hold once this intake holds it. When its read finds the hold held live, it
-// answers how long the hold has left on the database's clock, as the read found it, and zero
-// otherwise. duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's
-// token is read first (duty.HoldToken), in the read that says how long the hold has left. The read
-// and the take are bounded together by intakeHoldRenew on the hold's clock (holdClock), the clock
-// the try runs on.
+// records, and sets d.hold once this intake holds it. It first retries any unsettled lapse from an
+// earlier take (lapseUnansweredTake). When its read finds the hold held live, it answers how long
+// the hold has left on the database's clock, as the read found it, and zero otherwise.
+// duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's token is
+// read first (duty.HoldToken). The read and the take are bounded together by intakeHoldRenew on
+// the hold's clock (holdClock). An idle-transaction timeout is logged as a warning, and an
+// unsettled take is recorded for retry at the next try or the stop.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
+	if !d.lapseUnansweredTake() {
+		return 0
+	}
 	holdName := intakeHoldName(d.name)
 	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
@@ -587,15 +588,15 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		Clock: d.holdClock,
 	})
 	if err != nil {
-		if errors.Is(err, duty.ErrTakeUnanswered) {
-			d.tookUnanswered.Store(true)
+		if errors.Is(err, duty.ErrTakeUnsettled) {
+			d.unsettledTake = true
 		}
 		if ctx.Err() == nil {
-			d.tuning.log.Error("dispatch delivery: take the intake's hold", "name", d.name, "hold", holdName, "error", err)
+			d.tuning.log.Log(ctx, duty.TakeErrorLevel(err), "dispatch delivery: take the intake's hold", "name", d.name, "hold", holdName, "error", err)
 		}
 		return 0
 	}
-	d.tookUnanswered.Store(false)
+	d.unsettledTake = false
 	if hold == nil {
 		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return 0

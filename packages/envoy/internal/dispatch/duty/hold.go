@@ -21,9 +21,8 @@ import (
 const HoldReleasedChannel = "dispatch_duty_holds"
 
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
-// store: *pgxpool.Pool and *store.Pool both satisfy it. Every statement a hold sends is one
-// statement in a transaction of its own, so a hold needs neither a connection of its own nor an
-// explicit transaction.
+// store: *pgxpool.Pool and *store.Pool both satisfy it. A take uses an explicit transaction when
+// the pool can open one; its other statements each run in one transaction of their own.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -33,9 +32,22 @@ type Holds interface {
 // taken over after it lapsed, or released.
 var ErrHoldLost = errors.New("the hold no longer names this holder")
 
-// ErrTakeUnanswered is a take (TryHold) whose answer never reached this process: the row may name
-// this holder from now, with no Hold here to renew or free it. LapseHeldBy frees such a row.
-var ErrTakeUnanswered = errors.New("the take got no answer, so it may still land")
+// ErrTakeUnsettled means a take may have landed and its cleanup could not settle the row.
+// A caller may retry LapseHeldBy before its next take or when it stops.
+var ErrTakeUnsettled = errors.New("the unanswered take may still hold the name")
+
+// ErrTakeIdleTimeout is PostgreSQL ending an idle take transaction before it commits. The take
+// did not land, so the caller may try again; the error still carries PostgreSQL's answer.
+var ErrTakeIdleTimeout = errors.New("the take transaction was ended while idle")
+
+// TakeErrorLevel reports a retryable idle-transaction timeout as a warning, and other errors as
+// errors. An idle timeout can follow a process pause and PostgreSQL already rolled its take back.
+func TakeErrorLevel(err error) slog.Level {
+	if errors.Is(err, ErrTakeIdleTimeout) {
+		return slog.LevelWarn
+	}
+	return slog.LevelError
+}
 
 // HoldOptions are one hold's parameters.
 //
@@ -61,10 +73,10 @@ type HoldOptions struct {
 // keeps a Go duration to the microsecond the database stores, and every expiry is now() plus it,
 // so each is on the database's clock.
 const (
-	// takeHold inserts the row, or takes it over when it has lapsed or is already this holder's,
-	// in one statement. A live row of another holder leaves the statement affecting no row. Two
-	// processes taking one name at once queue on the row: the second re-reads the first's row
-	// once it commits and finds it live.
+	// takeHold inserts the row, or takes it over when it has lapsed or is already this holder's.
+	// A live row of another holder leaves the statement affecting no row. sendTake runs it in a
+	// bounded transaction; two processes taking one name at once queue on the row lock, and the
+	// server's idle-transaction timeout bounds a stalled taker's lock.
 	takeHold = `insert into duty_holds (name, holder, token, expires_at)
 		values ($1, $2, $3, now() + make_interval(secs => $4))
 		on conflict (name) do update
@@ -84,6 +96,13 @@ const (
 	// so every later statement finds the row lapsed (expires_at <= now()).
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 returning name)
+		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
+	// lapseUnanswered reserves the name even when no committed row exists. Its conflict check
+	// waits for an in-flight take before deciding which holder owns the resulting row.
+	lapseUnanswered = `with lapsed as (
+			insert into duty_holds (name, holder, token, expires_at) values ($1, $2, '', now())
+			on conflict (name) do update set expires_at = now()
+				where duty_holds.holder = excluded.holder returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
 	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
 	// from its row: what holdExpiry and holdToken select.
@@ -140,12 +159,14 @@ type Hold struct {
 // TryHold takes name for holder, and returns nil, nil when another holder holds it live. It takes
 // the name when its row is absent, lapsed or already holder's, in one statement that sets the
 // expiry to the database's now() plus opts.TTL and records opts.Token. On success it starts the
-// renewal, which runs until Release or until the hold is lost. ctx bounds the take alone.
+// renewal, which runs until Release or until the hold is lost. ctx bounds the take; rollback and
+// cleanup each have a separate bound of opts.Renew on opts.Clock.
+// PostgreSQL ending an idle take transaction returns ErrTakeIdleTimeout; its transaction rolled
+// back, and the caller may try again.
 //
-// A take whose answer never reached this process, because ctx ended under it or the connection
-// failed, may still land: the database runs the statement it has, and the row then names holder
-// for a TTL with no Hold here to renew or free it. Such a take answers an error wrapping
-// ErrTakeUnanswered, and its caller frees what it may have left with LapseHeldBy once it stops.
+// A commit whose answer never reached this process may still have landed. TryHold attempts to lapse
+// that row before returning. If the lapse fails, the error also wraps ErrTakeUnsettled and the lapse
+// error, so the caller can retry LapseHeldBy.
 func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
@@ -178,41 +199,71 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	return h, nil
 }
 
-// takers is a pool that opens a transaction of its own: *pgxpool.Pool and the repository's
-// store.Pool are both takers, and a Holds that is not takes as it did before (sendTake).
+// takers opens the transaction a take needs. Both *pgxpool.Pool and *store.Pool satisfy it.
 type takers interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+// takeBounds limits how long a stalled transaction can hold a row lock after its last statement.
+// The outbox renews every second, the shortest production renewal, so 500 ms leaves half that
+// interval for the holder's renewal after PostgreSQL ends the stalled transaction.
+const takeBounds = "set local idle_in_transaction_session_timeout = '500ms'"
+
+type boundedTakers interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
+// takeIdleExpired is PostgreSQL ending this transaction before its commit because the client
+// remained idle past takeBounds. PostgreSQL rolls that transaction back, so no take can land.
+func takeIdleExpired(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "25P03"
+}
+
+func takeError(name string, err error) error {
+	if takeIdleExpired(err) {
+		return fmt.Errorf("take hold %q: %w: %w", name, ErrTakeIdleTimeout, err)
+	}
+	return fmt.Errorf("take hold %q: %w", name, err)
+}
+
 // sendTake sends the take and reports whether this process holds the name.
 //
-// It sends it in a transaction of its own, which it commits only while ctx lasts: a take ctx ended
-// under is rolled back, so it leaves no row naming a holder that has given it up, and a take still
-// in flight holds the row's lock until it commits, which a LapseHeldBy of the same holder waits
-// for rather than passing. A commit whose answer never reached this process may still have landed,
-// and answers an error wrapping ErrTakeUnanswered: it is the one take that can leave such a row.
+// It sends the take in a bounded transaction, committing only while ctx lasts. When the commit
+// answer is lost, LapseHeldBy waits for any in-flight commit and frees the row before this returns,
+// unless that cleanup fails or reaches its own bound. An unsettled take wraps ErrTakeUnsettled.
 //
-// A pool that opens no transaction (takers) sends the take as one statement, which the database
-// may run after ctx ended: that answers ErrTakeUnanswered too.
+// A pool that cannot open a transaction is refused before a take is sent.
 func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (took bool, err error) {
 	pool, transactional := db.(takers)
 	if !transactional {
-		tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
-		if err != nil {
-			return false, fmt.Errorf("take hold %q: %w: %w", name, err, ErrTakeUnanswered)
-		}
-		return tag.RowsAffected() > 0, nil
+		return false, fmt.Errorf("take hold %q: the pool cannot open a transaction", name)
 	}
-	tx, err := pool.Begin(ctx)
+	var tx pgx.Tx
+	bounded, hasBounds := db.(boundedTakers)
+	if hasBounds {
+		tx, err = bounded.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + takeBounds})
+	} else {
+		tx, err = pool.Begin(ctx)
+	}
 	if err != nil {
-		return false, fmt.Errorf("take hold %q: %w", name, err)
+		return false, takeError(name, err)
 	}
-	// Rolls the take back where it is not committed below, so a take ctx ended under leaves no
-	// row. A transaction already committed ignores it (pgx.Tx.Rollback answers ErrTxClosed).
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// A transaction already committed ignores Rollback. Otherwise, end it within one renewal
+	// interval even if the connection stops answering after the take.
+	defer func() {
+		rollback, cancel := opts.Clock.WithTimeout(context.WithoutCancel(ctx), opts.Renew)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	if !hasBounds {
+		if _, err := tx.Exec(ctx, takeBounds); err != nil {
+			return false, takeError(name, err)
+		}
+	}
 	tag, err := tx.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
 	if err != nil {
-		return false, fmt.Errorf("take hold %q: %w", name, err)
+		return false, takeError(name, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return false, nil
@@ -221,7 +272,18 @@ func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts
 		return false, fmt.Errorf("take hold %q: %w", name, context.Cause(ctx))
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("take hold %q: %w: %w", name, err, ErrTakeUnanswered)
+		if takeIdleExpired(err) {
+			return false, fmt.Errorf("take hold %q: %w: %w", name, ErrTakeIdleTimeout, err)
+		}
+		// Every caller can stop while this answer is lost. Free a row the commit may have left
+		// before returning, on a context that survives the caller's cancellation.
+		cleanup, cancel := opts.Clock.WithTimeout(context.WithoutCancel(ctx), opts.Renew)
+		_, lapseErr := LapseHeldBy(cleanup, db, name, holder)
+		cancel()
+		if lapseErr != nil {
+			return false, fmt.Errorf("take hold %q: %w", name, errors.Join(err, ErrTakeUnsettled, lapseErr))
+		}
+		return false, fmt.Errorf("take hold %q: %w", name, err)
 	}
 	return true, nil
 }
@@ -285,14 +347,14 @@ func (h *Hold) Lapse(ctx context.Context) error {
 }
 
 // LapseHeldBy lapses name's row while it names holder, as Hold.Lapse does, for a holder that has
-// no Hold: a take whose answer never reached it (ErrTakeUnanswered) and that the database may have
-// run all the same. It keeps the row and its token, sets its expiry to the database's now() and
-// notifies HoldReleasedChannel in the same transaction, so a standby takes the name at once. A row
-// of another holder, or none, is left alone and wakes nobody, so a take that never landed lapses
-// nothing. A take still in flight holds its row until it commits, and this statement waits for it
-// there, so it lapses what that take left rather than passing it. It reports whether a row lapsed.
+// no Hold after an unanswered take (ErrTakeUnsettled). It keeps an existing row's token and sets
+// its expiry to the database's now().
+// If no row exists, it inserts a lapsed row with an empty token. The insert waits for a concurrent
+// take of the same name, including an uncommitted insert or take-over, before checking the holder.
+// A row another holder owns is left alone. It notifies HoldReleasedChannel when it lapses a row and
+// reports whether a row lapsed.
 func LapseHeldBy(ctx context.Context, db Holds, name string, holder uuid.UUID) (lapsed bool, err error) {
-	tag, err := db.Exec(ctx, lapseHold, name, holder)
+	tag, err := db.Exec(ctx, lapseUnanswered, name, holder)
 	if err != nil {
 		return false, fmt.Errorf("lapse hold %q: %w", name, err)
 	}

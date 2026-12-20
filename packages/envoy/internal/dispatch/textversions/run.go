@@ -289,7 +289,7 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 			return hold
 		case err != nil:
 			if ctx.Err() == nil {
-				r.fill.logger.Error("dispatch: the keyword fill could not try for its hold", "holder", r.fill.holder, "error", err)
+				r.fill.logger.Log(ctx, duty.TakeErrorLevel(err), "dispatch: the keyword fill could not try for its hold", "holder", r.fill.holder, "error", err)
 			}
 		case !said:
 			r.fill.logger.Info(standingByMessage, "holder", r.fill.holder)

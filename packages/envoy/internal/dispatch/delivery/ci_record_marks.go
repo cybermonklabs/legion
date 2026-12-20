@@ -314,7 +314,7 @@ func (o *watchOnlyRecords) takeHold(ctx context.Context) *duty.Hold {
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
-			log.Error("dispatch delivery: take the CI record watch's hold", "hold", ciRecordWatchHoldName, "error", err)
+			log.Log(ctx, duty.TakeErrorLevel(err), "dispatch delivery: take the CI record watch's hold", "hold", ciRecordWatchHoldName, "error", err)
 		}
 		return nil
 	case hold == nil:

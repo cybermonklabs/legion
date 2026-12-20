@@ -413,7 +413,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("dispatch outbox: try the publisher hold", "instance", o.instance, "error", err)
+			slog.Log(ctx, duty.TakeErrorLevel(err), "dispatch outbox: try the publisher hold", "instance", o.instance, "error", err)
 		}
 		return nil, holdRetry
 	}
