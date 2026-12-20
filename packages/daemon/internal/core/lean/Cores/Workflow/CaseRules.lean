@@ -751,40 +751,51 @@ theorem claimOf_rule (s : State) (t : Task) (p : Int64) : claimOf s t p = stepCl
 
 /-! ## The phase a report is of (doc.go:458-462) -/
 
-/-- doc.go:458-460: r's run: none where r.Claim is ""; else r's run at its entry, the first run, in Runs' order, of
-r.Claim and r.Role at r.Entry where r.Entry is above 0 (`runAtEntryOf`); else the first run of r.Claim of the highest
-entry. -/
+/-- doc.go:458-460: r's run: none where r.Claim is ""; else the first run, in Runs' order, of r.Claim and r.Role at
+r.Entry where r.Entry is above 0; else the first run of r.Claim of the highest entry. -/
 def ownRun (s : State) (r : Report) : Option Run :=
   if r.claim = "" then none
   else
-    match runAtEntryOf s.runs r with
+    match (if 0 < r.entry then
+        s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry)
+      else none) with
     | some run => some run
     | none => highest s.runs fun run => run.claim = r.claim
 
 theorem reportedRun_rule (s : State) (r : Report) :
     reportedRun s r = ((ownRun s r).getD default, (ownRun s r).isSome) := by
+  let c := fun run : Run => run.claim == r.claim && run.role == r.role && run.entry == r.entry && decide (r.entry > 0)
+  have hf : (if 0 < r.entry then
+      s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry) else none) =
+      s.runs.find? c := by
+    by_cases he : 0 < r.entry
+    · rw [ite_t he]
+      apply find?_congr
+      intro run _
+      rw [Bool.eq_iff_iff]
+      simp [c, he, and_assoc]
+    · rw [ite_f he, eq_comm, List.find?_eq_none]
+      intro run _
+      simp [c, he]
   have hh : highest s.runs (fun run => run.claim = r.claim) =
       topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs := by
     rw [highest_eq]
     congr 1
+  have h1 := forIn_first c s.runs
   have h2 := forIn_top (q := fun run : Run => run.claim == r.claim) weak_entry s.runs none rfl
   simp only [Option.toList_none, List.nil_append] at h2
-  have hl : highestOfClaim s.runs r.claim =
-      topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs := by
-    unfold highestOfClaim
-    exact h2
   unfold reportedRun ownRun
-  rw [runAtEntry_rule]
   by_cases hc : r.claim = ""
   · simp [hc]
   · have hc' : (r.claim == "") = false := by simpa using hc
-    rw [ite_f hc]
+    rw [ite_f hc, hf, hh]
     simp only [hc', Bool.false_eq_true, ↓reduceIte]
-    cases runAtEntryOf s.runs r with
-    | some run => simp
+    rw [h1]
+    cases s.runs.find? c with
+    | some run => rfl
     | none =>
-      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-      rw [hl, hh]
+      simp only [Id.run_bind, id_run, id_bind, Option.isNone_none, ↓reduceIte]
+      rw [h2]
       cases topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
 
 /-- doc.go:458-461, reported: the phase r's run's start recorded, else the phase of its place on its task's line;

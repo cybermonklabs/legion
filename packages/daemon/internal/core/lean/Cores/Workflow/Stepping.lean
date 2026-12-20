@@ -266,22 +266,21 @@ def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     return false
   return ranUnreported row entry r.claim
 
-/-- Go's fallback loop in `reportedRun`: the first run of `claim` of the highest entry, in `runs`' order. -/
-def highestOfClaim (runs : List Run) (claim : String) : Option Run :=
-  Id.run (forIn (m := Id) runs (none : Option Run) fun run found =>
-    if (run.claim == claim && found.all (fun f => decide (run.entry > f.entry))) = true then
-      pure (ForInStep.yield (some run))
-    else pure (ForInStep.yield found))
-
-/-- Go's `reportedRun`: `r`'s run at its entry (`runAtEntry`), else its claim's run of the highest entry; none for a
-report that names no claim. -/
-def reportedRun (s : State) (r : Report) : Run × Bool :=
-  if r.claim == "" then (default, false)
-  else if (runAtEntry s.runs r).2 then runAtEntry s.runs r
-  else
-    match highestOfClaim s.runs r.claim with
-    | none => (default, false)
-    | some run => (run, true)
+def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
+  if r.claim == "" then
+    return (default, false)
+  let mut found : Option Run := none
+  for run in s.runs do
+    if run.claim == r.claim && run.role == r.role && run.entry == r.entry && r.entry > 0 then
+      found := some run
+      break
+  if found.isNone then
+    for run in s.runs do
+      if run.claim == r.claim && found.all (fun f => run.entry > f.entry) then
+        found := some run
+  match found with
+  | none => return (default, false)
+  | some run => return (run, true)
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r
