@@ -20,6 +20,7 @@ export * from "./dispatch-writing-boxes";
 export * from "./envelope";
 export * from "./envoy-session";
 export * from "./github-addresses";
+export * from "./github-payload.generated";
 export * from "./github-repository-names";
 export * from "./going";
 export * from "./legion-handoff";

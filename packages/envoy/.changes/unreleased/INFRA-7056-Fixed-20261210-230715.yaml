@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The GitHub fixture scrubber now redacts bot noreply emails in nested fields and free text.
+  The email reuses the bot's scrubbed login number with the `example.invalid` domain and no
+  numeric prefix or `[bot]` suffix; bot login fields keep their `[bot]` suffix.
+time: 2026-12-10T23:07:15Z
+custom:
+  Issue: INFRA-7056
