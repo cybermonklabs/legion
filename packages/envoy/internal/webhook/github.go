@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -439,7 +440,7 @@ func githubDeliveryContext(event string, body *githubIdentity) (head, parent str
 		head = string(body.SHA)
 	case "push":
 		head = string(body.After)
-		if head == "0000000000000000000000000000000000000000" {
+		if commitid.Zero(head) {
 			head = ""
 		}
 	}
