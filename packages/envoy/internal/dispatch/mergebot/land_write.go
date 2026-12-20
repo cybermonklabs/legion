@@ -107,6 +107,20 @@ const (
 // MergeActions is every action a row of the merge journal holds.
 var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
 
+// The kinds of a refusal the merge journal records (MergeAction.RefusedKind): GitHub refused the
+// bot's merge call (RefusedByGitHub); GitHub failed the asynchronous merge of the unit's stack
+// (RefusedStackMergeFailed); or every layer of the unit merged, but not as the bot's merge lands
+// it, so the merge is none of the bot's (RefusedMergedOutside, Bot.settleMerges).
+const (
+	RefusedByGitHub         = "github_refused"
+	RefusedStackMergeFailed = "stack_merge_failed"
+	RefusedMergedOutside    = "merged_outside_landing"
+)
+
+// RefusalKinds is every kind a refused row of the merge journal holds; a row no refusal stopped
+// holds "".
+var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
+
 // MergeLayer is one layer of a journalled unit: pull request Number at Head, the head its staging
 // tested, and Commit, the squash commit its merge made on the default branch, "" while it has not
 // merged.
@@ -120,16 +134,21 @@ type MergeLayer struct {
 // GitHub stack's unit, with its Layers bottom first, written before the bot posts merge-bot success
 // on its heads. Main is the commit main stood at when the bot read it before the post: the first
 // layer's squash commit has it as its parent, and each later layer's the layer below's. PostedAt is
-// when the success went out, ConfirmedAt when every layer's merge was confirmed, Refused GitHub's
-// refusal of the merge or its failure of a stack merge, and Request the stack merge request of a
-// stack's unit. A drained row has no staging and no layer.
+// when the success went out, ConfirmedAt when every layer's merge was confirmed, RefusedKind the
+// kind of the row's refusal, one of RefusalKinds or "" for none, Refused its words (GitHub's
+// refusal of the merge, its failure of a stack merge, or why a merge the bot found is not its own),
+// RefusedAt when the bot recorded the refusal, FailurePostedAt when it recorded merge-bot failure
+// posted on each head that did not merge, and Request the stack merge request of a stack's unit. A
+// time the row does not hold is zero, as are RefusedAt and FailurePostedAt of a row a release
+// before them wrote. A drained row has no staging and no layer.
 type MergeAction struct {
 	ID                                int64
 	Staging                           uuid.UUID
 	Action                            string
 	Main                              string
 	IntendedAt, PostedAt, ConfirmedAt time.Time
-	Refused, Request                  string
+	RefusedAt, FailurePostedAt        time.Time
+	RefusedKind, Refused, Request     string
 	Layers                            []MergeLayer
 }
 
@@ -168,7 +187,9 @@ type LandStore interface {
 	// ConfirmMerge confirms row id's merge with each layer's squash commit, found where the bot
 	// found it merged rather than read its own call's answer.
 	ConfirmMerge(ctx context.Context, id int64, commits []string, found bool) error
-	RefuseMerge(ctx context.Context, id int64, reason string) error
+	// RefuseMerge records the refusal of row id's merge, of kind, one of RefusalKinds, and with
+	// reason, its words, once: a row already refused so takes it again and keeps its first time.
+	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	// PostedFailure records that merge-bot failure went out on each head of row id that did not
 	// merge, with commits, each layer's squash commit or "" where it did not merge.
 	PostedFailure(ctx context.Context, id int64, commits []string) error

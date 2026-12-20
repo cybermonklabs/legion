@@ -94,24 +94,31 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, fo
 	})
 }
 
-// RefuseMerge records GitHub's refusal of row id's merge, or its failure of the row's stack merge.
-func (s *Store) RefuseMerge(ctx context.Context, id int64, reason string) error {
+// RefuseMerge records the refusal of row id's merge, of kind, one of mergebot.RefusalKinds, and
+// with reason, its words, and when it recorded it. A row already refused takes the same refusal
+// again and keeps its first time; a row whose same refusal a release before the kind recorded
+// takes its kind. A confirmed row, and a row refused otherwise, take none.
+func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) error {
+	if !slices.Contains(mergebot.RefusalKinds, kind) {
+		return fmt.Errorf("a merge refusal of kind %q is none of %v", kind, mergebot.RefusalKinds)
+	}
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_reason=$2
-		where id=$1 and confirmed_at is null and (refused_reason='' or refused_reason=$2)`, id, reason)
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=coalesce(refused_at,clock_timestamp())
+		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason)
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
 }
 
 // PostedFailure records that merge-bot failure went out on each head of row id that did not
-// merge, with commits, each layer's squash commit or "" where it did not merge.
+// merge, with commits, each layer's squash commit or "" where it did not merge, and when it first
+// recorded so.
 func (s *Store) PostedFailure(ctx context.Context, id int64, commits []string) error {
 	return s.updateMerge(ctx, id, commits, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
 		if !a.ConfirmedAt.IsZero() {
 			return fmt.Errorf("merge %d is confirmed", id)
 		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',layers=$2::jsonb where id=$1`, id, layers)
+		_, err := tx.Exec(ctx, `update merge_bot_merges set action='failure_posted',failure_posted_at=coalesce(failure_posted_at,clock_timestamp()),layers=$2::jsonb where id=$1`, id, layers)
 		return err
 	})
 }
@@ -186,7 +193,7 @@ func oneRow(tag pgconn.CommandTag, err error, absent string) error {
 	return nil
 }
 
-const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_reason,stack_request,layers`
+const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,layers`
 
 func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	if err != nil {
@@ -195,8 +202,8 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeAction, error) {
 		var a mergebot.MergeAction
 		var staging *uuid.UUID
-		var posted, confirmed *time.Time
-		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &a.Refused, &a.Request, &a.Layers)
+		var posted, confirmed, refused, failed *time.Time
+		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.Layers)
 		if staging != nil {
 			a.Staging = *staging
 		}
@@ -205,6 +212,12 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 		}
 		if confirmed != nil {
 			a.ConfirmedAt = *confirmed
+		}
+		if refused != nil {
+			a.RefusedAt = *refused
+		}
+		if failed != nil {
+			a.FailurePostedAt = *failed
 		}
 		return a, err
 	})
@@ -237,12 +250,13 @@ func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.Merge
 	})
 }
 
-// DayMergeJournal is every row of repo's journal intended, posted or confirmed on the UTC day of
-// day, oldest intent first.
+// DayMergeJournal is every row of repo's journal written, posted, confirmed, refused or whose
+// failure was posted on the UTC day of day, oldest write first.
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
 	start, end := dayBounds(day)
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
-		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3))
+		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3)
+		or (refused_at >= $2 and refused_at < $3) or (failure_posted_at >= $2 and failure_posted_at < $3))
 		order by intended_at,id`, repo, start, end))
 }
 

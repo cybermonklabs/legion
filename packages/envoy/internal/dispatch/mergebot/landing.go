@@ -416,7 +416,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	case state == unitStopped:
 		return false, "", nil
 	}
-	if recordErr := l.store.RefuseMerge(ctx, id, refusal.Reason); recordErr != nil {
+	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
 	}
 	if revokeErr := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); revokeErr != nil {
@@ -548,7 +548,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				}
 				continue
 			}
-			if err := store.RefuseMerge(ctx, a.ID, "merged outside the landing: "+reason); err != nil {
+			if err := store.RefuseMerge(ctx, a.ID, RefusedMergedOutside, "merged outside the landing: "+reason); err != nil {
 				return settlement{}, err
 			}
 			if err := store.PostedFailure(ctx, a.ID, commits); err != nil {
@@ -558,7 +558,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		}
 		reason := "the merge bot stopped before the merge"
 		if failed != "" {
-			if err := store.RefuseMerge(ctx, a.ID, failed); err != nil {
+			if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
 				return settlement{}, err
 			}
 			found.failed, reason = failed, failed
