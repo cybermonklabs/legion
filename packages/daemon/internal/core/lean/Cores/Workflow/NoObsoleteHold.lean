@@ -46,29 +46,31 @@ admit any state, so for a write the contract on acts asks, in effect, only that 
 
 The statement proved here (`FactKeepsNoObsoleteHoldExcept`) is NOT the unconditional guarantee
 (`FactKeepsNoObsoleteHold`). It carries three exclusions, each the absence on this branch (#10082's head
-dd2687611432) of a change LEGION decided. Go cites are at that head, under `packages/daemon/internal/`.
+dd2687611432) of a change LEGION decided, whose fix stands on its own branch in both the copy and Go. Go cites are at
+that head, under `packages/daemon/internal/`.
 
-1. `Unsettled`, in the conclusion (`NoObsoleteHoldExcept`), until `infra-6532/settle-fixpoint` (t-g1-sf) merges: the
-   settle makes one pass of `settleAttestations`, so a task that pass moves to passed, or makes ready, after it read the
-   task is not finished, rejoined or moved before the next fact (LEGION 2026-12-18 01:41Z: the pass repeats until it
-   changes nothing). Go backing: Go's settle makes the same single pass (`core/workflow/settle.go:34-42`,
-   `settleAttestations` once, `core/workflow/attest.go:1012`), so the exclusion states what Go does today, and the
-   next fact's settle acts on the task.
-2. The report clause of `ForeignRow`, on the events of a fact (`ForeignReport`), until `infra-6532/step-own-worker`
-   merges: a report taken as current by its phase alone (`Case.current`, `Step.lean`'s `report`) while its role is not
-   the role of the step its task stands at (LEGION 2026-12-18 03:24Z: such a report is not current). A gap with no Go
-   backing: it excludes real Go behaviour on this base, where Go's `report` takes such a report as current
-   (`core/workflow/step.go:140`).
-3. The pull request clause of `ForeignRow` (`ForeignPull`), until `infra-6532/pr-own-row` (740bea8a) merges: a pull
-   request event that reads the implementer role's row (`rowAt … (rolePlace t Implementer) Implementer`, `Step.lean`'s
-   `pullRequestEvent`) for a task standing at an implementing step of another role (LEGION 2026-12-18 03:02Z: the event
-   moves a task only on its own step's row). A gap with no Go backing: it excludes real Go behaviour on this base,
-   where Go's `pullRequestEvent` reads that row (`core/workflow/held.go:31`).
+1. `Unsettled`, in the conclusion (`NoObsoleteHoldExcept`), until t-g1-sf merges (`infra-6532/g1-sf-main`
+   8e555a8bef3d, the fix in copy and Go): the settle makes one pass of `settleAttestations`, so a task that pass moves
+   to passed, or makes ready, after it read the task is not finished, rejoined or moved before the next fact (LEGION
+   2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the same single pass
+   (`core/workflow/settle.go:34-42`, `settleAttestations` once, `core/workflow/attest.go:1012`), so the exclusion
+   states what Go does today, and the next fact's settle acts on the task.
+2. The report clause of `ForeignRow`, on the events of a fact (`ForeignReport`), until R2 merges
+   (`infra-6532/report-place` e48a268e06da, LEGION's rule 9a, the fix in copy and Go): a report taken as current by its
+   phase alone (`Case.current`, `Step.lean`'s `report`) while its role is not the role of the step its task stands at.
+   A gap with no Go backing: it excludes real Go behaviour on this base, where Go's `report` takes such a report as
+   current (`core/workflow/step.go:140`).
+3. The pull request clause of `ForeignRow` (`ForeignPull`), until pr-own-row merges (`infra-6532/pr-own-row-main`
+   bdaa8f68883f, the fix in copy and Go): a pull request event that reads the implementer role's row
+   (`rowAt … (rolePlace t Implementer) Implementer`, `Step.lean`'s `pullRequestEvent`) for a task standing at an
+   implementing step of another role (LEGION 2026-12-18 03:02Z: the event moves a task only on its own step's row). A
+   gap with no Go backing: it excludes real Go behaviour on this base, where Go's `pullRequestEvent` reads that row
+   (`core/workflow/held.go:31`).
 
 Each `ForeignRow` clause can move a task on a row that is not its own step's row, to a wait for its attestation at a
 step whose work does not stand, which breaks the loader's contract (`stands`) and which no settle reads as standing.
 `Faults/CurrentNoPlace.lean` shows the copy's own step reaching each clause and breaking the contract without the
-exclusion. When all three branches merge, `fact_keeps_no_obsolete_hold` reads `FactKeepsNoObsoleteHold` itself.
+exclusion. When all three merge, `fact_keeps_no_obsolete_hold` reads `FactKeepsNoObsoleteHold` itself.
 -/
 
 namespace Workflow.NoObsoleteHold
@@ -192,7 +194,7 @@ def NoObsoleteHold (s : State) : Prop := ∀ t ∈ s.tasks, Held s t → HoldRea
 
 instance (s : State) : Decidable (NoObsoleteHold s) := by unfold NoObsoleteHold; infer_instance
 
-/-! ## The first exclusion, until `infra-6532/settle-fixpoint` (t-g1-sf) merges -/
+/-! ## The first exclusion, until t-g1-sf merges (`infra-6532/g1-sf-main` 8e555a8bef3d) -/
 
 /-- The finish of the settle's pass would make passed `t` done: its attestation is complete (`finishAttested`). -/
 def FinishMissed (s : State) (t : Task) : Prop := t.state = TaskPassed ∧ AttestationComplete s t
@@ -206,10 +208,10 @@ stand at a shut gate of the merge. -/
 def MoveMissed (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ ReviewLets s t ∧ (¬ GateRead t ∨ GateOpen s t)
 
-/-- The exclusion, until `infra-6532/settle-fixpoint` (t-g1-sf) merges: the settle's next pass of
-`settleAttestations` would act on `t`, which the single pass read before another task's move made it so (LEGION
-2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the same single pass
-(`core/workflow/settle.go:34-42` at dd2687611432). -/
+/-- The exclusion, until t-g1-sf merges (`infra-6532/g1-sf-main` 8e555a8bef3d, the fix in copy and Go): the settle's
+next pass of `settleAttestations` would act on `t`, which the single pass read before another task's move made it so
+(LEGION 2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the same single
+pass (`core/workflow/settle.go:34-42` at dd2687611432). -/
 def Unsettled (s : State) (t : Task) : Prop := FinishMissed s t ∨ RejoinMissed s t ∨ MoveMissed s t
 
 instance (s : State) (t : Task) : Decidable (Unsettled s t) := by
@@ -224,15 +226,16 @@ instance (s : State) : Decidable (NoObsoleteHoldExcept s) := by unfold NoObsolet
 theorem NoObsoleteHold.except {s : State} (h : NoObsoleteHold s) : NoObsoleteHoldExcept s :=
   fun t ht hh => Or.inl (h t ht hh)
 
-/-! ## The second exclusion: its report clause until `infra-6532/step-own-worker` merges, its pull request clause until
-`infra-6532/pr-own-row` (740bea8a) merges -/
+/-! ## The second exclusion: its report clause until R2 merges (`infra-6532/report-place` e48a268e06da), its pull
+request clause until pr-own-row merges (`infra-6532/pr-own-row-main` bdaa8f68883f) -/
 
 /-- `role` is the role of the step `t` stands at, a step of its line. -/
 def OfStep (t : Task) (role : String) : Prop := (stepAt t t.«at»).2 = true ∧ (stepAt t t.«at»).1.role = role
 
 instance (t : Task) (role : String) : Decidable (OfStep t role) := by unfold OfStep; infer_instance
 
-/-- The report clause, until `infra-6532/step-own-worker` merges: a report of a task the issue holds (`taskIndex` finds
+/-- The report clause, until R2 merges (`infra-6532/report-place` e48a268e06da, LEGION's rule 9a, the fix in copy and
+Go): a report of a task the issue holds (`taskIndex` finds
 its scope, `scopeTask`), not passed, that the copy takes as current (`Case.current`, `ProofsBase.lean`: its reported
 phase is the phase its task stands at, and at a plan step a running task's step of its role runs, `Step.lean`'s
 `report`) although its role is not the role of the step its task stands at (`OfStep`; LEGION 2026-12-18 03:24Z: such a
@@ -245,7 +248,8 @@ def ForeignReport (s : State) (r : Report) : Prop :=
 
 instance (s : State) (r : Report) : Decidable (ForeignReport s r) := by unfold ForeignReport; infer_instance
 
-/-- The pull request clause, until `infra-6532/pr-own-row` (740bea8a) merges: a pull request event of the issue's own
+/-- The pull request clause, until pr-own-row merges (`infra-6532/pr-own-row-main` bdaa8f68883f, the fix in copy and
+Go): a pull request event of the issue's own
 pull request that names a task standing at an implementing step whose role is not the implementer's (`standing`,
 `OfStep`). `pullRequestEvent` (`Step.lean`) reads the implementer role's row at `rolePlace t Implementer`, which is
 then not the row of the task's step (LEGION 2026-12-18 03:02Z: the event moves a task only on its own step's row). A
@@ -259,8 +263,9 @@ def ForeignPull (s : State) (p : PullRequestEvent) : Prop :=
 instance (s : State) (p : PullRequestEvent) : Decidable (ForeignPull s p) := by unfold ForeignPull; infer_instance
 
 /-- The second exclusion: an event that may move a task on a row that is not its own step's row, a report of another
-role taken as current (`ForeignReport`, until `infra-6532/step-own-worker` merges) or a pull request event read on the
-implementer's row of another role's step (`ForeignPull`, until `infra-6532/pr-own-row` merges). Both clauses are gaps
+role taken as current (`ForeignReport`, until R2 merges, `infra-6532/report-place` e48a268e06da) or a pull request
+event read on the implementer's row of another role's step (`ForeignPull`, until pr-own-row merges,
+`infra-6532/pr-own-row-main` bdaa8f68883f). Both clauses are gaps
 with no Go backing: they exclude real Go behaviour on this base. -/
 def ForeignRow (s : State) (e : Event) : Prop :=
   e.kind = EventReport ∧ ForeignReport s e.report ∨ e.kind = EventPullRequest ∧ ForeignPull s e.pullRequest
@@ -432,10 +437,10 @@ exclusions of `FactKeepsNoObsoleteHoldExcept`, each standing until its branch me
 abbrev FactKeepsNoObsoleteHold := FactKeeps NoObsoleteHold
 
 /-- The guarantee with its three exclusions, which `fact_keeps_no_obsolete_hold` proves on this branch: `Unsettled` in
-the conclusion until `infra-6532/settle-fixpoint` (t-g1-sf) merges (Go backing: Go's settle makes the same single
-pass), and on the events `ForeignRow`'s report clause until `infra-6532/step-own-worker` merges and its pull request
-clause until `infra-6532/pr-own-row` (740bea8a) merges (gaps with no Go backing: they exclude real Go behaviour on
-this base). -/
+the conclusion until t-g1-sf merges (`infra-6532/g1-sf-main` 8e555a8bef3d; Go backing: Go's settle makes the same
+single pass), and on the events `ForeignRow`'s report clause until R2 merges (`infra-6532/report-place` e48a268e06da)
+and its pull request clause until pr-own-row merges (`infra-6532/pr-own-row-main` bdaa8f68883f) (gaps with no Go
+backing: they exclude real Go behaviour on this base; each fix is on its branch in copy and Go). -/
 abbrev FactKeepsNoObsoleteHoldExcept := FactKeepsBut ForeignRow NoObsoleteHoldExcept
 
 theorem FactKeepsBut.mono {Ex : State → Event → Prop} {I J : State → Prop}

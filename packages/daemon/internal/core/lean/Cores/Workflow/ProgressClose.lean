@@ -55,7 +55,7 @@ and its fix lands after the cutover as its own pull request. -/
 more pass of it would change: a finish, a rejoin or a move it owes. #10082's `settleAttestations` (`Step.lean`) is one
 pass: it finishes (`finishAttested`), then reads each task once against the tasks the finish left, so a task the
 pass's own moves made finishable, rejoinable or movable stays as it is until the next fact settles. After-cutover PR:
-the settle fixpoint (`infra-6532/settle-fixpoint`: the pass again until it changes nothing). -/
+the settle fixpoint (`infra-6532/g1-sf-main` 8e555a8bef3d: the pass again until it changes nothing). -/
 def SettleUnfixed (Z : Stepping) : Prop := (settleAttestations Z).s.tasks ≠ Z.s.tasks
 
 /-- **SHARED stall (`classification-2026-12-18` row "Merger report with no pull request", added 2026-12-19: SHARED,

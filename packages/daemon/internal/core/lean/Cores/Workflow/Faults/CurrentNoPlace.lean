@@ -5,9 +5,10 @@ import Cores.Workflow.Faults.HoldsToday
 
 The copy itself takes reports current by phase and reads the implementer's row on pull request events. A foreign
 role can therefore move a task on a row other than its own, breaking the loader's `stands` contract. The statement
-excludes `ForeignRow`: its report clause until `infra-6532/step-own-worker` merges (LEGION's 2026-12-18 03:24Z
-report-currency decision) and its pull request clause until `infra-6532/pr-own-row` (740bea8a) merges (LEGION's
-03:02Z own-row decision). Both are gaps with no Go backing: they exclude real Go behaviour on base dd2687611432, where
+excludes `ForeignRow`: its report clause until R2 merges (`infra-6532/report-place` e48a268e06da, LEGION's rule 9a)
+and its pull request clause until pr-own-row merges (`infra-6532/pr-own-row-main` bdaa8f68883f, LEGION's 03:02Z own-row
+decision); each fix is on its branch in copy and Go. Both are gaps with no Go backing: they exclude real Go behaviour on
+base dd2687611432, where
 Go's `report` takes such a report as current (`core/workflow/step.go:140`) and Go's `pullRequestEvent` reads the
 implementer's row (`core/workflow/held.go:31`). This module shows the copy's own step reaching both clauses; the
 local controls implement the two decisions.

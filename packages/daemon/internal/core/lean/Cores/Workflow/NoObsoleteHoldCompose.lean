@@ -11,8 +11,8 @@ own end (`Progress.AvailAct`; `Progress.factOf`, `Fact.lean`). The guarantee spl
   ids above 0 at a time of the runner, keeps the loader's contract (`HoldContract`); each engine write leaves it by
   `HoldActsOK`;
 - `SettleLeaves`: after a `Settle`, every task the core holds, but one waiting for its agent, has a reason the spec
-  names, or the settle's next pass would act on it (`Unsettled`, the first exclusion, until
-  `infra-6532/settle-fixpoint` (t-g1-sf) merges);
+  names, or the settle's next pass would act on it (`Unsettled`, the first exclusion, until t-g1-sf merges,
+  `infra-6532/g1-sf-main` 8e555a8bef3d);
 - `CloseActKeeps`: each engine act before the `AgentAvailable` keeps the issue's generation and whether it is in the
   workflow, and leaves every task not waiting for its agent running and waiting for nothing, finished, with a reason
   read in the state it leaves (a ready task's wait for its join, a lost role's stop), or as it was with its reasons and
@@ -126,9 +126,9 @@ theorem avail_acts_keep (hA : ContractKept) (hP : AvailActKeeps) :
   | s, .write s' :: acts, hs, ⟨hg, _, hs', hrest⟩, hn =>
     avail_acts_keep hA hP s' acts hs' hrest (hP s (.write s') hs hg hn)
 
-/-- The parts give the guarantee with its three exclusions (`Unsettled` until `infra-6532/settle-fixpoint` merges,
-`ForeignRow`'s report clause until `infra-6532/step-own-worker` merges, its pull request clause until
-`infra-6532/pr-own-row` merges). -/
+/-- The parts give the guarantee with its three exclusions (`Unsettled` until t-g1-sf merges, `infra-6532/g1-sf-main`
+8e555a8bef3d; `ForeignRow`'s report clause until R2 merges, `infra-6532/report-place` e48a268e06da; its pull request
+clause until pr-own-row merges, `infra-6532/pr-own-row-main` bdaa8f68883f). -/
 theorem fact_keeps_of (hA : ContractKept) (hC : SettleLeaves) (hK : CloseActKeeps) (hB : HandOnLeaves)
     (hP : AvailActKeeps) : FactKeepsNoObsoleteHoldExcept step := by
   intro s acts a mid post hs ha hc

@@ -208,20 +208,22 @@ its close's `CloseAct`s and `AvailAct`s included), from every state that meets t
 `fact_keeps_of` ([NoObsoleteHoldCompose.lean](NoObsoleteHoldCompose.lean)).
 
 The theorem proved is `FactKeepsNoObsoleteHoldExcept`, not the unconditional `FactKeepsNoObsoleteHold`: three
-exclusions stand on this copy, each until its branch merges (Go cites at dd2687611432, under `packages/daemon/internal/`).
+exclusions stand on this copy, each until its pull request merges; each fix is on its branch in both the copy and Go
+(Go cites at dd2687611432, under `packages/daemon/internal/`).
 
-- `Unsettled`, in the conclusion, until `infra-6532/settle-fixpoint` (t-g1-sf) merges: the settle makes one pass of
-  `settleAttestations`, so a task that pass moves to passed, or makes ready, after reading it is left for the next fact
-  (LEGION 2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the same single
-  pass (`core/workflow/settle.go:34-42`).
-- `ForeignRow`'s report clause (`ForeignReport`), on a fact's events, until `infra-6532/step-own-worker` merges: a
-  report taken as current by its phase alone although its role is not the role of its task's step (LEGION 2026-12-18
-  03:24Z: such a report is not current). A gap with no Go backing: it excludes real Go behaviour on this base, where
-  Go's `report` takes such a report as current (`core/workflow/step.go:140`).
-- `ForeignRow`'s pull request clause (`ForeignPull`), until `infra-6532/pr-own-row` (740bea8a) merges: a pull request
-  event read on the implementer's row of a task standing at an implementing step of another role (LEGION 2026-12-18
-  03:02Z: the event moves a task only on its own step's row). A gap with no Go backing: it excludes real Go behaviour
-  on this base, where Go's `pullRequestEvent` reads that row (`core/workflow/held.go:31`).
+- `Unsettled`, in the conclusion, until t-g1-sf merges (`infra-6532/g1-sf-main` 8e555a8bef3d): the settle makes one
+  pass of `settleAttestations`, so a task that pass moves to passed, or makes ready, after reading it is left for the
+  next fact (LEGION 2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the
+  same single pass (`core/workflow/settle.go:34-42`).
+- `ForeignRow`'s report clause (`ForeignReport`), on a fact's events, until R2 merges (`infra-6532/report-place`
+  e48a268e06da, LEGION's rule 9a): a report taken as current by its phase alone although its role is not the role of
+  its task's step. A gap with no Go backing: it excludes real Go behaviour on this base, where Go's `report` takes such
+  a report as current (`core/workflow/step.go:140`).
+- `ForeignRow`'s pull request clause (`ForeignPull`), until pr-own-row merges (`infra-6532/pr-own-row-main`
+  bdaa8f68883f): a pull request event read on the implementer's row of a task standing at an implementing step of
+  another role (LEGION 2026-12-18 03:02Z: the event moves a task only on its own step's row). A gap with no Go backing:
+  it excludes real Go behaviour on this base, where Go's `pullRequestEvent` reads that row
+  (`core/workflow/held.go:31`).
 
 Each `ForeignRow` clause can move a task on a row that is not its own step's row, which breaks `HoldContract.stands`;
 [Faults/CurrentNoPlace.lean](Faults/CurrentNoPlace.lean) shows the copy's own `step` reaching both.

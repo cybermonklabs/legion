@@ -702,7 +702,7 @@ def CloseProgressKept (stepFn : State → Event → State × List Effect) : Prop
 theorem closeProgress_step : CloseProgressKept step := by
   intro reaches s «at» mid post hs hX hS hM hK hR
   by_cases hfix : SettleUnfixed (settleFix s «at»)
-  · -- SHARED stall: Settle fixpoint. After-cutover PR: settle fixpoint (`infra-6532/settle-fixpoint`). Reached by:
+  · -- SHARED stall: Settle fixpoint. After-cutover PR: settle fixpoint (`infra-6532/g1-sf-main` 8e555a8bef3d). Reached by:
     -- `Workflow.Progress.Stalls.settleFixpoint_stalls`
     sorry
   by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t

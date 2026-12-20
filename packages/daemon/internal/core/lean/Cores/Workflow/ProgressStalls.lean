@@ -747,7 +747,7 @@ def settleResult : State := factOf step settleOnce settleFact 5 [] []
 def rankA (x : String) : Nat := if x = "w" then 0 else if x = "u" then 1 else 2
 
 /-- **Stall: the close's settle leaves a state one more attestation settle pass would change** (the classification's
-row "Settle fixpoint"; after-cutover PR: settle fixpoint, `infra-6532/settle-fixpoint`). The fact: the issue's own pull
+row "Settle fixpoint"; after-cutover PR: settle fixpoint, `infra-6532/g1-sf-main` 8e555a8bef3d). The fact: the issue's own pull
 request's event moves `w` on (its implementer's row at the pull request's head): `w` passed. The close's one pass of
 the settle of the attestations (`settleAttestations`, `Step.lean:486-536`) finishes before it moves: `t`'s finish
 waits for `u`, which then moves on (its tester's pass of `w` at `w`'s head) to passed. So `t` passed with its
