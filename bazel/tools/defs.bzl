@@ -13,7 +13,9 @@ the harness run there), or with checkout its checkout runner (bazel/sh/checkout.
 with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
 running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
-with-tools.sh loads into the test's Docker before it runs the test.
+with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
+memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
+the largest process of its tree passes the cap (race_memory_attributes).
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
@@ -220,13 +222,32 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
+# The sampler of a target's memory cap, which with-tools.sh runs the wrapped test under.
+_RACE_MEMORY = "//bazel/tools:race_memory.py"
+
+def race_memory_attributes(limit_kb):
+    """The data and env with which with-tools.sh runs a test under race_memory.py with the cap
+    limit_kb, in kB: the test fails when the largest process of its tree passes it, also when
+    every test passed. None gives none. The cap is in the test's env, so its key."""
+    if limit_kb == None:
+        return struct(data = [], env = {})
+    if type(limit_kb) != "int" or limit_kb <= 0:
+        fail("race_memory_limit_kb %r: a memory cap is a whole number of kB above 0" % (limit_kb,))
+    return struct(
+        data = [_RACE_MEMORY],
+        env = {
+            "LEGION_RACE_MEMORY": "$(rlocationpath %s)" % _RACE_MEMORY,
+            "RACE_MEM_LIMIT_KB": str(limit_kb),
+        },
+    )
+
 # The script that starts the Docker a requires-docker test gets and closes the network around it
 # (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
 # so a change to the rules or to the daemon's settings reruns every such test, the canary of that
 # contract among them.
 _TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
@@ -245,13 +266,18 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
     setting), as nothing outlives a test target but what it started, and the reaper's own image
     would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
-    and the daemon's settings are in its key."""
+    and the daemon's settings are in its key.
+
+    race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
+    (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
-    if not tools and not images:
-        fail("with_tools_test %s: no tools and no images; make the test %s the target" % (name, test))
+    if not tools and not images and race_memory_limit_kb == None:
+        fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
+    capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
+    test_env.update(capped.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
     if "env_inherit" in kwargs:
         kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
@@ -266,7 +292,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data(merge_data([test], data), declared.data), images + ([_TEST_DOCKER] if images else [])),
+        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images else [])),
         env = test_env,
         tags = tags,
         cacheable = cacheable,

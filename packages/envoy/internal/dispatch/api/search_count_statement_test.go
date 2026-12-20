@@ -2,15 +2,14 @@ package api
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -441,8 +440,8 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			// Through the connection the snapshot wraps: the snapshot refuses a Write before it
 			// reaches the server, and the server's own refusal is what the access mode answers.
 			_, err = store.InnerConnForTest(tx).Exec(ctx, `update issues set title = title where false`)
-			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25006" {
-				t.Errorf("a write in the transaction answered %v, want SQLSTATE 25006, read_only_sql_transaction", err)
+			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}
 		})
 	}

@@ -71,7 +71,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"docs", "AnnounceDocumentRemoved"}:               "Postgres sends this only when the transaction that deleted the document commits; the deletion already makes the attempt durable.",
 	{"legion", "settingWritten"}:                      "The notification is part of the transaction that deletes or changes the setting. A rollback sends none.",
 	{"workflowstore", "PutPlan"}:                      "Postgres sends only after committing the newly appended plan facts; the append prevents a retry.",
-	{"workflowstore", "PutStep"}:                      "Postgres sends only after committing the newly appended run facts; the append prevents a retry.",
+	{"workflowstore", "putStep"}:                      "Postgres sends only after committing the newly appended run facts; the append prevents a retry.",
 	{"routes", "router.apiGithubRest"}:                "The proxy sends only GET requests to GitHub and dispatches no write there.",
 	{"routes", "router.forwardRUM"}:                   "Sends one browser RUM batch to the configured intake and opens no transaction, so no conflict starts a second attempt that would send it again.",
 	{"specresults", "Repository.installationToken"}:   "Gets the repository token for reading CI evidence, without changing the check or commit.",
