@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/store/migrations/0066_github_write_keys.up.sql
 +++ b/packages/envoy/internal/cipher/store/migrations/0066_github_write_keys.up.sql
-@@ -48,5 +48,5 @@
+@@ -51,5 +51,5 @@
    answer_body bytea check (octet_length(answer_body) <= 1048576),
    object_url text
  );

@@ -1,0 +1,15 @@
+# proxy-keyed-app-jwt-marks: a write served by the App's own JSON Web Token (github value app), which is no
+# installation's token, is marked as an installation's is.
+# must fail: TestOnlyAnInstallationTokenMarksAWrite
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -475,7 +475,7 @@
+ // App's own JSON Web Token (value app) is no installation's, and a stored token, the secret of the
+ // repositories outside the App's installations, has no github block.
+ func marksWrites(secret requests.AirlockSecret) bool {
+-	return policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp
++	return policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp+"-never" // MUTANT: value app marks too.
+ }
+ 
+ // joined answers the command with row's kept answer: the answer GitHub gave the attempt this

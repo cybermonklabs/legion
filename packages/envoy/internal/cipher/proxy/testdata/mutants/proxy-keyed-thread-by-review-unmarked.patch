@@ -1,0 +1,16 @@
+# proxy-keyed-thread-by-review-unmarked: addPullRequestReviewThread given its review names no subject a
+# search reads, so it is unmarked, and its lost answer run again is answered 409.
+# must fail: TestAReviewThreadByItsReviewIsFoundByItsMarker
+# must fail: TestWriteClassTable
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_class.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_class.go
+@@ -148,8 +148,6 @@
+ 		searches: []graphqlSearch{
+ 			{input: "pullRequestId", conn: "reviewThreads", firstComment: true, query: graphqlSearchQuery(
+ 				"... on PullRequest { reviewThreads(last: $page, before: $before) { %s } }", "nodes { id comments(first: 1) { nodes { body } } }")},
+-			{input: "pullRequestReviewId", via: "pullRequest", conn: "reviewThreads", firstComment: true, query: graphqlSearchQuery(
+-				"... on PullRequestReview { pullRequest { reviewThreads(last: $page, before: $before) { %s } } }", "nodes { id comments(first: 1) { nodes { body } } }")},
+ 		},
+ 	},
+ 	"createIssue": {

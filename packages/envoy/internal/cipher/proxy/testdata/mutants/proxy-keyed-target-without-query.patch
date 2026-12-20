@@ -1,0 +1,15 @@
+# proxy-keyed-target-without-query: the key names a write's path alone, so two deletes of two caches that
+# differ only in their ?key= are one write, and the second is never sent.
+# must fail: TestWritesThatDifferOnlyInTheirQueryAreTwo
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -203,7 +203,7 @@
+ 	if out.URL.RawQuery != "" {
+ 		// The query is part of what the write names (gh cache delete's ?key=): two writes that
+ 		// differ in it alone are two keys. The class table reads the path alone.
+-		t.write.target += "?" + out.URL.RawQuery
++		_ = out.URL.RawQuery // MUTANT: the key names the path alone.
+ 	}
+ 	t.result.writeClass = t.write.class
+ 	if t.call.enrollment == "" {

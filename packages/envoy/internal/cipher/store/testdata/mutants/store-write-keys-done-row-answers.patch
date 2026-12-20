@@ -1,0 +1,18 @@
+# store-write-keys-done-row-answers: a done row answers an identical write inside the window in place of
+# admitting it, so a deliberate repeat - a second dispatch, a variable set back - is never sent.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestADoneRowNeverAnswersAnIdenticalWrite
+
+--- a/packages/envoy/internal/cipher/store/github_write_keys.go
++++ b/packages/envoy/internal/cipher/store/github_write_keys.go
+@@ -135,6 +135,10 @@
+ 			w.Key, at.Now.Add(-at.Window), at.Now.Add(-at.Hold)); err != nil {
+ 			return fmt.Errorf("lapse the GitHub write key's open row past its window: %w", err)
+ 		}
++		if done, err := scanGitHubWrite(tx.QueryRow(ctx, `select `+githubWriteColumns+` from github_write_keys where key = $1 and state = 'done' and last_sent >= $2 order by last_sent desc limit 1`, w.Key, at.Now.Add(-at.Window))); err == nil { // MUTANT: a done row answers.
++			open = done
++			return nil
++		}
+ 		for range githubWriteAdmitTries {
+ 			inserted, err := tx.Exec(ctx, `insert into github_write_keys
+ 				(attempt, key, enrollment_id, session, account, method, target, class, state, first_sent, last_sent, holder, held_at)

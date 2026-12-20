@@ -1,0 +1,14 @@
+# proxy-keyed-await-unlogged: a write that waits for an identical attempt being sent logs no line, so the
+# local check that releases the first write once it sees the second wait has nothing to see.
+# must fail: TestConcurrentIdenticalCommentsPostOnce
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -230,7 +230,6 @@
+ 			return t.send(out, writeOutcomeSent)
+ 		}
+ 		if open.State == store.GitHubWriteSending && !t.stale(open) {
+-			t.log.Info(keyedAwaitMessage, "attempt", open.Attempt)
+ 			if open, err = t.keys.AwaitGitHubWrite(ctx, open.Attempt, t.clock, keyedAwait, keyedHold); err != nil {
+ 				return t.unavailable(out, err)
+ 			}

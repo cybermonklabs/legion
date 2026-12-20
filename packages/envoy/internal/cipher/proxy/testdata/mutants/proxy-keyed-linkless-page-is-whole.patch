@@ -1,0 +1,15 @@
+# proxy-keyed-linkless-page-is-whole: a full first page that names no last page is taken for the whole
+# list, so a comment on the page after it is missed and posted a second time.
+# must fail: TestAFullPageWithNoLastLinkIsTheBound
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_look.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_look.go
+@@ -130,7 +130,7 @@
+ 		}
+ 		return nil, nil
+ 	}
+-	if last == 1 && len(items) == keyedPage {
++	if last == 1 && len(items) == keyedPage && false { // MUTANT: taken for the whole list.
+ 		return nil, errKeyedBound
+ 	}
+ 	for page := last; page >= 2 && page > last-keyedPages; page-- {
