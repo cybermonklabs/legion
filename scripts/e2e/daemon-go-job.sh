@@ -180,11 +180,10 @@ daemon_go_modules() {
   else
     want=$(go mod edit -json "$tree/${module_dirs[0]}/go.mod") || return 1
   fi
-  # A toolchain line names the release unless it is "default"; a go line of two numbers is that
-  # release's .0, as Go reads it.
-  want=$(jq -r 'if (.Toolchain // "default") != "default" then .Toolchain else "go" + .Go end | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want") || return 1
-  GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" ||
-    echo "warning: no Go toolchain $want in the module cache, so a worker image with an older Go fetches it from the module proxy" >&2
+  # Go runs the higher of the go line's release and the toolchain line's, where that line is not
+  # "default"; a go line of two numbers is that release's .0.
+  want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
+  GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
   tar -C "$work/gomod/cache" -cf "$1" download
 }
 if [ "$dry" = false ]; then
