@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -61,6 +62,37 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	r.NewGauge("envoy_test_held", "Seconds the test holds").Set(7)
 	if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_held 7\n") {
 		t.Fatalf("scrape of a gauge set to 7 lacks the sample 7:\n%s", body)
+	}
+}
+
+// A float gauge writes each value its function computes at the scrape as the text format writes a
+// float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
+// infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
+func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
+	var value atomic.Uint64
+	r := New()
+	r.NewFloatGaugeFunc("envoy_test_age_seconds", "Seconds the test's observation is old", func() float64 {
+		return math.Float64frombits(value.Load())
+	})
+	r.NewGaugeFunc("envoy_test_revision", "The revision the test holds", func() int64 { return 7 })
+	for _, row := range []struct {
+		value  float64
+		sample string
+	}{
+		{math.NaN(), "NaN"},
+		{0, "0"},
+		{599.5, "599.5"},
+		{600, "600"},
+		{math.Inf(1), "+Inf"},
+		{math.Inf(-1), "-Inf"},
+	} {
+		value.Store(math.Float64bits(row.value))
+		body := scrape(t, r)
+		for _, line := range []string{"# TYPE envoy_test_age_seconds gauge\n", "\nenvoy_test_age_seconds " + row.sample + "\n", "\nenvoy_test_revision 7\n"} {
+			if !strings.Contains(body, line) {
+				t.Fatalf("scrape of %v lacks %q:\n%s", row.value, line, body)
+			}
+		}
 	}
 }
 
@@ -211,6 +243,7 @@ func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 		Observe(0.5, [2]string{"delivery_status", "delivered"})
 	r.NewGauge("envoy_test_active", "Sessions the test holds")
 	r.NewGaugeFunc("envoy_test_pending", "Messages the test leaves pending", func() int64 { return 1 })
+	r.NewFloatGaugeFunc("envoy_test_ratio", "A fraction the test computes", func() float64 { return 0.5 })
 	r.NewGaugeSetFunc("envoy_test_refused", "Secrets the test refuses", func() []GaugeSample {
 		return []GaugeSample{{Labels: [][2]string{{"secret", "a"}, {"reason", "no-current-value"}}, Value: 1}}
 	})
@@ -233,6 +266,7 @@ func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 		{Name: "envoy_test_duration_seconds", Type: "histogram", Labels: []Label{{Name: "delivery_status"}}},
 		{Name: "envoy_test_active", Type: "gauge", Fixed: true},
 		{Name: "envoy_test_pending", Type: "gauge", Fixed: true},
+		{Name: "envoy_test_ratio", Type: "gauge", Fixed: true},
 		{Name: "envoy_test_refused", Type: "gauge", Labels: []Label{{Name: "secret"}, {Name: "reason"}}},
 		{Name: "envoy_test_outcomes_total", Type: "counter", Fixed: true,
 			Labels: []Label{{Name: "outcome", Values: []string{"sent", "done", Other}}}},
@@ -253,8 +287,8 @@ func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 		t.Fatalf("the registry lists\n%+v\nwant\n%+v", got, want)
 	}
 
-	got[6].Labels[0].Values[0] = "changed"
-	got[10].Labels[0].Name = "changed"
+	got[7].Labels[0].Values[0] = "changed"
+	got[11].Labels[0].Name = "changed"
 	if again := r.Series(); !reflect.DeepEqual(again, want) {
 		t.Fatalf("after a change to the first read, the registry lists\n%+v\nwant\n%+v", again, want)
 	}

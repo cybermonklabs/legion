@@ -40,6 +40,7 @@ const (
 	refusedTokenRefused              registrationRefusal = "token_refused"
 	refusedMembershipHeld            registrationRefusal = "membership_held"
 	refusedMembershipLapsed          registrationRefusal = "membership_lapsed"
+	refusedDelegationOnly            registrationRefusal = "delegation_only"
 	refusedTokenNotAdmitted          registrationRefusal = edgeTokenNotAdmitted
 	refusedEdgeCredential            registrationRefusal = "edge_credential_refused"
 	refusedIdentityIssuerUnavailable registrationRefusal = "identity_issuer_unavailable"
@@ -102,6 +103,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedTokenRefused,
 	refusedMembershipHeld,
 	refusedMembershipLapsed,
+	refusedDelegationOnly,
 	refusedTokenNotAdmitted,
 	refusedEdgeCredential,
 	refusedIdentityIssuerUnavailable,

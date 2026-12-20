@@ -20,10 +20,13 @@ type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 }
 
-// githubOptions is what the GitHub route's own options set (WithCILane), held in handlerOptions.
+// githubOptions is what the GitHub route's own options set (WithCILane, WithMergeState), held in
+// handlerOptions. The route without them takes workflow_job as any other event it does not record,
+// publishes workflow_run on the GitHub lane alone, and tells no merge-state observer.
 type githubOptions struct {
-	ciLane    CILane
-	ciCounted *metrics.Counter
+	ciLane     CILane
+	ciCounted  *metrics.Counter
+	mergeState MergeStateObserver
 }
 
 // WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job or workflow_run, of

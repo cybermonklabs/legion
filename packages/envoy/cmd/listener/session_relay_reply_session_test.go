@@ -181,6 +181,7 @@ func awaitSessionGrantAcked(t *testing.T, consumers *bus.SessionConsumers, user 
 		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
 	})
 }
+
 // Two sessions behind one real listener, each holding its own grant. s2 holds a frame unwritten
 // (received, no done) and s1 answers done for it twice: on s2's own reply subject, which s1's
 // grant does not let it publish to, and on its own reply prefix carrying s2's frame token, which

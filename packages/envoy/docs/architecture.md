@@ -1847,6 +1847,8 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `membership_lapsed` (`refuseLapsedBrokerToken`): the broker's deadline for the person not being held has passed, answered 503 `BROKER_UNAVAILABLE`.
 
+- `delegation_only` (`apiAuth`): a delegated broker token, which serves only `POST /v1/messages/send`, answered 403 `DELEGATION_ONLY_TOKEN`.
+
 - `token_not_admitted` (`apiAuth`): an edge listener gets a broker token of no project it serves (`EdgeAdmits`), answered 403.
 
 - `edge_credential_refused` (`apiAuth`): an edge listener gets a credential that is not a broker token, answered 401.
