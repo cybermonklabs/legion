@@ -362,7 +362,9 @@ const startMessageRefusedLine = "controller: the start message is not sent: the 
 // which builds its machine from the row for as long as this decision holds it.
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)
-	m, release, ok, err := s.supervisor.MachineOf(ctx, token)
+	reading, endReading := s.plan.claimCall(ctx, readControllerClaimCall)
+	m, release, ok, err := s.supervisor.MachineOf(reading, token)
+	endReading()
 	if err != nil {
 		return fmt.Errorf("read %s, the controller an earlier boot under controller: daemon may have launched: %w", token, err)
 	}

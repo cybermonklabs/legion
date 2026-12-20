@@ -520,6 +520,7 @@ const (
 	holdRecordedSessionsCall     = "hold recorded sessions"
 	askLivePauseStopsCall        = "ask live pause stops"
 	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerClaimCall      = "read controller claim"
 	readControllerRecordCall     = "read controller record"
 	mintControllerCall           = "mint controller"
 	readSessionConflictsCall     = "read session conflicts"
