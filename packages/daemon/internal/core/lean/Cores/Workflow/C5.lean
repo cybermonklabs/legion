@@ -158,10 +158,12 @@ def MergeBaseCause (s : State) (_e : Event) (o : Owed) : Prop :=
   ∃ t ∈ s.tasks, t.id = o.task ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true ∧
     (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
-/-- The event enters `task` at `place` (`C5Frames.EnteredByEvent`), in a state whose tasks have distinct
-ids (`C5Frames.DistinctTasks`, the workflow State's input contract). -/
+/-- The event enters `task` at `place` (`C5Frames.EnteredByEvent`), or at a member of the group of joined steps it
+enters (`C5Frames.GroupEntry`, CHECK's ruling of 2026-12-20 03:49Z), in a state whose tasks have distinct ids
+(`C5Frames.DistinctTasks`, the workflow State's input contract). On a line that joins no step, a group entry is an entry
+by the rules (`C5Frames.groupEntry_no_joins`). -/
 def MergeEntered (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
-  C5Frames.DistinctTasks s → C5Frames.EnteredByEvent s e task place
+  C5Frames.DistinctTasks s → C5Frames.EnteredByEvent s e task place ∨ C5Frames.GroupEntry s e task place
 
 /-- The step holds `o`'s task for its attestation at `o`'s place, whose step is of `o`'s role: the event would move
 that task on from that place (`MergeEntered` at the place after it: a taken report's own task, the task a pull request
@@ -171,12 +173,13 @@ the wait's release owes a fresh entry). -/
 def AttestWaitCause (s : State) (e : Event) (o : Owed) : Prop :=
   MergeEntered s e o.task (o.place + 1) ∧ C5Frames.RoleNamed s o.task o.place o.role
 
-/-- The step moves `o`'s task off `o`'s place: the event enters that task at another place (`C5Frames.EnteredByEvent`),
-in a state whose tasks have distinct ids. LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): an owe at a
-place is mooted, no longer wanted, in the same step its task leaves that place by any move (a move on, a return to
-another place, an input's return), so no obligation outlives its task's standing. -/
+/-- The step moves `o`'s task off `o`'s place: the event enters that task at another place (`C5Frames.EnteredByEvent`,
+or a member of the group of joined steps it enters, `C5Frames.GroupEntry`), in a state whose tasks have distinct ids.
+LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): an owe at a place is mooted, no longer wanted, in the
+same step its task leaves that place by any move (a move on, a return to another place, an input's return), so no
+obligation outlives its task's standing. -/
 def LeaveCause (s : State) (e : Event) (o : Owed) : Prop :=
-  C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ C5Frames.EnteredByEvent s e o.task p
+  C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ (C5Frames.EnteredByEvent s e o.task p ∨ C5Frames.GroupEntry s e o.task p)
 
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
 a `SettleStart`, where `o`'s entry is above 0 (`doc.go`, "A Settle at time t": "each task Owed still holds for it
@@ -1496,7 +1499,7 @@ macro "start_pass" : tactic => `(tactic| (
           rw [hi, ha]
           dsimp only
           rw [hid, hplace]
-          refine Or.inr (Or.inr (Or.inl ⟨?_, _, hwin, hep, rfl, rfl⟩))
+          refine Or.inl (Or.inr (Or.inr (Or.inl ⟨?_, _, hwin, hep, rfl, rfl⟩)))
           rcases hst with ⟨hk, -⟩ | ⟨hk, hp, -⟩
           · exact Or.inl hk
           · exact Or.inr ⟨hk, hp⟩
@@ -2061,7 +2064,8 @@ theorem int64_add_one_ne (x : Int64) : x + 1 ≠ x := by
 longer wanted, is owed to the task `id` at `p`, which the event moves that task off (`hleft`: it enters it at another
 place). -/
 theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
-    (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧ C5Frames.EnteredByEvent s e id q) :
+    (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧
+      (C5Frames.EnteredByEvent s e id q ∨ C5Frames.GroupEntry s e id q)) :
     Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) := by
   refine ok_of_block (m := fun o => o.task == id && o.place == p) (by_ := Core.NoLongerWanted) (tail := []) h
     ?_ ?_ ?_ ?_ ?_ trivial (by simp) ?_ ?_ ?_ (WaitersFrom.of_eq (by simp only [mootOwed_eq]))
@@ -2084,7 +2088,8 @@ theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
 /-- A return's leaving of its place (`leftFrom`): to another place, the withdrawal `ok_moot_left` keeps, where the
 event enters the task at another place (`hleft`); to its own place, nothing. -/
 theorem Ok.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Ok s e A st)
-    (hleft : d ≠ t.«at» → C5Frames.DistinctTasks s → ∃ q, q ≠ t.«at» ∧ C5Frames.EnteredByEvent s e t.id q) :
+    (hleft : d ≠ t.«at» → C5Frames.DistinctTasks s → ∃ q, q ≠ t.«at» ∧
+      (C5Frames.EnteredByEvent s e t.id q ∨ C5Frames.GroupEntry s e t.id q)) :
     Ok s e A (leftFrom st t d) := by
   unfold Workflow.leftFrom
   split
@@ -2473,7 +2478,7 @@ theorem index_lt {l : List Task} {i : Nat} {id : String} (hti : taskIndex l id =
 theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st)
     (hmv : MovesOn s e st ti) : Ok s e A (moveOn st ti c n w) := by
   have hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
-    fun hd => (hmv hd).2
+    fun hd => Or.inl (hmv hd).2
   have hF := (SettleFrame.passAttested_frame st ti).1
   ok_unfold [Workflow.moveOn]
   repeat' ok_step2
@@ -2486,12 +2491,12 @@ theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
        obtain ⟨hti, hE⟩ := hmv hd
        dsimp only
        rw [SettleFrame.getD_id hF.1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)]
-       exact hE)
+       exact Or.inl hE)
     | (refine ⟨_, int64_add_one_ne _, ?_⟩
        obtain ⟨hti, hE⟩ := hmv (by assumption)
        try dsimp only
        rw [SettleFrame.getD_id hF.1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)]
-       exact hE)
+       exact Or.inl hE)
     | (unfold StandsIn
        intro hd
        obtain ⟨hti, -⟩ := hmv hd
@@ -2580,10 +2585,10 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
     | (unfold MergeEntered
        intro hd
        obtain ⟨hr, ha⟩ := hrep hd
-       exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
+       exact Or.inl (input_entered hr ha (C5Frames.linked_getD h.lines _) h0))
     | (refine ⟨lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default), by assumption, ?_⟩
        obtain ⟨hr, ha⟩ := hrep (by assumption)
-       exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
+       exact Or.inl (input_entered hr ha (C5Frames.linked_getD h.lines _) h0))
     | (unfold StandsIn
        intro _
        try dsimp only
@@ -2610,10 +2615,10 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
     | (unfold MergeEntered
        intro hd
        obtain ⟨hr, ha⟩ := hrep hd
-       exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
+       exact Or.inl (input_entered hr ha (C5Frames.linked_getD h.lines _) h0))
     | (refine ⟨lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default), by assumption, ?_⟩
        obtain ⟨hr, ha⟩ := hrep (by assumption)
-       exact input_entered hr ha (C5Frames.linked_getD h.lines _) h0)
+       exact Or.inl (input_entered hr ha (C5Frames.linked_getD h.lines _) h0))
     | (unfold StandsIn
        intro _
        try dsimp only
@@ -2699,7 +2704,7 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
     Ok s e A (returnWork st ti rt c reason n w) := by
   have hin : InputsReturn s e st := fun hd => (hrt hd).1
   have hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
-    fun hd => (hrt hd).2.2.2
+    fun hd => Or.inl (hrt hd).2.2.2
   have hq := @returnAttested_false st ti c
   cases hra : (Workflow.returnAttested st ti c).1
   · have hq' := hq hra
@@ -2712,9 +2717,9 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
       | (unfold MergeEntered
          intro hd
          obtain ⟨-, -, hE, -⟩ := hrt hd
-         exact hE)
+         exact Or.inl hE)
       | (refine ⟨returnPlace (st.s.tasks.getD ti default) rt, by assumption, ?_⟩
-         exact (hrt (by assumption)).2.2.1)
+         exact Or.inl (hrt (by assumption)).2.2.1)
       | (unfold StandsIn
          intro hd
          obtain ⟨-, hti, -, -⟩ := hrt hd
@@ -3100,7 +3105,7 @@ theorem Ok.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord}
     | (unfold MergeEntered
        intro hd
        obtain ⟨-, hE⟩ := hen hd
-       exact hE)
+       exact Or.inl hE)
     | (unfold StandsIn
        intro hd
        obtain ⟨hti, -⟩ := hen hd
@@ -3698,7 +3703,7 @@ theorem Ok.releaseHeldRetro {st : Stepping} (h : Ok s e A st) (he : e.kind = Eve
     -- The released task: `b`'s at `ti`, running again; its id and line are the input's (`hlink`).
     have hentry : MergeEntered s e (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at» := by
       intro _
-      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inl ?_)⟩)))
+      refine Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inl ?_)⟩))))
       rcases hlink with ⟨hl, -⟩ | ⟨original, ho, hi, hline, -, -⟩
       · rw [stepAt_nil hl] at hstep
         exact absurd hstep (by decide)
