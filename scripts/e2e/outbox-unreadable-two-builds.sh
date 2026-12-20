@@ -40,14 +40,16 @@
 #                          (TestOutboxUnreadableHeadMigrates). It must pass.
 #   base-on-head-schema    the base's driver writes a notice and a lifecycle row with no stored
 #                          lane, and the base's daemon boots on the database this checkout
-#                          migrated, answers /readyz and GET /legion/v1/state 200, and runs each row
-#                          within 75 s (TestOutboxUnreadableBaseOnHeadSchema). It must pass.
+#                          migrated, answers /readyz and GET /legion/v1/state 200, runs each row
+#                          within 75 s, and still runs, with /readyz at 200, when the 75 s end
+#                          (TestOutboxUnreadableBaseOnHeadSchema). It must pass.
 #   this-build             this checkout's driver writes the rows this checkout cannot read beside
 #                          rows it reads, and this checkout's daemon boots on them
-#                          (TestOutboxUnreadableRows): it serves, leaves every unreadable row and
-#                          the row behind it unrun with no attempt and no lease, runs the other
-#                          lanes, finishes the notice that carries a key no crit names, logs one
-#                          line for each unreadable row and counts them by kind. It must pass.
+#                          (TestOutboxUnreadableRows): it serves, still runs at the end of its
+#                          window, leaves every unreadable row and the row behind it unrun with
+#                          no attempt and no lease, runs the other lanes, finishes the notice that
+#                          carries a key no crit names, logs one line for each unreadable row and
+#                          counts them by kind. It must pass.
 #   base-retries           the base's driver over the same rows, with that notice written again
 #                          (TestOutboxUnreadableRows). It must fail, its step crit-row-unread must
 #                          fail at row-4-attempts with 3 attempts or more, and its step
