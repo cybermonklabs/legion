@@ -228,13 +228,6 @@ theorem recordDefect_tasks (x : Stepping) (T failed : Task) (role head summary r
   unfold recordDefect
   first | rfl | (split; rfl)
 
-theorem tellFailStands_tasks (x : Stepping) (T : Task) (role head claim : String) (failed : List String) :
-    (tellFailStands x T role head claim failed).s.tasks = x.s.tasks := by
-  unfold Workflow.tellFailStands Workflow.tellOnce
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals rfl
-
 theorem recordMergedDefects_tasks (st : Stepping) (T : Task) (row : Row) (r : Report) :
     (recordMergedDefects st T row r).2.s.tasks = st.s.tasks := by
   have hf : ∀ (tasks : List Task) (ids : List String) (x : Stepping) (k : String) (b : Bool),
@@ -251,7 +244,7 @@ theorem recordMergedDefects_tasks (st : Stepping) (T : Task) (row : Row) (r : Re
   have hx := hf st.s.tasks ids st (if b = true then r.key else "") b
   cases b
   · exact hx
-  · rw [tellFailStands_tasks]
+  · rw [Workflow.tellFailStands_tasks]
     exact hx
 
 section

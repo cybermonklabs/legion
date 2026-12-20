@@ -963,17 +963,49 @@ theorem grows_recordDefect (st : Stepping) (t failed : Task) (role head summary 
   split
   exact grows_emit _ _
 
-/-- `returnWork`'s on-main branch before its move on (`Rows.ownMarked`): the defect's effect and the marked row. -/
-theorem grows_ownMarked (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
-    Grows st (Rows.ownMarked st T c w) := by
-  unfold Rows.ownMarked
-  exact (grows_recordDefect st T _ _ _ _ _ _ _).trans (grows_of_eq rfl rfl)
+/-- The tell of the step's agent that its fail stands (`tellFailStands`, through `tellOnce`) keeps every field the
+invariant reads: it writes the told record, and tells the agent by a role message where the issue's key is an issue
+key. -/
+theorem fr_tellFailStands (st : Stepping) (t : Task) (role head claim : String) (failed : List String) :
+    Fr st (tellFailStands st t role head claim failed) := by
+  unfold tellFailStands tellOnce
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact (fr_told _ _).trans (fr_emit _ _)
+    | exact fr_told _ _
+    | exact Fr.refl _
 
-theorem ownMarked_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (T : Task) (c : Handoff)
-    (w : StepRecord) : Keeps P (Rows.ownMarked st T c w) := by
-  unfold Rows.ownMarked recordDefect
+/-- `returnWork`'s on-main branch before its move on (`Rows.ownMarked`, R7): the defect's effect, the marked row, and
+the tell that the fail stands (`tellFailStands`). Each part keeps every field the invariant reads. -/
+theorem fr_ownMarked (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
+    Fr st (Rows.ownMarked st T c w) := by
+  unfold Rows.ownMarked
   dsimp only
-  exact rows_keeps (emit_keeps h _) _
+  refine (((?_ : Fr st (recordDefect st T T w.role c.head c.summary w.record
+      (rowAt st.s.rows T.id T.«at» w.role).reportKey true)).trans (fr_rows _ _)).trans
+      (fr_tellFailStands _ _ _ _ _ _))
+  unfold recordDefect
+  dsimp only
+  split
+  exact fr_emit _ _
+
+/-- `Rows.ownMarked` writes no task: the move on reads the stepping's own tasks and index. -/
+theorem ownMarked_tasks (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
+    (Rows.ownMarked st T c w).s.tasks = st.s.tasks := by
+  unfold Rows.ownMarked recordDefect tellFailStands tellOnce
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals rfl
+
+/-- `returnWork`'s on-main branch before its move on (`Rows.ownMarked`) only adds effects. -/
+theorem grows_ownMarked (st : Stepping) (T : Task) (c : Handoff) (w : StepRecord) :
+    Grows st (Rows.ownMarked st T c w) := (fr_ownMarked st T c w).2
+
+/-- `Rows.ownMarked` keeps the invariant: each write (the defect's effect, the row, the tell) keeps every field the
+invariant reads. -/
+theorem ownMarked_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (T : Task) (c : Handoff)
+    (w : StepRecord) : Keeps P (Rows.ownMarked st T c w) := h.fr (fr_ownMarked st T c w)
 
 /-- `returnWork` only adds effects. -/
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
@@ -1016,7 +1048,9 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     case true =>
       rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
       unfold goesOnFailed
-      exact moveOn_keeps (ownMarked_keeps h _ _ _) hi (Or.inl hT) hPQ _ _ _
+      have ht := ownMarked_tasks st (st.s.tasks.getD ti default) carried worked
+      exact moveOn_keeps (ownMarked_keeps h _ _ _) (by rw [ht]; exact hi)
+        (by rw [ht]; exact Or.inl hT) (by rw [ht]; exact hPQ) _ _ _
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
     rw [returnWork_back he hm h0]
     dsimp only
