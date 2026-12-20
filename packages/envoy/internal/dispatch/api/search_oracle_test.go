@@ -2585,11 +2585,6 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 // would find a window with no copy yet whose owner stands in a project, and for such a window it
 // writes exactly the row this statement writes; the copies' count, one for each window, holds that
 // every owner stands in a project, since no copy is written for one that does not.
-//
-// The same two writes set the embedding of 7,500 windows, and with embeddings_cosine (HNSW) on the
-// table each is an insert of its own into that index. The index is dropped before them and built
-// again from their rows after, in the same transaction, from the definition the server holds
-// (pg_get_indexdef), as writeListCorpus does for issues_search.
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -2661,13 +2656,8 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 		t.Fatalf("begin the windows' write: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var cosineIndex string
-	if err := tx.QueryRow(ctx, `select pg_get_indexdef('embeddings_cosine'::regclass)`).Scan(&cosineIndex); err != nil {
-		t.Fatalf("read the definition of embeddings_cosine: %v", err)
-	}
 	write([]corpusStep{
 		{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
-		{"embeddings_cosine dropped", `drop index embeddings_cosine`, nil, 0},
 		{"the issues' windows", `
 			update embeddings e
 			   set embedded_hash = e.content_hash, model = $1, embedded_at = now(),
@@ -2690,7 +2680,6 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			  ) item
 			) w
 		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
-		{"embeddings_cosine built", cosineIndex, nil, 0},
 		{"the windows' copies", searchResultsMeaningCopy, nil, 5 * searchResultsItems},
 		{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
 	}, func(statement string, arguments ...any) (int64, error) {
