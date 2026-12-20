@@ -790,8 +790,9 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 // A pull whose watch reads the disconnect ends with ErrSessionPullReconnected at the drop, while
 // the link still refuses every reconnect, rather than at the silence of twice its heartbeat, and so
 // no later than lostRequestAfterReconnect after the reconnect that follows once it has answered
-// (reconnectAfterTheAnswer): a disconnect alone ends a pull (connWatch.lost), as it ends a request
-// (connWatch.bound).
+// (reconnectAfterTheAnswer), and sooner than its deadline less that span after it began: that
+// reconnect comes only after the answer, so the span after it alone fails no late answer. A
+// disconnect alone ends a pull (connWatch.lost), as it ends a request (connWatch.bound).
 //
 // The control is a watch that reads a disconnect as none of the pull's loss and ends it only at the
 // reconnect that follows: the cut link brings no reconnect until the pull has answered, so the pull
@@ -826,6 +827,7 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 		t.Fatalf("ack %d: %v", msg.StreamSeq, err)
 	}
 
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	answers := make(chan lostAnswer, 1)
@@ -842,9 +844,10 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 	case <-time.After(lostRequestWait + time.Second):
 		t.Fatalf("the pull whose connection was cut has not answered %s after the reconnect", lostRequestWait+time.Second)
 	}
-	if after := answer.at.Sub(reconnected); !errors.Is(answer.err, ErrSessionPullReconnected) || after > lostRequestAfterReconnect {
-		t.Fatalf("the pull whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it",
-			answer.err, after.Round(time.Millisecond), ErrSessionPullReconnected, lostRequestAfterReconnect)
+	took, after := answer.at.Sub(began), answer.at.Sub(reconnected)
+	if !errors.Is(answer.err, ErrSessionPullReconnected) || after > lostRequestAfterReconnect || took >= lostRequestWait-lostRequestAfterReconnect {
+		t.Fatalf("the pull whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v within %s of the reconnect and sooner than %s after it began, not at its %s deadline",
+			answer.err, took.Round(time.Millisecond), after.Round(time.Millisecond), ErrSessionPullReconnected, lostRequestAfterReconnect, lostRequestWait-lostRequestAfterReconnect, lostRequestWait)
 	}
 }
 

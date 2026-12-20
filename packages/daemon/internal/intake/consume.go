@@ -49,16 +49,15 @@ const (
 )
 
 // boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
-// at AckWait. A review makes three — whether its pull request is recorded (recordedPullRequest),
-// its truncated body (resolveReviewBody) and its author's repository permission
-// (resolveReviewPermission) — and handleMessage makes them one after another, so they add up
-// rather than overlap. A Dispatch fact makes at most two windows: its read-back from Dispatch
-// (readDispatchFact, ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent), then its preparation
-// (prepareRepository or prepareArtifact), if needed. Rank cues need no preparation.
-// Every other fact makes one read or none. The operator's sentence for the limit names the review's three reads
-// (daemon.IntakeHandlerLimitLine), written by hand there, so a read added here has to be named
-// there by hand too.
-const boundedReadsPerFact = 3
+// at AckWait. A review makes two — whether its pull request is recorded (recordedPullRequest)
+// and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
+// one after another, so they add up rather than overlap. A Dispatch fact makes at most two
+// windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
+// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
+// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
+// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
+// hand there, so a read added here has to be named there by hand too.
+const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
 // returns to the stream within one operator's look, which is what the limit is for. Nothing
@@ -80,17 +79,17 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // lifted the limit above that floor. boundedReadsPerFact of those windows are the bounded reads
 // one fact may make, each of which handleMessage bounds at ackWait; the one window more is for
 // what nothing bounds, ApplyFact's wait on the one advisory lock plus the transaction itself.
-// So the bounded reads never take more than three quarters of the limit.
+// So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
 // ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
 // the window at all, because Run works three durable consumers at once and the daemon's own
 // lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
-// long a read is given. The limit therefore states a share — a quarter of it left for the
+// long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
-// The floor is there so that every window at or below 2m30s keeps the ten minutes this daemon has
-// always had, which leaves every existing caller and the default configuration unchanged. An
+// The floor is there so that every window at or below 3m20s keeps the ten minutes this daemon has
+// always had, which leaves the default configuration unchanged. An
 // ackWait of zero or less, which normalizedSpec has defaulted away before it asks, derives a
 // bound at or below zero and so yields the floor too.
 func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) {
@@ -117,7 +116,8 @@ type ConsumerSpec struct {
 	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
 	// default-branch subject of each event of each entry, also for a repository it hears nothing
 	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
-	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
@@ -130,7 +130,7 @@ type ConsumerSpec struct {
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
-	// makes the cancelled run quiet (watchedRunAlert). None alerts every cancelled run, naming the
+	// makes the cancelled run quiet (watchedRunNote). None alerts every cancelled run, naming the
 	// read it did not make.
 	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
 	AckWait            time.Duration
@@ -248,16 +248,6 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
-	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
-	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
-	// Legion footer the workflow reads to tell the reviewer's review from any other review-App
-	// session's (PullRequestReview.LegionSession). It is read here, before the fact is applied,
-	// within AckWait, the same bound on the one read rather than on the delivery (ReviewPermission),
-	// and only for a review the review App submitted, with an id and a truncated body
-	// (resolveReviewBody); a failed read is returned, and the message is retried the same way a
-	// failed ReviewPermission read is. No resolver (a test, or a daemon without one) leaves every
-	// truncated review's body capped.
-	ReviewBody func(ctx context.Context, review PullRequestReview) (string, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
 	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
@@ -288,7 +278,7 @@ type ConsumerSpec struct {
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
 	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
 	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, one fewer than a review (boundedReadsPerFact). A foreign rank cue needs only the
+	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
 	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
 	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
@@ -786,8 +776,9 @@ const (
 	// count and stalled flag the info gave are still the consumer's answer.
 	consumerOldestBound = time.Second
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
-	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
-	// a stalled one holds every event behind the message it is stuck on.
+	// before Lag calls it stalled: a healthy consumer handles a message in well under a second. A
+	// stalled consumer is stuck in a handler, or every message it has waiting keeps failing: a
+	// message it naks holds up none stored after it, which the consumer hands on as it reaches them.
 	consumerStallAfter = 60 * time.Second
 )
 
@@ -801,8 +792,10 @@ const (
 // message could not be read. LastHandledAt is when this daemon last handled a message of the
 // consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
-// when messages wait and none was handled
-// for consumerStallAfter, counted from the consumer's open while none has been.
+// when messages wait and none was handled for consumerStallAfter, counted from the consumer's open
+// while none has been. OldestAt and OldestAge of a consumer whose oldest waiting message keeps
+// failing are that message's own: they say nothing of the messages stored after it, which the
+// consumer hands on meanwhile.
 //
 // Unavailable names what NATS did not answer or refused: `read the consumer's info: <error>` when
 // CONSUMER.INFO failed, and then Waiting is 0 and Stalled false, since neither is known; `read the
@@ -1138,14 +1131,18 @@ const (
 	consumerLagEvery = time.Minute
 )
 
-// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling a
-// message JetStream stored more than consumerLagWarn before: how far behind the consumer is, how
-// many messages still wait behind that one, and how many times this one was delivered, since a
-// message retried after a failure keeps the time it was first stored. Every event a consumer has
-// not reached waits for it - a pull request's opened or synchronize, a Dispatch status change - so
-// the line is the operator's sign that the daemon acts on old news. Nothing else watches the GitHub
-// consumer's position; the Dispatch consumer's is watched only while admission holds roots for it.
-// JetStream's Consume calls its handler for one message at a time, so observe takes no lock.
+// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling the
+// first delivery of a message JetStream stored more than consumerLagWarn before: how far behind the
+// consumer is and how many messages still wait behind that one. Its `delivered` field is always 1;
+// the readers of the line parse it. Every event a consumer has not reached waits for it - a pull
+// request's opened or synchronize, a Dispatch status change - so the line is the operator's sign
+// that the daemon acts on old news. A message delivered again (after a nak, a lapsed acknowledgement
+// window or a reconnect) keeps the time it was first stored, so its age is its own and not the
+// consumer's: the consumer hands on the messages after it meanwhile. So lagWatch says nothing of it;
+// nakResolve's line of each of its failures names it with its delivery count. Nothing else watches
+// the GitHub consumer's position; the Dispatch consumer's is watched only while admission holds
+// roots for it. JetStream's Consume calls its handler for one message at a time, so observe takes
+// no lock.
 type lagWatch struct {
 	consumer string
 	logger   *slog.Logger
@@ -1154,9 +1151,9 @@ type lagWatch struct {
 }
 
 // observe reads metadata, the message's own, which consumeConsumer parsed; nil, metadata that did
-// not parse, says nothing.
+// not parse, and a message delivered again say nothing.
 func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if metadata == nil {
+	if metadata == nil || metadata.NumDelivered > 1 {
 		return
 	}
 	now := l.now()
@@ -1235,12 +1232,17 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
 	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
 	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one.
-	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
+	// alert line and its line at ERROR saying it reached no one. A successful run is recorded
+	// (watchedFolds.end), so the workflow's next failed run alerts anew.
+	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
+	if watched && completed.Conclusion == "success" {
+		spec.watched.folds.end(completed, spec.Now)
+	}
+	if watched && completed.failed() {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 		var err error
-		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
+		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
 			err = spec.Alerts.Deliver(work, alert)
 		}
 		stop()
@@ -1511,11 +1513,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = prepared
 	if recorded {
-		withBody, err := resolveReviewBody(work, spec, decoded.Fact)
-		if err != nil {
-			return nakOutcome("restore the review's truncated body", "nak the review body restore", err)
-		}
-		fact, err := resolveReviewPermission(work, spec, withBody)
+		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {
 			return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
 		}
@@ -1742,11 +1740,11 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request already open
 // when its repository was transferred is recorded under the name it moved from, while the fact
 // names the one it moved to. It is one read-only transaction per name within the one AckWait, made
-// before the review's GitHub reads (resolveReviewBody, resolveReviewPermission), so a review of a
-// pull request the daemon does not record costs no GitHub read: it is kept with none (kept.go), and
-// the path that records its pull request reads the pull request's reviews from GitHub. A pull
-// request recorded after this read and before the review's transaction is found there, and the
-// review is applied again on its next delivery, which reads it (errWaitForRecording).
+// before the review's GitHub read (resolveReviewPermission), so a review of a pull request the
+// daemon does not record costs no GitHub read: it is kept with none (kept.go), and the path that
+// records its pull request reads the pull request's reviews from GitHub. A pull request recorded
+// after this read and before the review's transaction is found there, and the review is applied
+// again on its next delivery, which reads it (errWaitForRecording).
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
 	review, ok := fact.(PullRequestReview)
 	if !ok {
@@ -1819,28 +1817,6 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 	}
 	review.AuthorCanWrite = canWrite
 	return review, nil
-}
-
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody), before the fact enters its transaction and before
-// resolveReviewPermission reads its author's permission, since a restored body carries the Legion
-// footer the workflow needs. Only a review the normalizer capped (BodyTruncated), with an id to
-// look it up by and an author, is read: one with no id (a listener that predates it) keeps its
-// capped body and BodyTruncated true, so the workflow sets it aside as footer-less rather than
-// guessing at a footer it cannot restore (restoreReviewBody). Every other fact, and a review the
-// normalizer did not cap, passes through untouched.
-func resolveReviewBody(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	restored, err := restoreReviewBody(read, review, spec.ReviewBody)
-	if err != nil {
-		return nil, err
-	}
-	return restored, nil
 }
 
 // nakResolve naks message, whose delivery delivered failed as outcome says, at the delay that
