@@ -1,6 +1,6 @@
 //go:build !race
 
-package storetest
+package xidwindowtest
 
 import (
 	"bufio"
@@ -70,9 +70,9 @@ const xidQuotaCPUMax = "1000 10000"
 // running nor waiting with no quota, and -0.312 and 0.593 ms under quotas of 20% and 50%; under
 // this quota, 0.169 to 0.345 ms over half a second (2026-11-21), the stretch then. The stretch is
 // 200 ms since INFRA-6340, twenty of the quota's periods. Its reading is to be read from the
-// test-event artifact of CI's storetest_quota_test (INFRA-6313: go test -json carries each row's
-// t.Logf of its stretch), since no machine but CI's runner, which has systemd-run and sudo, can
-// run these rows.
+// test-event artifact of CI's xidwindowtest_quota_test (INFRA-6313: go test -json carries each
+// row's t.Logf of its stretch), since no machine but CI's runner, which has systemd-run and sudo,
+// can run these rows.
 const (
 	xidQuotaStretch = 200 * time.Millisecond
 	xidQuotaSlack   = 5 * time.Millisecond
@@ -207,8 +207,8 @@ func measureUnderQuota(t *testing.T, mode string) xidQuotaStretchReading {
 }
 
 // requireXidQuota stops a run that could not put the child under a quota, naming why: it fails
-// where the run sets XidRequireGapsEnv, as CI's step that runs these rows does, so a runner that
-// cannot set a quota turns that step red rather than green on nothing; and it skips everywhere
+// where the run sets XidRequireGapsEnv, as CI's xidwindowtest_quota_test does, so a runner that
+// cannot set a quota turns that target red rather than green on nothing; and it skips everywhere
 // else, as RequireXidGapJudgment does, so a plain go test on a machine without a user systemd
 // manager, passwordless sudo or python3 is not failed by a rig that is fine.
 func requireXidQuota(t *testing.T, why string) {
