@@ -138,7 +138,7 @@ func statusContextAnswer(context, creator string) string {
 
 // A status read is one GraphQL query of the context's newest status at the head, with the owner,
 // name, commit and context as its variables, answered as one status answer: that status, its state
-// lower-cased, a Bot creator's login with "[bot]" and its databaseId as its id, complete. A creator
+// lower-cased, a Bot creator's login with "[bot]" and its databaseId as its id. A creator
 // with no databaseId, or a null one, is unknown; a context GitHub names none of is no status.
 // Mutants: "[bot]" dropped; a creator with no databaseId kept (each fails).
 func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
@@ -170,8 +170,8 @@ func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 			for _, status := range answer.Statuses {
 				got = append(got, status.State+" "+status.CreatorLogin+" "+status.CreatorID)
 			}
-			if !slices.Equal(got, row.statuses) || !answer.Complete {
-				t.Errorf("the answer holds %v, complete %t; want %v, complete", got, answer.Complete, row.statuses)
+			if !slices.Equal(got, row.statuses) {
+				t.Errorf("the answer holds %v, want %v", got, row.statuses)
 			}
 			sent := rig.requests()
 			if len(sent) != 1 || sent[0].method != http.MethodPost || sent[0].path != "/graphql" {

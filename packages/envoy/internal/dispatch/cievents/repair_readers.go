@@ -56,7 +56,7 @@ func readWorkflowRun(ctx context.Context, client *githubapp.Client, token string
 // request (Commit.status.context(name:)), and answers it as one status answer
 // (contracts.StatusListAnswerBody): the status as the commit's status list would list it, its
 // creator a Bot's login with "[bot]" and its databaseId as its id (null where GitHub names no
-// creator or no databaseId), complete; none where the commit holds no status of the context. A read
+// creator or no databaseId); none where the commit holds no status of the context. A read
 // GitHub answers with another status than 200 is the read's failed Answer.
 func readStatusContext(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
@@ -69,7 +69,7 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 	if err != nil {
 		return nil, fmt.Errorf("cievents: decode the status %q of %s at %s: %w", o.Name, o.Repo, o.HeadSHA, err)
 	}
-	answers[0].Body = contracts.StatusListAnswerBody(statuses, true)
+	answers[0].Body = contracts.StatusListAnswerBody(statuses)
 	return answers, nil
 }
 
