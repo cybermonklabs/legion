@@ -37,15 +37,16 @@ func TestOnMainTable(t *testing.T) {
 		control []string
 	}{
 		// Row 7: an attester fails done inputs whose work a person merged to main. The failure stands
-		// (R7): a defect of each is recorded, and t goes on past its one step, its own head's read asked.
+		// (R7): a defect of each is recorded, t's tester is told once, and t goes on past its one step,
+		// its own head's read asked.
 		{name: "a_failure_naming_only_work_on_main_stands",
 			start: msNoFailed(PullRequestOpen, PullRequestOpen), on: []string{"a", "c"},
 			event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task t: at=1 state=passed wait= pass=0 pull=open joinAttempt=1",
-				"evidence a<-t pass", "evidence c<-t pass",
-				"effect record_defect", "effect record_defect", "effect notice",
+				"evidence a<-t pass", "evidence c<-t pass", msToldT,
+				"effect record_defect", "effect record_defect", "effect " + msStandsT, "effect notice",
 				"effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
@@ -54,18 +55,18 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
 		// Sites 2a and 3: a task's own tester fails it where its work is on main. The failure stands
-		// (R7): m's defect is recorded, and m goes past its tester.
+		// (R7): m's defect is recorded, the tester is told once, and m goes past its tester.
 		{name: "an_own_testers_failure_of_work_on_main_stands",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "evidence m<-m fail",
-				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
+			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "evidence m<-m fail", msToldM,
+				"effect record_defect", "effect " + msStandsM, "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
 		// Row 8: a linked request for changes that names only work on main writes no fail and tells
-		// the reviewer once.
+		// the reviewer once, leaving the verdict to its completion.
 		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
 			on:    []string{"a"},
@@ -74,7 +75,7 @@ func TestOnMainTable(t *testing.T) {
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1",
 				"evidence a<-c read",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1",
-				"effect " + msFailureOnMainA,
+				"effect " + msRequestOnMainA,
 				"effect round to=v task=c place=1 entry=1"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
