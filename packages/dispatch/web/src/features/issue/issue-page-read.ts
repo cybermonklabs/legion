@@ -204,6 +204,5 @@ export function IssuePageReadProvider({
   issueKey: string;
 }): ReactNode {
   const value = useMemo<IssuePageRead>(() => ({ form, key: issueKey }), [form, issueKey]);
-  useBacklinkCountNotice(issueKey);
   return createElement(IssuePageReadContext.Provider, { value }, children);
 }
