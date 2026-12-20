@@ -1109,7 +1109,9 @@ func lsRemoteInherits(name, _ string) bool {
 // zero where GitHub gave no reset; and for the secondary limit, the wait its Retry-After asks
 // for, zero where it gave none. It keeps no reset for a secondary limit, since the guard waits
 // only for a Retry-After there and otherwise reads with ls-remote, which makes no API request
-// (Guard.waitFits).
+// (Guard.waitFits). Each of its Error strings holds `rate limit`, which the shared check, from
+// leak-check-v54, looks for, case aside, in what `legion gh` says on standard error when it
+// cannot answer the check's own visibility read, and its refusal then names a rate limit.
 type rateLimitError struct {
 	secondary bool
 	reset     time.Time
