@@ -40,9 +40,9 @@ The planted fault (`settlePassNoGuard`, `rejoinAttester` without its first guard
 `inputDone` (`planted_rejoin`, `planted_refuted`); `pass_keeps` is the control. `kept_witness` is a state where the
 statement's premises hold and a step keeps it.
 
-**`VerifyingAttestersFresh`** and **`VerifyingGuardIdle`** (the settle's rejoin and rerun rules, read without the guard,
-hold of no task while a task verifies) are not kept either, under `Inv`, `EventOK` and `VerifyingAllFinished` on the
-states before and after:
+**`VerifyingAttestersFresh`** and **`VerifyingGuardIdle`** (while a task verifies, every other task is done or passed
+and the done-attester rerun's rule, read without its guard, holds of no task) are not kept either, under `Inv`,
+`EventOK` and `VerifyingAllFinished` on the states before and after:
 - `pull_repass_breaks`: x's own pull request event moves x, passed, on again at its row's commit, which is not its
   passed head; the event does not settle, so a done attester of x stands stale while `m` verifies.
 - `merge_beside_running`: a person's merge taken beside a running input of a stale done attester. The adapter keeps the
@@ -50,9 +50,11 @@ states before and after:
   state after the take, not on the state before.
 - `pull_then_merge`, `fact_pull_then_merge`: in one fact, x's own pull request event passes x at a new head (no settle),
   then a person's merge is taken; the close's settle then skips the stale attester's rerun.
-- `finish_unread`, `fact_finish_unread`: while a task verifies, the finish makes a need done and leaves a passed attester
-  with no run in the generation unreadable (`rejoinsUnread`), whose rejoin the guard skips. A passed task has no run in a
-  generation a re-admission opened (`Readmitted`, `Fact.lean:201-217`).
+
+`finish_unread`, `fact_finish_unread`: while a task verifies, the finish makes a need done and leaves a passed attester
+with no run in the generation unreadable (`rejoinsUnread`); the settle does not rejoin it but records that the
+verifying holds it (`WaitVerifying`, LEGION's (B')). A passed task has no run in a generation a re-admission opened
+(`Readmitted`, `Fact.lean:201-217`).
 -/
 
 namespace Workflow.VerifyingDoneInputs
@@ -107,9 +109,12 @@ def GuardIdle (s : State) : Prop :=
 
 instance (s : State) : Decidable (GuardIdle s) := by unfold GuardIdle; infer_instance
 
-/-- While a task verifies, none of the settle's rejoin and rerun rules holds of any task. `Progress.VerifyingGuardIdle`
-of `ProgressKept.lean` states it word for word. -/
-def VerifyingGuardIdle (s : State) : Prop := s.tasks.any (fun t => t.state == TaskVerifying) = true → GuardIdle s
+/-- While a task `v` verifies, every other task is done or passed, and the done-attester rerun's test, read without
+its guard that skips it while a task verifies, holds of no task (`RerunsUnguarded`). `Progress.VerifyingGuardIdle` of
+`ProgressKept.lean` states it word for word. -/
+def VerifyingGuardIdle (s : State) : Prop :=
+  ∀ v ∈ s.tasks, v.state = TaskVerifying →
+    (∀ u ∈ s.tasks, u.id ≠ v.id → u.state = TaskDone ∨ u.state = TaskPassed) ∧ ∀ t ∈ s.tasks, ¬ RerunsUnguarded s t
 
 instance (s : State) : Decidable (VerifyingGuardIdle s) := by unfold VerifyingGuardIdle; infer_instance
 
@@ -1228,15 +1233,15 @@ def post6 : State := (step cx6 settleEv).1
 
 def fact6 : State := factOf step cx6 [] 400 [] []
 
-/-- The settle's finish makes `x` done, which leaves `t` unreadable (`rejoinsUnread`), and the rejoin skips while `m`
-verifies. -/
+/-- The settle's finish makes `x` done, which leaves `t` unreadable (`rejoinsUnread`); while `m` verifies the settle
+does not rejoin `t` but records that the verifying holds it. -/
 theorem finish_unread :
     Inv cx6 ∧ EventOK cx6 settleEv ∧ (∀ a ∈ cx6.evidence, a.verdict = VerdictPass → a.readHead ≠ "") ∧
       VerifyingAllFinished cx6 ∧ VerifyingAttestersFresh cx6 ∧ VerifyingGuardIdle cx6 ∧
       rejoinsUnread cx6 (cx6.tasks.getD 1 default) = false ∧ joinedCurrent cx6.tasks (cx6.tasks.getD 1 default) = true ∧
       (post6.tasks.getD 0 default).state = TaskDone ∧ (post6.tasks.getD 1 default).state = TaskPassed ∧
       (post6.tasks.getD 2 default).state = TaskVerifying ∧ VerifyingAllFinished post6 ∧
-      rejoinsUnread post6 (post6.tasks.getD 1 default) = true ∧ ¬ VerifyingGuardIdle post6 :=
+      rejoinsUnread post6 (post6.tasks.getD 1 default) = true ∧ (post6.tasks.getD 1 default).wait = WaitVerifying :=
   ⟨cx6_inv, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel⟩
@@ -1244,12 +1249,12 @@ theorem finish_unread :
 theorem cx6_fact : FactActs step 400 [] [] cx6 [] [] :=
   actsOK_nil rfl (closeOK_nil (by decide +kernel) (by decide +kernel))
 
-/-- The same as one fact with no acts: its close's settle leaves `t` unread while `m` verifies. -/
+/-- The same as one fact with no acts: its close's settle leaves `t` unread, waiting for the verifying of `m`. -/
 theorem fact_finish_unread :
     Inv cx6 ∧ (∀ a ∈ cx6.evidence, a.verdict = VerdictPass → a.readHead ≠ "") ∧ VerifyingAllFinished cx6 ∧
       VerifyingGuardIdle cx6 ∧ FactActs step 400 [] [] cx6 [] [] ∧
       (fact6.tasks.getD 1 default).state = TaskPassed ∧ rejoinsUnread fact6 (fact6.tasks.getD 1 default) = true ∧
-      VerifyingAllFinished fact6 ∧ ¬ VerifyingGuardIdle fact6 :=
+      VerifyingAllFinished fact6 ∧ (fact6.tasks.getD 1 default).wait = WaitVerifying :=
   ⟨cx6_inv, by decide +kernel, by decide +kernel, by decide +kernel, cx6_fact, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel⟩
 
