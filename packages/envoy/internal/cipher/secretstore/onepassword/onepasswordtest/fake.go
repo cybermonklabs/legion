@@ -46,7 +46,8 @@ type Fake struct {
 	calls    map[string]int
 	requests int
 	// denyAll, when set, refuses every call (DenyAll).
-	denyAll string
+	denyAll     string
+	dropSection bool
 }
 
 // Hold makes item an item of the vault, or replaces the one of its ID, as another writer, such
@@ -110,6 +111,14 @@ func (f *Fake) DenyAll(message string) {
 	f.denyAll = message
 }
 
+// DropSection makes every later Get answer each item without its cipher section's fields, as a
+// GetAll that dropped the section would: the store contract's control.
+func (f *Fake) DropSection() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropSection = true
+}
+
 // List answers every item of the vault, active and archived, in the order of their ids.
 func (f *Fake) List(ctx context.Context) ([]onepassword.Overview, error) {
 	f.mu.Lock()
@@ -145,6 +154,9 @@ func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, erro
 		}
 		item = clone(item)
 		item.State = ""
+		if f.dropSection {
+			item.Cipher = nil
+		}
 		items = append(items, item)
 	}
 	return items, nil

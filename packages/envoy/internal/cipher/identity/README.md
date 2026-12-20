@@ -56,3 +56,5 @@ provider. A test that needs one provider's settings reads them with `boot.Config
 - `boot`'s `TestEachProviderStaysInItsPackage` fails when a package other than the provider's own
   and the registry imports a provider package, and when a provider imports a consumer of
   identity (`config`, `api`, `enroll` and the others it lists).
+- `boot`'s `TestEachRegisteredProviderRunsTheContract` fails when a registered provider's tests
+  call no `identitytest.Contract`.

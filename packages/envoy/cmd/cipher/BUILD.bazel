@@ -28,7 +28,10 @@ BACKEND_COUNT = [
 MODULES = [
     "TestABuildWithoutAStoreLinksNoneOfItsSDK",
     "TestTheAgentSecretsBinaryBuildsWithoutThePrompt",
+    "TestTheAgentSecretsBinaryLinksItsListedModules",
     "TestTheAgentSecretsBinaryLinksNoDatabaseDriver",
+    "TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules",
+    "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
 # The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.

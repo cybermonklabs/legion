@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // lateAutomaticGrants counts the automatic grants of a withheld name written on a session after
@@ -128,6 +129,56 @@ func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 	}
 	t.Logf("load: %d ops (%d workers x %d rounds on %d sessions): %d deadlocks, %d failures, %d late automatic grants",
 		ops, workers, rounds, len(ids), deadlocks, len(failures), late)
+}
+
+// TestReverseLockOrderAgainstRevokeByApproverDeadlocks is the load test's negative control: a
+// transaction taking a grant's row and then its session's, the reverse of RevokeByApprover's
+// order, surfaces 40P01 against RevokeByApprover, so the load test would report a lock-order
+// inversion had one been introduced.
+func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
+	t.Parallel()
+	m, enr, key, operator := newFixture(t)
+	ctx := context.Background()
+	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	if err != nil || auto.GrantID == nil {
+		t.Fatalf("Create = %+v, %v", auto, err)
+	}
+	// Postgres looks for a deadlock only once a lock wait has lasted deadlock_timeout, 1 s by
+	// default, so tx lowers it to 10 ms where its role may: the setting is local to tx, and the
+	// server's own interval stays what its settings make it. CI's role (postgres, a
+	// superuser) may set it and the pods' legion_test role may not; a refused statement would end
+	// tx, so the test asks first, and otherwise keeps the server's deadlock_timeout.
+	var maySetDeadlockTimeout bool
+	if err := m.Store.Pool.QueryRow(ctx, `select has_parameter_privilege('deadlock_timeout', 'SET')`).Scan(&maySetDeadlockTimeout); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if maySetDeadlockTimeout {
+		if _, err := tx.Exec(ctx, `select set_config('deadlock_timeout', '10ms', true)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for update`, *auto.GrantID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.RevokeByApprover(ctx, *auto.GrantID, operator, record.HumanActor(operator)) }()
+	storetest.AwaitLockWaiters(t, m.Store.Pool, tx, 1)
+	_, txErr := tx.Exec(ctx, `select 1 from enrollments where id=$1 for no key update`, enr)
+	if txErr != nil {
+		_ = tx.Rollback(ctx)
+	} else {
+		_ = tx.Commit(ctx)
+	}
+	revokeErr := <-done
+	var pgErr *pgconn.PgError
+	if !(errors.As(txErr, &pgErr) && pgErr.Code == "40P01") && !(errors.As(revokeErr, &pgErr) && pgErr.Code == "40P01") {
+		t.Fatalf("reverse lock order: tx=%v revoke=%v; want one 40P01", txErr, revokeErr)
+	}
 }
 
 // TestRequestsRacingTheWithholdOnFreshSessions races, on each of a few fresh sessions, the revoke
