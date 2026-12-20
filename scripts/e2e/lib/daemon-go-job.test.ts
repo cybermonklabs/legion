@@ -1494,7 +1494,12 @@ test("dry-run carries steps, environment and race into its Job", () => {
       template: {
         spec: {
           securityContext: unknown;
-          containers: { securityContext: unknown; env: { name: string; value?: string }[] }[];
+          volumes: { name: string; emptyDir?: unknown }[];
+          containers: {
+            securityContext: unknown;
+            env: { name: string; value?: string }[];
+            volumeMounts: { name: string; mountPath: string }[];
+          }[];
         };
       };
     };
@@ -1515,6 +1520,17 @@ test("dry-run carries steps, environment and race into its Job", () => {
     capabilities: { drop: ["ALL"] },
     seccompProfile: { type: "RuntimeDefault" },
   });
+  // The worker image's /var/run/legion/private is a root-owned, empty mount point that an issue
+  // pod binds each role's own private directory over, and that the leak guard copies a check
+  // under whenever it is there. The Job mounts a directory of its own there, as a pod does, so a
+  // test of `legion gh` or of the relay can make that copy.
+  const privateMount = parsed.spec.template.spec.containers[0]?.volumeMounts.find(
+    (mount) => mount.mountPath === "/var/run/legion/private"
+  );
+  expect(privateMount).toBeDefined();
+  expect(
+    parsed.spec.template.spec.volumes.find((volume) => volume.name === privateMount?.name)?.emptyDir
+  ).toBeDefined();
   expect(parsed.metadata.annotations["example.org/omp-session-title"]).toBe(sessionTitle);
   expect(manifest).toContain(sessionTitle);
   expect(

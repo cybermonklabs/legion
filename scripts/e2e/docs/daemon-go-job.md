@@ -7,6 +7,8 @@ The test role is a superuser.
 The server allows at most 1,055 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
 The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
+The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
+The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
 The worker image has no `make`, so the Job does not build it.
 The bucket keeps one build under `out/builds/<project>/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
