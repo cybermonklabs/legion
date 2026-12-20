@@ -2221,7 +2221,8 @@ type WaitingLineView struct {
 	// Where Dispatch serves no delivery-rank route (record.LineFacts.RankFallback), the reason
 	// tells every member that the line takes the order before the reader release. It says what
 	// that order is. It gives no place in the member's part. It also tells a member that holds its
-	// slot, or that waits on another issue, what it waits for (projection's fallbackLineReason).
+	// slot, or one that still waits on another issue (record.LineEntry.Waits) or on its worker's
+	// declared wait (record.LineEntry.WaitingOn), what it waits for (projection's fallbackLineReason).
 	Reason string `json:"reason,omitempty"`
 	// WaitingOn is what the member's worker declared it waits on, for a member of kind
 	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),
