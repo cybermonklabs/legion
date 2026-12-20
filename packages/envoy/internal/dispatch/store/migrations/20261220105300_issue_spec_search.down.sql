@@ -33,7 +33,8 @@ create or replace function embeddings_enqueue_issue() returns trigger language p
 begin
   perform embeddings_enqueue('issue', new.key, issue_embedding_text(new.title, issue_embedding_spec(new.key)));
   return new;
-end $$;
+end;
+$$;
 
 drop function issue_spec_search_cut();
 drop function issue_search_effective(tsvector, tsvector);
