@@ -1604,7 +1604,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					// the request, which for a broker-issued token on the live socket asks the
 					// broker's answer alone rather than the proof the upgrade already spent
 					// (callerStillResolves).
-					if err := stillResolves(check); err != nil {
+					err := stillResolves(check)
+					s.heartbeatChecks.Add(1)
+					if err != nil {
 						if errors.Is(err, identity.ErrCredentialExpired) {
 							closeConnection(errCredentialExpired)
 						} else {
