@@ -1999,7 +1999,7 @@ plugin_tree() {
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
     done
     files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
-      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-pr-state/SKILL.md"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-fast-feedback/SKILL.md"
       "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
       "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
@@ -2051,10 +2051,10 @@ built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 # A role's skill is copied whole, including files nested below its SKILL.md.
-built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-pr-state/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-pr-state/references/phases.md'
+built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-fast-feedback/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases.md'
 nested_listing=$(tar -tf "$tars/nested.tar")
 check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
-  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-pr-state/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
+  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
 check_built "$tars/nested.tar"
 check "check-built, rebuilt plugins with nested skill files: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 built_tar legacy-commands rebuilt 'mkdir legion/commands && printf "x\n" > legion/commands/run.md'

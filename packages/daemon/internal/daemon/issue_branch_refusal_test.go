@@ -302,7 +302,7 @@ func TestARefusedBranchIsToldOnceAcrossRowsAndRestarts(t *testing.T) {
 	r.wantRefusedOnce(first, record.BranchWriteMove, ghbranch.RefusedGraphQLForbidden, "no-graphql-c4d1")
 
 	restarted := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: record.NewStore(), tokens: roleTokens{}, project: "legion",
-		githubAPI: r.github.url, now: time.Now}
+		githubAPI: r.github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	third := r.queue(mergedFrom("main"))
 	r.drain(restarted, third)
 	if _, _, held := r.branchRow(third); held {
