@@ -279,7 +279,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
 	t.Helper()
-	at, status := phase.Done, "done"
+	status := "done"
 	var until *time.Time
 	if standing == "verifying" {
 		at, status = phase.Verifying, "testing"
@@ -602,7 +602,7 @@ func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.Production
 	}
 	issue := checkerWaitIssue(r, before.Issue)
 	standing, _, _ := strings.Cut(issue.name, "-")
-	at, status := phase.Done, "done"
+	status := "done"
 	if standing == "verifying" {
 		at, status = phase.Verifying, "testing"
 	}

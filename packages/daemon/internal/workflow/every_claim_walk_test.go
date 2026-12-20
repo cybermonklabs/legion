@@ -510,24 +510,20 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 	member := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	// Close the root to put the tree out of the workflow.
+	root.Phase, root.Status = phase.Done, "done"
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return recordtest.WriteIssue(ctx, tx, engine.store, root)
 	}); err != nil {
-		t.Fatalf("begin the linger of %s: %v", root.Key, err)
+		t.Fatalf("close the root %s: %v", root.Key, err)
 	}
 	return pool, engine, root, member, second
 }
 
-// the second claim. A read narrowed to the role's own token would name it in no suspend row.
-	t.Parallel()
-	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
-	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
-	}
-}
-
-// lingerCloseReachesSecondClaim applies the expiry of the linger lingeringTreeOfTwoClaims begins
-// (intake.LingerExpired, under the event id the outbox's linger_close row applies it by) and
-// checks that the tree's close (lingerExpired's closeTreeRows) queues, for the root generation
-// whose linger it closes, a tree_close of the member's second claim beside the one of the role's
+// lingerCloseReachesSecondClaim applies the close of the tree lingeringTreeOfTwoClaims stops
+// (intake.TreeCloseDue, under the event id the outbox's tree close row applies it by) and
+// checks that the tree's close (closeTreeRows) queues, for the root generation
+// whose close it belongs to, a tree_close of the member's second claim beside the one of the role's
 // own claim: the close writes one row for each stored claim of the member (claimTargets), naming
 // the claim where it is not its role's own token. A close whose rows named the role's own token
 // for every target would close the own claim twice and leave the numbered agent's claim running
@@ -535,14 +531,14 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", LingerEventID(root.Key, root.Generation),
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", TreeCloseEventID(root.Key, root.Generation, 1),
 		intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
 	closes := superviseRowsOf(t, pool, member.Key, "tree_close")
 	closed := func(want claim.Token) bool {
 		for _, row := range closes {
-			if token, err := row.ClaimOf("legion", member.Key); err == nil && token == want && row.Linger == root.Generation {
+			if token, err := row.ClaimOf("legion", member.Key); err == nil && token == want && row.RootGeneration == root.Generation {
 				return true
 			}
 		}

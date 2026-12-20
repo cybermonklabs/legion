@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"log/slog"
 	"reflect"
 	"strconv"
@@ -45,6 +46,22 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
+}
+
+// holdFactLock takes the lock every fact applies under in a transaction of the test's own, as a
+// long fact holds it, and rolls that transaction back when the test ends.
+func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the fact-lock transaction: %v", err)
+	}
+	if _, err := tx.Exec(context.Background(), "select pg_advisory_xact_lock(hashtext('facts'))"); err != nil {
+		tx.Rollback(context.Background())
+		t.Fatalf("take the fact lock: %v", err)
+	}
+	t.Cleanup(func() { tx.Rollback(context.Background()) })
+	return tx
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under

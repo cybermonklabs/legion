@@ -79,7 +79,6 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 		if !finished {
 			return
 		}
-		lingering := fixedNow.Add(time.Hour)
 		for i := range finishedTrees {
 			root := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren))
 			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}

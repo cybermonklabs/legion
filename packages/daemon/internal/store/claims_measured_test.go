@@ -109,7 +109,7 @@ func historicalTextMatches(text, sent string) bool {
 	pattern.WriteString("^")
 	last := 0
 	for _, at := range unreadHistoricalSQL.FindAllStringIndex(text, -1) {
-		pattern.WriteString(regexp.QuoteMeta(text[last:at[0]])
+		pattern.WriteString(regexp.QuoteMeta(text[last:at[0]]))
 		pattern.WriteString(".*?")
 		last = at[1]
 	}
@@ -445,7 +445,7 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		}),
 		recentClaimIssues: tx(func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now().UTC()
-			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA"), now)
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now)
 			return err
 		}),
 	}

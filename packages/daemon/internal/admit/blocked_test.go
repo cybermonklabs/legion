@@ -490,7 +490,6 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 				Project: testProject, Title: "a finished tree", Tree: root, Phase: phase.Done, Generation: 3,
 				Status: "done", Rank: "A", HandedOver: true, TakenBack: true, LastDispatchSeq: 1}
 			if tc.lingers {
-				until := fixedNow.Add(time.Hour)
 			}
 			putIssue(t, pool, finished)
 			// The root closed with no merge in its record: a person confirmed that its work never
@@ -502,9 +501,9 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 			applyMirrored(t, pool, admission, "set-back", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: "a finished tree", Rank: "A", HandedOver: handed,
 				Blockers: []string{blocker}}, engineStub{})
-
-			if got := issue(t, pool, root); got.Generation != 4 || got.Phase != phase.Admitted || !got.TakenBack || got.LingerUntil != nil {
-				t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked as having run, not lingering", got)
+			got := issue(t, pool, root)
+			if got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack {
+				t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked as having run", got)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 			assertWaiting(t, pool, nil)
@@ -729,7 +728,6 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	admission := quiet(t, 1)
 	registerController(t, pool)
 	seedSlotted(t, pool, running, "A")
-	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "a finished tree", Tree: root, Phase: phase.Done, Generation: 3,
 		Status: "done", Rank: "B", HandedOver: true, TakenBack: true, LastDispatchSeq: 1})

@@ -383,7 +383,6 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	// 3. A root whose run finished: done in Dispatch, its record lingering, and its log served.
 	// Its record holds no merge, and a person confirmed that its work never merged (D17), which
 	// is what lets the todo that sets it back take today's re-admission.
-	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 	finished := r.rootAt(later, phase.Done)
 	r.seedRoot(finished)
 	r.board.feed(later, 6)

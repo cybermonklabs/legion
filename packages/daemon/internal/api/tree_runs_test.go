@@ -97,10 +97,8 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 			Status: "todo", Rank: "E", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		root(parked, phase.Done, "backlog", 1, "F"),
 	}
-	issues[1].LingerUntil = &lingerUntil
 	issues[3].Awaiting = &record.Awaiting{Ask: "ask-303", Since: record.EventMark{Seq: 5, At: treeRunsNow.Add(-time.Hour)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
-	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {

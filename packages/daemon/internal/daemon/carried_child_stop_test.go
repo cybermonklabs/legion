@@ -342,22 +342,19 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 // have ended it: at the old root's linger expiry while the root lingers. A root that no longer
 // lingers, or none recorded, leaves no close to wait for, so the stop is bounded at the stop timeout
 // from now, as an operator's is.
-func TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry(t *testing.T) {
+func TestACarriedRolesStopDeadlineIsTheOperatorsTimeout(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC)
 	const stop = 10 * time.Second
 	for _, tc := range []struct {
 		name string
 		root *record.Issue
-		want time.Time
 	}{
-		{"an old root that lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, until},
-		{"an old root whose linger expired before the start asked", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, now},
-		{"an old root that no longer lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, now.Add(stop)},
-		{"no old root recorded", nil, now.Add(stop)},
+		{"a closed root", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}},
+		{"no old root recorded", nil},
 	} {
-		if got := carriedStopDeadline(tc.root, now, stop); !got.Equal(tc.want) {
-			t.Errorf("%s: carriedStopDeadline = %s, want %s", tc.name, got, tc.want)
+		if got := carriedStopDeadline(tc.root, now, stop); !got.Equal(now.Add(stop)) {
+			t.Errorf("%s: carriedStopDeadline = %s, want %s", tc.name, got, now.Add(stop))
 		}
 	}
 }

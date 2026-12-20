@@ -34,7 +34,7 @@ func TestRecentClaimIssuesUsesCallersPlannerCost(t *testing.T) {
 		}
 		probe := &recentCostProbe{Tx: tx}
 		now := time.Now().UTC()
-		issues, err := NewStore().RecentClaimIssues(ctx, probe, "LEGION", now.Add(-time.Hour), now)
+		issues, err := NewStore().RecentClaimIssues(ctx, probe, "LEGION", now.Add(-time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}

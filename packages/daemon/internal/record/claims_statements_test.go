@@ -572,7 +572,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	var issues []string
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now())
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour))
 		must(t, err)
 	})
 	if statements := meter.Statements(); len(statements) != 1 {
@@ -626,7 +626,7 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 	var issues []string
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now())
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour))
 		must(t, err)
 	})
 	statements := meter.Statements()

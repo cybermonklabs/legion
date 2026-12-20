@@ -1144,7 +1144,6 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 		seedAt(t, tx, lingering, phase.Held)
 		got, err := records.Issue(ctx, tx, lingering.Key)
 		must(t, err)
-		if got == nil || got.LingerUntil == nil || !got.LingerUntil.Equal(until) || got.Hold == nil || *got.Hold != hold {
 			t.Fatalf("lingering issue state = %#v, want linger until %s and hold %+v", got, until, hold)
 		}
 	})

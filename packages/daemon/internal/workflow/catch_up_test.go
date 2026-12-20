@@ -197,7 +197,7 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 			record.EventMark{Seq: 12, At: approvedAt.Add(time.Hour)}, true},
 		{"a changes request Dispatch's sequence puts before the approval its time is after", record.DecisionDesignChangesRequested,
 			record.EventMark{Seq: 8, At: approvedAt.Add(time.Hour)}, false},
-		{"the kept approval the gate holds", record.DecisionDesignApproved, record.EventMark{}, true},
+		{"the kept approval the gate holds", record.DecisionDesignApproved, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

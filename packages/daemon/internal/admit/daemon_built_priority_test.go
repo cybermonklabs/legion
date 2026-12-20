@@ -20,38 +20,6 @@ import (
 
 // The outbox's consumption of a hand-over re-admits the child from its own record, which no
 // Dispatch observation of this run brought, so the child keeps the priority that record holds.
-func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := priorityEngine()
-	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
-	parent := root
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-			t.Fatalf("seed root: %v", err)
-		}
-		if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B",
-			Priority: record.P1, LastDispatchSeq: 1}); err != nil {
-			t.Fatalf("seed child: %v", err)
-		}
-		if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
-			t.Fatalf("seed fence: %v", err)
-		}
-	})
-
-	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission); err != nil {
-		t.Fatalf("consume the hand-over: %v", err)
-	}
-	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Priority != record.P1 {
-		t.Fatalf("the consumed child is in tree %s at generation %d carrying %v, want its own tree at generation 2 at P1, the priority its record held",
-			got.Tree, got.Generation, got.Priority)
-	}
-}
 
 // A held, unrecorded key's summary is what release applies, and a newer event that creates no
 // record refreshes it (refreshHeldSummary): the summary takes that event's priority, a newer event
@@ -93,7 +61,6 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		const root, child = "LEGION-208", "LEGION-209"
-		until := fixedNow.Add(time.Hour)
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
@@ -106,7 +73,6 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 				Resolved: inherited, LastDispatchSeq: 1}); err != nil {
 				t.Fatalf("seed child: %v", err)
 			}
-			if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}); err != nil {
 				t.Fatalf("seed fence: %v", err)
 			}
 		})

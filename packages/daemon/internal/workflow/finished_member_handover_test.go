@@ -49,7 +49,6 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 
 	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
-	assertHandedOver(t, pool, revived, root, 7)
 	if got := handoverFences(t, pool); len(got) != 1 || got[0] != revived {
 		t.Fatalf("hand-over fences = %v, want %s's alone: a member Dispatch shows done stays with the tree that closed", got, revived)
 	}

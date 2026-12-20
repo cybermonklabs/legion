@@ -112,9 +112,8 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		called := len(rig.rt.Calls())
 		rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 			Title: "root", Rank: "U"})
-		if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || root.Status != "todo" || root.Phase != phase.Admitted {
-			t.Fatalf("the root after its todo under a full cap = %s at %s lingering until %v, want it re-admitted and waiting in the line at admitted in todo",
-				root.Status, root.Phase, root.LingerUntil)
+		if root := readIssue(t, rig.pool, doorRoot); root.Status != "todo" || root.Phase != phase.Admitted {
+			t.Fatalf("the root after its todo under a full cap = %s at %s, want it re-admitted at admitted in todo", root.Status, root.Phase)
 		}
 		// The start runs again on its backoff (fault.Backoff) while the root waits: it is
 		// drained until at least one more attempt has run, and none of them created the claim.
@@ -161,8 +160,6 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 		says       string
 	}{
 		{"a lingering tree", func(root *record.Issue) {
-			until := time.Now().Add(time.Hour)
-			root.Phase, root.Status, root.LingerUntil = phase.Done, "backlog", &until
 		}, false, "outbox start of a member of a lingering tree; finished without acting"},
 		{"a re-admitted root waiting in the line", func(root *record.Issue) {
 			root.Phase, root.Status = phase.Admitted, "todo"

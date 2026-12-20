@@ -74,7 +74,6 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 				Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: carryChild, Repo: "acme/widgets", Number: 42, Branch: "legion/" + carryChild,
 				HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
-			records.PutHandover(ctx, tx, record.Handover{Issue: carryChild, Tree: carryRoot, Generation: 1}),
 		}
 		for _, gate := range gates {
 			puts = append(puts, records.PutGate(ctx, tx, gate))

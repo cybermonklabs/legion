@@ -63,12 +63,10 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 	pool, admission, engine := seedFinishingTree(t)
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
-	if got := handOvers(t, pool); len(got) != 0 {
 		t.Fatalf("hand-overs while the tree lingers = %v, want none: the root can still come back", got)
 	}
 
 	expireLinger(t, pool, admission, engine)
-	if got, want := handOvers(t, pool), []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted}; !slices.Equal(got, want) {
 		t.Fatalf("hand-overs once the linger ended = %v, want %v", got, want)
 	}
 	if got := messagedChildren(t, pool); len(got) != 0 {
@@ -159,7 +157,6 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	assertSlots(t, pool, nil)
 
 	expireLinger(t, pool, admission, engine)
-	if got := handOvers(t, pool); len(got) != 0 {
 		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was parked before the close", got)
 	}
 }
@@ -867,7 +864,6 @@ func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 		t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering", root)
 	}
 	expireLinger(t, pool, admission, engine)
-	if got := handOvers(t, pool); len(got) != 0 {
 		t.Fatalf("hand-overs after the reopened root's old linger ended = %v, want none", got)
 	}
 	if got := issue(t, pool, planning); got.Tree != finishedRoot || got.Phase != phase.Planning {

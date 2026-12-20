@@ -35,7 +35,6 @@ const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 // carrying none is one no close ever made. The route reads whether that linger is still running
 // (record.Lingering) rather than whether one was ever armed, and this is the case that proves it.
 func closedRoot(key string, generation uint64) record.Issue {
-	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
 		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1}
@@ -178,12 +177,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		putIssue(t, pool, treeMember(deep, closedTree, closedTree, "D", 5))
 		seedMirror(t, pool, blocked, "todo", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-		// The fence the closed tree's linger left on one member, which the adoption deletes.
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: plain, Tree: closedTree, Generation: 4}); err != nil {
-				t.Fatalf("seed the hand-over fence: %v", err)
-			}
-		})
 		members := []string{plain, blocked, deep}
 		before := snapshot(t, pool, members...)
 
@@ -304,7 +297,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
 					until := fixedNow.Add(time.Hour)
 					parked := closedRoot("LEGION-600", 2)
-					parked.Status, parked.DispatchStatus, parked.LingerUntil = "backlog", "backlog", &until
 					putIssue(t, pool, parked)
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
 				}},
