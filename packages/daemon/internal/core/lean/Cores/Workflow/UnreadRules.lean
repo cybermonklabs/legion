@@ -61,6 +61,9 @@ def Unread (s : State) (t : Task) : Prop :=
     readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false ∧
     aTaskVerifies s.tasks = false
 
+/-- No task verifies where a task is `Unread`. -/
+theorem Unread.calm {s : State} {t : Task} (h : Unread s t) : aTaskVerifies s.tasks = false := h.2.2.2.2.2.2.2
+
 /-- LEGION's case of 2026-12-17 06:33Z: `t` is `Unread`, passed, and implements. -/
 def UnreadCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskPassed ∧ implements t = true
@@ -145,20 +148,21 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
 
 /-- The copy's settle returns each passed task that implements and that it cannot read (06:33Z). -/
 theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadCase hu)
+  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadCase hu) hu.1.calm
 
 /-- The copy's settle returns each task waiting at its merge's gate that it cannot read (08:05Z). -/
 theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadGateCase hu)
+  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadGateCase hu) hu.1.calm
 
 /-- The copy's settle rejoins each passed task that implements nothing and that it cannot read (08:05Z). -/
 theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu)).1 hu.2.2.2
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu) hu.1.calm).1 hu.2.2.2
 
 /-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read
 (main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774`, `:800-804`). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm).1
+    hu.2.2.2.2.2
 
 /-! ## Every other case is as it was -/
 
