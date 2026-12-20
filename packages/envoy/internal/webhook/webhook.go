@@ -89,7 +89,7 @@ func deliveryFailed(w http.ResponseWriter, action string, err error) {
 // failureLine is the line a failed delivery logs, `<action> <result>: <error>`, whose `refused`
 // and `failed` results the listener's `webhook-refused` and `publish-failure` alarms count. A
 // GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
-// prefix (*failedDeliveries.deliveryFailed), which no alarm counts, so both lines are written here.
+// prefix (*failedDeliveries.logFailure), which no alarm counts, so both lines are written here.
 func failureLine(action, result string, err error) string {
 	return fmt.Sprintf("%s %s: %v", action, result, err)
 }
