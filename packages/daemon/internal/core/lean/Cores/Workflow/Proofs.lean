@@ -5781,15 +5781,15 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
             (y.s.tasks.getD k default))) := by
       intro y hF hSy
       refine ⟨⟨hSy, hF.1.2.2.1.trans hidx⟩, fun k hk => (hkeep k (by omega)).trans (hF.2 k (by omega))⟩
-    refine ⟨_, rfl, ?_⟩
     dsimp only
     rw [hti]
     split
-    · exact hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))
+    · exact ⟨_, rfl, hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))⟩
     · rename_i hg2
       have hr : ((finishAttested st).s.tasks.getD n default).state = TaskRunning := by
-        by_contra hne
-        exact hg2 (by simp [hne])
+        by_cases hq : ((finishAttested st).s.tasks.getD n default).state = TaskRunning
+        · exact hq
+        · exact absurd (by simp [hq]) hg2
       have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
         rcases hkeep n (Nat.le_refl n) with e | ⟨hp, -⟩
         · exact e
@@ -5799,15 +5799,15 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
         rw [hxn, hr]
         decide
       split
-      · exact ⟨⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
+      · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
       · split
-        · exact ⟨⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
+        · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
         · split
-          · exact hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))
+          · exact ⟨_, rfl, hframe _ (SettleFrame.rejoin_frame x n).1 (hS.step (keeps_rejoinAttester i x n))⟩
           · split
-            · exact ⟨⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
-            · exact hframe _ (moveOn_frame x n _ _ _ hxl hxN).1
-                (hS.step (keeps_moveOn i x n _ _ _ hnv))
+            · exact ⟨_, rfl, ⟨hS, hidx⟩, fun k hk => hkeep k (by omega)⟩
+            · exact ⟨_, rfl, hframe _ (moveOn_frame x n _ _ _ hxl hxN).1
+                (hS.step (keeps_moveOn i x n _ _ _ hnv))⟩
 
 
 
@@ -6059,7 +6059,7 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
       by rw [emit_eq]; exact hats, hW',
       ⟨l, moots, [{ endE with id := q.s.lastEffect + 1 }], ?_, hall, by rw [emit_eq]; exact hwd', ?_⟩,
       settle_keptFrom s _ _ (fun hNs => by
-        rw [(SettleFrame.same_emit q endE).1]; exact hNq hNs) hW'⟩
+        rw [(SettleFrame.same_emit _ _).1]; exact hNq hNs) hW'⟩
     · simp [emit_eq, q, heff, endE, endStepOf, List.append_assoc]
     · have hw' : ((Case.task s r).wait == WaitAttestation) = false := by simpa using hw
       unfold heldPassEnd
