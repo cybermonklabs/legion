@@ -42,8 +42,8 @@ type intentRetryError struct {
 
 func (e intentRetryError) Error() string { return e.text }
 
-// errIntentFenced reports that the publisher hold was lost when the relay's settle transaction
-// tried to fence its write.
+// errIntentFenced reports that the publisher hold's deadline passed or that the relay's
+// transaction found the hold lost while fencing its write.
 var errIntentFenced = errors.New("delivery intent relay: publisher hold lost")
 
 // intentSubject is the unique destination subject of intent in an event's destination list.

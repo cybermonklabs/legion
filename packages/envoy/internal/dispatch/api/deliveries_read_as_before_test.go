@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -432,7 +433,7 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		defer close(stopped)
 		outbox.New(deps).Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-stopped
 	})
@@ -1069,7 +1070,7 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	listener.url = server.URL
 	return listener
 }
@@ -1237,7 +1238,7 @@ func (l *readAsBeforeListener) holdLookups(t *testing.T, path string) func() {
 		l.mu.Unlock()
 		close(gate)
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release
 }
 
@@ -1251,7 +1252,7 @@ func (l *readAsBeforeListener) stall(t *testing.T, body string, attempt int) fun
 	l.stalls = append(l.stalls, stall)
 	l.mu.Unlock()
 	release := sync.OnceFunc(func() { close(stall.release) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release
 }
 

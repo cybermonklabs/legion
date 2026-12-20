@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -145,7 +146,7 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	if err != nil {
 		t.Fatalf("open the parent's database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, envoyURL: marker.Listener, envoyTimeout: pastAnyRun,
 	})

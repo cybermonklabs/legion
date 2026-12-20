@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -37,20 +36,18 @@ func relayIntentDestination(
 	}
 	if hold != nil && !time.Now().Before(hold.Deadline()) {
 		turn.Release(false)
-		return failedAnswer(bus.ErrWindowDeadline)
+		return failedAnswer(errIntentFenced)
 	}
 	answer := make(chan error, 1)
 	go func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
 			turn.Release(false)
-			answer <- bus.ErrWindowDeadline
+			answer <- errIntentFenced
 			return
 		}
 		outcome, err := relayWithTurn(ctx, deps, holder, intent, turn)
 		if err != nil {
 			switch {
-			case errors.Is(err, errIntentFenced):
-				answer <- bus.ErrWindowDeadline
 			case errors.Is(err, model.ErrSendTurnStopped):
 				answer <- intentRetryError{text: err.Error()}
 			default:

@@ -258,24 +258,17 @@ begin listener
 # A listener that verifies Dispatch's identity asks every caller for a credential, so the two
 # sessions present this run's own shared token (lib/dispatch-identity.sh says the two stand
 # together). It serves on a port the kernel chose, held from that choice until it serves on it
-# (lib/rig.sh's start_held); `env -i` clears the descriptor's variable the helper sets, so the
-# command names it itself: the helper hands the socket over as descriptor 3.
+# (lib/rig.sh's start_held). Settings pass through its environment, not process arguments; the
+# helper names descriptor 3 itself.
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-start_held listener envoy_port ENVOY_LISTEN_FD -- env -i \
-  PATH="$PATH" \
-  HOME=/nonexistent \
-  TMPDIR="$work" \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  PORT='{port}' \
-  ENVOY_LISTEN_FD=3 \
-  ENVOY_LISTEN_HOST=127.0.0.1 \
-  ENVOY_MACHINE_ID=dispatch-delivery-intents \
-  ENVOY_API_TOKEN="$listener_token" \
-  NATS_URLS="$nats_url" \
-  "${dispatch_identity_listener_env[@]}" \
-  "$work/bin/envoy-listener"
+listener_settings=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
+  XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=dispatch-delivery-intents
+  ENVOY_API_TOKEN="$listener_token" NATS_URLS="$nats_url"
+  "${dispatch_identity_listener_env[@]}")
+setting_flags "${listener_settings[@]}"
+start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
+  --env 'PORT={port}' -- "$work/bin/envoy-listener"
 listener_url=http://127.0.0.1:$envoy_port
 await_start listener "$listener_pid" 60 "the Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "$listener_url/healthz"

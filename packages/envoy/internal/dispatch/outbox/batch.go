@@ -747,7 +747,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
 		send.err = err
-		send.fenced = errors.Is(err, bus.ErrWindowDeadline)
+		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		switch {
 		case send.state == skipped, send.state == waiting:
 			// D4 decided this copy before any send was made: skipped, the mention having

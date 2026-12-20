@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -130,7 +131,7 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 		}
 		forward.ServeHTTP(w, r)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	l.url = server.URL
 	return l
 }
@@ -190,7 +191,7 @@ func (l *listenerLog) hold(t *testing.T) func() {
 		l.mu.Unlock()
 		close(gate)
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return release
 }
 
@@ -264,7 +265,7 @@ func runRelayBeside(t *testing.T, served *server) *recordingOutboxPublisher {
 // none.
 func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, t.Cleanup)
+	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
 // runRelayBesideUntil is runRelayBesideThrough stopping the outbox at the step it hands atEnd: a
@@ -567,6 +568,6 @@ func relayUntilStopped(t *testing.T, deps Deps) func() {
 		cancel()
 		testwait.Receive(t, "the relay-only outbox beside the test to stop once cancelled", stopped)
 	})
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return stop
 }

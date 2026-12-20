@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -631,7 +632,7 @@ func (n *noticeHub) dial(ctx context.Context) (*pgx.Conn, error) {
 // first connection.
 func (n *noticeHub) run(t *testing.T) {
 	t.Helper()
-	n.runUntil(t, t.Cleanup)
+	n.runUntil(t, func(f func()) { testcleanup.Add(t, f) })
 }
 
 // runUntil is run stopping the hub at the step it hands atEnd: a stoppable server's stop
@@ -672,7 +673,7 @@ func (n *noticeHub) drop(t *testing.T) func() {
 		n.mu.Unlock()
 		close(gate)
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return func() {
 		release()
 		testwait.Receive(t, "the notice hub's new connection", n.connected)
