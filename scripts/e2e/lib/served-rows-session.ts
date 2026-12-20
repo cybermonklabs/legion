@@ -553,7 +553,7 @@ export class Session {
     Object.assign(env, added);
     const record = {
       source:
-        "TestServedRowsLaunch: internal/runtime/sandbox launcherCommand and claudelaunch.Layouts, MCPConfig",
+        "TestServedRowsLaunch: internal/runtime/sandbox launcherCommand of a launch under dispatch_token_broker that keeps a pod with no exchange identity (keptBy, dispatchCredential: the transition token through DISPATCH_TOKEN_FILE), and claudelaunch.Layouts, MCPConfig",
       role: spec.role,
       argv,
       changed,

@@ -14,7 +14,7 @@ Memory and CPU are the Job's, not the production instance's; `summary.json` hold
 ## The copies
 
 Each copy is the bridge's `Journal` over its own `ompsessions.JournalStore`, so its own connection to the store, as a bridge holds, with its own local file; its journal's own rewrites drop each settled attempt.
-[`claude-served-rows/load_test.go.txt`](../claude-served-rows/load_test.go.txt) holds them: the shell copies it into `packages/daemon/internal/claudebridge` for the build alone and runs the test binary in `--processes` processes, each with its share of the copies.
+[`servedrowsload_test.go`](../../../packages/daemon/internal/claudebridge/servedrowsload_test.go), in `packages/daemon/internal/claudebridge` under the `e2e` build tag, holds them: the shell builds that package's test binary with `-tags e2e` and runs it in `--processes` processes, each with its share of the copies.
 One process with no copies makes Oh My Pi's tables first, as the launcher's keeper does before any bridge writes.
 
 Each copy writes its capture's start, then plays one turn every `--period-ms` for `--turns` turns, starting at a random point of the first period.

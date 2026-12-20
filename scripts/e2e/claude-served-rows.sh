@@ -27,12 +27,13 @@
 # packages/envoy's ./cmd/dispatch at the merge base of main and HEAD, which it reads from origin.
 #
 # --main-stack builds every part of the stack (legion, the listener, Dispatch and its web app,
-# natsd, fixturebuckets, claude-envoy and the launch builder's helper) from the merge base of main
-# and HEAD, which it reads from origin, and runs this checkout's driver against it. It runs only
-# the rows the driver names for main's stack (`--main-stack-rows`), builds no seam bridge, and takes
-# no control. --token-seed <seed> makes the run's tokens from <seed>, so two runs given one seed
-# that run the same rows on the same pins are sent the same answer bytes, as a row compared on
-# main's stack and on HEAD's needs.
+# natsd, fixturebuckets and claude-envoy) from the merge base of main and HEAD, which it reads from
+# origin, and runs this checkout's driver against it. Its launch builder's helper is the merge
+# base's own where the merge base holds one, and HEAD's otherwise, run in the merge base's tree. It
+# runs only the rows the driver names for main's stack (`--main-stack-rows`), builds no seam
+# bridge, and takes no control. --token-seed <seed> makes the run's tokens from <seed>, so two runs
+# given one seed that run the same rows on the same pins are sent the same answer bytes, as a row
+# compared on main's stack and on HEAD's needs.
 #
 # Needs Linux on x86-64, go, bun, git, jq, curl, psql, python3, tar, sha256sum and od, HTTPS to
 # registry.npmjs.org, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), where the run makes
@@ -130,8 +131,6 @@ export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 applied='' databases=() driver_status=''
-launch_helper='' launch_copied=''
-seam_helper=$root/packages/daemon/internal/claudebridge/servedrowsseams_test.go seam_copied=''
 cleanup() {
   local status=$? name pid
   trap - EXIT
@@ -144,8 +143,6 @@ cleanup() {
   for name in "${databases[@]}"; do
     psql_env LEGION_TEST_PG_DSN -X -q -c "drop database if exists \"$name\" with (force)" >>"$evidence/logs/psql.log" 2>&1
   done
-  [[ -z $launch_copied ]] || rm -f -- "$launch_helper"
-  [[ -z $seam_copied ]] || rm -f -- "$seam_helper"
   if [[ -n $applied ]]; then
     git -C "$root" apply -R -- "$applied" || printf 'claude-served-rows: could not revert %s; the checkout keeps the control\n' "$applied" >&2
   fi
@@ -244,34 +241,38 @@ if [[ -n $want_main_dispatch && -z $main_dispatch_bin ]]; then
 fi
 [[ -z $want_main_dispatch || -x $main_dispatch_bin ]] || refuse "SERVED_ROWS_MAIN_DISPATCH names no executable: $main_dispatch_bin"
 # The bridge's command line and environment are the ones the stack's daemon builds for a Claude
-# Code implementer's pod launch: TestServedRowsLaunch, copied into internal/runtime/sandbox for this
-# run alone, writes what that runtime and internal/claudelaunch build, and each session takes them
-# from there (lib/served-rows-session.ts, launchPlan).
-launch_helper=$stack_root/packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go
-[[ ! -e $launch_helper ]] || fail "$launch_helper exists; this script copies its helper there and removes it, and overwrites nothing"
-cp -- "$root/scripts/e2e/claude-served-rows/launch_test.go.txt" "$launch_helper"
-launch_copied=1
+# Code implementer's pod launch: TestServedRowsLaunch (internal/runtime/sandbox, under the e2e tag)
+# writes what that runtime and internal/claudelaunch build, and each session takes them from there
+# (lib/served-rows-session.ts, launchPlan).
+launch_path=packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go
+launch_copy=head launch_commit=$head_commit
+if [[ -n $main_stack ]]; then
+  # A merge base's own copy is built against its own runtime; a merge base older than it has none.
+  if [[ -e $stack_root/$launch_path ]]; then
+    launch_copy=merge-base launch_commit=$main_base
+  else
+    cp -- "$root/$launch_path" "$stack_root/$launch_path"
+  fi
+fi
 (cd "$stack_root/packages/daemon" && SERVED_ROWS_LAUNCH_OUT="$work/launch.json" SERVED_ROWS_LEGION="$work/bin/legion" \
-  SERVED_ROWS_PLUGIN="$work/plugin" go test -count=1 -run '^TestServedRowsLaunch$' ./internal/runtime/sandbox) \
+  SERVED_ROWS_PLUGIN="$work/plugin" go test -tags e2e -count=1 -run '^TestServedRowsLaunch$' ./internal/runtime/sandbox) \
   >"$evidence/logs/launch.log" 2>&1 || fail "the launch builder's helper failed; see logs/launch.log"
-rm -f -- "$launch_helper"
-launch_copied=''
+if [[ $launch_copy == merge-base ]]; then
+  note "the launch builder's helper built is the merge base's own copy, at $launch_commit"
+else
+  note "the launch builder's helper built is the head's copy, at $launch_commit${main_stack:+, in the tree of the merge base $main_base}"
+fi
 [[ -s $work/launch.json ]] || fail "the launch builder's helper wrote no launch.json"
 jq '{role, configDir, generationDir, fresh, resumed, mcp, env: [.env[] | sub("=.*"; "=…")]}' "$work/launch.json" >"$evidence/launch-builder.json"
 # The seam bridge, for the rows whose fault is local to the bridge's own files (a failed or held
 # sync of the journal, of a rewrite of it, or of the transcript), which no outside act gives the
-# release bridge: the internal/claudebridge test binary with TestServedRowsSeamBridge copied in for
-# the build alone. Each row that runs on it names the seam in its record. Main's stack runs no seam
-# row, and its bridge has none of the seams.
+# release bridge: the internal/claudebridge test binary built under the e2e tag, which compiles
+# TestServedRowsSeamBridge into it. Each row that runs on it names the seam in its record. Main's
+# stack runs no seam row, and its bridge has none of the seams.
 seam_bridge=''
 if [[ -z $main_stack ]]; then
-  [[ ! -e $seam_helper ]] || fail "$seam_helper exists; this script copies its helper there and removes it, and overwrites nothing"
-  cp -- "$root/scripts/e2e/claude-served-rows/seams_test.go.txt" "$seam_helper"
-  seam_copied=1
-  (cd "$root/packages/daemon" && go test -c -vet=off -o "$work/bin/seam-bridge.test" ./internal/claudebridge) \
+  (cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$work/bin/seam-bridge.test" ./internal/claudebridge) \
     >"$evidence/logs/seam-bridge.log" 2>&1 || fail "the seam bridge did not build; see logs/seam-bridge.log"
-  rm -f -- "$seam_helper"
-  seam_copied=''
   seam_bridge=$work/bin/seam-bridge.test
 fi
 bun "$root/scripts/e2e/claude-crash-recovery/fetch-claude.ts" "$work/claude" "${wanted_pins[@]}" \
@@ -358,6 +359,7 @@ fi
 begin rows
 jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg head "$head_commit" \
   --arg stackCommit "$stack_commit" --argjson mainStack "$([[ -n $main_stack ]] && echo true || echo false)" --arg tokenSeed "$token_seed" \
+  --arg launchCopy "$launch_copy" --arg launchCommit "$launch_commit" \
   --arg legion "$work/bin/legion" --argjson claude "$claude_pins" \
   --arg plugin "$work/plugin" --argjson pluginManifest "$plugin_manifest" --arg bun "$(command -v bun)" \
   --arg nats "$nats_url" --arg envoy "$envoy_url" --arg envoyToken "$work/envoy-token" \
@@ -365,6 +367,7 @@ jq -n --arg root "$root" --arg work "$work" --arg evidence "$evidence" --arg hea
   --argjson heartbeatMs "$heartbeat_ms" --arg liveWindow "$live_window" --arg goneHorizon "$gone_horizon" \
   --arg control "$control" --arg chromium "$chromium" --arg launch "$work/launch.json" --arg seamBridge "$seam_bridge" \
   '{root: $root, work: $work, evidence: $evidence, head: $head, stackCommit: $stackCommit, mainStack: $mainStack,
+    launchHelper: {copy: $launchCopy, commit: $launchCommit},
     tokenSeed: $tokenSeed, legion: $legion, claude: $claude,
     plugin: $plugin, pluginManifest: $pluginManifest, bun: $bun, nats: $nats, envoy: $envoy,
     envoyTokenFile: $envoyToken, dispatch: $dispatch, mainDispatch: $mainDispatch, agentTokenFile: $agentToken, storeDsn: $storeDsn,

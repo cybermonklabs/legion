@@ -15,6 +15,9 @@ export interface Stack {
   stackCommit: string;
   // Main's whole stack (--main-stack), whose Dispatch keeps no write receipts.
   mainStack: boolean;
+  // Whose TestServedRowsLaunch built `launch`: the head's, or on main's stack the merge base's own
+  // where the merge base holds one.
+  launchHelper: { copy: "head" | "merge-base"; commit: string };
   // The seed of the run's tokens (--token-seed), empty where they are fresh.
   tokenSeed: string;
   legion: string;

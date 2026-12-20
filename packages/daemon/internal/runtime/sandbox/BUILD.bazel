@@ -213,6 +213,7 @@ go_test(
         "rig_test.go",
         "roleconfig_test.go",
         "schema_test.go",
+        "servedrowslaunch_test.go",
         "session_fault_test.go",
         "session_store_test.go",
         "session_writer_test.go",

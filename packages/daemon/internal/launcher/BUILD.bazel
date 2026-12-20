@@ -72,6 +72,7 @@ go_test(
         "claude_lostwrite_test.go",
         "claude_opening_test.go",
         "claude_test.go",
+        "crashkeeper_test.go",
         "credential_wait_test.go",
         "daemonend_stray_test.go",
         "daemonend_test.go",

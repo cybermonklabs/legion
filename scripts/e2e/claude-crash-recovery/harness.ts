@@ -1,6 +1,6 @@
 /**
  * The observer of scripts/e2e/claude-crash-recovery.sh: the bridge's own Run (its package's test
- * binary, built with crashfixture_test.go.txt's seams, or `legion claude-bridge`), the pinned native
+ * binary, built with crashfixture_test.go's seams, or `legion claude-bridge`), the pinned native
  * Claude Code under it, a local Messages provider, SIGKILL of the bridge, a restore of the journal's
  * last committed image and of the native transcript, and a restart. The observer only records and
  * judges what the bridge and Claude Code did; it decides no recovery itself.
@@ -1484,7 +1484,7 @@ class Provider {
 }
 
 // The rows that need a fault no release path reaches, or Claude Code's own stdout, run on the
-// bridge's test binary with crashfixture_test.go.txt's seams; each names its seams and why no
+// bridge's test binary with crashfixture_test.go's seams; each names its seams and why no
 // release path serves it. Every other row runs on `legion claude-bridge` built from the checkout,
 // its controls on `legion` built with their patch. Case reads it for a row's bridge, so it lives
 // here rather than beside fixture.ts's other tables.
@@ -1931,7 +1931,7 @@ export class Case {
     this.journalRow = this.transcriptRow = null;
   }
 
-  /** Runs the launcher's keeper of the session (crashkeeper_test.go.txt), as a start runs it
+  /** Runs the launcher's keeper of the session (crashkeeper_test.go), as a start runs it
    * before its child: a resume restores the transcript, the phase-reminder record and the
    * bridge's journal from their rows, and then it saves on its own clock until the kill. */
   async startKeeper(seed: boolean): Promise<Rec[]> {

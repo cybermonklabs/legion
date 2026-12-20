@@ -292,7 +292,8 @@ export async function stopRestart(ctx: RowContext): Promise<void> {
   await stopQueued(ctx, "restart");
 }
 
-/** The seam bridge's hold of a stop's answer (claude-served-rows/seams_test.go.txt, answer seam). */
+/** The seam bridge's hold of a stop's answer (claudebridge's servedrowsseams_test.go, answer
+ *  seam). */
 const ANSWER_HELD = {
   name: "answer: a stop's answer held as the bridge comes to give it, so the kill lands between the stop's cancel and its answer",
 };

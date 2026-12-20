@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # claude-served-load.sh: the Load row of c-output-durability on one session store, as a stand-in:
 # a Job cannot run thousands of Claude Codes, and the row measures the store, which the bridge's own
-# journal code drives. It runs copies of that code (claude-served-rows/load_test.go.txt, copied into
-# packages/daemon/internal/claudebridge for the build alone), each over its own journal store, so
+# journal code drives. It runs copies of that code (TestServedRowsLoad, in
+# packages/daemon/internal/claudebridge under the e2e tag), each over its own journal store, so
 # its own connection, as a bridge holds, against a PostgreSQL this run starts: PostgreSQL 16 behind
 # pgbouncer in transaction mode, the production session store's major version and connection
 # settings, fetched as PGDG packages (claude-served-rows/fetch-postgres.ts). At each factor of
@@ -51,13 +51,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/served-load.XXXXXX")
-helper=$root/packages/daemon/internal/claudebridge/servedrowsload_test.go helper_copied=''
 pg_bin='' pgdata=$work/pgdata
 cleanup() {
   local status=$?
   trap - EXIT
   set +e
-  [[ -z $helper_copied ]] || rm -f -- "$helper"
   [[ -z $pg_bin ]] || "$pg_bin/pg_ctl" -D "$pgdata" -m immediate stop >/dev/null 2>&1
   [[ -z ${bouncer_pid:-} ]] || kill "$bouncer_pid" 2>/dev/null
   rm -rf -- "$work"
@@ -130,13 +128,8 @@ fd_limit=$(ulimit -n)
 note "PostgreSQL $settings; pgbouncer on $bouncer_port, descriptors $fd_limit"
 
 echo "== build"
-[[ ! -e $helper ]] || fail "$helper exists; this script copies its helper there and removes it, and overwrites nothing"
-cp -- "$root/scripts/e2e/claude-served-rows/load_test.go.txt" "$helper"
-helper_copied=1
-(cd "$root/packages/daemon" && go test -c -vet=off -o "$work/load.test" ./internal/claudebridge) >"$out/logs/build.log" 2>&1 ||
+(cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$work/load.test" ./internal/claudebridge) >"$out/logs/build.log" 2>&1 ||
   fail "the Load harness did not build; see logs/build.log"
-rm -f -- "$helper"
-helper_copied=''
 
 stat_commits() { "$pg_bin/psql" -X -A -t -h 127.0.0.1 -p "$pg_port" -U postgres -d load -c "select xact_commit from pg_stat_database where datname = 'load'"; }
 

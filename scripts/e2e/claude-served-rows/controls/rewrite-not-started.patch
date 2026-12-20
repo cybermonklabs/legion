@@ -1,6 +1,6 @@
-diff --git a/scripts/e2e/claude-served-rows/seams_test.go.txt b/scripts/e2e/claude-served-rows/seams_test.go.txt
---- a/scripts/e2e/claude-served-rows/seams_test.go.txt
-+++ b/scripts/e2e/claude-served-rows/seams_test.go.txt
+diff --git a/packages/daemon/internal/claudebridge/servedrowsseams_test.go b/packages/daemon/internal/claudebridge/servedrowsseams_test.go
+--- a/packages/daemon/internal/claudebridge/servedrowsseams_test.go
++++ b/packages/daemon/internal/claudebridge/servedrowsseams_test.go
 @@ -78,12 +78,8 @@ func (s *servedSeams) control(conn net.Conn) {
  	if req.Mode == "hold" && was != "hold" {
  		s.free[req.Seam] = make(chan struct{})

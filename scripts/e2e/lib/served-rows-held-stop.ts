@@ -248,7 +248,7 @@ export async function killAndRestart(
   return at;
 }
 
-/** The seam bridge's fault on the journal's syncs (claude-served-rows/seams_test.go.txt, journal
+/** The seam bridge's fault on the journal's syncs (claudebridge's servedrowsseams_test.go, journal
  *  seam). A sync that fails cuts the journal's file back to its last durable batch, so a failed
  *  record is in neither the file nor the store, where a stalled store would leave it in the file,
  *  which the next open joins to the store's copy (claudebridge's JournalSink). */

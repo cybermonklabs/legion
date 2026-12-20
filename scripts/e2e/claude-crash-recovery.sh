@@ -5,11 +5,11 @@
 # characters at most, and the PostgreSQL and NATS servers a build Job's sidecars serve
 # (LEGION_TEST_PG_DSN, LEGION_TEST_NATS_URL); run it from a checkout, as a legion-remote-test --sh
 # command runs at the repository root. It builds `legion`, the daemon's internal/claudebridge test
-# binary with the fixture's bridge helper, the internal/launcher test binary with its keeper helper,
-# each helper copied into its package for the build alone, the Envoy listener and the claude-envoy
-# plugin; fetches both Claude Code builds and holds each to its SHA-256; starts the listener on the
-# NATS server; and runs the fixture's rows under each Claude Code. It starts no daemon and no
-# Dispatch.
+# binary with the fixture's bridge helper and the internal/launcher test binary with its keeper
+# helper, each built under the e2e tag that compiles its helper in, the Envoy listener and the
+# claude-envoy plugin; fetches both Claude Code builds and holds each to its SHA-256; starts the
+# listener on the NATS server; and runs the fixture's rows under each Claude Code. It starts no
+# daemon and no Dispatch.
 set +x
 set -euo pipefail
 umask 077
@@ -58,12 +58,6 @@ mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
 package=$root/packages/daemon/internal/claudebridge
-helper=$package/crashfixture_test.go
-keeper_package=$root/packages/daemon/internal/launcher
-keeper_helper=$keeper_package/crashkeeper_test.go
-for copy in "$helper" "$keeper_helper"; do
-  [[ ! -e $copy ]] || refuse "$copy exists; this script copies its helper there and removes it, and overwrites nothing"
-done
 work=$(mktemp -d "${TMPDIR%/}/crash.XXXXXX")
 tools=$work/tools
 mkdir -p "$tools" "$work/tmp"
@@ -73,7 +67,6 @@ applied=
 listener_pid=
 # shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
 cleanup() {
-  rm -f -- "$helper" "$keeper_helper"
   if [[ -n $applied ]]; then
     git -C "$root" apply -R -- "$applied" || printf 'claude-crash-recovery: could not revert %s; the package keeps the control\n' "$applied" >&2
   fi
@@ -87,13 +80,10 @@ trap cleanup EXIT
 
 printf '== build: legion, the bridge test binary with its helper, the launcher test binary with its keeper helper\n'
 (cd "$root/packages/daemon" && go build -o "$tools/legion" ./cmd/legion) || refuse 'legion did not build'
-cp -- "$fixture/crashfixture_test.go.txt" "$helper"
-(cd "$root/packages/daemon" && go test -c -vet=off -o "$tools/bridge.test" ./internal/claudebridge) ||
+(cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$tools/bridge.test" ./internal/claudebridge) ||
   refuse 'the bridge test binary did not build'
-cp -- "$fixture/crashkeeper_test.go.txt" "$keeper_helper"
-(cd "$root/packages/daemon" && go test -c -vet=off -o "$tools/keeper.test" ./internal/launcher) ||
+(cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$tools/keeper.test" ./internal/launcher) ||
   refuse 'the launcher test binary did not build'
-rm -f -- "$keeper_helper"
 
 # Each control is a change of the bridge that removes one rule a row tests, built only where a row
 # given starts it, as the bridge that row runs on; the package's files are checked to be as they
@@ -108,7 +98,7 @@ while read -r name mode; do
   git -C "$root" apply -- "$patch"
   applied=$patch
   if [[ $mode == seam ]]; then
-    (cd "$root/packages/daemon" && go test -c -vet=off -o "$tools/control-$name.test" ./internal/claudebridge) ||
+    (cd "$root/packages/daemon" && go test -c -tags e2e -vet=off -o "$tools/control-$name.test" ./internal/claudebridge) ||
       refuse "the $name control test binary did not build"
     control_args+=(--control "$name@seam=$tools/control-$name.test")
   else
@@ -120,7 +110,6 @@ while read -r name mode; do
   applied=
   [[ $(cat "$package"/*.go | sha256sum) == "$before" ]] || refuse "the package differs after the $name control was reverted"
 done <<<"$controls"
-rm -f -- "$helper"
 
 printf '== build: the Envoy listener and the claude-envoy plugin\n'
 (cd "$root/packages/envoy" && go build -o "$tools/envoy-listener" ./cmd/listener &&
