@@ -949,18 +949,14 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 //     that document is the first row of the next page.
 func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer, added []string, reachableComparable bool) {
 	t.Helper()
-	seen := make(map[string]bool, len(got.items))
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
 		at := slices.Index(searchIndexedKinds[:], kind)
 		if at < 0 || parameters.kinds&(1<<at) != 0 {
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
-		if seen[item] {
-			t.Errorf("the page holds %s twice", item)
-		}
-		seen[item] = true
 	}
+	requireNoItemTwice(t, "the page", got.items)
 	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
@@ -1113,10 +1109,17 @@ func requireWholeAnswer(t *testing.T, whole statementAnswer) {
 	if int64(len(whole.items)) != whole.reachable {
 		t.Errorf("the whole answer holds %d rows, but its reachable says %d", len(whole.items), whole.reachable)
 	}
-	seen := make(map[string]bool, len(whole.items))
-	for _, item := range whole.items {
+	requireNoItemTwice(t, "the whole answer", whole.items)
+}
+
+// requireNoItemTwice fails for each item that items holds more than once; what names the answer in
+// the message.
+func requireNoItemTwice(t *testing.T, what string, items []string) {
+	t.Helper()
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
 		if seen[item] {
-			t.Errorf("the whole answer holds %s twice", item)
+			t.Errorf("%s holds %s twice", what, item)
 		}
 		seen[item] = true
 	}

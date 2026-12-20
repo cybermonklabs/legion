@@ -67,24 +67,14 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 
 	// issueAbove is a title hit that already ranks above its own matching plan document.
 	issueAbove := createSearchIssue(t, handler, "PLACE", word+" dashboard", "Status overview.")
-	planAbove := uploadSearchDocument(t, handler, issueAbove, "above-notes.md",
+	uploadSearchDocument(t, handler, issueAbove, "above-notes.md",
 		"# Notes\n\nThe "+word+" rollout checklist for crews.\n")
 
 	// issueAuthor is a hit's owner by alice, whose own plan is written by bob: an author= filter the
-	// plan passes but the issue does not must still leave the issue out (M1, the added issue meets
-	// the search's own narrowing). uploadSearchDocument uploads as alice; this one is bob's.
+	// plan passes but the issue does not must still leave the issue out, since an added issue meets
+	// the search's own narrowing. uploadSearchDocument uploads as alice; this one is bob's.
 	issueAuthor := createSearchIssue(t, handler, "PLACE", "Falcon ledger upkeep", "Routine notes.")
-	bobPlan := multipartRequest(t, handler, "/api/v1/issues/"+issueAuthor+"/artifacts",
-		map[string]string{"name": "bob-plan.md"}, "body.md", "text/markdown",
-		[]byte("# Ledger\n\nThe "+word+" ledger rollout for the north.\n"), "bob")
-	if bobPlan.Code != 201 {
-		t.Fatalf("upload bob's plan: status=%d body=%.200s", bobPlan.Code, bobPlan.Body.String())
-	}
-	bobPlanID := decodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, bobPlan).Artifact.ID
+	uploadAs(t, handler, issueAuthor, "bob-plan.md", "# Ledger\n\nThe "+word+" ledger rollout for the north.\n", "bob")
 
 	// The tie: tieFirst's plan leads the title list (its name is the word alone) and stands second
 	// in the body list; tieSecond's leads the body list (its short text holds the word three times)
@@ -191,18 +181,12 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 				t.Errorf("keywords_only=%s: issue %s at %d and its plan at %d; want the unfiltered search to add it above its plan\n%s",
 					mode, issueAuthor, issuePlace(issueAuthor), docPlace(issueAuthor), dumpPlacement(results))
 			}
-
-			// A sanity check that the fixture ids resolve so the slices.Index lookups mean
-			// something: the plan documents are distinct rows.
-			if planAdded.ID == planAbove.ID || planAdded.ID == bobPlanID {
-				t.Fatalf("the plan documents share ids (%s, %s, %s); the fixture is wrong", planAdded.ID, planAbove.ID, bobPlanID)
-			}
 		})
 	}
 
-	// M1(a): an author= filter the issue's own created_by fails leaves the issue out, though its
-	// own document, by that author, is a hit. The plan bob wrote is answered; the issue alice owns
-	// is not added, because the added issue must meet the search's own author narrowing.
+	// An author= filter the issue's own created_by fails leaves the issue out, though its own
+	// document, by that author, is a hit. The plan bob wrote is answered; the issue alice owns is
+	// not added, because the added issue must meet the search's own author narrowing.
 	t.Run("author filter excludes an added issue", func(t *testing.T) {
 		body := searchResponse(t, handler, url.Values{"q": {word}, "author": {"bob"}}.Encode())
 		if slices.IndexFunc(body.Results, func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issueAuthor }) < 0 {
@@ -214,10 +198,10 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		}
 	})
 
-	// M1(b): a query that writes conditions - here a phrase - adds no issue at all, since whether
-	// the issue's own text meets the conditions cannot be answered without reading its row, a read
-	// past main's (dispatch://INFRA-4896/spec#b-r10-cost). The plans that hold the phrase are
-	// answered; no issue is.
+	// A query that writes conditions - here a phrase - adds no issue at all, since whether the
+	// issue's own text meets the conditions cannot be answered without reading its row, a read past
+	// main's (dispatch://INFRA-4896/spec#b-r10-cost). The plans that hold the phrase are answered;
+	// no issue is.
 	t.Run("a condition query adds no issue", func(t *testing.T) {
 		body := searchResponse(t, handler, url.Values{"q": {`"` + word + ` rollout"`}}.Encode())
 		docs := 0
@@ -234,8 +218,8 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		}
 	})
 
-	// n2: two issues whose plans tie. Each issue stands directly above its own plan, in both modes,
-	// and in the keyword mode the two plans' ranks are equal, so the case decides the tie.
+	// Two issues whose plans tie. Each issue stands directly above its own plan, in both modes, and
+	// in the keyword mode the two plans' ranks are equal, so the case decides the tie.
 	for _, mode := range []string{"true", "false"} {
 		t.Run("tied documents, keywords_only="+mode, func(t *testing.T) {
 			body := searchResponse(t, handler, url.Values{"q": {tieWord}, "keywords_only": {mode}}.Encode())
