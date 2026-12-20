@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // movingWorkflow is the workflow a route's fact reaches, with move committed first: a fact that
@@ -96,7 +97,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			moving := &movingWorkflow{engine: engine}
 			h := freshSessionHarness(t, moving)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
@@ -239,7 +240,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			h := freshSessionHarness(t, engine)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 			if err != nil {

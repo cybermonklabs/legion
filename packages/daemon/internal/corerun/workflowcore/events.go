@@ -1,0 +1,245 @@
+package workflowcore
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// EventsRunner is the workflow core's runner (Runner) as the engine's handlers and settle reach
+// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
+type EventsRunner interface {
+	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+}
+
+// Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
+// event is applied to its issue's state in the transaction of the engine's fact, after that fact's
+// writes, inside the fact, which settles it.
+type Events struct {
+	runner EventsRunner
+	core   Core
+}
+
+// NewEvents is the door of the engine to runner, the runner of c (Runner), which reads the issue
+// and converts what the engine names through c.
+func NewEvents(runner EventsRunner, c Core) Events {
+	return Events{runner: runner, core: c}
+}
+
+// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
+// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
+// pull request, and tells that a head other than the commit of the implementer's held completion is
+// told to the architect. at is GitHub's clock of the fact that observed pr, the event's source
+// time.
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error {
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	read := e.core.pullRequestOf(stood, pr)
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
+		Own: own, Tells: tells}))); err != nil {
+		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
+	}
+	return nil
+}
+
+// Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
+// transaction: the core's settle (workflow.NewSettle: the attestation settle, the end of the
+// issue's own runs that are over, the release of its own retro held for its children, the join of
+// its own carried join waits). The hand-on of each agent the fact freed is AgentAvailable, which
+// the engine raises once the starts this settle made are given (the engine's SettleFact). An issue
+// the record does not hold has nothing to settle, and neither has a record key that is no issue
+// key: it records no step (the engine's recordsSteps), and the core loads no state of it, whose
+// claims it names by the key. key names the fact's settle of issue; the event spends no key
+// (Core.Spent). Its source time is the engine's clock as it raises it (Engine.Now).
+func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now())))); err != nil {
+		return fmt.Errorf("settle %s: %w", issue, err)
+	}
+	return nil
+}
+
+// AgentAvailable has the core hand on each agent the fact freed of issue, in the fact's
+// transaction (workflow.NewAgentAvailable at the issue's generation as the record holds it): the
+// earliest start held for an agent no running step holds starts. The engine raises it after the
+// starts the fact's settle made are given (SettleFact), so a start the settle made has waited
+// behind each start held for its agent already, and holds that agent no more, before the hand-on
+// reads it (the held release, Cores/Workflow/HeldRelease.lean). An issue the record does not hold
+// hands nothing on, and neither does a record key that is no issue key. key names the fact's settle
+// of issue; the event spends no key (Core.Spent). Its source time is the engine's clock as it
+// raises it (Engine.Now).
+func (e Events) AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available",
+		Event(issue, workflow.NewAgentAvailable(TimeOf(e.core.flow.Now()), int64(stood.Generation)))); err != nil {
+		return fmt.Errorf("hand on the agents %s's fact freed: %w", issue, err)
+	}
+	return nil
+}
+
+// SettleStart has the core end the issue's own runs that are over before a start of task's step at
+// place (place a record.TaskPlace, the step the start begins at), in the fact's transaction
+// (workflow.NewSettleStartAgain): the run of that place among them, whatever its generation and its
+// open retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before
+// the start. place is mapped to the core's place on the task's line of the issue's plan in force (0
+// for a place that line does not hold), as the loader maps a run's place. An issue the record does
+// not hold ends nothing, nor does a record key that is no issue key, which records no step. key names
+// the start; the event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
+func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return err
+	}
+	l, ok := lineOfRun(linesOf(stored), task)
+	at, name := int64(0), task
+	if ok {
+		at, name = l.place(place), l.task.Task
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStartAgain(TimeOf(e.core.flow.Now()), name, at, entry, role))); err != nil {
+		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
+	}
+	return nil
+}
+
+// Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
+// effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
+// of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,
+// and a later start of the same task at that place is decided again rather than answered "already
+// owed" and lost. Delivery is the core's one event by which the outbox closes an owe. A record key
+// that is no issue key owes nothing. Its source time is the engine's clock.
+func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id))); err != nil {
+		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
+	}
+	return nil
+}
+
+// Start hands the core the start of task's step at place of issue that the engine made and the core
+// did not owe, busy or free, in the transaction of the engine's fact: the core decides
+// (workflow.NewAwaitAgent), and Start answers what it made of it. Where the step's agent is
+// free it owes the start at once, and the owe's carrier has the engine make the start it handed,
+// whole (Engine.StartHandedStep); where it is busy it takes the start onto its one wait for that
+// agent, opening that wait's start obligation where it holds none for it yet, and the wait's
+// carrier keeps begun, the start whole, on the task's row with the wait's mark and moment
+// (keepAgentWait), for the start after the wait. The start's claim, role and phase are those of the
+// step at place on the task's line as the core reads it, its move back and reason the start's. The
+// event's source time is the engine's clock (Engine.Now).
+func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
+	begun record.WaitedStart) (record.StartAnswer, error) {
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return record.StartNothing, err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return record.StartNothing, err
+	}
+	l, ok := lineOf(linesOf(stored), task)
+	if !ok || !l.planned {
+		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
+	}
+	start, err := e.core.agentStart(stood, l, l.place(place))
+	if err != nil {
+		return record.StartNothing, err
+	}
+	start.MovedBack, start.Reason = movedBack, reason
+	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: start.Place, begun: begun})
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start)))
+	if err != nil {
+		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
+	}
+	for _, f := range result.Effects {
+		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != start.Place {
+			continue
+		}
+		switch {
+		case f.Workflow.Kind == workflow.EffectOweTask && f.Workflow.Owe.FromAgentWait:
+			return record.StartOwed, nil
+		case f.Workflow.Kind == workflow.EffectAwaitAgent:
+			return record.StartWaits, nil
+		}
+	}
+	return record.StartNothing, nil
+}
+
+// agentStart is the start of l's step at the core's place at as the core names it (workflow.Owe):
+// its claim (the core's claimOf: the line step's, but the issue's own architect's at the retro of a
+// task its owner does), role, task, place and phase.
+func (c Core) agentStart(issue record.Issue, l line, at int64) (workflow.Owe, error) {
+	if at < 1 || at > int64(len(l.phases)) {
+		return workflow.Owe{}, fmt.Errorf("hand the busy start of task %s of %s to the workflow core: its line holds no such place", l.task.Task, issue.Key)
+	}
+	steps, err := l.lineSteps(issue.Project, issue.Key)
+	if err != nil {
+		return workflow.Owe{}, err
+	}
+	step := steps[at-1]
+	claimed, err := claimAt(issue, l, step)
+	if err != nil {
+		return workflow.Owe{}, err
+	}
+	return workflow.Owe{Claim: claimed, Role: step.Role, Task: l.task.Task, Place: at, Phase: step.Phase}, nil
+}
+
+// claimAt is the claim a start of step, a step of l's line, runs on as the core reads it (its
+// claimOf): the line step's, but at the retro of a task whose owner does it, the issue's own
+// architect's.
+func claimAt(issue record.Issue, l line, step workflow.LineStep) (string, error) {
+	if step.Phase != workflow.Retro || !record.OwnersRetro(l.steps) {
+		return step.Claim, nil
+	}
+	own, err := record.OwnerClaim(issue)
+	return string(own), err
+}
+
+// handOffKey is the context key of the start a Start hands the core.
+type handOffKey struct{}
+
+// handOff is the start a Start hands the core: its issue, task and the core's place, and begun, the
+// start whole, which the wait's carrier keeps on the task's row (keepAgentWait). An owe_task of it
+// has the engine make the start it handed (StartHandedStep).
+type handOff struct {
+	issue string
+	task  string
+	place int64
+	begun record.WaitedStart
+}
+
+// handedOff is the start ctx's Start hands the core for o's task and place of subject.
+func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bool) {
+	h, ok := ctx.Value(handOffKey{}).(handOff)
+	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place
+}

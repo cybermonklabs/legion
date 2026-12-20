@@ -1167,7 +1167,9 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.DispatchURL = "http://127.0.0.1:18766"
+	// The panes' bearer beside dispatch_token_broker, which every daemon that configures
+	// dispatch_url is on (readBoot).
+	cfg.DispatchURL, cfg.DispatchTokenBroker = "http://127.0.0.1:18766", true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(" dispatch-test-token \n"), 0o600); err != nil {
 		t.Fatal(err)

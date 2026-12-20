@@ -316,11 +316,15 @@ func startedIn(creator uint64, fn string) []string {
 
 // deliveryBlocked reports whether a delivery goroutine is parked on the watch's full updates
 // buffer. It returns the traces created by fn in creator, or by any function if fn is empty.
+// nats.go's watcher hands each entry to the buffer in a select that also gives up once the
+// watcher is stopped or its context ends (nats.go v1.56.1-0.20261214110948-3817e088bf1f
+// jetstream/kv.go:1318-1330, WatchFiltered's send), so a parked delivery waits in a select, under
+// a frame of WatchFiltered's closures.
 func deliveryBlocked(creator uint64, fn string) ([]string, bool) {
 	traces := startedIn(creator, fn)
 	for _, trace := range traces {
 		header, _, _ := strings.Cut(trace, "\n")
-		if strings.Contains(header, "[chan send") && strings.Contains(trace, "jetstream.(*kvs).WatchFiltered.func") {
+		if strings.Contains(header, "[select") && strings.Contains(trace, "jetstream.(*kvs).WatchFiltered.func") {
 			return traces, true
 		}
 	}

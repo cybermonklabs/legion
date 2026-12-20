@@ -5,6 +5,7 @@ import (
 	"time"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -15,11 +16,10 @@ import (
 // text_rewrites.go. Both are on whenever their model group is set, because a person chooses to
 // use them; with it unset their routes answer 503.
 
-// sideQuestionWait is how long a rewrite waits for the asking session's answer to its side
-// question, and how long a definition takes the session's answer. It is a
-// variable so that a test can shorten the wait; a run reads it as it starts (askRewriteSideQuestion)
-// and a read of a run's state reads it too (askRewriteBound), so a test that shortens it lets every
-// run it started end before it puts the wait back.
+// sideQuestionWait is how long a rewrite takes the asking session's answer to its side question
+// for its refine, and how long a definition takes the session's answer. It is a variable so that
+// a test can shorten the wait; a run reads it as it starts (runAskRewrite), so a test that
+// shortens it lets every run it started end before it puts the wait back.
 var sideQuestionWait = 60 * time.Second
 
 // RewriteDefineConfig is Rewrite and Define as cmd/dispatch configured them.
@@ -43,21 +43,29 @@ func NewRewriteDefine(cfg RewriteDefineConfig) *RewriteDefine {
 }
 
 // sideQuestionSession answers whether writer, the session that asked a question, takes a side
-// question now: Envoy holds its record, it has not gone, and its host advertises btw. live asks,
-// as a definition does, for a session Envoy reads live; a rewrite also asks an unresponsive one,
-// whose delivery path still accepts a side question.
-func (s *server) sideQuestionSession(ctx context.Context, writer string, live bool) bool {
+// question now: Envoy reads it live and its host advertises btw.
+func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 	if writer == "" || s.deps.Envoy == nil {
 		return false
 	}
 	// A session the listener holds no record of, or a listener that does not answer, takes no
 	// side question: the rewrite or the definition reads the record alone.
 	session, err := s.deps.Envoy.Session(ctx, writer)
-	switch {
-	case err != nil, session.State == dispatchenvoy.StateGone:
-		return false
-	case live && session.State != dispatchenvoy.StateLive:
+	if err != nil || session.State != dispatchenvoy.StateLive {
 		return false
 	}
 	return hasCapability(session.Capabilities, "btw")
+}
+
+// modelAidRecord is the run record (modelrun.Record) of the run run of aid, naming the build this
+// process serves and the tokens its model calls used; the caller sets its outcome and its times.
+func (s *server) modelAidRecord(aid, run string, calls []reviewer.Call) modelrun.Record {
+	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit}
+	for _, call := range calls {
+		record.InputTokens += call.Usage.Input
+		record.OutputTokens += call.Usage.Output
+		record.CacheWriteTokens += call.Usage.CacheWrite
+		record.CacheReadTokens += call.Usage.CacheRead
+	}
+	return record
 }

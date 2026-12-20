@@ -712,7 +712,7 @@ func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	back, err := migrations.WayBack(20261212070919)
+	back, err := migrations.WayBack(claimWakePlaceVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +781,7 @@ func TestAnsweredModelMigrationRollsBackAndForwards(t *testing.T) {
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	back, err := migrations.WayBack(20261217120732)
+	back, err := migrations.WayBack(claimAnsweredModelVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
