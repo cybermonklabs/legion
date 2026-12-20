@@ -268,7 +268,7 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"missing diff", "missing base", "short base", "base without patches", "unclean path", "invalid declared base"} {
+	for _, name := range []string{"missing diff", "missing base", "short base", "base without patches", "unclean path", "invalid declared base", "conflicting declared base"} {
 		t.Run(name, func(t *testing.T) {
 			m, diff := f.m, f.diff
 			switch name {
@@ -284,11 +284,20 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 				m.Patches = []string{"../outside.diff"}
 			case "invalid declared base":
 				diff = strings.Replace(diff, "-const Choice = \"base-line\"", "-const Choice = \"not-the-declared-base\"", 1)
+			case "conflicting declared base":
+				// The patch's preimage blob exists, so git apply --3way merges it into this base
+				// and stages a conflict on the line both change, with no error.
+				testrepo.Git(t, f.dir, "checkout", "-q", "-b", "declared", f.m.PatchesBase)
+				m.PatchesBase = testrepo.Commit(t, f.dir, map[string]string{patchFile: strings.Replace(patchSource, "base-line", "declared-line", 1)}, nil, "declared base changes the patched line")
+				testrepo.Git(t, f.dir, "checkout", "-q", "move")
 			}
 			testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + "diffs/change.diff": diff}, nil, "invalid patch declaration")
 			out := patchCLI(t, f.dir, bin, 1, "apply", "-C", f.dir, patchID)
 			if !strings.Contains(out, "bad-move-map") {
 				t.Fatalf("invalid declaration was not refused:\n%s", out)
+			}
+			if name == "conflicting declared base" && (!strings.Contains(out, "it conflicts at "+strconv.Quote(patchFile)) || strings.Contains(out, "<nil>")) {
+				t.Fatalf("a patch that conflicts on its declared base is refused without naming %s:\n%s", patchFile, out)
 			}
 			if testrepo.Git(t, f.dir, "status", "--porcelain") != "" {
 				t.Fatal("invalid declaration wrote the checkout")
