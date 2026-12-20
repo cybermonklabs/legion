@@ -136,6 +136,7 @@ go_test(
         "change_outbox_test.go",
         "changes_test.go",
         "ci_merged_heads_test.go",
+        "ci_record_marks_lapse_test.go",
         "ci_record_marks_test.go",
         "ci_results_test.go",
         "citation_boundary_test.go",
