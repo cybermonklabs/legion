@@ -239,7 +239,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 // (OPERATOR_MISMATCH, or NOT_ENROLLING_CREDENTIAL for a pod enrollment that another credential or
 // another pod made), never a no-op 204, regardless of whether the target enrollment is live.
 func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
-	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_CTL", "enrollment")
 	if !ok {
 		return
 	}
