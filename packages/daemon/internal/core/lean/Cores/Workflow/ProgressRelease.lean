@@ -403,12 +403,17 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true)
     (hv : ¬ (u.wait = WaitVerifying ∨ u.state = TaskVerifying)) : ¬ WaitsFor s t u :=
   fun h => hv (waitsFor_finished h hu)
 
-/-- **M6 where no verifying holds a task**: M6's text before LEGION's (B'), word for word, once no task verifies and no
-task's wait names a verifying. "No task verifies" alone does not give it: a held wait the settle has not yet rewritten
-keeps `WaitsFor.verifyingAttester` (`Close.Residue.stale_hold_keeps_wait`). -/
+/-- **M6 where no task verifies**: M6's text before LEGION's (B'), word for word, once no task verifies, in a state
+whose every wait for a verifying has a task that verifies (`hstand`: `Close.VerifyingStands`, which every close result
+has, `Close.close_verifying` in `ProgressCloseWhole.lean`). With no task verifying, `hstand` leaves no task waiting for
+a verifying, so no finished task holds a wait. A state outside `hstand` keeps such a wait: a held wait the settle has not
+yet released keeps `WaitsFor.verifyingAttester` (`Close.Residue.stale_hold_keeps_wait`), which a close does not
+leave. -/
 theorem waitsOn_releases_noHold {s : State} {t u : Task} (hu : Finished u = true)
-    (hcalm : ∀ x ∈ s.tasks, x.state ≠ TaskVerifying ∧ x.wait ≠ WaitVerifying) : ¬ WaitsFor s t u :=
-  fun h => (waitsFor_finished h hu).elim (hcalm u h.mem).2 (hcalm u h.mem).1
+    (hstand : ∀ x ∈ s.tasks, x.wait = WaitVerifying → ∃ v ∈ s.tasks, v.state = TaskVerifying)
+    (hnv : ∀ x ∈ s.tasks, x.state ≠ TaskVerifying) : ¬ WaitsFor s t u :=
+  fun h => (waitsFor_finished h hu).elim
+    (fun hw => let ⟨v, hv, hvs⟩ := hstand u h.mem hw; hnv v hv hvs) (hnv u h.mem)
 
 /-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
 once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
