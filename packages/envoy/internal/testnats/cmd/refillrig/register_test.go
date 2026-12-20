@@ -151,7 +151,7 @@ func gaps(posts []registration) []time.Duration {
 
 // The listener's bus-unavailable 503 asks the client to register again after its Retry-After
 // (answerRegistration in cmd/listener/api.go). The rig sends the registration again at that moment
-// and counts it. On main, the rig fails the run on that 503.
+// and counts it.
 func TestARefusedRegistrationIsSentAgainAfterItsRetryAfter(t *testing.T) {
 	fake := clocktest.New(registerEpoch)
 	fake.MoveAtEachArm(t)
@@ -234,7 +234,7 @@ func TestARefusedRegistrationWithNoUsableRetryAfterWaitsTheClientsDelay(t *testi
 }
 
 // A 4xx is a refusal the client does not send again, so it fails the registration at its first
-// send. A rig that sent every status again would send this one again.
+// send.
 func TestARegistrationRefusedWithA4xxFailsAtOnce(t *testing.T) {
 	fake := clocktest.New(registerEpoch)
 	fake.MoveAtEachArm(t)
