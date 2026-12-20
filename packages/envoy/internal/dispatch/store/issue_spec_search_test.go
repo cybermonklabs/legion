@@ -528,10 +528,10 @@ func TestEverySaveDuringTheRebuildAndItsIndexBuildIsInTheRebuiltColumn(t *testin
 }
 
 // The widen's swap, one transaction that locks issues whole, with the largest catch-up it writes
-// (spec versions owed just within the lexeme budget), stays under the 5 s rule cold: the server's
-// shared buffers emptied first, its wall time with each page its backend read charged at
-// coldReadMS. A lock on issues another transaction holds refuses it at its 1 ms lock_timeout and
-// leaves nothing changed.
+// (spec versions owed just within the lexeme budget; one lexeme more and it waits for the owed
+// writes), stays under the 5 s rule cold: the server's shared buffers emptied first, its wall time
+// with each page its backend read charged at coldReadMS. A lock on issues another transaction holds
+// refuses it at its 1 ms lock_timeout and leaves nothing changed.
 func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.T) {
 	// Not parallel: it empties the server's shared buffers and times the swap.
 	ctx := context.Background()
@@ -556,6 +556,23 @@ func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.
 	}
 	if owed < IssueSpecSearchLexemeBudget-100 || owed > IssueSpecSearchLexemeBudget {
 		t.Fatalf("%d spec lexemes owed; want the catch-up just within the %d-lexeme budget", owed, IssueSpecSearchLexemeBudget)
+	}
+	past, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the swap past the budget: %v", err)
+	}
+	defer past.Rollback(ctx)
+	if _, err := past.Exec(ctx, `insert into issue_search_owed (issue_key, part, lexemes, owed_at, next_attempt_at)
+		values ($1, 'spec', $2, now(), now())`, keys[2], IssueSpecSearchLexemeBudget-owed+1); err != nil {
+		t.Fatalf("owe one spec lexeme past the budget: %v", err)
+	}
+	waiting, err := issueSearchWidenSwap(ctx, past)
+	if rollback := past.Rollback(ctx); err == nil {
+		err = rollback
+	}
+	if err != nil || !waiting {
+		t.Fatalf("the swap with %d spec lexemes owed, one past the budget, answered waiting %t, %v; want it waiting for the owed writes, so the catch-up above is the largest it writes",
+			IssueSpecSearchLexemeBudget+1, waiting, err)
 	}
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -613,9 +630,10 @@ func TestTheWidensSwapStaysUnderFiveSecondsColdAndAHeldLockRefusesIt(t *testing.
 		t.Fatalf("the worker's backend changed from %d to %d, so its pages read are not counted", pid, after)
 	}
 	pages := read - before
-	if charged := elapsed + time.Duration(float64(pages)*coldReadMS*float64(time.Millisecond)); charged >= 5*time.Second {
-		t.Errorf("the swap catching up %d spec lexemes read %d pages in %v, %v charged at %.3f ms a read; want under 5 s",
-			owed, pages, elapsed, charged, coldReadMS)
+	charged := elapsed + time.Duration(float64(pages)*coldReadMS*float64(time.Millisecond))
+	t.Logf("the swap catching up %d spec lexemes read %d pages in %v, %v charged at %.3f ms a read", owed, pages, elapsed, charged, coldReadMS)
+	if charged >= 5*time.Second {
+		t.Errorf("the swap charged %v; want under 5 s", charged)
 	}
 	var caught int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from issues where key = any($1)

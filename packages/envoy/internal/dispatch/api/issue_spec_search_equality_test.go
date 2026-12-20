@@ -202,20 +202,25 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t
 		t.Fatalf("after the narrowing %v are narrowed and %v whole; want the stale EQL-4 and the near-limit EQL-5 alone whole", narrowed, whole)
 	}
 	compare("after the narrowing", mainIssueRows)
-	exec("save a spec version of EQL-2 the widen's swap catches up", `insert into artifact_versions (artifact_id, number, markdown, authors)
-		select a.id, 2, 'The north wind blows.', '[]' from artifacts a where a.issue_key = 'EQL-2' and a.is_primary`)
-	for step := 0; ; step++ {
-		got, err := database.StepIssueSearchWiden(ctx)
-		if err != nil && !errors.Is(err, store.ErrIssueSpecSearchBusy) {
-			t.Fatalf("step the widen: %v", err)
-		}
-		if got.Done {
-			break
-		}
-		if step > 100 {
-			t.Fatal("the widen never ended")
+	stepWiden := func(what string, until func(store.IssueSearchWidenStep) bool) {
+		t.Helper()
+		for step := 0; ; step++ {
+			got, err := database.StepIssueSearchWiden(ctx)
+			if err != nil && !errors.Is(err, store.ErrIssueSpecSearchBusy) {
+				t.Fatalf("step the widen to %s: %v", what, err)
+			}
+			if err == nil && until(got) {
+				return
+			}
+			if step > 100 {
+				t.Fatalf("the widen never reached %s", what)
+			}
 		}
 	}
+	stepWiden("its rebuilt column's index", func(s store.IssueSearchWidenStep) bool { return s.Indexed })
+	exec("save a spec version of EQL-2 behind the rebuild, which the widen's swap alone catches up", `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, 2, 'The north wind blows.', '[]' from artifacts a where a.issue_key = 'EQL-2' and a.is_primary`)
+	stepWiden("its end", func(s store.IssueSearchWidenStep) bool { return s.Done })
 	var other []string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(key order by key), '{}') from issues
 		where search is distinct from issue_search_vector(key, title, issue_embedding_spec(key))`).Scan(&other); err != nil {
