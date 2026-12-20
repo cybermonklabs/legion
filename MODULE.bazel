@@ -22,6 +22,11 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # the compiled files: the declared sources the build constraints exclude, whose build tags and
 # directives the buildtag and directive analyzers check (a file of another platform, such as a
 # _windows.go, that no vet variant compiles), and the non-Go sources (rules_go 0.66.0's part of it).
+# The sixth makes the //line paths of the cgo files nogo reads resolve: cgo writes them relative to
+# the working directory, go/scanner reads a relative one from the directory of the file holding it,
+# so the analyzers looked for each cgo package's original files under its generated directory, and
+# cgocall, which parses them, failed the package ("can't parse raw cgo file"). The patch rewrites
+# them relative to that directory as rules_go copies the files there.
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
@@ -31,6 +36,7 @@ single_version_override(
         "//patches:rules_go-nogo-facts-decoder.patch",
         "//patches:rules_go-nogo-no-nolint.patch",
         "//patches:rules_go-nogo-vet-files.patch",
+        "//patches:rules_go-nogo-cgo-line.patch",
     ],
     version = "0.65.0",
 )

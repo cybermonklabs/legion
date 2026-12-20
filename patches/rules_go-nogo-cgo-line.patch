@@ -1,0 +1,89 @@
+--- a/go/tools/builders/cgo2.go
++++ b/go/tools/builders/cgo2.go
+@@ -357,15 +357,85 @@
+ 	}, nil
+ }
+ 
++// copyGeneratedGoSrcs copies the cgo-generated Go files srcs into outDir, the directory a nogo
++// action reads them from. cgo writes their //line directives under -trimpath, so each names its
++// original file relative to the working directory, where the action also has that file. go/scanner
++// reads a relative //line filename relative to the directory of the file that holds it, so go vet's
++// analyzers would read each original file under outDir, where it is not: cgocall, which parses the
++// original file at that name, fails the package ("can't parse raw cgo file"). Each relative filename
++// is rewritten relative to outDir, so it names the same file from there.
+ func copyGeneratedGoSrcs(srcs []string, outDir string) error {
+ 	for _, src := range srcs {
+-		if err := copyFile(src, filepath.Join(outDir, filepath.Base(src))); err != nil {
++		dst := filepath.Join(outDir, filepath.Base(src))
++		if err := copyFile(src, dst); err != nil {
+ 			return err
+ 		}
++		if err := lineDirectivesFrom(dst, outDir); err != nil {
++			return err
++		}
+ 	}
+ 	return nil
+ }
+ 
++// lineDirectivesFrom rewrites each //line directive of the Go file path whose filename is relative
++// to the working directory so that it is relative to dir and names the same file. An empty filename
++// (the file before) and an absolute one stay.
++func lineDirectivesFrom(path, dir string) error {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return err
++	}
++	lines := strings.SplitAfter(string(data), "\n")
++	changed := false
++	for i, line := range lines {
++		rest, ok := strings.CutPrefix(line, "//line ")
++		if !ok {
++			continue
++		}
++		text := strings.TrimRight(rest, "\r\n")
++		name, pos := splitLinePosition(text)
++		if name == "" || filepath.IsAbs(name) {
++			continue
++		}
++		rel, err := filepath.Rel(dir, name)
++		if err != nil {
++			return err
++		}
++		lines[i] = "//line " + filepath.ToSlash(rel) + pos + rest[len(text):]
++		changed = true
++	}
++	if !changed {
++		return nil
++	}
++	return os.WriteFile(path, []byte(strings.Join(lines, "")), 0o666)
++}
++
++// splitLinePosition splits the text of a //line directive, "filename:line" or
++// "filename:line:column", into the filename and the rest from its first position colon.
++func splitLinePosition(text string) (string, string) {
++	end := len(text)
++	for range 2 {
++		colon := strings.LastIndexByte(text[:end], ':')
++		if colon < 0 || !allDigits(text[colon+1:end]) {
++			break
++		}
++		end = colon
++	}
++	return text[:end], text[end:]
++}
++
++func allDigits(s string) bool {
++	if s == "" {
++		return false
++	}
++	for _, r := range s {
++		if r < '0' || r > '9' {
++			return false
++		}
++	}
++	return true
++}
++
+ // compileCSources compiles a list of C, C++, Objective-C, Objective-C++,
+ // and assembly sources into .o files to be packed into the archive.
+ // It does not run cgo. This is used for packages with "cgo = True" but
