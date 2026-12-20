@@ -168,13 +168,16 @@ module promise {
     else Set()
 
   // The split profiles. Each runs as its base profile, but publishes only the message `publish`
-  // names, takes only a restore of the form `form` names, where `fence` is "kept" or "older"
-  // takes only a restore of both streams whose snapshot keeps the owner's mailbox fence in force,
-  // or one that puts an older fence back ("any": as its base profile), and takes its restore only
-  // before each event of `unspent` and after each event of `spent`, of which its base allows one
-  // each. Each base profile's messages and restores are divided among its splits, so its runs are
-  // the union of its splits' runs, and the splits divide it between manifest rows whose TLC runs
-  // each fit the ci limit on CI's legs (README.md, "Rows").
+  // names, takes only a restore of the form `form` names, and takes a restore of both streams only
+  // with the snapshots the split names: where `fence` is "kept" or "older", one of ENVOY_MAILBOXES
+  // that keeps the owner's mailbox fence in force, or one that puts an older fence back; where
+  // `copyFence` is "kept" or "lost", one of ENVOY_NOTIFICATIONS that keeps the newest copy fence,
+  // the restart's in a restart profile, or one that loses it; and one of ENVOY_MAILBOXES that keeps
+  // from `keepMin` to `keepMax` messages ("any", and 0 to NEVER: as its base profile). It takes its
+  // restore only before each event of `unspent` and after each event of `spent`, of which its base
+  // allows one each. Each base profile's messages and restores are divided among its splits, so
+  // its runs are the union of its splits' runs, and the splits divide it between manifest rows
+  // whose TLC runs each fit the ci limit on CI's legs (README.md, "Rows").
   pure val SPLITS: str -> Split = Map(
     "restoreStreamsDirectUnregistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", unspent: Set("register") },
     "restoreStreamsDirectRegistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register") },
@@ -184,15 +187,20 @@ module promise {
     "notificationsRestoreTopic" -> { ...WHOLE, base: "notificationsRestore", publish: "B" },
     "restartRestoreDirectKept" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept" },
     "restartRestoreDirectOlderUnregistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", unspent: Set("register") },
-    "restartRestoreDirectOlderRegistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", spent: Set("register") },
+    "restartRestoreDirectOlderRegisteredCopyLost" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "lost", spent: Set("register") },
+    "restartRestoreDirectOlderRegisteredCopyKeptK0" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMax: 0, spent: Set("register") },
+    "restartRestoreDirectOlderRegisteredCopyKeptK1" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMin: 1, keepMax: 1, spent: Set("register") },
+    "restartRestoreDirectOlderRegisteredCopyKeptK2Up" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMin: 2, spent: Set("register") },
     "restartRestoreTopicKept" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "kept" },
-    "restartRestoreTopicOlder" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older" },
+    "restartRestoreTopicOlderCopyLost" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older", copyFence: "lost" },
+    "restartRestoreTopicOlderCopyKeptK0" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older", copyFence: "kept", keepMax: 0 },
+    "restartRestoreTopicOlderCopyKeptK1Up" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older", copyFence: "kept", keepMin: 1 },
     "restartFanoutRestoreDirect" -> { ...WHOLE, base: "restartFanoutRestore", publish: "D" },
     "restartFanoutRestoreTopic" -> { ...WHOLE, base: "restartFanoutRestore", publish: "B" }
   )
 
-  type Split = { base: str, publish: str, form: str, fence: str, unspent: Set[str], spent: Set[str] }
-  pure val WHOLE: Split = { base: "", publish: "any", form: "any", fence: "any", unspent: Set(), spent: Set() }
+  type Split = { base: str, publish: str, form: str, fence: str, copyFence: str, keepMin: int, keepMax: int, unspent: Set[str], spent: Set[str] }
+  pure val WHOLE: Split = { base: "", publish: "any", form: "any", fence: "any", copyFence: "any", keepMin: 0, keepMax: NEVER, unspent: Set(), spent: Set() }
 
   pure def splitOf(p: str): Split = if (SPLITS.keys().contains(p)) SPLITS.get(p) else { ...WHOLE, base: p }
 
@@ -957,6 +965,16 @@ module promise {
     val fence = splitOf(env.profile).fence
     fence == "any" or (fence == "kept") == kept
 
+  // Whether the split allows a restore of both streams whose snapshot of ENVOY_NOTIFICATIONS keeps
+  // the newest copy fence (kept) or loses it (not kept).
+  def copyFenceAllowed(kept: bool): bool =
+    val c = splitOf(env.profile).copyFence
+    c == "any" or (c == "kept") == kept
+
+  // Whether the split allows a restore of both streams whose snapshot of ENVOY_MAILBOXES keeps k
+  // messages.
+  def keepAllowed(k: int): bool = splitOf(env.profile).keepMin <= k and k <= splitOf(env.profile).keepMax
+
   // ENVOY_NOTIFICATIONS restored from a snapshot of its first j records: each later record is lost.
   def restoredStream(j: int): List[Src] =
     stream.foldl([], (acc, e) => acc.append(if (acc.length() < j) e else { ...e, lost: true }))
@@ -988,7 +1006,7 @@ module promise {
       (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
     all {
       restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
-      fenceAllowed(newestFence(fences) == { term: t, at: p.fence }),
+      fenceAllowed(newestFence(fences) == { term: t, at: p.fence }), copyFenceAllowed(copyFence.at <= j), keepAllowed(k),
       stream' = restoredStream(j),
       if (newestFence(fences) == { term: t, at: p.fence } and newestFence(copyFences).term == t) all {
         mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: written._1 },
@@ -1769,10 +1787,70 @@ module restartRestoreDirectOlderUnregisteredRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreDirectOlderRegisteredRow {
+module restartRestoreDirectOlderRegisteredCopyLostRow {
   import promise.*
 
-  action init = initProfile("restartRestoreDirectOlderRegistered")
+  action init = initProfile("restartRestoreDirectOlderRegisteredCopyLost")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectOlderRegisteredCopyKeptK0Row {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectOlderRegisteredCopyKeptK0")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectOlderRegisteredCopyKeptK1Row {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectOlderRegisteredCopyKeptK1")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectOlderRegisteredCopyKeptK2UpRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectOlderRegisteredCopyKeptK2Up")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1809,10 +1887,50 @@ module restartRestoreTopicKeptRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreTopicOlderRow {
+module restartRestoreTopicOlderCopyLostRow {
   import promise.*
 
-  action init = initProfile("restartRestoreTopicOlder")
+  action init = initProfile("restartRestoreTopicOlderCopyLost")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreTopicOlderCopyKeptK0Row {
+  import promise.*
+
+  action init = initProfile("restartRestoreTopicOlderCopyKeptK0")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreTopicOlderCopyKeptK1UpRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreTopicOlderCopyKeptK1Up")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds

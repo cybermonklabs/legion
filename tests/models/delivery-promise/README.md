@@ -89,11 +89,13 @@ The scenario tests (`run ...Test`) each walk one path of a profile, most of them
 
 ## Rows
 
-The manifest checks the model in fourteen rows, so that each row's TLC run and planted faults end well within the `ci` limit on CI's `test-arm64` legs, and CI runs the rows side by side.
+The manifest checks the model in nineteen rows, so that each row's TLC run and planted faults end well within the `ci` limit on CI's `test-arm64` legs, and CI runs the rows side by side.
 `delivery-promise` checks the profiles with no restore.
 Each restore profile runs as split profiles (`SPLITS`), each in a row of its own.
-A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes a restore of both streams only with a snapshot that keeps the owner's mailbox fence in force or only with one that puts an older fence back, or takes its restore only before or only after N's registration.
-A base profile allows one message, one restore and one registration of N, and each of them is divided among its splits, so its splits' runs together are its runs.
+A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes its restore only before or only after N's registration, or takes a restore of both streams only with the snapshots it names.
+Those are a snapshot of ENVOY_MAILBOXES that keeps the owner's mailbox fence in force, or one that puts an older fence back; a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, the newest one, or one that loses it; and a snapshot of ENVOY_MAILBOXES that keeps a number of messages, the restore's `k`, in a given range.
+The `restartRestore` restores that put an older mailbox fence back but keep the restart's copy fence split further by `k`: after N's registration with a direct message into none, one, and two or more messages kept, and with a B message into none, and one or more.
+A base profile allows one message, one restore and one registration of N, and each of them, and the snapshots of each restore, are divided among its splits, so its splits' runs together are its runs.
 Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its split.
 Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
 
@@ -108,9 +110,14 @@ Every row's module takes each property's body from `promise` and imports no othe
 | `delivery-promise-notifications-restore-topic` | `notificationsRestoreTopicRow` | `notificationsRestoreTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `marks-only-applied-contexts`, `affected-by-landing-position`, `registration-not-landed-again`, `affected-by-replacing-registration`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-restore-direct-kept` | `restartRestoreDirectKeptRow` | `restartRestoreDirectKept` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `restart-keeps-old-term`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-restore-direct-older-unregistered` | `restartRestoreDirectOlderUnregisteredRow` | `restartRestoreDirectOlderUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
-| `delivery-promise-restart-restore-direct-older-registered` | `restartRestoreDirectOlderRegisteredRow` | `restartRestoreDirectOlderRegistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
+| `delivery-promise-restart-restore-direct-older-registered-copy-lost` | `restartRestoreDirectOlderRegisteredCopyLostRow` | `restartRestoreDirectOlderRegisteredCopyLost` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy` |
+| `delivery-promise-restart-restore-direct-older-registered-copy-kept-k0` | `restartRestoreDirectOlderRegisteredCopyKeptK0Row` | `restartRestoreDirectOlderRegisteredCopyKeptK0` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
+| `delivery-promise-restart-restore-direct-older-registered-copy-kept-k1` | `restartRestoreDirectOlderRegisteredCopyKeptK1Row` | `restartRestoreDirectOlderRegisteredCopyKeptK1` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
+| `delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up` | `restartRestoreDirectOlderRegisteredCopyKeptK2UpRow` | `restartRestoreDirectOlderRegisteredCopyKeptK2Up` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-restore-topic-kept` | `restartRestoreTopicKeptRow` | `restartRestoreTopicKept` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `restart-keeps-old-term`, `rebuild-stores-held-copy` |
-| `delivery-promise-restart-restore-topic-older` | `restartRestoreTopicOlderRow` | `restartRestoreTopicOlder` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
+| `delivery-promise-restart-restore-topic-older-copy-lost` | `restartRestoreTopicOlderCopyLostRow` | `restartRestoreTopicOlderCopyLost` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy` |
+| `delivery-promise-restart-restore-topic-older-copy-kept-k0` | `restartRestoreTopicOlderCopyKeptK0Row` | `restartRestoreTopicOlderCopyKeptK0` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position` |
+| `delivery-promise-restart-restore-topic-older-copy-kept-k1-up` | `restartRestoreTopicOlderCopyKeptK1UpRow` | `restartRestoreTopicOlderCopyKeptK1Up` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-fanout-restore-direct` | `restartFanoutRestoreDirectRow` | `restartFanoutRestoreDirect` | `deliveredSeen`, `retentionGapSeen` | `restart-keeps-pre-restart-position`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-fanout-restore-topic` | `restartFanoutRestoreTopicRow` | `restartFanoutRestoreTopic` | `deliveredSeen`, `retentionGapSeen` | `restart-keeps-pre-restart-position`, `rebuild-stores-held-copy` |
 
@@ -118,11 +125,11 @@ Each planted fault is listed in each row of its base profile whose runs hold its
 TLC finds no counterexample of `floor-under-old-stream-id` in `delivery-promise-restore-streams-direct-registered`, and none of `activation-at-kept-marker` in `delivery-promise-restore-streams-direct-unregistered`.
 Both break N's reading of a copy in O's mailbox, and O, on topic A, gets no copy of a B message, so TLC finds no counterexample of either in `delivery-promise-restore-streams-topic`.
 The four faults of a restore of ENVOY_NOTIFICATIONS each lose a B message that only N accepts, so TLC finds no counterexample of any of them in `delivery-promise-notifications-restore-direct`.
-`forced-restart-keeps-pre-stop-position` changes the forced restart, which in the `older` rows follows a restore that puts an older mailbox fence back; the `ci` simulation of the `kept` rows, where it follows only a restore that loses the restart's copy fence, finds no counterexample of it.
+`forced-restart-keeps-pre-stop-position` changes the forced restart, which in the `older` rows follows a restore that puts an older mailbox fence back; the `ci` simulation finds no counterexample of it in the `kept` rows, where it follows only a restore that loses the restart's copy fence, nor in the two `copy-lost` rows, so they do not list it.
 It also breaks the forced restart after a restore of `envoy_fanout` that puts an older owner key back, in the `restart-fanout-restore` rows, which belong to another base profile.
 `restart-keeps-old-term` lets the owner store after a restore only where the restore keeps the restart's mailbox fence, so only the `kept` rows list it: in the `older` rows the restore stops the owner, and the forced restart activates it again.
 `fanout-rebuild-from-newer-position` changes the restore of `envoy_fanout`, which only `delivery-promise-restore-fanout` takes.
-`rebuild-stores-held-copy` changes the rebuild that follows every restore, so every split row lists it.
+`rebuild-stores-held-copy` changes the rebuild that follows every restore, so every split row lists it but the two `copy-kept-k0` rows: their restore keeps no mailbox message, so the rebuild finds no copy that the mailbox stream holds.
 
 Every row checks the nine hold properties; `delivery-promise` also runs `tracesDecode` and the scenario tests.
 Every split row other than the `envoy_fanout` ones also sees `deliveredSeen`, `retentionGapSeen` and `storeLossGapSeen`; a restore of `envoy_fanout` loses no record, so `delivery-promise-restore-fanout` and the two `restart-fanout-restore` rows reach no `store_loss` gap.
@@ -252,6 +259,6 @@ Each fence history and the owner key's writes are bounded by takeover, the optio
 The model keeps the owner key's writes and the checkpoints' revisions only while a restore of `envoy_fanout` can still read them, and the latest activation only while a restore can, and a retired process keeps none of its fields, so no two states differ in those fields where no rule reads them.
 
 The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with two workers in `delivery-promise` and with four in each split row.
-The largest split rows, `delivery-promise-restart-restore-direct-older-registered` and `delivery-promise-restore-streams-direct-registered`, have 1,474,484 and 1,160,223 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 135 s.
-CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the largest split row ends in about 220 s, within the 5-minute `ci` limit.
+The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-older-unregistered` and `delivery-promise-restart-restore-direct-kept`, have 957,170, 873,980 and 839,398 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 121 s.
+CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the largest split row ends in about 195 s, within the 5-minute `ci` limit.
 `deep` samples 200,000 runs at a new seed each time.
