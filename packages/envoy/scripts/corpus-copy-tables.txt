@@ -25,3 +25,5 @@ comment_block_state
 message_block_state
 ask_block_state
 document_block_versions
+search_items
+search_items_fill

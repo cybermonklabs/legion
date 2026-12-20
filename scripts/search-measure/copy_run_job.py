@@ -944,9 +944,19 @@ class CopyJob:
                 with script_log.open("wb") as stream:
                     status, _ = self.command(args, cwd=tree, env=env | inputs, output=stream, check=False)
             finally:
-                # If the Job stopped the script, report a null exit status and the output so far.
-                self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
-                          exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
+                # A script's output goes in a frame every build submitter can read. On a run of a
+                # copy of production, only a script marked snippet_safe (it runs with --no-snippets,
+                # so it prints result identifiers and no item text) may put its output there; any
+                # other script reports its exit status, its line count and a digest instead. A
+                # seeded run holds only synthetic text, so it reports the output.
+                text = script_log.read_text(encoding="utf-8", errors="replace")
+                frame = {"build": build["name"], "commit": build["commit"], "path": script["path"],
+                         "exit_status": status}
+                if self.seeded or script.get("snippet_safe"):
+                    self.emit("script", **frame, output=text)
+                else:
+                    self.emit("script", **frame, lines=text.count("\n"),
+                              sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(), redacted=True)
 
     def seeded_items(self, set_path, runs, url):
         if not self.seeded:
@@ -1065,8 +1075,23 @@ class CopyJob:
             self.serve(index, build, set_path, runs=runs, last=index == len(builds))
             previous = build["identity"]
         if not self.seeded:
+            if set_path is not None:
+                self.keyword_hits_present(runs)
             self.inventory("end")
         self.check()
+
+    def keyword_hits_present(self, runs):
+        # A restored copy whose search_items is empty answers every keyword-only query with no
+        # hits, so the keyword arm measures nothing and a worse build shows no loss. One hit across
+        # the builds' keyword-only runs proves the keyword index is live. The deliberately worse
+        # build may add nothing, so any build's hit counts.
+        with self.stage("keyword-hits"):
+            keyword = [run for run in runs if run.mode() == "keywords_only"]
+            hits = sum(1 for run in keyword for line in run.lines if line["results"])
+            self.emit("keyword_hits", runs=len(keyword), queries_with_hits=hits)
+            if keyword and hits == 0:
+                raise JobError("the keyword arm returned no hits on the restored copy: "
+                               "search_items is empty or unfilled")
 
     def close(self):
         if self.gateway is not None:
