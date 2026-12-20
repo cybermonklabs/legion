@@ -7,7 +7,8 @@ body: |-
     the role holds its session where the relaunch leaves that session, and the read of the
     production check look that the role's task names or the retirement of that task. The daemon
     now tries the relaunch again every `probe_interval_seconds` until the database answers, with the
-    role waiting `launching` meanwhile, and writes no start of its own for it. The same holds for a
+    role left `queued` and its row recording that the relaunch is owed, so a restart meanwhile
+    relaunches it too, and writes no start of its own for it. The same holds for a
     launch that the window after a refused claim write held back to its end, whatever asked for it:
     a workflow start, a person's or the controller's retry, or the boot's relaunch. Such a request
     was already answered, so where the database did not answer the launch at the window's end, the
@@ -27,8 +28,8 @@ body: |-
     An admission that moves a role into `queued` from another state now also ends, in the daemon's
     memory, the Envoy message mark that the row's write ends, so the role's next wake is no longer
     paced as a message's while its row holds no mark. New
-    log lines: `supervise: the store did not answer the boot's relaunch of a launch the previous
-    daemon left; trying it again at the probe interval`, `supervise: the store did not answer the
+    log lines: `supervise: the boot's relaunch of a launch the previous daemon left is still owed;
+    trying it again`, `supervise: the store did not answer the
     launch made at the window's end; trying it again at the probe interval`, `supervise: the tree's
     lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session`,
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim

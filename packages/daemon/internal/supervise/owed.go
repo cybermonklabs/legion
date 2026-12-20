@@ -182,19 +182,18 @@ func (m *Machine) writeUnanswered(method string, err error) error {
 // storeUnanswered is err, the failure of a store call on the road of a launch that the store did
 // not answer: a claim write the rule owes (writeUnanswered: the admission, and the take-back
 // written before it, which a release of names writes too), a retirement of a task the rule owes
-// (retirePending: in the settle at the head of a decision, after its row, and before a retry of the
-// boot's relaunch or a revive at the window's end after a refused claim write launches, which
-// retires the task an end of the session leaves, a refusal's end among them, and wherever else a
-// decision retires one), or a read that failed — the launch's lifecycle check (relaunchRefused),
-// the read of the session a forget asks (mayForget) and the read of a production check look
-// (settle, at each of its runs). It reads as err does, its text and every error it wraps, so a
-// caller that reads err finds what it found before. errors.As finds it anywhere in a decision's
-// answer, a join with a refusal included, so a reader that tells a launch the store left unmade
-// from one an answer decided reads the refusals too (launchUnmade): the boot's relaunch of a
-// launch it released (relaunchUnmade) and a request's revive at the window's end after a refused
-// claim write (reviveAfterWindow), each of which makes the unmade launch again. It is made by value
-// over a non-nil err: an errors.As target of this type does not find a *storeUnanswered, and the
-// zero value's Error panics.
+// (retirePending: in the settle at the head of a decision, after its row, and before a revive at
+// the window's end after a refused claim write launches, which retires the task an end of the
+// session leaves, a refusal's end among them, and wherever else a decision retires one), or a read
+// that failed — the launch's lifecycle check (relaunchRefused), the read of the session a forget
+// asks (mayForget) and the read of a production check look (settle, at each of its runs). It reads
+// as err does, its text and every error it wraps, so a caller that reads err finds what it found
+// before. errors.As finds it anywhere in a decision's answer, a join with a refusal included, so a
+// reader that tells a launch the store left unmade from one an answer decided reads the refusals
+// too (launchUnmade): a request's revive at the window's end after a refused claim write
+// (reviveAfterWindow), which makes the unmade launch again. It is made by value over a non-nil
+// err: an errors.As target of this type does not find a *storeUnanswered, and the zero value's
+// Error panics.
 type storeUnanswered struct{ error }
 
 func (e storeUnanswered) Unwrap() error { return e.error }

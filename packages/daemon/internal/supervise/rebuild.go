@@ -337,8 +337,6 @@ func (m *Machine) giveBackHeld() {
 //     unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
-//   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
-//     decided, which the row read again does not hold; that relaunch's decision clears it.
 //   - bootRelaunching: whether the decision in flight is one of the boot's relaunch, set and
 //     cleared by that decision's handle (endBootRelaunch), as launchWritten is.
 //   - committing: the answer of the launch of the generation it names and the phase entry of the
@@ -398,7 +396,10 @@ func (m *Machine) giveBackHeld() {
 // may be such a launch, which the boot alone releases and launches once its orphan
 // reconciliation succeeds. The proof is the daemon's, set once and never cleared, so no row the
 // rebuild reads can contradict it, and a boot release the store refused leaves the claim's
-// relaunch to the machine, which the boot's next sweep finds waiting (ReleaseUnfinishedLaunch).
+// relaunch to the machine, which the boot's next sweep finds waiting (ReleaseUnfinishedLaunch). A
+// row queued with the boot's relaunch owed (Claim.OwedBootRelaunch) has its retry armed the same
+// way (armBootRelaunch): no process carries it either, and the mark is the row's, so the rebuild
+// reads who owes the launch from the store, not from what the refused decision held.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
@@ -416,8 +417,13 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() && m.bootReconciled() {
+	switch {
+	case !m.bootReconciled():
+	case row.UnfinishedLaunch():
 		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
+		m.publish()
+	case row.OwedBootRelaunch():
+		m.armBootRelaunch(nil)
 		m.publish()
 	}
 }

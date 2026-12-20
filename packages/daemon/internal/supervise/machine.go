@@ -2371,23 +2371,11 @@ type Machine struct {
 	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart reads the
 	// claim's last stored state.
 	relaunch *waitingRelaunch
-	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
-	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
-	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch a
-	// store that did not answer left unmade leaves the claim launching with no process, and is made
-	// again at the probe interval over the claim as the boot released it, this mark set again for
-	// that decision (relaunchUnfinishedAtProbe). A relaunch decided with the claim left queued (a
-	// refusal of the tree's lifecycle, of the store or of the machine, or a start whose work its
-	// issue left) leaves nothing to launch the claim but the desired state's next start: the
-	// supervisor drops a failed decision's event (internal/daemon's decisionFailed). It is published
-	// with the claim (publishedView), and SignOffLaunchOwed, BootRelaunchOwed and
-	// startLeftWhileParked read it. It is memory only: a restart reads the claim's last stored
-	// state, which may be queued or an unfinished launch.
-	bootRelaunchOwed bool
 	// bootRelaunching is whether the decision in flight is one of the boot's relaunch of a launch
-	// it released: the relaunch itself (RequestSpawn.Unfinished), or a retry the machine armed for
-	// it (waitingRelaunch.boot, relaunchAgain). It is set as that decision starts and cleared as it
-	// ends (endBootRelaunch).
+	// it released: the relaunch itself (RequestSpawn.Unfinished), or the retry the machine armed
+	// for it (relaunchOwed). It is set as that decision starts and cleared as it ends
+	// (endBootRelaunch), so it says nothing across decisions: whether the relaunch is still owed is
+	// the claim's own mark (Claim.RelaunchOwedAt), which the store holds.
 	bootRelaunching bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// an end cancelled one, read once by that end's own row (stoppedAStart). startMu is their own
@@ -2765,9 +2753,12 @@ func (m *Machine) build(c Claim, event string) {
 // process — still holding a task of a phase, where that end did not keep the task for the retry
 // (Claim.EndKeptTask, a stop's). The end's own decision retires it at once (settle); one whose
 // retirement failed, then a restart, finds it here, so the next decision retires it before
-// anything else, as the end would have. "" for every other claim.
+// anything else, as the end would have. A claim the boot released, queued with its relaunch owed
+// (Claim.OwedBootRelaunch), has the same shape, but no end let its task go: the relaunch is of that
+// task's work, so nothing is owed for retirement. "" for every other claim.
 func endRetiresOf(c Claim) string {
-	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask &&
+		!c.OwedBootRelaunch() {
 		return p.ID
 	}
 	return ""
@@ -2974,13 +2965,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if _, moved := ev.(ReviewHeadMoved); moved {
 		defer func() { m.reviewRaising = false }()
 	}
-	// The boot's relaunch of a launch it released (RequestSpawn.Unfinished) is decided by this
-	// decision, whatever the table makes of it and whichever step returns first, so it is no longer
-	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
-	// still owed (SignOffLaunchOwed).
-	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
-		m.bootRelaunching = true
-		defer func() { m.bootRelaunchOwed = false }()
+	// The boot's relaunch of a launch it released (RequestSpawn.Unfinished) and its retry
+	// (TimerBootRelaunch) end at endBootRelaunch, which reads the claim's mark of that relaunch owed
+	// (Claim.RelaunchOwedAt). Each is marked before the settle at the head of the decision, so a
+	// settle that fails ends the decision as one of that relaunch too, and its retry is armed again.
+	switch ev := ev.(type) {
+	case RequestSpawn:
+		m.bootRelaunching = ev.Unfinished
+	case Timer:
+		m.bootRelaunching = ev.Kind == TimerBootRelaunch
 	}
 	// Registered after every other defer of the decision but the boot relaunch's below, so it runs
 	// after that one alone.
@@ -2990,12 +2983,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.settleRefusal(ctx)
 	}()
-	// A decision of the boot's relaunch, the relaunch itself or a retry armed for it
+	// A decision of the boot's relaunch, the relaunch itself or the retry armed for it
 	// (bootRelaunching), ends at endBootRelaunch whichever step returns first, so a relaunch the
-	// store left unmade at the head of the decision is made again as one it left unmade in the row
-	// is. Registered last, so it runs first of every defer, and reads a refusal before the
-	// refusal's rebuild replaces what the decision left.
-	defer func() { m.endBootRelaunch(ctx, err) }()
+	// decision left owed and unmade is made again, and one an answer decided is owed no more.
+	// Registered last, so it runs first of every defer, and reads a refusal before the refusal's
+	// rebuild replaces what the decision left.
+	defer func() {
+		if ended := m.endBootRelaunch(ctx, err); ended != nil {
+			err = errors.Join(err, ended)
+		}
+	}()
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
@@ -3139,10 +3136,12 @@ func retriesParkedLaunch(ev Event, dropped *wake) bool {
 // and no launch of this machine waits on (launchMet). The daemon calls it only after its orphan
 // reconciliation has reaped every process no claim records; a hello or a registration of the old
 // process meanwhile is dropped or refused (launchRecordsNoProcess). The release is written, queued
-// at the generation the claim had, so the store and memory agree whatever the relaunch then
-// meets: a refused admission leaves both queued, and a queued claim is never taken for an
-// unfinished launch again (UnfinishedLaunch), so a crash between the release and the relaunch
-// leaves a claim the desired state's next start launches.
+// at the generation the claim had and marked with the boot's relaunch owed (Claim.RelaunchOwedAt),
+// in the one write, so the store and memory agree whatever the relaunch then meets: the launch's
+// first write clears the mark (writeTry), and until then a restart reads the queued claim as a
+// relaunch owed (Claim.OwedBootRelaunch), which its boot relaunches. A claim the boot marked so
+// before, by this daemon or the one before it, answers released with nothing written, so the
+// boot relaunches it.
 //
 // A release whose write the policy owes (fault.ClaimWrite) stands, as every decision whose
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
@@ -3152,8 +3151,7 @@ func retriesParkedLaunch(ev Event, dropped *wake) bool {
 // itself again over the row after the refusal, and that rebuild arms the claim's relaunch of its
 // own, since the boot has reconciled before any release (rebuild, Deps.BootReconciled); the
 // boot's next sweep finds that relaunch waiting (launchMet) and leaves the claim to it, so one
-// owner launches it. A release that stands marks the boot's relaunch of it owed until that
-// relaunch is decided (bootRelaunchOwed).
+// owner launches it.
 //
 // A release in the window after a refused claim write's read is not made: it answers a wait until
 // the window's end (writesHeldUntil) and leaves the claim as it was restored. The boot keeps a
@@ -3166,19 +3164,24 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
-	if !m.claim.UnfinishedLaunch() || m.launchMet() {
+	if m.launchMet() {
+		return false, nil
+	}
+	if m.claim.OwedBootRelaunch() {
+		return true, nil
+	}
+	if !m.claim.UnfinishedLaunch() {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
 	}
 	restored := m.claim.State
-	m.claim.State = StateQueued
+	m.claim.State, m.claim.RelaunchOwedAt = StateQueued, m.deps.Clock.Now()
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.claim.State = restored
+		m.claim.State, m.claim.RelaunchOwedAt = restored, time.Time{}
 		return false, err
 	}
-	m.bootRelaunchOwed = true
 	return true, nil
 }
 
@@ -3785,38 +3788,36 @@ func (m *Machine) Published() Claim {
 // last published the claim; it never waits on the decision in flight, as Published does not. The
 // mark stands and the claim has not reached its agent's ready (unready). That includes a launch the
 // boot restores launching with no process. A queued claim is owed its launch only while the boot's
-// relaunch of the launch it released is still to be decided (bootRelaunchOwed). A claim that
-// relaunch's decision leaves queued has nothing to launch it before the next boot, so a start row
-// may then bring the merger back without the mark. Another start row run against a claim whose
-// launch is owed (StartedBy) would end the mark before that launch reaches ready. The mark is
-// what the boot's placement, the gate's queue and the let-out's logged reason read (wakeReason,
-// wakeRan).
+// relaunch of the launch it released is owed (Claim.OwedBootRelaunch). A claim that relaunch's
+// decision leaves queued with no relaunch owed has nothing to launch it before the next boot, so a
+// start row may then bring the merger back without the mark. Another start row run against a
+// claim whose launch is owed (StartedBy) would end the mark before that launch reaches ready. The
+// mark is what the boot's placement, the gate's queue and the let-out's logged reason read
+// (wakeReason, wakeRan).
 func (m *Machine) SignOffLaunchOwed() bool {
-	p := m.view.Load()
-	c := p.Claim
+	c := m.view.Load().Claim
 	if !c.SignOffMarked() || !slices.Contains(unready, c.State) {
 		return false
 	}
-	return c.State != StateQueued || p.bootRelaunchOwed
+	return c.State != StateQueued || c.OwedBootRelaunch()
 }
 
 // BootRelaunchOwed is whether the boot's own relaunch takes this claim's launch up, as the machine
 // last published the claim; it never waits on the decision in flight, as Published does not. It
 // holds while the claim stands as the boot restored a launch the previous daemon began and never
-// finished (Claim.UnfinishedLaunch), which is how the published claim still stands while the
-// boot's release of that launch commits (ReleaseUnfinishedLaunch publishes at its unlock, after the
-// store has taken the claim queued), and once the release is published, while the boot's relaunch
-// of it is still to be decided (bootRelaunchOwed). Any other claim that stands launching with no
-// process has a launch in flight, so a launch is owed to it too, and a relaunch of the boot's that
-// a store did not answer waits so for its retry (relaunchUnfinishedAtProbe). The workflow's start
-// of the queued owners at the boot reads it (internal/daemon's bootRelaunches,
-// workflow.Config.BootRelaunches) and writes no start row for such a claim: a start row run beside
-// the relaunch would be a second start of the one launch, which waits on that launch's decision
-// under the claim's lock (StartedBy) while holding its lane of the outbox, and which, until it
-// runs, keeps the claim's ready from giving the worker its phase's task.
+// finished (Claim.UnfinishedLaunch), and once the boot's release of that launch is published,
+// while the claim is queued with that relaunch owed (Claim.OwedBootRelaunch), which the store holds,
+// so it holds across a restart too. Any other claim that stands launching with no process has a
+// launch in flight, so a launch is owed to it too, the retry of a boot relaunch that waits among
+// them (relaunchOwed). The workflow's start of the queued owners at the boot reads it
+// (internal/daemon's bootRelaunches, workflow.Config.BootRelaunches) and writes no start row for
+// such a claim: a start row run beside the relaunch would be a second start of the one launch,
+// which waits on that launch's decision under the claim's lock (StartedBy) while holding its lane
+// of the outbox, and which, until it runs, keeps the claim's ready from giving the worker its
+// phase's task.
 func (m *Machine) BootRelaunchOwed() bool {
-	p := m.view.Load()
-	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
+	c := m.view.Load().Claim
+	return c.OwedBootRelaunch() || c.UnfinishedLaunch()
 }
 
 // WaitingWake is the wake the pacing holds over this claim, or the launch held out of it for the
@@ -3951,8 +3952,7 @@ func StoredClaim(c Claim) Claim {
 // process's incarnation: a claim restored launching with no process arms the deadline with no
 // process to watch, and no reader may read it as one. The caller holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		bootRelaunchOwed: m.bootRelaunchOwed}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -3978,18 +3978,14 @@ func (m *Machine) pacedWake() *wake {
 // publishedView is the view publish stores: the claim's view, and for a wake the pacing holds, its
 // kind (ClaimView.WakeWaiting, which holds no moment here) and its place, nil for a wake that
 // holds none (wake.place); for a launch held for its claim's failed launches, the moment that hold
-// ends (until), the zero time for every other view; the registration deadline the machine
-// watches the claim's process by, where watching says one is armed (RegistrationWatch); and
-// whether the boot's relaunch of a launch it released is still to be decided (bootRelaunchOwed).
+// ends (until), the zero time for every other view; and the registration deadline the machine
+// watches the claim's process by, where watching says one is armed (RegistrationWatch).
 type publishedView struct {
 	ClaimView
 	place        *wakepace.Place
 	until        time.Time
 	registration RegistrationWatch
 	watching     bool
-	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed and
-	// BootRelaunchOwed read.
-	bootRelaunchOwed bool
 }
 
 // due is the moment of the waiting wake this view names, read from the pacer now, and the zero
@@ -4589,9 +4585,10 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // The launch is of the claim's start (Claim.Start). A request judges its own start under this
 // lock before revive (startHolds), and the judge here reads the claim's start only over a claim a
 // launch left waiting with no process (startLeftWhileParked), so a request's launch is judged here
-// only where the boot released its claim's uncertain launch (bootRelaunchOwed): the boot's relaunch,
-// which its request does not judge (RequestSpawn.Unfinished), and a workflow start's spawn of such
-// a claim, whose start is then read twice under this one lock. A launch that waited is judged
+// only where the boot released its claim's uncertain launch (Claim.OwedBootRelaunch): the boot's
+// relaunch, which its request does not judge (RequestSpawn.Unfinished), and a workflow start's
+// spawn of such a claim, whose start is then read twice under this one lock. A launch that waited
+// is judged
 // again where its wait ends: at the end of a park — the pacing's turn, the pod gate's grant, the
 // pause's let-out (runWake, podStartDue) — after a try that failed, before the next
 // (launchTries), and here, where a retry relaunchLater armed comes back over a claim left
@@ -4638,7 +4635,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 // startLeftWhileParked is the one rule a start that waited keeps where its wait ends: a claim
 // with no process that a launch left waiting — written launching, the state every park and every
 // armed retry leaves it in (waitOnMachine, askPod, pauseGate, relaunchLater), or a launch the
-// previous daemon left, which the boot released to queued (bootRelaunchOwed) — whose start's
+// previous daemon left, which the boot released to queued (Claim.OwedBootRelaunch) — whose start's
 // work its issue has left since (Claim.Start) starts no process (startLeft), unless the claim
 // holds a task of work its issue still holds (pendingWorkHolds). The outbox delivers a newer
 // start's task to a claim it finds launching (deliverLater), so a move that sends the role back to
@@ -4655,7 +4652,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 // records its process, or that no launch left waiting, was judged by the decision that raised its
 // launch and is judged by nothing here, and so is a claim whose Start is the zero StartWork.
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
-	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
+	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.OwedBootRelaunch()) {
 		return false, nil
 	}
 	start := m.claim.Start
@@ -5138,7 +5135,9 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 // write the store took is the moment a HandleStart caller answers at, so it tells that caller,
 // once (launchWritten).
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
-	m.claim.State = StateLaunching
+	// The launch's first write ends the boot's relaunch owed, if this launch is that relaunch
+	// (Claim.RelaunchOwedAt): a restart from here reads a launch of this daemon's run.
+	m.claim.State, m.claim.RelaunchOwedAt = StateLaunching, time.Time{}
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	if !m.claim.StartOwedSince.IsZero() {
@@ -6842,6 +6841,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	// start the claim is owed stays, through the launch this let-go may be part of, until that
 	// start's ready (Claim.StartOwedSince).
 	m.claim.ProcessEnded = EndedProcess{}
+	// A stop, an end of the claim's session or a failure leaves no boot relaunch owed
+	// (Claim.RelaunchOwedAt).
+	m.claim.RelaunchOwedAt = time.Time{}
 	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {

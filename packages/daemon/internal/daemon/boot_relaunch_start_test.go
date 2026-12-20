@@ -137,16 +137,16 @@ func (s *relaunchUnanswered) CheckLaunch(ctx context.Context, c supervise.Claim)
 // (TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp). That relaunch (launchUnfinished's
 // spawn) then meets a database that does not answer its admission, or the tree lifecycle check
 // after it. The supervisor logs a failed decision and drops its event (decisionFailed), and no
-// start row covers the claim, so the relaunch is the machine's to make again: the claim waits
-// launching with no process, which the boot's start of the queued owners still reads as taken up
-// by the boot's relaunch (supervise.Machine.BootRelaunchOwed), and the machine launches it at the
-// probe interval once the database answers. No start row is written for it at any point, also
-// where the boot's fact applies only after the relaunch failed, while its retry waits.
+// start row covers the claim, so the relaunch is the machine's to make again: the claim waits,
+// queued with the relaunch owed in its row where its admission met the database and launching with
+// no process where the check after a landed admission did, which the boot's start of the queued
+// owners reads either way as taken up by the boot's relaunch (supervise.Machine.BootRelaunchOwed),
+// and the machine launches it at the probe interval once the database answers. No start row is
+// written for it at any point, also where the boot's fact applies only after the relaunch failed,
+// while its retry waits.
 //
-// The negative control is the relaunch arming nothing where the database did not answer: the
-// claim then stays queued with no process, nothing reads it taken up, nothing launches it before
-// its role's next start or the next boot, and a boot's fact applied after the failure writes a
-// start row for it.
+// The negative control is the relaunch arming nothing where the database did not answer: nothing
+// launches the claim before its role's next start or the next boot.
 func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -238,7 +238,11 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 			}
 
 			unanswered.Store(false)
-			clock.fireKind(supervise.TimerRelaunch)
+			// The retry waits on the boot's relaunch's own timer where the admission met the
+			// database, and on the launch's where the lifecycle check after a landed admission did.
+			if fired := clock.fireKind(supervise.TimerBootRelaunch) + clock.fireKind(supervise.TimerRelaunch); fired != 1 {
+				t.Fatalf("fired %d retries of the relaunch, want the one the failure armed", fired)
+			}
 			if got := len(launchesOf(rt, relaunched)); got != 1 {
 				t.Fatalf("once the database answers, the planner of %s was launched %d times at the probe interval, want once: nothing else launches it before its role's next start or the next boot",
 					unfinished, got)

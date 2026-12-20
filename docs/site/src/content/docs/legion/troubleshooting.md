@@ -1812,20 +1812,20 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   session as the role's holder. The relaunch is tried again every `probe_interval_seconds` and
   admits the claim once nothing waits. An admission refused for good ends the claim's session as
   above, and so does a cleanup of the tree reserved meanwhile: the tree's close retires the claim.
-- **`supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
-  trying it again at the probe interval`** means the daemon's Postgres did not answer one of these
-  calls of the boot's relaunch of a launch the previous daemon began and never finished: the
-  relaunch's admission, or the write of a taken-back task that goes with it; the tree lifecycle
-  check before the launch; the read of whether the claim holds its session, where the relaunch
-  leaves that session; and, before the relaunch is decided, the read of the production check look
-  that the claim's task names, or the retirement of that task. The claim waits `launching` with no
-  process, so the boot writes no start row for it, and the same relaunch is tried again every
-  `probe_interval_seconds` until the store answers. A refusal is not retried: a claim write the
-  store refuses, the tree's lifecycle refusing the launch, a session another role holds, or work
-  the issue left, even where a later call of the same relaunch got no answer. A daemon restart
-  reads the last stored state: the boot relaunches an unfinished launch, and the workflow starts
-  a queued claim if it is an eligible owner of an open step. If the line keeps coming, look at the
-  database.
+- **`supervise: the boot's relaunch of a launch the previous daemon left is still owed; trying it
+  again`**, with `wait=`, means the daemon's Postgres did not answer one of these calls of the
+  boot's relaunch of a launch the previous daemon began and never finished: the relaunch's
+  admission, or the write of a taken-back task that goes with it; the tree lifecycle check before
+  the launch; the read of whether the claim holds its session, where the relaunch leaves that
+  session; and, before the relaunch is decided, the read of the production check look that the
+  claim's task names, or the retirement of that task. The claim stays `queued`, and its row records
+  that the boot's relaunch is owed (`relaunch_owed_at`), so the boot writes no start row for it.
+  The relaunch is tried again after `wait`: every `probe_interval_seconds`, or at the end of the
+  window after a refused claim write. A daemon restart reads the same mark and relaunches the claim
+  once. A refusal is not retried, and it ends the mark: a claim write the store refuses, the tree's
+  lifecycle refusing the launch, a session another role holds, or work the issue left, even where
+  a later call of the same relaunch got no answer. A stop ends the mark too. If the line keeps
+  coming, look at the database.
 - **`supervise: the store did not answer the launch made at the window's end; trying it again at
   the probe interval`**, with `request=` and `state=`, means the same for a launch that the window
   after a refused claim write held back to its end: a workflow start, a person's or the

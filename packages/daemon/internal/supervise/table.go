@@ -208,6 +208,10 @@ const (
 	// revive the window after a refused claim write held back (reviveAfterWindow). The claim waits
 	// launching with no process until it fires.
 	TimerRelaunch TimerKind = "relaunch"
+	// TimerBootRelaunch is the retry of the boot's relaunch of a launch it released, which a claim
+	// queued with that relaunch owed waits for (Claim.OwedBootRelaunch, armBootRelaunch). The claim
+	// stays queued until it fires, and the relaunch is made only if the mark still stands then.
+	TimerBootRelaunch TimerKind = "boot_relaunch"
 	// TimerWake is the let-out of the place the wake pacing holds a launch in (reserveWake,
 	// bindWake): the pacer's release of that place fires it, and the launch runs when it does
 	// (wakeNow). A claim with no process of its own waits launching with none until then; one whose
@@ -1055,23 +1059,24 @@ func (SessionConflict) isEvent()      {}
 type eventKind string
 
 const (
-	onObservation   eventKind = "runtime_observation"
-	onHello         eventKind = "stream_hello"
-	onTurnStart     eventKind = "stream_turn_start"
-	onTurnEnd       eventKind = "stream_turn_end"
-	onToolStep      eventKind = "stream_tool_step"
-	onAnswered      eventKind = "stream_answered"
-	onPromptResult  eventKind = "stream_prompt_result"
-	onClosed        eventKind = "stream_closed"
-	onLateRefusal   eventKind = "stream_late_refusal"
-	onAcked         eventKind = "prompt_acked"
-	onRefused       eventKind = "prompt_refused"
-	onBootTimer     eventKind = timerPrefix + eventKind(TimerBoot)
-	onDeadline      eventKind = timerPrefix + eventKind(TimerRegistration)
-	onTurnTimer     eventKind = timerPrefix + eventKind(TimerTurn)
-	onProbeTimer    eventKind = timerPrefix + eventKind(TimerProbe)
-	onRelaunchTimer eventKind = timerPrefix + eventKind(TimerRelaunch)
-	onWakeTimer     eventKind = timerPrefix + eventKind(TimerWake)
+	onObservation       eventKind = "runtime_observation"
+	onHello             eventKind = "stream_hello"
+	onTurnStart         eventKind = "stream_turn_start"
+	onTurnEnd           eventKind = "stream_turn_end"
+	onToolStep          eventKind = "stream_tool_step"
+	onAnswered          eventKind = "stream_answered"
+	onPromptResult      eventKind = "stream_prompt_result"
+	onClosed            eventKind = "stream_closed"
+	onLateRefusal       eventKind = "stream_late_refusal"
+	onAcked             eventKind = "prompt_acked"
+	onRefused           eventKind = "prompt_refused"
+	onBootTimer         eventKind = timerPrefix + eventKind(TimerBoot)
+	onDeadline          eventKind = timerPrefix + eventKind(TimerRegistration)
+	onTurnTimer         eventKind = timerPrefix + eventKind(TimerTurn)
+	onProbeTimer        eventKind = timerPrefix + eventKind(TimerProbe)
+	onRelaunchTimer     eventKind = timerPrefix + eventKind(TimerRelaunch)
+	onBootRelaunchTimer eventKind = timerPrefix + eventKind(TimerBootRelaunch)
+	onWakeTimer         eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (promptResulted).
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
@@ -1475,12 +1480,18 @@ func fillTable(t *builder) {
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	// A request's revive the window after a refused claim write held back is made over the claim as
-	// the request found it (reviveAfterWindow), and the boot's relaunch a store that did not answer
-	// left unmade over the claim as the boot released it (relaunchUnfinishedAtProbe), so an admission
-	// the tree lifecycle refuses leaves it queued or failed, as it was.
+	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
+	// queued or failed, as it was.
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
+		StateReady, StateWorking, StateIdle, StateFailed)
+
+	// The boot's relaunch of a launch it released, made again over the claim queued with that
+	// relaunch owed (armBootRelaunch, bootRelaunchDue), which launches it as the boot's own spawn does.
+	t.row(onBootRelaunchTimer, "the boot's owed relaunch is made again", bootRelaunchDue,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
+	t.ignore(onBootRelaunchTimer, "no boot relaunch is owed", StateLaunching, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
 
 	// The turn the wake pacing gave a launch it held back. A claim with no process of its own
