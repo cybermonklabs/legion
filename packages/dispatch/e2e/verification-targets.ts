@@ -338,8 +338,8 @@ export async function targetChecksRow(browser: Browser, testInfo: TestInfo): Pro
     await expect(ran.getByTestId("verification-result-commit-stands")).toContainText(
       `At the head of pull request 7 ${firstHead}`
     );
-    await expect(ran.getByTestId("verification-result-observed")).toContainText(
-      `- Check c-exec (before_merge): pass at ${firstHead}`
+    await expect(ran.getByTestId("verification-result-observed")).toHaveText(
+      `target ${listTest} passed from executed.`
     );
 
     // Reused passes say which cache they came from.
@@ -372,8 +372,8 @@ export async function targetChecksRow(browser: Browser, testInfo: TestInfo): Pro
       `Bazel target ${layoutTest}`
     );
     await expect(failure.getByTestId("verification-result-commit")).toHaveText(firstHead);
-    await expect(failure.getByTestId("verification-result-observed")).toContainText(
-      `- Check c-fail (before_merge): fail at ${firstHead}`
+    await expect(failure.getByTestId("verification-result-observed")).toHaveText(
+      `target ${layoutTest} concluded FAILED.`
     );
 
     // A target the head's run did not select is not due there: no pass and no fail, no result,
@@ -388,7 +388,7 @@ export async function targetChecksRow(browser: Browser, testInfo: TestInfo): Pro
       `#7 at ${firstHead}: not due: the pull request's run did not select Bazel target ${exportTest}; the merge group's run decides it.`
     );
     await expect(unselected.getByTestId("verification-check-ci-unproved")).toHaveText(
-      `the run at ${firstHead} did not select ${exportTest}; the merge group's run decides it`
+      `the run at ${firstHead} did not select ${exportTest}; the merge group's run decides it.`
     );
     await expect(unselected.getByTestId("verification-result")).toHaveCount(0);
 
