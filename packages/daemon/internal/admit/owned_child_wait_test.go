@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // owArtifact is the plan document of the owned-wait cases' parent, spParent, whose versions its
@@ -32,7 +33,7 @@ const owReason = "the admission pass stopped the implementer's implementing phas
 func owAdmission(t *testing.T, rule record.SlotRule) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, silent())
+		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, SlotRule: rule}, silent(), workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, silent())
 	admission.now = func() time.Time { return fixedNow }
 	return admission
@@ -459,7 +460,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, silent())
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 		const root, child, grandchild, artifact = "LEGION-208", "LEGION-209", "LEGION-210", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
 		parent := root
