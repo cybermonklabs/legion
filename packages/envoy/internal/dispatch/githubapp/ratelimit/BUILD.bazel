@@ -16,7 +16,10 @@ go_library(
 
 go_test(
     name = "ratelimit_test",
-    srcs = ["ratelimit_test.go"],
+    srcs = [
+        "graphql_time_test.go",
+        "ratelimit_test.go",
+    ],
     embed = [":ratelimit"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],

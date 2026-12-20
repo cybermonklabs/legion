@@ -1155,8 +1155,8 @@ func TestTwoClientsTogetherKeepToTheGraphQLBudget(t *testing.T) {
 			t.Fatalf("the queries GitHub got in the window up to %s took %s together, past the budget of %s", at.Sub(start), spent, ratelimit.GraphQLBudget)
 		}
 	}
-	if len(arrived) < 75 {
-		t.Fatalf("GitHub got %d queries of %s in five minutes; want at least 75, the budget's room", len(arrived), took)
+	if len(arrived) < 72 {
+		t.Fatalf("GitHub got %d queries of %s in five minutes; want at least 72, the budget's room with each query in flight held at ratelimit.GraphQLQueryMost", len(arrived), took)
 	}
 }
 

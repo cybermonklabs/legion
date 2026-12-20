@@ -21,12 +21,11 @@ func (c budgetClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// Review control for cybermonklabs/legion#11195 (INFRA-7964). The shared GraphQL time holds a
-// query of 50 s sent 30 s before the pass, so the rollup read's first query waits in the client for
-// room, then takes GitHub one second. The read paces its next query by GitHub's second, a wait of
-// 5 s, and sends a second query. Fails where it paces by the whole call, the client's wait
-// included: a wait of five times that call passes the read's 60-s share, which ends the read after
-// its first query.
+// The shared GraphQL time holds a query of 50 s sent 30 s before the pass, so the rollup read's
+// first query waits in the client for room, then takes GitHub one second. The read paces its next
+// query by GitHub's second, a wait of 5 s, and sends a second query. Fails where it paces by the
+// whole call, the client's wait included (Review11195Final's finding 3): a wait of five times that
+// call passes the read's 60-s share, which ends the read after its first query.
 func TestARollupReadPacesByGitHubsTimeNotBySharedBudgetWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

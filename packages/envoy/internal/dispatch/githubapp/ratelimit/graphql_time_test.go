@@ -7,13 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Review control for cybermonklabs/legion#11195 (INFRA-7964). One reader sends queries of one
-// second one after another, waiting where the budget asks, for 48 seconds; then two readers,
-// through two pools as two processes hold them, each take room for one query at the same moment,
-// and each of those queries takes GitHub nine seconds. The queries sent in the minute up to that
-// moment, each at its own time, take at most GraphQLBudget together. Fails where a query in flight
-// is counted at less than it can take: at the minute's longest, one second, both slow queries are
-// admitted, and the minute's queries take 66 s together.
+// One reader sends queries of one second one after another, waiting where the budget asks, for 48
+// seconds; then two readers, through two pools as two processes hold them, each take room for one
+// query at the same moment, and each of those queries takes GitHub nine seconds. The queries sent
+// in the minute up to that moment, each at its own time, take at most GraphQLBudget together.
+// Fails where a query in flight is counted at less than it can take (Review11195Final's finding 4):
+// at the minute's longest, one second, both slow queries are admitted, and the minute's queries
+// take 66 s together.
 func TestTwoQueriesInFlightNeverTakeTheBudgetPastItsEnd(t *testing.T) {
 	database := storetest.Open(t)
 	a, b := New(database.Pool), New(storetest.SecondProcess(t, database).Pool)

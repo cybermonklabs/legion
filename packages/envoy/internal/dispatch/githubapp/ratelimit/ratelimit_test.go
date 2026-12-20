@@ -192,8 +192,8 @@ func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 // Two readers, through two pools as two Dispatch processes hold them, each send queries of three
 // seconds one after another for five minutes. Together they take at most GraphQLBudget of GraphQL
 // time in any GraphQLWindow, counting each query from the moment it is sent: a query in flight
-// holds the other reader back as a settled one does. They still use the budget: 16 queries of
-// three seconds fit in each window, so five minutes hold about 80. The simulation runs on
+// holds the other reader back at GraphQLQueryMost until it settles. They still use the budget:
+// with each query in flight held at 10 s, five minutes hold about 70. The simulation runs on
 // moments it hands the store, so the five minutes take no time of the machine's.
 func TestTwoReadersTogetherKeepToTheGraphQLBudget(t *testing.T) {
 	database := storetest.Open(t)
@@ -257,7 +257,7 @@ func TestTwoReadersTogetherKeepToTheGraphQLBudget(t *testing.T) {
 			t.Fatalf("the queries sent in the window up to %s took %s together, past the budget of %s", at.Sub(start), spent, GraphQLBudget)
 		}
 	}
-	if len(sent) < 75 {
-		t.Fatalf("the two readers sent %d queries of %s in five minutes; want at least 75, the budget's room", len(sent), took)
+	if len(sent) < 70 {
+		t.Fatalf("the two readers sent %d queries of %s in five minutes; want at least 70, the budget's room with each query in flight held at GraphQLQueryMost", len(sent), took)
 	}
 }

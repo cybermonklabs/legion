@@ -1,5 +1,7 @@
 // Package ratelimit is the GitHub rate limits every Dispatch process obeys together: one row of
-// github_rate_limits (migration 0160) per scope, judged by the database's clock.
+// github_rate_limits (migration 0160) per scope, judged by the database's clock, and the App's
+// shared GraphQL processing time, github_graphql_time, judged by the moments the client hands it
+// from its host's clock (TakeGraphQLTime).
 //
 // GitHub budgets the App and each installation, not a process, and warns that requests sent while
 // limited may get the integration banned. So a limit one process meets is recorded here, and every
@@ -7,8 +9,8 @@
 // it is given (Wait and Record, and Strike for a secondary limit, which GitHub shares between an
 // installation's REST calls and its GraphQL queries), and the webhook redelivery sweep for its own
 // doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one clock both
-// processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when a limit
-// ends whatever their hosts' clocks say.
+// processes read for a limit, as embeddings_rate_limit's is (migration 0078), so they agree on when
+// a limit ends whatever their hosts' clocks say.
 package ratelimit
 
 import (

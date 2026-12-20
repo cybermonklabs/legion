@@ -54,6 +54,7 @@ go_test(
         "replicas_test.go",
         "skips_test.go",
         "start_spellings_test.go",
+        "start_budget_test.go",
         "start_test.go",
         "summary_test.go",
         "verdict_suite_test.go",

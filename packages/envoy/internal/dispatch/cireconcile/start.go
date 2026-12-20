@@ -43,9 +43,10 @@ const RollupGraphQLTimePerMinute = 10 * time.Second
 // which the client's deadlines of its own requests end -- in a cold first pass the installation
 // lookup, the grant read and the mint. Between the check of its share before a wait and the check
 // before the query it reads the shared limits once and leaves one pause (RequestPace), so the read
-// ends within its share, one read of the shared limits, one pause and that one call. Every head the
-// read did not class stays unread, and where nothing failed before, the read's failure names its
-// share.
+// ends within its share, one read of the shared limits, one pause and that one call, which can
+// include the client's wait for room in the App's shared GraphQL time (githubapp.GraphQLTime). The
+// pace after a query counts only GitHub's time, not that wait. Every head the read did not class
+// stays unread, and where nothing failed before, the read's failure names its share.
 const RollupShare = 5
 
 // rollupsPerQuery is the most heads one query of the CI rollups asks about (rollupQuery): a

@@ -1161,7 +1161,8 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // It is held by three of the shared rate limits. The token's own installation scope holds it as
 // it holds every REST call made with that token; the installation's GraphQL scope
 // (GraphQLInstallationScope) holds it as that installation's GraphQL budget, and GraphQLScope as
-// the App's, which holds a limit no installation names: a query sent while any of them is in
+// the App's, which holds a limit no installation names and a secondary limit any installation's
+// query met, for GitHub's own wait: a query sent while any of them is in
 // force is not sent at all and answers a held *RateLimitError, and an answer GraphQLRateLimit
 // reads as a GraphQL limit -- which the REST classifier cannot see, since GitHub answers one with
 // HTTP 200 as readily as with 403 -- is recorded and returned as that error rather than as an
