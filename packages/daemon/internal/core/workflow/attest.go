@@ -1186,12 +1186,16 @@ func (st *stepping) settleAttestations() {
 		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
 		// after a pass, so it is neither a rejection nor a review the wait is held for. A reviewer's
 		// verdict counts only where the report decides (verdictOf), and a request for changes on GitHub
-		// decides nothing where the attester's own work is on main, since its report alone does; a
-		// request that fails an input whose work is on main still rejoins, to read the merged head
-		// (TestLateMergedFailureStillRejoins), so the guard is onMain(t), not onMainFailure.
+		// only where GitHub decides the step (githubDecides), or where it already failed an input of
+		// this attempt before that input reached main, whose return still needs the merged head read
+		// (TestLateMergedFailureStillRejoins): a request beside a report that decided the step does not
+		// join the task again (LEGION 2026-12-20 18:41Z).
+		inputs := attestedInputs(st.s, t, t.At)
+		stepEntry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		merged := mergedFailure(st.s, t, row)
-		rejected := (verdictOf(st.s, t, attestedInputs(st.s, t, t.At), row.Role, row.Verdict) == VerdictFail ||
-			row.Decision.State == DecisionChangesRequested && !onMain(t)) && !merged
+		requested := row.Decision.State == DecisionChangesRequested &&
+			(githubDecides(st.s, t, inputs) || len(failedInputs(st.s, t, t.At, stepEntry.Entry)) > 0)
+		rejected := (verdictOf(st.s, t, inputs, row.Role, row.Verdict) == VerdictFail || requested) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
@@ -1201,10 +1205,10 @@ func (st *stepping) settleAttestations() {
 			st.rejoinAttester(ti)
 			continue
 		}
-		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
-		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
-		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
-		if step.Phase == Reviewing && !onMain(t) && !merged &&
+		// A wait GitHub does not decide is not held for its review: it moves on, and its gate opens on
+		// its own merge (mergeAttested). A person's approval waits for its reviewer's report, as the
+		// round reads it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
+		if step.Phase == Reviewing && githubDecides(st.s, t, inputs) && !merged &&
 			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
 			continue

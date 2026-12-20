@@ -383,7 +383,7 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "row8_a_own_rejection_a_merged",
 			start: msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c pass",
 				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1",
 				"effect " + msRequestOnMainC1, "effect read_attestations", "effect end_step task=c result=passed returnedTo=0"},
@@ -405,28 +405,36 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
 				"effect report_step", "effect join task=c attempt=2"}},
-		// Row 8 (b1): a linked pull request's rejection fails only a, merged.
+		// Row 8 (b1): a linked pull request's rejection fails only a, merged. a's work is on main, so c's
+		// report decides (LEGION 2026-12-20 18:41Z): the request is told once, and c's pass attests a,
+		// which is done, and moves c on to its merge's gate.
 		{name: "row8_b1_linked_a_merged", start: b1, event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
-				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", "effect " + msRequestOnMainA, msRoundC}},
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c pass",
+				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", "effect " + msRequestOnMainA,
+				"effect read_attestations", "effect end_step task=c result=passed returnedTo=0"}},
+		// A second completion of the step c already passed finds c waiting at its gate: it is refused,
+		// unspent, and tells nothing again.
 		{name: "row8_b1_linked_a_merged_second_completion", start: b1After,
 			event: NewReport(210, msReviewerReport("c", "c1", "rev-2")),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
-				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", msRoundC}},
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c pass",
+				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", "effect refuse 409 ATTESTATION_WAITING"}},
 		{name: "row8_b1_control_a_open",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
-		// Row 8 (b1''): a linked rejection while c's own row holds no decision.
+		// Row 8 (b1''): a linked rejection while c's own row holds no decision. a's work is on main, so c's
+		// report decides: the request is told once in the inputs' words (it names no task GitHub could
+		// fail, and decides nothing), and c's pass moves it on.
 		{name: "row8_b1pp_linked_own_undecided", start: msIntegration(PullRequestMerged, ReviewDecision{}, linked),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
-				"told linked-rejection-undecided L-7:3:c:1:1:o/r#13:l1", "effect " + msLinkedUndecided, msRoundC}},
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c pass",
+				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", "effect " + msRequestOnMainA,
+				"effect read_attestations", "effect end_step task=c result=passed returnedTo=0"}},
 		// Row 8 (b2), site 4: a linked request for changes beside m's own approval, m implementing, its
 		// own pull request merged. The report alone decides m's step (spec v135, "A review round"): the
 		// request is told the reviewer once, and the pass attests m and moves it into its merge, which
