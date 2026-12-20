@@ -658,9 +658,20 @@ setup_stack() {
   upload "$out/setup.log" "$out/envoy-dispatch.json"
 }
 
+# limited_caller PORT: person-2 made a restricted member on P01's access list alone in the template
+# dispatch_seed, as access.AddPrincipal stores the row, so the filtered groups have a caller who
+# may read only the largest project: fewer issues than it may not. Its output to limited-caller.log.
+limited_caller() {
+  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -d "postgres://postgres@127.0.0.1:$1/dispatch_seed?sslmode=disable" -c "
+    update people set member_kind = 'restricted' where email = 'person-2';
+    insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+    values ('P01', 'person', 'person-2', '{\"kind\": \"user\", \"id\": \"person-0\"}'::jsonb, now());" >"$out/limited-caller.log" 2>&1 ||
+    fail "could not make person-2 a restricted member of P01 (limited-caller.log)"
+}
+
 # run_cost: cost and negative-control (the header says each step).
 run_cost() {
-  local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token
+  local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited
   fetch_sql_hooks
   [ "$mode" != negative-control ] || apply_negative_control
   setup_stack
@@ -681,6 +692,7 @@ run_cost() {
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   # dispatch_seed: the template stack.sh seed leaves and stack.sh reset copies to dispatch.
   rank_index_build "$pg_port"
+  limited_caller "$pg_port"
   run_sql_hook before "$pg_port" dispatch_seed
 
   local -a why=()
@@ -698,8 +710,10 @@ run_cost() {
   mkdir -p -- "$work/secrets"
   printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$pg_port" >"$pgfile"
   jq -er '."person-0"' "$LOADTEST_ROOT/tokens.json" >"$tokenfile" 2>/dev/null || fail "the people's tokens hold none of person-0 ($LOADTEST_ROOT/tokens.json)"
+  jq -er '."person-2"' "$LOADTEST_ROOT/tokens.json" >"$limitedfile" 2>/dev/null || fail "the people's tokens hold none of person-2 ($LOADTEST_ROOT/tokens.json)"
   cgroup_reading >"$out/cgroup-start.txt"
-  measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues"
+  measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues" \
+    -limited-token-file "$limitedfile" -limited-caller person-2
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
   issues_updates "$pg_port"

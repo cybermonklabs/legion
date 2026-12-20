@@ -65,7 +65,7 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 	text := `with ` + issueContinuedFiltered(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
 		`'KEEP-' || lpad(n::text, 6, '0') as key, 'KEEP'::text as project_key, 'todo'::text as status, 'U'::text as rank,
 		       timestamptz '2026-12-01 00:00:00+00' as created_at`, "") + `, ` +
-		issueContinuedKeyWrite(param, limit, v2OrderStatus)
+		issueContinuedKeyWrite(param, limit, v2OrderStatus, true)
 	row := issueContinuationRow{
 		id: uuid.New(), owner: issuelistseed.Login(1), route: "GET /api/v2/issues", path: "",
 		filters: continuation.FilterDigest(url.Values{}),

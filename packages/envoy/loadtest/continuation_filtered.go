@@ -1,0 +1,237 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The cost run's filtered first-page groups (the check c-continuation-cost of
+// dispatch://INFRA-7641): each filter of continuationFilters on the largest list and on the
+// project's list, in sort=status and in sort=rank, and priority= and priority=none on the largest
+// list as the limited caller, continuationFilteredRequests first pages with continuation=true each,
+// one request at a time, every group after a wait for a quiet database and a reading of the pages
+// of issues. A group whose list holds more than one page makes a continuation with each first page
+// and meets the read limits; a first page that does not answer within the client's two minutes is
+// over them, and a group stops at its continuationFilteredUnanswered-th, so a form that never
+// answers costs the run minutes, not hours.
+const (
+	continuationFilteredRequests   = 50
+	continuationFilteredUnanswered = 2
+	continuationFilteredPrefix     = "filtered-"
+	continuationLimitedList        = "limited"
+)
+
+// continuationFilter is one filter of the filtered groups: its name in each group's form, its
+// query, and the value the run chose from the database, which the report names.
+type continuationFilter struct {
+	Name  string `json:"name"`
+	Query string `json:"query"`
+	Value string `json:"value,omitempty"`
+}
+
+// continuationFilteredGroup is one filtered group as the run sent it: its form (the User-Agent its
+// requests carry and the judge groups them by), its target, the caller that read it, the pages of
+// issues at its start, the count of keys its list holds (its first pages' total), how many first
+// pages it sent, how many did not answer, and how many made a continuation.
+type continuationFilteredGroup struct {
+	Form          string             `json:"form"`
+	Target        string             `json:"target"`
+	Caller        string             `json:"caller"`
+	Pages         relationVisibility `json:"issues_pages_at_start"`
+	Keys          int                `json:"keys"`
+	Sent          int                `json:"sent"`
+	Unanswered    int                `json:"unanswered"`
+	Continuations int                `json:"continuations"`
+}
+
+// judged reports whether the read limits hold the group: its list holds more keys than a page, or
+// a first page of it did not answer, so its list's size is not known.
+func (g continuationFilteredGroup) judged() bool {
+	return g.Keys > continuationLimit || g.Unanswered > 0
+}
+
+// continuationLimitedCaller is the caller who may read only the project's list: its login, and the
+// counts of the issues it may and may not read, the largest list's total as it and as the run's
+// caller read it.
+type continuationLimitedCaller struct {
+	Caller     string `json:"caller"`
+	Readable   int    `json:"readable"`
+	Unreadable int    `json:"unreadable"`
+}
+
+// chooseFilters chooses each filter's value from the database and the route's own totals: the
+// label most issues hold, the priority level most issues resolve to, the priority whose list holds
+// the most issues, and an updated_from that keeps nine in ten issues (percentile_disc 0.1 of
+// updated_at), and answers the filters in the report's order.
+func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFilter, error) {
+	label, from, priorities, err := r.db.filterValues(ctx)
+	if err != nil {
+		return nil, err
+	}
+	largest := func(form string, values []string, query func(string) string) (string, error) {
+		chosen, most := "", -1
+		for _, value := range values {
+			page, err := r.client.get(ctx, continuationIssues.Path+"?limit=1&"+query(value), "choose-"+form)
+			if err != nil {
+				return "", err
+			}
+			if page.Status != http.StatusOK {
+				return "", fmt.Errorf("choose the %s filter: %s answered %s", form, query(value), page.answer())
+			}
+			if page.Total > most {
+				chosen, most = value, page.Total
+			}
+		}
+		if chosen == "" {
+			return "", fmt.Errorf("choose the %s filter: no value to choose from", form)
+		}
+		return chosen, nil
+	}
+	level, err := largest("priority", []string{"0", "1", "2", "3"}, func(v string) string { return "priority=" + v })
+	if err != nil {
+		return nil, err
+	}
+	advances, err := largest("advances", priorities, func(v string) string { return "advances=" + url.QueryEscape(v) })
+	if err != nil {
+		return nil, err
+	}
+	updated := "updated_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))
+	labelQuery := "label=" + url.QueryEscape(label)
+	return []continuationFilter{
+		{Name: "open", Query: "open=true"},
+		{Name: "label", Query: labelQuery, Value: label},
+		{Name: "priority", Query: "priority=" + level, Value: level},
+		{Name: "priority-none", Query: "priority=none"},
+		{Name: "priority-every", Query: "priority=0&priority=1&priority=2&priority=3&priority=none"},
+		{Name: "advances", Query: "advances=" + url.QueryEscape(advances), Value: advances},
+		{Name: "advances-every", Query: "advances=none&advances=any"},
+		{Name: "updated", Query: updated, Value: from.UTC().Format(time.RFC3339Nano)},
+		{Name: "updated-label", Query: updated + "&" + labelQuery, Value: from.UTC().Format(time.RFC3339Nano) + ", " + label},
+		{Name: "route-no-holder", Query: "route_status=no_holder"},
+	}, nil
+}
+
+// filteredTarget is the target of a filtered group's first pages: list's path with the page's
+// limit, sort, the filter's query and continuation=true.
+func filteredTarget(list continuationList, sort string, filter continuationFilter) string {
+	return list.Path + "?" + strings.Join([]string{"limit=" + strconv.Itoa(continuationLimit), "sort=" + sort, filter.Query, "continuation=true"}, "&")
+}
+
+// filteredGroups runs the filtered groups (the comment at the top of this file), each into
+// summary.json as it ends: first the limited caller's counts, where the run has one, then every
+// group of the run's caller, then the limited caller's.
+func (r *continuationCost) filteredGroups(ctx context.Context) error {
+	filters, err := r.chooseFilters(ctx)
+	if err != nil {
+		return err
+	}
+	r.summary.Filters = filters
+	type plan struct {
+		form, target, caller string
+		client               *continuationClient
+	}
+	var plans []plan
+	for _, list := range r.summary.Lists {
+		for _, sort := range []string{"status", "rank"} {
+			for _, filter := range filters {
+				plans = append(plans, plan{continuationFilteredPrefix + list.Name + "-" + sort + "-" + filter.Name, filteredTarget(list.continuationList, sort, filter), r.summary.Caller, r.client})
+			}
+		}
+	}
+	if r.limited != nil {
+		everyone, err := r.client.get(ctx, continuationIssues.Path+"?limit=1", "limited-count")
+		if err != nil {
+			return err
+		}
+		readable, err := r.limited.get(ctx, continuationIssues.Path+"?limit=1", "limited-count")
+		if err != nil {
+			return err
+		}
+		if everyone.Status != http.StatusOK || readable.Status != http.StatusOK {
+			return fmt.Errorf("count the limited caller's issues: %s answered %s, and %s answered %s", r.summary.Caller, everyone.answer(), r.summary.Limited.Caller, readable.answer())
+		}
+		r.summary.Limited.Readable, r.summary.Limited.Unreadable = readable.Total, everyone.Total-readable.Total
+		if readable.Total >= everyone.Total-readable.Total {
+			return fmt.Errorf("the limited caller %s may read %d issues and may not read %d: a caller who may read fewer than it may not is needed", r.summary.Limited.Caller, readable.Total, everyone.Total-readable.Total)
+		}
+		for _, filter := range filters {
+			if filter.Name == "priority" || filter.Name == "priority-none" {
+				plans = append(plans, plan{continuationFilteredPrefix + continuationLimitedList + "-" + filter.Name, filteredTarget(continuationIssues, "status", filter), r.summary.Limited.Caller, r.limited})
+			}
+		}
+	}
+	for _, p := range plans {
+		if _, err := r.quiet(ctx, p.form); err != nil {
+			return err
+		}
+		pages, err := r.db.issuesPages(ctx)
+		if err != nil {
+			return fmt.Errorf("before %s: %w", p.form, err)
+		}
+		g := continuationFilteredGroup{Form: p.form, Target: p.target, Caller: p.caller, Pages: pages}
+		for range continuationFilteredRequests {
+			page, err := p.client.get(ctx, p.target, p.form)
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				g.Sent++
+				g.Unanswered++
+				if g.Unanswered == continuationFilteredUnanswered {
+					break
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			g.Sent++
+			if page.Status == http.StatusOK {
+				g.Keys = page.Total
+				if page.Next != "" {
+					g.Continuations++
+				}
+			}
+		}
+		fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d keys\n", g.Form, g.Sent, g.Unanswered, g.Continuations, g.Keys)
+		r.summary.FilteredGroups = append(r.summary.FilteredGroups, g)
+		if err := r.writeSummary("filtered-" + p.form); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addFilteredGroups adds to v a group of lines, by its form, for each filtered group of the run,
+// taking its lines from those counted outside the groups. A group whose list holds more keys than
+// a page is held to the read limits and fails for each first page that did not answer and for each
+// that made no continuation; any other is shown and judged by nothing. v then passes only where
+// every group it holds does.
+func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []continuationFilteredGroup) {
+	byForm := map[string][]accessLine{}
+	for _, l := range lines {
+		if form, ok := strings.CutPrefix(l.UserAgent, continuationAgent); ok {
+			byForm[form] = append(byForm[form], l)
+		}
+	}
+	for _, fg := range groups {
+		delete(v.Outside, fg.Form)
+		g := newContinuationGroup(fg.Form, byForm[fg.Form])
+		if fg.judged() {
+			g.judgeLatency()
+			if fg.Unanswered > 0 {
+				g.Failures = append(g.Failures, fmt.Sprintf("%d of its first pages did not answer within %s", fg.Unanswered, continuationClientTimeout))
+			}
+			if made := fg.Sent - fg.Unanswered; fg.Continuations < made {
+				g.Failures = append(g.Failures, fmt.Sprintf("%d of its %d answered first pages made a continuation", fg.Continuations, made))
+			}
+		}
+		v.Groups = append(v.Groups, g)
+	}
+	v.settle()
+}
