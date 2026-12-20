@@ -1,0 +1,74 @@
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+
+import { hearLiveEvent } from "../../api/query-client";
+import { whoAmIQuery } from "../../api/queries";
+import type { DispatchEvent } from "../../api/types";
+import * as snooze from "./useAskSnooze";
+
+const ASK = "00000000-0000-4000-8000-000000000001";
+const UNTIL = "2099-01-01T00:00:00Z";
+
+test("a card without an Inbox row reads its own mark and follows another device's snooze", async () => {
+  expect(typeof snooze.useAskSnoozeState).toBe("function");
+  const first = Promise.withResolvers<Response>();
+  let current: string | undefined;
+  let reads = 0;
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    expect(String(input)).toContain(`/api/v2/me/marks/ask/${ASK}`);
+    reads++;
+    return reads === 1
+      ? first.promise
+      : Response.json({ id: ASK, kind: "ask", ...(current === undefined ? {} : { snoozed_until: current }) });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(() => snooze.useAskSnoozeState(ASK, true), { wrapper });
+  try {
+    expect(hook.result.current.state).toBe("loading");
+    await act(async () => { first.resolve(Response.json({ id: ASK, kind: "ask", snoozed_until: UNTIL })); });
+    await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: UNTIL }));
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-20T00:00:00Z",
+      id: "event-1",
+      payload: { changed: ["snoozed"], login: "alice" },
+      type: "user_state.updated",
+    } as DispatchEvent;
+    current = undefined;
+    act(() => hearLiveEvent(client, event, "alice"));
+    await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: null }));
+  } finally {
+    hook.unmount();
+    fetch.mockRestore();
+    client.clear();
+  }
+});
+
+test("a refused mark read is an error, not an unsnoozed ask, and can be retried", async () => {
+  expect(typeof snooze.useAskSnoozeState).toBe("function");
+  let fail = true;
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    fail ? Response.json({ code: "INTERNAL", error: "unavailable" }, { status: 500 }) : Response.json({ id: ASK, kind: "ask" })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(() => snooze.useAskSnoozeState(ASK, true), { wrapper });
+  try {
+    await waitFor(() => expect(hook.result.current.state).toBe("error"));
+    fail = false;
+    act(() => { if (hook.result.current.state === "error") hook.result.current.retry(); });
+    await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: null }));
+  } finally {
+    hook.unmount();
+    fetch.mockRestore();
+    client.clear();
+  }
+});
