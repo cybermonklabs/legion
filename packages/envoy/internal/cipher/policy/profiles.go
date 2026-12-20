@@ -200,8 +200,9 @@ type proxyEntry struct {
 }
 
 // profileEntry is one profile as the file writes it, which Profile is but for maxGrant, a Go
-// duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
-// into Proxy and ProxyKind. The other fields' tags are Profile's.
+// duration in the file and a time.Duration once read, for proxy, whose two forms Profile reads
+// into Proxy and ProxyKind, and for serves, which Profile holds case-folded, sorted and each once
+// (servesForm). The other fields' tags are Profile's.
 type profileEntry struct {
 	Name       string             `json:"name"`
 	Source     string             `json:"source"`
@@ -212,6 +213,7 @@ type profileEntry struct {
 	Google     *GoogleBlock       `json:"google"`
 	Proxy      *proxyField        `json:"proxy"`
 	Allow      []proxyrules.Allow `json:"allow"`
+	Serves     []string           `json:"serves"`
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -226,16 +228,20 @@ type profileEntry struct {
 // least, and permissions at levels GitHub gives, metadata at read among them; a google block of
 // scope names; never both; the minted shape (checkMinted): the results capability's profile,
 // oauthwire.AirlockResultsName, held to a proxy block of kind dpop in every file, and no source,
-// tier, requesters, maxGrant, github, google or allow on a profile whose proxy block is of kind
-// dpop; and a proxy key that names one of the file's kinds, or is a proxy block of kind dpop whose
+// tier, requesters, maxGrant, github, google, allow or serves on a profile whose proxy block is of
+// kind dpop; a proxy key that names one of the file's kinds, or is a proxy block of kind dpop whose
 // hosts are in the one grammar a rules host is written in (rulehost.Refusal), which
 // proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
 // A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
 // declares a kind; a file that declares none reads it as the broker before the kinds did
-// (readsBlocks, checkBlock).
+// (readsBlocks, checkBlock). A serves list (checkServes) is held to a profile behind a proxy, of no
+// github value but the installations form, and to at least one entry, each OWNER/* or OWNER/REPO
+// of an account the profile's github block names.
 // Who decides a request, and the guidance the judge reads whole, are the source key's tags, not
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
-// field it refuses.
+// field it refuses. Then it holds the routed profiles, those with serves, to one another
+// (checkRouted): each takes requesters the file names, its own or its source's entry's, and no two
+// whose requesters intersect serve one repository, a refusal that names both and the repository.
 //
 // It reads no secret: whether a profile fits its source, and is no looser than it, is the policy
 // load's question, and so is whether a profile's allow fits its kind, since the kind of a profile
@@ -261,6 +267,9 @@ func ParseProfiles(data []byte) (Profiles, error) {
 	}
 	profiles, err := readProfiles(kinds, entries, namespaces)
 	if err != nil {
+		return Profiles{}, err
+	}
+	if err := profiles.checkRouted(); err != nil {
 		return Profiles{}, err
 	}
 	sum := sha256.Sum256(data)
@@ -322,6 +331,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			Requesters: sortedOnce(e.Requesters),
 			GitHub:     e.GitHub.read(),
 			Google:     e.Google.read(),
+			Serves:     servesForm(e.Serves),
 			Allow:      e.Allow,
 		}
 		switch {
@@ -519,7 +529,10 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	if err := e.checkMinted(refuse); err != nil {
 		return err
 	}
-	return e.checkProxy(kinds, refuse)
+	if err := e.checkProxy(kinds, refuse); err != nil {
+		return err
+	}
+	return e.checkServes(refuse)
 }
 
 // checkKinds holds the file's kinds to what the proxy serves, each refusal naming the kind by its
@@ -625,7 +638,7 @@ func (e profileEntry) checkMinted(refuse func(field, why string) error) error {
 	}{
 		{"source", e.Source != ""}, {"tier", e.Tier != ""}, {"requesters", e.Requesters != nil},
 		{"maxGrant", e.MaxGrant != ""}, {"github", e.GitHub != nil}, {"google", e.Google != nil},
-		{"allow", e.Allow != nil},
+		{"allow", e.Allow != nil}, {"serves", e.Serves != nil},
 	} {
 		if f.set {
 			return refuse(f.field, "is set on a profile of kind dpop, a capability the broker mints and holds from no stored secret")
@@ -781,6 +794,151 @@ func checkRepositories(repositories, accounts []string, refuse func(field, why s
 		}
 	}
 	return nil
+}
+
+// checkServes holds a profile's serves, the GitHub repositories the airlock proxy chooses it for
+// (Profile.Serves), to what a routed profile is. A present empty list is refused, since it would
+// route the profile to no repository where leaving it out leaves the profile unrouted. The profile
+// must be behind a proxy, a proxy string naming a kind or, in a file of no kinds, a proxy block of
+// its own (checkMinted has refused a dpop block's), since only the proxy chooses a secret by the
+// repository a request names. A github block's value must be the installations form: a value
+// token is one account's token and the App's JSON Web Token is no installation's, where a routed
+// App's airlock holds a slot for each account, which the proxy chooses among. Each entry is
+// OWNER/* or OWNER/REPO, OWNER a GitHub login and REPO a name GitHub can hold, and, for a profile
+// with a github block, OWNER one of its accounts, since no token of the App reaches a repository
+// of another. Each refusal names the entry by its index and as written.
+func (e profileEntry) checkServes(refuse func(field, why string) error) error {
+	if e.Serves == nil {
+		return nil
+	}
+	if len(e.Serves) == 0 {
+		return refuse("serves", "is empty, which routes the profile to no repository; leave it out for a profile the airlock proxy does not choose per request")
+	}
+	if e.Proxy == nil {
+		return refuse("serves", "is set on a profile behind no proxy: only the airlock proxy chooses a secret by the repository a request names, so a routed profile names a kind as its proxy string, or holds a proxy block in a file of no kinds")
+	}
+	var accounts []string
+	if e.GitHub != nil {
+		if value := cmp.Or(e.GitHub.Value, githubname.ValueInstallations); value != githubname.ValueInstallations {
+			return refuse("serves", fmt.Sprintf("is set beside github.value %s: a routed App profile is of the value %s, whose airlock holds a slot for each account, which the proxy chooses among by the repository a request names", value, githubname.ValueInstallations))
+		}
+		for _, account := range e.GitHub.Accounts {
+			accounts = append(accounts, loginOrAsWritten(account))
+		}
+	}
+	for j, entry := range e.Serves {
+		field := fmt.Sprintf("serves[%d]", j)
+		owner, name, ok := githubname.SplitEntry(entry)
+		login, err := ParseGitHubLogin(owner)
+		if !ok || err != nil || name != "*" && !githubname.ValidRepositoryName(name) {
+			return refuse(field, fmt.Sprintf("%q is neither OWNER/* nor OWNER/REPO: OWNER is a GitHub login, and REPO a repository name GitHub can hold, or * for every repository of OWNER", entry))
+		}
+		if e.GitHub != nil && !slices.Contains(accounts, login) {
+			return refuse(field, fmt.Sprintf("%q is a repository of %s, which github.accounts does not name", entry, login))
+		}
+	}
+	return nil
+}
+
+// servesForm is a serves list in the form the broker serves it (Profile.Serves): each entry
+// lower-cased, since GitHub compares logins and repository names without regard to case, sorted
+// and each once; nil for nil.
+func servesForm(serves []string) []string {
+	if serves == nil {
+		return nil
+	}
+	folded := make([]string, len(serves))
+	for i, entry := range serves {
+		folded[i] = strings.ToLower(entry)
+	}
+	slices.Sort(folded)
+	return slices.Compact(folded)
+}
+
+// checkRouted holds the routed profiles, those with serves, to one another, which the airlock
+// proxy's choice rests on: it uses the one secret of a grant whose serves covers the repository a
+// request names, so no principal may hold two secrets that serve one repository. A routed
+// profile's principals are those the file names for it (routedRequesters), and a routed profile
+// the file names none for is refused, since the load reads no secret and so could not see whom it
+// serves. Then each two routed profiles whose serves overlap (servesOverlap) and whose principals
+// intersect (sharedRequester) refuse the file, naming both, the repository they serve alike and a
+// principal they share. A principal of both only through a group, which the file cannot tell, is
+// the proxy's to refuse at the request (GITHUB_REPOSITORY_SERVED_TWICE).
+func (p Profiles) checkRouted() error {
+	var routed []int
+	principals := map[int][]string{}
+	for i, profile := range p.list {
+		if profile.Serves == nil {
+			continue
+		}
+		listed, named := p.routedRequesters(i)
+		if !named {
+			return refusal(i, profile.Name, "serves", fmt.Sprintf("needs requesters the file names, the profile's own or those of its source %s's entry: the load checks that no two secrets serve one repository for one principal, and reads no requesters tag of a source", profile.Source))
+		}
+		for _, j := range routed {
+			other := p.list[j]
+			entry, overlap := servesOverlap(other.Serves, profile.Serves)
+			requester, shared := sharedRequester(principals[j], listed)
+			if overlap && shared {
+				return fmt.Errorf("profiles[%d] %q and profiles[%d] %q: serves both cover %s for the requester %s: the airlock proxy uses the one secret of a grant that serves a repository, so two secrets one principal may hold serve no repository alike; narrow one's serves, or keep their requesters apart", j, other.Name, i, profile.Name, entry, requester)
+			}
+		}
+		routed = append(routed, i)
+		principals[i] = listed
+	}
+	return nil
+}
+
+// routedRequesters is the principals of the routed profile at index i as the file names them: its
+// own requesters, or, where it leaves them out, those of its source's entry, and false where
+// neither is in the file. A profile that leaves its requesters out takes its source's requesters
+// tag, which the file does not hold; its source's entry, the profile of the source's own name,
+// names requesters no wider than that tag (looser), so it stands for the tag here, and a principal
+// the tag adds beyond it is the proxy's to refuse at the request (GITHUB_REPOSITORY_SERVED_TWICE).
+func (p Profiles) routedRequesters(i int) ([]string, bool) {
+	profile := p.list[i]
+	if profile.Requesters != nil {
+		return profile.Requesters, true
+	}
+	if j, held := p.index[profile.Source]; held && j != i && p.list[j].Requesters != nil {
+		return p.list[j].Requesters, true
+	}
+	return nil, false
+}
+
+// servesOverlap is a repository two serves lists, each in servesForm, both cover, and true; "" and
+// false where they cover none alike. Two entries overlap where they are the same, or where one is
+// OWNER/*, every repository of the other's owner; the repository it answers is the narrower one.
+func servesOverlap(a, b []string) (string, bool) {
+	for _, x := range a {
+		for _, y := range b {
+			switch {
+			case x == y || everyOf(x, y):
+				return y, true
+			case everyOf(y, x):
+				return x, true
+			}
+		}
+	}
+	return "", false
+}
+
+// everyOf reports whether entry, in servesForm, is OWNER/*, every repository of the owner of other.
+func everyOf(entry, other string) bool {
+	owner, name, _ := githubname.SplitEntry(entry)
+	return name == "*" && strings.HasPrefix(other, owner+"/")
+}
+
+// sharedRequester is a requester of a that b names too, compared without regard to case as an
+// email address is, and true; "" and false where the two name none alike. A group and a person in
+// it are not alike here: the file does not say who a group holds.
+func sharedRequester(a, b []string) (string, bool) {
+	for _, requester := range a {
+		if slices.ContainsFunc(b, func(other string) bool { return strings.EqualFold(other, requester) }) {
+			return requester, true
+		}
+	}
+	return "", false
 }
 
 // check holds a google block to its shape: at least one scope, each a scopes tag's entry
