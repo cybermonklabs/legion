@@ -353,7 +353,7 @@ func assembled(t *testing.T) string {
 		return a.Name == "bazel-bep-test-browser-1" || a.Name == "bazel-bep-test-x86_64-2"
 	})
 	report := t.TempDir()
-	if err := writeReport(legs, meta, report); err != nil {
+	if err := writeLegsReport(legs, meta, report); err != nil {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
@@ -435,7 +435,7 @@ func TestAnalyzeRefusesACollectionThatIsNoReadingOfItsNewInterval(t *testing.T) 
 	// A whole, valid collection of the day before is no collection of this reading's cutoff.
 	legs, meta := legsFixture(t)
 	report, yesterday := t.TempDir(), t.TempDir()
-	if err := writeReport(legs, meta, report); err != nil {
+	if err := writeLegsReport(legs, meta, report); err != nil {
 		t.Fatal(err)
 	}
 	if err := assemble(cutoff.Add(-24*time.Hour), repo, []string{onMain}, []publishedReport{{dir: report, published: cutoff.Add(-25 * time.Hour)}}, yesterday); err != nil {
