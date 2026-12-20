@@ -141,14 +141,28 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 // so a pass the connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own
 // refusal.
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
+	c.keepPassRetiring(cfg, buckets, false)
+}
+
+// keepPassRetiring is keepPass, which with retire also deletes the lower generations' retention
+// durables this build's covers (HoldRetention's pass, a start's step).
+func (c *Client) keepPassRetiring(cfg *nats.StreamConfig, buckets []string, retire bool) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
 	js := c.JS()
 	var restored []string
 	if err == nil {
+		// The retention durable comes before the stream's write, so a write that adds subjects to a
+		// stream that runs interest retention lands with a durable already covering them.
+		if err := c.keeperStep(ctx, func(ctx context.Context) error {
+			return c.createRetentionDurableFirst(ctx, js, cfg)
+		}); err != nil && !c.stopped() {
+			c.log().Warn("envoy nats retention durable not created before the keeper's stream pass", slog.String("name", c.name),
+				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+		}
 		err = c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			restored, err = keepStream(ctx, c.log(), js, cfg, defaultsAnUnsetCap)
+			restored, err = keepStream(c.withRetentionConfirmed(ctx), c.log(), js, cfg, defaultsAnUnsetCap)
 			return err
 		})
 	}
@@ -159,6 +173,15 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 		c.log().Warn("envoy nats keeper could not restore the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("error", err.Error()))
 	case len(restored) > 0:
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
+	}
+	if err == nil {
+		err = c.keeperStep(ctx, func(ctx context.Context) error {
+			return c.holdRetention(ctx, js, cfg, retire)
+		})
+		if err != nil && !c.stopped() {
+			c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
+				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+		}
 	}
 	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
 }
@@ -360,7 +383,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	if err != nil {
 		return nil, err
 	}
-	if newerBuild(info) {
+	if newerBuild(info) || leftToTheRetentionDurable(ctx, info) {
 		return nil, nil
 	}
 	kept := keptStream(info, cfg, defaultsAnUnsetCap)
@@ -371,7 +394,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 		return nil, err
 	}
 	keep := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) || roleLanesLeftToAStart(current) != nil {
+		if newerBuild(current) || leftToTheRetentionDurable(ctx, current) || roleLanesLeftToAStart(current) != nil {
 			return nats.StreamConfig{}, false
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
@@ -383,7 +406,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	switch {
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
-	case update.declined && !newerBuild(update.from):
+	case update.declined && !newerBuild(update.from) && !leftToTheRetentionDurable(ctx, update.from):
 		return nil, roleLanesLeftToAStart(update.from)
 	case update.declined:
 		return nil, nil

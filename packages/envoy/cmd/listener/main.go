@@ -1293,6 +1293,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithReplicas(cfg.NATSReplicas),
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
+		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
@@ -2316,9 +2317,13 @@ func main() {
 	}
 	// ClickHouse's durable is created once here, by a listener whose user holds the session
 	// consumers' calls, as its consumer-grant answer reads (ensureClickHouseDurable): not by the
-	// listener beside envoy-dispatch, an edge listener or a host's.
+	// listener beside envoy-dispatch, an edge listener or a host's. The same listener, and only it,
+	// holds the stream's retention durable and makes the switch to interest retention that
+	// ENVOY_NOTIFICATIONS_RETENTION asks for (bus.Client.HoldRetention).
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
+	if ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client) {
+		client.HoldRetention()
+	}
 	durableCancel()
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
