@@ -273,6 +273,10 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return map[string]any{"name": name, "source": source, "github": block}
 	}
 	proofs := []string{githubOwner + "/proofs"}
+	// A release is served the token the broker holds for its scope (requests/scope_tokens.go), and
+	// both App secrets hold one value, so on proofs alone the automatic grant would be served the
+	// token the approved grant's release minted and would make no mint for its row to count.
+	automatic := []string{githubOwner + "/proofs", githubOwner + "/automatic"}
 	profilesFile, err := writeJSONFile(o.dir, "profiles.json", map[string]any{
 		"kinds": []map[string]any{
 			{"name": "github", "hosts": []string{githubHost}, "ways": []string{"mint"},
@@ -283,7 +287,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		"profiles": []map[string]any{
 			profile("GITHUB_READ", "REVOCATION_APP_PROXIED", nil),
 			profile("REVOCATION_APP_FIRST_USE", "REVOCATION_APP_PROXIED", nil),
-			profile("REVOCATION_APP_AUTOMATIC", "REVOCATION_APP_PROXIED", proofs),
+			profile("REVOCATION_APP_AUTOMATIC", "REVOCATION_APP_PROXIED", automatic),
 			profile("REVOCATION_APP_APPROVED", "REVOCATION_APP_HUMAN", proofs),
 		},
 	})
