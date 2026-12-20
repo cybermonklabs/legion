@@ -595,11 +595,12 @@ export function assess(
   expected: Baseline,
   modeIds: ReadonlySet<string>,
   baseline: boolean,
-  olderWeb: boolean
+  olderWeb: boolean,
+  compactions: ReadonlySet<string> = new Set()
 ): Result {
   const { row, hook, tool, body } = selected;
   if (!row && !hook) {
-    return { count: 0, index: -1, source: false, wireKeys: [], transport: false };
+    return { count: 0, index: -1, source: false, wireKeys: [], transport: false, rows: [] };
   }
   const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
   const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
@@ -630,14 +631,17 @@ export function assess(
   // and so does any web for a baseline's older plugins, which send no picture.
   const picturesDrawn = !baseline && !olderWeb;
   const drawnPart = (part: string) => !picturesDrawn || part !== PICTURE_PLACEHOLDER;
-  // A compaction's summary can quote any earlier row's words, and its row is no case's but its own.
+  // A compaction's summary can quote any earlier row's words, and its row is no case's but its own:
+  // a head plugin's frame names its kind, and an older plugin's row is the one `main` drew as its
+  // compaction case's own (`mainCompactions`).
   const summaries = new Set(
-    [...frames.messages.values()].flatMap(({ message: value }) => {
-      const message = fields(value);
-      return message.eventKind === "compaction" && message.id !== nativeId
-        ? [text(message.id)]
-        : [];
-    })
+    [
+      ...[...frames.messages.values()].flatMap(({ message: value }) => {
+        const message = fields(value);
+        return message.eventKind === "compaction" ? [text(message.id)] : [];
+      }),
+      ...compactions,
+    ].filter((id) => id !== nativeId)
   );
   // Still refuse the old generic heading in the baseline, even under a different row ID.
   const oldAttachmentLabel =
@@ -954,28 +958,51 @@ export function assess(
         ...(tool && { card: dom.tools[slot] }),
       })
     : undefined;
-  // The row's words as drawn and its frame's, which a run judged against another run's drawing
-  // of the same case compares (`referenceProblems`): an event row's are its source and body.
-  const shownWords =
-    dom?.testId === eventRow ? [dom.event.source ?? "", dom.event.body ?? ""] : dom?.text;
-  let words: Result["words"];
-  if (shownWords !== undefined && wire) {
-    const drawn = normalize(shownWords.join(" "));
-    const frameWords = wireText.join("\n");
-    words = {
-      frame: digest(frameWords),
-      drawn: digest(drawn),
-      own: drawn === normalize(frameWords),
-    };
+  // Each row taken for the case, which a run judged against another run's drawing pairs with that
+  // run's row of the same order (`referenceProblems`). An event row's words are its source and
+  // body, read against the row's own frame, or against the case's frame where it has one row. A
+  // row's place counts only the rows above it that are no Send's: a Send stands at its journal
+  // place, which can differ from `main`'s, and so moves no other row's place.
+  const places: number[] = [];
+  let place = 0;
+  for (const shown of rows) {
+    places.push(place);
+    if (!dispatchKey(shown).startsWith("dispatch:")) place++;
   }
+  const drawnRows = matchesDom.flatMap((at): DrawnRow[] => {
+    const shown = rows[at];
+    if (shown === undefined) return [];
+    const said =
+      shown.testId === eventRow ? [shown.event.source ?? "", shown.event.body ?? ""] : shown.text;
+    const drawn = normalize(said.join(" "));
+    const own = frames.messages.get(shown.id) ?? (matchesDom.length === 1 ? wire : undefined);
+    const frameWords = own && asText(blocks(fields(own.message).parts)).join("\n");
+    return [
+      {
+        index: at,
+        place: places[at],
+        style: shown.testId,
+        source: shown.event.source,
+        native: shown.id === nativeId,
+        words:
+          frameWords === undefined
+            ? { drawn: digest(drawn) }
+            : {
+                drawn: digest(drawn),
+                frame: digest(frameWords),
+                own: drawn === normalize(frameWords),
+              },
+      },
+    ];
+  });
   return {
     count: matchesDom.length,
     index,
     source,
     wireKeys: [...ids].sort(),
     transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
-    ...(dom && { domId: dom.id, dispatchKey: dispatchKey(dom), style: dom.testId }),
-    ...(words && { words }),
+    rows: drawnRows,
+    ...(dom && { domId: dom.id, dispatchKey: dispatchKey(dom) }),
     ...((check.foldLong || check.foldInitially) &&
       dom && {
         bodyLength: dom.event.body?.length ?? 0,
@@ -987,7 +1014,7 @@ export function assess(
   };
 }
 
-type Result = {
+export type Result = {
   count: number;
   index: number;
   source: boolean;
@@ -998,18 +1025,36 @@ type Result = {
   bodyLength?: number;
   openedFromFolded?: boolean;
   domDigest?: string;
-  /** The drawn row's `data-testid`: the style it is drawn in. */
-  style?: string;
-  /**
-   * Digests of the words of the frame the row is drawn from (`frame`) and of the row's words as
-   * drawn, whitespace aside (`drawn`), and whether those are the frame's words (`own`).
-   */
-  words?: { frame: string; drawn: string; own: boolean };
+  /** Each row taken for the case, in the order the page draws them. */
+  rows: DrawnRow[];
   /** Why the rows drawn of the case's carriers (`Check.carriers`) fail it, by `carrierProblems`. */
   carried?: string[];
   /** For a picture case on the head, whether its row drew each picture's bytes. */
   pictureDrawn?: boolean;
 };
+
+/**
+ * One row taken for a case: its index among the drawn rows, its place among those that are no
+ * Send's (`place`), the style it is drawn in (its `data-testid`), the source heading an event row
+ * names, whether it is the case's own native row, and digests of its words as drawn, whitespace
+ * aside (`drawn`), and of its frame's words (`frame`), with whether those are the frame's words
+ * (`own`), where the observation holds that frame.
+ */
+export type DrawnRow = {
+  index: number;
+  place: number;
+  style: string;
+  source: string | null;
+  native: boolean;
+  words: { drawn: string; frame?: string; own?: boolean };
+};
+
+/** The source headings an older plugin's compaction row names, Claude Code's and Oh My Pi's: the
+ *  model writes its summary anew each run. */
+const compactionHeadings: readonly string[] = [
+  "Claude Code compaction:",
+  "Oh My Pi compaction summary:",
+];
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
   return {
@@ -1120,17 +1165,21 @@ export function problems(observed: Result, expected: Baseline): string[] {
 /**
  * What differs between a case as the head's web drew it (`observed`) and as `main`'s own web drew
  * that case of the same plugins (`recorded`, from a `MainReference`). A case `main` drew must be
- * drawn once, in `main`'s style, with its words: the same drawn words where the frame's words are
- * the same in both runs, else the frame's own words wherever `main` drew those. Where `main`'s row
- * passed the case's own check, the head's must too. A case `main` drew no row of must have none,
- * and no frame where `main`'s stack carried none. A row that is not the person's and that the
- * head's web draws as an event row on purpose (`restyled`) is judged by that event check alone. A
- * model's words (`modelWords`) change from run to run, so only equal frames compare them.
+ * drawn as many times as `main` drew it, each row paired with `main`'s row of the same order: at
+ * its place (`placed`, all but a Send, which stands at its journal place), in its style, under its
+ * source heading, with its words. Words compare across the runs only where both frames hold the
+ * same words; where they differ, a row must hold its own frame's words wherever `main`'s row held
+ * its own, except a model's (`modelWords`). A compaction's summary, which
+ * `main`'s row names by its heading, is not compared at all. Where `main`'s row passed the case's
+ * own check, the head's must too. A case `main` drew no row of must have none, and no frame where
+ * `main`'s stack carried none. A row that is not the person's and that the head's web draws as an
+ * event row on purpose (`restyled`) keeps its count and place and is judged by that event check
+ * alone.
  */
 export function referenceProblems(
   observed: Result,
   recorded: Result,
-  { restyled, modelWords }: { restyled: boolean; modelWords: boolean }
+  { restyled, modelWords, placed }: { restyled: boolean; modelWords: boolean; placed: boolean }
 ): string[] {
   const failures: string[] = [];
   if (recorded.count === 0) {
@@ -1143,57 +1192,115 @@ export function referenceProblems(
     return failures;
   }
   if (!observed.transport) failures.push("no matching frame");
-  if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
-  if (observed.wireKeys.length > 1) failures.push("duplicate wire identities");
-  if (observed.count === 0) return failures;
-  if (restyled) {
-    if (!observed.source) failures.push("wrong frame shape, source or rendered content");
-    return failures;
+  if (observed.count !== recorded.count) {
+    failures.push(
+      `${observed.count} matching rendered rows, where main's web draws ${recorded.count}`
+    );
   }
-  if (recorded.source && !observed.source) {
+  // Other events can share a case's heading, each under its own identity, as `main` drew them.
+  if (observed.wireKeys.length > Math.max(1, recorded.wireKeys.length)) {
+    failures.push("duplicate wire identities");
+  }
+  if (observed.count === 0) return failures;
+  if (restyled ? !observed.source : recorded.source && !observed.source) {
     failures.push("wrong frame shape, source or rendered content");
   }
-  if (observed.style !== recorded.style) {
-    failures.push(`drawn as ${observed.style}, where main's web draws ${recorded.style}`);
-  }
-  const [mine, main] = [observed.words, recorded.words];
-  if (
-    mine !== undefined &&
-    main !== undefined &&
-    (mine.frame === main.frame ? mine.drawn !== main.drawn : !modelWords && mine.own !== main.own)
-  ) {
-    failures.push("drawn in other words than main's web draws");
+  for (const [at, mine] of observed.rows.entries()) {
+    const main = recorded.rows[at];
+    if (main === undefined) break;
+    const which = recorded.count > 1 ? `row ${at + 1} of ${recorded.count}: ` : "";
+    if (placed && mine.place !== main.place) {
+      failures.push(`${which}drawn at ${mine.place}, where main's web draws it at ${main.place}`);
+    }
+    if (restyled) continue;
+    if (mine.style !== main.style) {
+      failures.push(`${which}drawn as ${mine.style}, where main's web draws ${main.style}`);
+    }
+    if (mine.source !== main.source) {
+      failures.push(
+        `${which}drawn under ${mine.source ?? "no source heading"}, where main's web draws it under ${main.source ?? "none"}`
+      );
+    }
+    const compaction = main.source !== null && compactionHeadings.includes(main.source);
+    if (!compaction && otherWords(mine.words, main.words, modelWords)) {
+      failures.push(`${which}drawn in other words than main's web draws`);
+    }
   }
   return failures;
 }
 
 /**
+ * Whether a row's words (`mine`) differ from those of `main`'s row of the same order: its drawn
+ * words where both frames hold the same words, else whether it holds its own frame's words, which
+ * a model's words (`modelWords`) need not. A row whose frame its observation does not hold, as one
+ * the opening replay drew before the live frames began, is compared where the reload's replay
+ * holds it.
+ */
+function otherWords(
+  mine: DrawnRow["words"],
+  main: DrawnRow["words"],
+  modelWords: boolean
+): boolean {
+  if (mine.frame === undefined || main.frame === undefined) return false;
+  return mine.frame === main.frame
+    ? mine.drawn !== main.drawn
+    : !modelWords && mine.own !== main.own;
+}
+
+/**
  * A case's observation (`Result`) as a report holds it, or undefined where the report holds none,
- * or holds a drawn row without the style it was drawn in.
+ * or holds it without each row taken for the case.
  */
 function recordedResult(value: unknown): Result | undefined {
-  const { count, index, source, transport, wireKeys, style, words } = fields(value);
+  const { count, index, source, transport, wireKeys, rows } = fields(value);
   if (
     typeof count !== "number" ||
     typeof index !== "number" ||
     typeof source !== "boolean" ||
     typeof transport !== "boolean" ||
     !Array.isArray(wireKeys) ||
-    (count > 0 && typeof style !== "string")
+    !Array.isArray(rows)
   ) {
     return undefined;
   }
-  const recorded: Result = { count, index, source, transport, wireKeys: wireKeys.map(text) };
-  if (typeof style === "string") recorded.style = style;
-  const { frame, drawn, own } = fields(words);
-  if (typeof frame === "string" && typeof drawn === "string" && typeof own === "boolean") {
-    recorded.words = { frame, drawn, own };
-  }
-  return recorded;
+  const drawn = rows.flatMap(recordedRow);
+  if (drawn.length !== count || rows.length !== count) return undefined;
+  return { count, index, source, transport, wireKeys: wireKeys.map(text), rows: drawn };
 }
 
-/** One case of a `MainReference`: what `main`'s web drew of it live and after the reload. */
-type ReferenceCase = { beforeReload: Result; afterReload: Result };
+/** A row taken for a case (`DrawnRow`) as a report holds it, or none where it holds less. */
+function recordedRow(value: unknown): DrawnRow[] {
+  const { index, place, style, source, native, words } = fields(value);
+  const { drawn, frame, own } = fields(words);
+  if (
+    typeof index !== "number" ||
+    typeof place !== "number" ||
+    typeof style !== "string" ||
+    typeof native !== "boolean" ||
+    typeof drawn !== "string"
+  ) {
+    return [];
+  }
+  if (source !== null && typeof source !== "string") return [];
+  return [
+    {
+      index,
+      place,
+      style,
+      source: typeof source === "string" ? source : null,
+      native,
+      words: {
+        drawn,
+        ...(typeof frame === "string" && { frame }),
+        ...(typeof own === "boolean" && { own }),
+      },
+    },
+  ];
+}
+
+/** One case of a `MainReference`: what `main`'s web drew of it live and after the reload, and, for
+ *  a post-mode case, how many display-only mode records its journal kept (`displayRecordsWanted`). */
+export type ReferenceCase = { beforeReload: Result; afterReload: Result; displayRecords?: number };
 
 /**
  * `main`'s own drawing of one revision's plugins (`revision`), read from the report of a
@@ -1221,6 +1328,15 @@ export class MainReference {
     for (const item of blocks(recorded.cases)) {
       // A report a phase adds after its cases observes no case.
       if (item.witness === undefined && item.beforeReload === undefined) continue;
+      // An observation recorded without each row `main` drew of it, as an older checker records
+      // one, cannot judge a run row by row, so the run refuses the report before its stack starts.
+      for (const observed of [item.beforeReload, item.afterReload]) {
+        if (observed !== undefined && recordedResult(observed) === undefined) {
+          throw new Error(
+            `${path} records ${text(item.phase)} / ${text(item.kind)} without each row main drew of it: record the reference with this checkout`
+          );
+        }
+      }
       const key = JSON.stringify([text(item.phase), text(item.kind), text(item.operation)]);
       const items = this.cases.get(key);
       if (items) items.push(item);
@@ -1242,7 +1358,13 @@ export class MainReference {
     if (item.witness === undefined || !beforeReload || !afterReload) {
       return "the reference run did not record main's drawing of this case";
     }
-    return { beforeReload, afterReload };
+    const hook = fields(item.hook);
+    return {
+      beforeReload,
+      afterReload,
+      ...(hook.kind === "post-mode context hook" &&
+        Array.isArray(hook.displayRecordIds) && { displayRecords: hook.displayRecordIds.length }),
+    };
   }
 
   /** How many of the report's cases no case of this run took. */
@@ -1253,6 +1375,74 @@ export class MainReference {
     }
     return left;
   }
+}
+
+/**
+ * How many display-only mode records a post-mode case's journal must keep: as many as `main`'s own
+ * run of the same plugins kept, where a reference records that (`record`), else none for a
+ * baseline's older plugins and three for the head's.
+ */
+export function displayRecordsWanted(
+  baseline: boolean,
+  record: ReferenceCase | string | undefined
+): number {
+  if (typeof record === "object" && record.displayRecords !== undefined) {
+    return record.displayRecords;
+  }
+  return baseline ? 0 : 3;
+}
+
+/**
+ * The rows no case but its own takes (`assess`'s `compactions`): the own row of each case, by the
+ * id this run gives it (`ids`, by case), where `main` drew that case's own row under a compaction's
+ * heading (`recorded`). Only `main`'s recorded row names a compaction, never a row of this run, and
+ * any other row of this run that quotes a case's words still counts there.
+ */
+export function mainCompactions(
+  ids: readonly (string | undefined)[],
+  recorded: readonly (ReferenceCase | string | undefined)[]
+): Set<string> {
+  return new Set(
+    ids.flatMap((id, index) => {
+      const record = recorded[index];
+      if (id === undefined || typeof record !== "object") return [];
+      const compaction = [record.beforeReload, record.afterReload].some(({ rows }) =>
+        rows.some(
+          ({ native, source }) => native && source !== null && compactionHeadings.includes(source)
+        )
+      );
+      return compaction ? [id] : [];
+    })
+  );
+}
+
+/**
+ * The ids of the journal rows whose words no frame or drawn row may show (`checkPhase`'s exposure
+ * guard): each tool's output and, on a baseline judged by its own expectations, each slash
+ * command's output, which that baseline's older plugins draw nothing of. The head draws a
+ * command's words, checked as a `Claude Code command output` case of their own, and so does a
+ * baseline judged against `main`'s own drawing (`referenced`), wherever `main` draws them.
+ */
+export function excludedRowIds(
+  rows: readonly TranscriptRow[],
+  baseline: boolean,
+  referenced: boolean
+): Set<string> {
+  const commandOutput = baseline && !referenced;
+  return new Set(
+    rows.flatMap((row) => {
+      const id = text(row.uuid) || text(row.id);
+      if (!id) return [];
+      const message = fields(row.message);
+      const parts = blocks(message.content);
+      const toolOutput =
+        message.role === "toolResult" ||
+        (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
+      const terminal =
+        commandOutput && /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
+      return toolOutput || terminal ? [id] : [];
+    })
+  );
 }
 
 /**
@@ -1874,6 +2064,10 @@ export async function checkPhase({
   // That drawing of each case, taken in the order the cases come, or why the reference has none.
   const recorded: (ReferenceCase | string | undefined)[] =
     reference === undefined ? [] : cases.map((check) => reference.take(phase, check));
+  // A case `main` drew stands where `main`'s rows stand, which `referenceProblems` judges row by row
+  // in each observation; a Send stands at its journal place, as at the head.
+  const placedByMain = (index: number) =>
+    typeof recorded[index] === "object" && cases[index]?.dispatch === undefined;
   let selected: Selected[] = [];
   let excludedIds = new Set<string>();
   let journalRows: TranscriptRow[] = [];
@@ -1883,22 +2077,7 @@ export async function checkPhase({
       async () => {
         const rows = scope(await journal.read());
         journalRows = rows;
-        excludedIds = new Set(
-          rows.flatMap((row) => {
-            const id = text(row.uuid) || text(row.id);
-            if (!id) return [];
-            const message = fields(row.message);
-            const parts = blocks(message.content);
-            const toolOutput =
-              message.role === "toolResult" ||
-              (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
-            // The baseline draws nothing of a slash command's output. The head draws its words,
-            // checked as a `Claude Code command output` case of their own.
-            const terminal =
-              baseline && /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
-            return toolOutput || terminal ? [id] : [];
-          })
-        );
+        excludedIds = excludedRowIds(rows, baseline, reference !== undefined);
         selected = await Promise.all(
           cases.map(async (check) => {
             const row = check.select?.(rows);
@@ -1949,6 +2128,13 @@ export async function checkPhase({
         ? [[text(row.uuid), attachment] as const]
         : []
     )
+  );
+  const compactions = mainCompactions(
+    cases.map((check, index) => {
+      const row = selected[index]?.row;
+      return typeof check.id === "string" ? check.id : row && check.id?.(row);
+    }),
+    recorded
   );
   const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
     found !== undefined &&
@@ -2043,6 +2229,7 @@ export async function checkPhase({
     return referenceProblems(result, record[when], {
       restyled: check !== undefined && drawnAsEvent(check, baseline, olderWeb),
       modelWords: check?.role === "assistant" || check?.tool !== undefined,
+      placed: check?.dispatch === undefined,
     });
   };
   const inspect = async (
@@ -2094,7 +2281,8 @@ export async function checkPhase({
               wanted[index] ?? "shown",
               modeIds,
               baseline,
-              olderWeb
+              olderWeb,
+              compactions
             )
           );
           // The section notice must be absent everywhere. The other input guards still
@@ -2285,7 +2473,7 @@ export async function checkPhase({
       }
       const ids = hook.displayRecordIds;
       if (
-        ids.length !== (baseline ? 0 : 3) ||
+        ids.length !== displayRecordsWanted(baseline, record) ||
         ids.includes("") ||
         new Set(ids).size !== ids.length ||
         hook.modelJournalEntries !== 0
@@ -2345,6 +2533,7 @@ export async function checkPhase({
         if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
       }
       if (
+        !placedByMain(index) &&
         before &&
         after &&
         (before.dispatchKey !== after.dispatchKey ||
@@ -2411,11 +2600,17 @@ export async function checkPhase({
     ["before reload", "beforeReload", live.results],
     ["after reload", "afterReload", replay?.results ?? []],
   ] as const) {
-    // A web that keeps its own place for a Send (`sendPlacement`) gives the Sends no place here.
-    const orderable = observed.map((result, index) =>
-      sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 }
-    );
+    // A web that keeps its own place for a Send (`sendPlacement`) gives the Sends no place here. A
+    // case `main` drew stands where `main`'s rows stand (`placedByMain`), so here it stands at its
+    // own row alone, against which a Send keeps its journal place.
+    const orderable = observed.map((result, index) => {
+      if (placedByMain(index)) {
+        return { ...result, index: result.rows.find(({ native }) => native)?.index ?? -1 };
+      }
+      return sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 };
+    });
     for (const { previous, current } of journalOrderInversions(withIds, orderable)) {
+      if (placedByMain(previous.index) && placedByMain(current.index)) continue;
       const report = reports[current.index];
       const against = cases[previous.index]?.kind;
       // The baseline's known ordering defect is this case's witness; the head still fails it.

@@ -645,7 +645,19 @@ It also checks multiline DOM whitespace against exact raw frame words, and bound
 `Against main's drawing, a case is drawn once in main's style and words` judges a bridge prompt on the head's web, under another run's id, against `main`'s drawing of it, and refuses it lost, drawn twice, in other words, in another style, and drawn or sent where `main` drew none.
 It also requires a task notification whose words differ between the runs to show its own frame's words, as `main`'s row shows its own.
 `Against main's drawing, a row not the person's may be an event row` takes an old plugin's Envoy card drawn as an event row where the head's web restyles it on purpose, and refuses the person's row there and the event row where no decided change restyles it.
-`A reference of another run, or one lacking a case, is refused` takes recorded cases by phase, kind and operation in their order, and refuses a missing case, a drawn row recorded without its style, and a report that is no `--baseline --older-dispatch` run, names no plugins revision or records no case.
+`A reference of another run, one lacking a case, or one without each row main drew, is refused` takes recorded cases by phase, kind and operation in their order, and a post-mode case with the display-only mode records `main`'s run kept.
+It refuses a missing case, a case recorded with no drawing of it, and a report that is no `--baseline --older-dispatch` run, names no plugins revision, records no case, or records an observation without each row `main` drew, with a row that lacks its style, or with no row for a row it counts.
+`A post-mode case's journal keeps as many display-only mode records as main's own run kept, where a reference records them` (`displayRecordsWanted`) wants the reference's count, and without one none on a baseline and three on the head.
+`live-conversation.ts refuses a reference without each row main drew before its stack starts, judging no case` runs the driver on an older checker's report and requires exit 2, the refusal naming the case, no verdict and nothing written beside the report.
+`Against main's drawing, the rows main drew of a case's heading are drawn as main draws them, row by row` judges an old plugin's hidden Envoy card, whose omission guard also takes the runtime's notice of the same heading, in both runs.
+It refuses one of `main`'s rows dropped, one more row drawn, a row moved, reworded or under another heading, and a frame identity beyond `main`'s, there and where `main` carried one.
+`Against main's drawing, a compaction's row is its own case's alone, paired there by count and place but not by the words the model wrote` (`mainCompactions`) names the compaction from `main`'s own row of the compaction's case, never from a second row `main` drew of another case.
+It keeps that row out of the bridge prompt's case though its summary quotes the prompt, still counts another row that quotes it, and passes the compaction's row in other words; it refuses that row dropped or moved, and a prompt row that only starts with the compaction's heading in other words.
+`Against main's drawing, each row's words are read against its own frame, so rows whose words differ between the runs only by a kernel's id pass` passes Oh My Pi's eval state rows live, where the runtime's row has no frame yet, and after the reload, and refuses that row drawn without its frame's words.
+`Against main's drawing, a case stands where main's rows stand and keeps across the reload what main's rows kept, out of journal order as main drew them` runs `checkPhase` on two Claude Code event cases drawn out of journal order, one of them live without the frame of a row the opening replay drew, and requires no failure.
+`Against main's drawing, a slash command's output that main draws is no excluded fixture data` (`excludedRowIds`) runs `checkPhase` on `/compact`'s output drawn as `main` draws it and requires no guarded-content report.
+`Against main's drawing, a Send stands at its journal place, as at the head, wherever main drew it, and is held to that place against each case's own row` passes the Send at its journal place where `main` drew it above the rows written before it, though another row of a later case's heading stands above the Send, and refuses the Send at `main`'s place.
+`Against main's drawing, a post-mode case's journal keeps as many display-only mode records as main's run kept` runs `checkPhase` on a post-mode case whose journal kept the three records `main`'s run kept and requires no failure.
 `On main's web, a head event is drawn once under its id, heading first` takes a compaction summary whose words that web renders as markdown, and refuses it drawn twice, its frame or its row under another id, and a first line that is not the heading alone.
 `Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers` passes a 200, a 101 and unrelated warnings, and refuses a 409, a 400, a 503, an error and a warning about a frame.
 `The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them` (`oldPluginRefusals`) refuses a 409 that Dispatch logs at INFO in the head run, even the probe's, and in the reference run excuses as many of its session's history 409s as the page saw the probe answered 409, and none where a page error, a probe answered 500, a failed probe or no probe answer stands beside them.
@@ -873,7 +885,9 @@ Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|
 Step 1 runs `main`'s plugins against this checkout's Dispatch and web app, and judges each case against `main`'s own drawing of the same plugins.
 That drawing comes from a reference run: `--baseline --older-dispatch` with the same `--plugins-from`, on `main`'s Dispatch and web app.
 Its exit status is that of the baseline control, and its `report.json` records `main`'s drawing whatever that status.
-The report holds `olderDispatch`, the plugins' revision and, for each case and observation, the style the row is drawn in (`style`) and digests of its frame's words and of its drawn words, with whether those are the frame's (`words`).
+The report holds `olderDispatch`, the plugins' revision and, for each case and observation, each row the case takes, in the order the page draws them (`rows`).
+Each row records its index among the drawn rows, its place among those that are no Send's (`place`), the style it is drawn in (`style`), the source heading an event row names (`source`), whether it is the case's own native row (`native`), and digests of its drawn words and of its own frame's words, with whether those are the frame's (`words`).
+A post-mode case's record also keeps the display-only mode records its journal kept (`hook`).
 Step 1 names that report with `--main-reference` and draws on this checkout's web app:
 
 ```sh
@@ -885,20 +899,30 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --plugins
 ```
 
 Each case is joined to the reference's case of the same phase, kind and operation, in the order the cases come, never by a row's id, which differs from run to run.
-A case `main` drew must be drawn once, in `main`'s style, with its words.
-Where its frame holds the same words in both runs, the drawn words must be the same; elsewhere, they must be the frame's own wherever `main`'s were.
+A case the baseline expects missing takes every row of its source heading in both runs, so the other events of that heading are among its rows wherever `main` drew them.
+A case `main` drew must be drawn as many times as `main` drew it, and each of its rows is paired with `main`'s row of the same order: at the same place, in the same style, under the same source heading, with its words.
+A frame identity of the case beyond those `main`'s stack carried fails.
+Where both rows' frames hold the same words, the drawn words must be the same; elsewhere, each row must hold its own frame's words wherever `main`'s row held its own.
+A row whose frame an observation does not hold, as one the opening replay drew before the live frames began, is compared where the reload's replay holds it.
 Where `main`'s row passed the case's own check, this web app's row must pass it too.
 A model's words change from run to run, so a reply or a tool card is judged by its case's own check, and by its drawn words only where both frames hold the same words.
+A compaction's summary is a model's words too: a row paired with a row of `main`'s that names a compaction's heading is not compared on its words.
+That compaction's row is its own case's alone, so no other case takes it by the words its summary quotes.
+The run finds that row by the id its journal gives the compaction case's own row, where `main` drew that case's own row under a compaction's heading, never by a heading, style or words of its own rows, and any other row that quotes a case's words still counts there.
 A case `main` drew no row of must have none, and no frame where `main`'s stack carried none.
+A case `main` drew stands where `main`'s rows stand, so that pairing, live and after the reload, judges the order of its rows and their change across the reload.
 Two changes are this web app's on purpose:
 
-- A row that is not the person's and that this web app draws as an event row, as it does an old plugin's Oh My Pi Envoy card, is judged by this web app's own event check.
+- A row that is not the person's and that this web app draws as an event row, as it does an old plugin's Oh My Pi Envoy card, keeps `main`'s count and place and is judged by this web app's own event check.
 
 - A Send stands at the place its session took it, its journal place, as at the head, and keeps that place after a reload.
+  Its place is not paired with `main`'s, and it moves no other row's place; each case's own row holds it to its journal place.
 
 Any other difference from `main`'s drawing fails, and no baseline expectation decides a case.
-The run refuses, before the stack starts, a report that is no `--baseline --older-dispatch` run or names no plugins revision, and, once the stack names its plugins, a report of other plugins.
-A case the report lacks, or records without its style, fails, and so does a case of the report that the run did not make.
+So a post-mode case's journal must keep as many display-only mode records as `main`'s own run kept, and a slash command's output that `main` draws is a case of its own, not excluded fixture data.
+The run refuses, before the stack starts, a report that is no `--baseline --older-dispatch` run, names no plugins revision or records an observation without each row `main` drew of it, and, once the stack names its plugins, a report of other plugins.
+A refused report ends the run with exit 2 and the reason, and no case is judged and no verdict printed.
+A case the report lacks, or records with no drawing of it, fails, and so does a case of the report that the run did not make.
 The run prints `Conversation proof: drawn as main draws` and exits 0 when every case matches, and exits 2 otherwise.
 
 Step 2 runs this checkout's plugins against `main`'s Dispatch and web app, `--older-dispatch` without `--baseline`:

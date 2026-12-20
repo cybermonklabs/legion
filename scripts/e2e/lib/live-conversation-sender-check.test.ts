@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -29,6 +30,7 @@ import {
   type Check,
   checkPhase,
   dispatchLogRefusals,
+  displayRecordsWanted,
   drawnBelowReplay,
   drawnLines,
   earlierTurnsCases,
@@ -38,10 +40,12 @@ import {
   journalOrderInversions,
   literalTagsExposed,
   MainReference,
+  mainCompactions,
   misplacedAmongRows,
   noteWatchedRows,
   problems,
   type Report,
+  type Result,
   type RowWatch,
   referenceProblems,
   replayedRowIds,
@@ -1647,7 +1651,7 @@ function drawnFrom(
 // `main`'s plugins on its own web, the reference, and on the head's (c-old-clients step 1).
 const onMain = { baseline: true, olderWeb: true };
 const onHead = { baseline: true, olderWeb: false };
-const sameStyle = { restyled: false, modelWords: false };
+const sameStyle = { restyled: false, modelWords: false, placed: true };
 const otherWords = "drawn in other words than main's web draws";
 
 test("Against main's drawing, a case is drawn once in main's style and words", () => {
@@ -1675,8 +1679,8 @@ test("Against main's drawing, a case is drawn once in main's style and words", (
     return referenceProblems(observed, recorded, sameStyle);
   };
   expect(judge([own])).toEqual([]);
-  expect(judge([])).toContain("0 matching rendered rows, expected one");
-  expect(judge([own, own])).toContain("2 matching rendered rows, expected one");
+  expect(judge([])).toContain("0 matching rendered rows, where main's web draws 1");
+  expect(judge([own, own])).toContain("2 matching rendered rows, where main's web draws 1");
   // A row not the person's that neither decided change covers keeps main's words and style.
   expect(judge([row("u:run-b", prompt.slice(0, -7))])).toContain(otherWords);
   expect(judge([{ ...own, testId: "agent-message-other" }])).toContain(
@@ -1929,7 +1933,7 @@ test("Against main's drawing, a row not the person's may be an event row", () =>
   const recorded = drawnFrom(card, [sent], [asPerson], { ...onMain, body: [words] });
   const judge = (drawn: Row, restyled: boolean) => {
     const observed = drawnFrom(card, [sent], [drawn], { ...onHead, body: [words] });
-    return referenceProblems(observed, recorded, { restyled, modelWords: false });
+    return referenceProblems(observed, recorded, { restyled, modelWords: false, placed: true });
   };
   // The head's web draws the old plugin's card as an event row naming its sender on purpose, and
   // that web's own event check judges the row.
@@ -1941,7 +1945,7 @@ test("Against main's drawing, a row not the person's may be an event row", () =>
   );
 });
 
-test("A reference of another run, or one lacking a case, is refused", () => {
+test("A reference of another run, one lacking a case, or one without each row main drew, is refused", () => {
   const revision = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
   const path = "/evidence/live-conv.reference/report.json";
   const phase = "Claude Code native inputs";
@@ -1951,18 +1955,30 @@ test("A reference of another run, or one lacking a case, is refused", () => {
     source: true,
     transport: true,
     wireKeys: ["u:run-a"],
-    style: "agent-message-user",
-    words: { frame: "frame-digest", drawn: "drawn-digest", own: true },
+    rows: [
+      {
+        index: 3,
+        place: 3,
+        style: "agent-message-user",
+        source: null,
+        native: true,
+        words: { drawn: "drawn-digest", frame: "frame-digest", own: true },
+      },
+    ],
   };
   const bridge = { kind: "bridge RPC prompt", operation: "Claude Code foreground Bash" };
   const tool = { kind: "tool call", operation: bridge.operation };
-  const recordedCase = (kind: string, observed: Fields) => ({
+  const postMode = {
+    kind: "post-mode user input",
+    operation: "Pi prompt with both native modes off",
+  };
+  const recordedCase = (kind: string, observed: Fields, operation = bridge.operation) => ({
     afterReload: observed,
     baseline: "wrong source",
     beforeReload: observed,
     failures: [],
     kind,
-    operation: bridge.operation,
+    operation,
     phase,
     witness: { kind: "journal", line: 4, type: "user" },
   });
@@ -1970,8 +1986,16 @@ test("A reference of another run, or one lacking a case, is refused", () => {
     cases: [
       recordedCase(bridge.kind, drawn),
       recordedCase(bridge.kind, drawn),
-      // A drawn row without the style it was drawn in, as a report from before that record.
-      recordedCase(tool.kind, { ...drawn, style: undefined }),
+      // A case that failed before its reload records no drawing of it then.
+      { ...recordedCase(tool.kind, drawn), afterReload: undefined },
+      {
+        ...recordedCase(postMode.kind, drawn, postMode.operation),
+        hook: {
+          kind: "post-mode context hook",
+          displayRecordIds: ["vibe-1", "vibe-2", "prewalk-1"],
+          modelJournalEntries: 0,
+        },
+      },
       // A report the phase adds after its cases is no case.
       {
         baseline: "shown",
@@ -1990,13 +2014,19 @@ test("A reference of another run, or one lacking a case, is refused", () => {
   expect(reference.revision).toBe(revision);
   // Each case of a phase is taken by its kind and operation, in the order the cases come.
   expect(reference.take(phase, bridge)).toEqual({ beforeReload: drawn, afterReload: drawn });
-  expect(reference.untaken()).toBe(2);
+  expect(reference.untaken()).toBe(3);
   expect(reference.take(phase, bridge)).toEqual({ beforeReload: drawn, afterReload: drawn });
   expect(reference.take(phase, bridge)).toBe(noCase);
   expect(reference.take("Oh My Pi native inputs", bridge)).toBe(noCase);
   expect(reference.take(phase, tool)).toBe(
     "the reference run did not record main's drawing of this case"
   );
+  // A post-mode case keeps how many display-only mode records main's run kept.
+  expect(reference.take(phase, postMode)).toEqual({
+    beforeReload: drawn,
+    afterReload: drawn,
+    displayRecords: 3,
+  });
   expect(reference.untaken()).toBe(0);
 
   const refused = (changed: Fields) => () => new MainReference(path, changed);
@@ -2006,7 +2036,582 @@ test("A reference of another run, or one lacking a case, is refused", () => {
   const unbuilt = { ...report, plugins: "this checkout (12e3d298 plus the working copy)" };
   expect(refused(unbuilt)).toThrow(`${path} names no revision its plugins were built from`);
   expect(refused({ ...report, cases: [] })).toThrow(`${path} records no case`);
+  // An observation without each row main drew, as an older checker recorded one, stops the run
+  // before it judges any case, whatever other case the report holds.
+  const rowless = `${path} records ${phase} / ${bridge.kind} without each row main drew of it`;
+  const { rows: _, ...older } = drawn;
+  expect(
+    refused({ ...report, cases: [...report.cases, recordedCase(bridge.kind, older)] })
+  ).toThrow(rowless);
+  const unstyled = { ...drawn, rows: [{ ...drawn.rows[0], style: undefined }] };
+  expect(refused({ ...report, cases: [recordedCase(bridge.kind, unstyled)] })).toThrow(rowless);
+  expect(
+    refused({ ...report, cases: [recordedCase(bridge.kind, { ...drawn, rows: [] })] })
+  ).toThrow(rowless);
 });
+
+test("A post-mode case's journal keeps as many display-only mode records as main's own run kept, where a reference records them", () => {
+  const drawn = { count: 0, index: -1, source: false, transport: false, wireKeys: [], rows: [] };
+  const recorded = { beforeReload: drawn, afterReload: drawn, displayRecords: 3 };
+  expect(displayRecordsWanted(true, undefined)).toBe(0);
+  expect(displayRecordsWanted(false, undefined)).toBe(3);
+  expect(displayRecordsWanted(true, recorded)).toBe(3);
+  expect(displayRecordsWanted(true, { ...recorded, displayRecords: 0 })).toBe(0);
+  // A reference without such a record leaves the baseline's own expectation.
+  expect(displayRecordsWanted(true, { beforeReload: drawn, afterReload: drawn })).toBe(0);
+  expect(displayRecordsWanted(true, "the reference run recorded no such case")).toBe(0);
+});
+
+test("live-conversation.ts refuses a reference without each row main drew before its stack starts, judging no case", () => {
+  const directory = temporary();
+  const reference = join(directory, "report.json");
+  const revision = "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798";
+  const observed = { count: 1, index: 3, source: false, transport: true, wireKeys: ["e:omp:a"] };
+  writeFileSync(
+    reference,
+    JSON.stringify({
+      cases: [
+        {
+          afterReload: { ...observed, style: "agent-message-event" },
+          baseline: "missing",
+          beforeReload: { ...observed, style: "agent-message-event" },
+          failures: [],
+          kind: "hidden Envoy card",
+          operation: "Pi /conversation-context and @file input",
+          phase: "Oh My Pi native inputs",
+          witness: { kind: "journal", line: 21, type: "custom_message" },
+        },
+      ],
+      label: "baseline",
+      olderDispatch: true,
+      plugins: `${revision} (git archive into /tmp/plugins-tree-62547fb3c5fe)`,
+    })
+  );
+  const run = Bun.spawnSync(
+    [
+      process.execPath,
+      join(import.meta.dir, "..", "live-conversation.ts"),
+      "--baseline",
+      "--plugins-from",
+      revision,
+      "--main-reference",
+      reference,
+    ],
+    {
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", TMPDIR: directory },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(run.exitCode).toBe(2);
+  expect(run.stderr.toString()).toContain(
+    `${realpathSync(reference)} records Oh My Pi native inputs / hidden Envoy card without each row main drew of it`
+  );
+  expect(run.stdout.toString()).not.toContain("Conversation proof:");
+  expect(readdirSync(directory)).toEqual(["report.json"]);
+});
+
+/** An older plugin's event frame: its source heading, then its body, each a part. */
+function eventFrame(id: string, source: string, body: string): Fields {
+  const sent = frame(id, body);
+  return {
+    ...sent,
+    message: {
+      ...fields(sent.message),
+      parts: [
+        { type: "text", text: `${source}:` },
+        { type: "text", text: body },
+      ],
+    },
+  };
+}
+
+/** That event drawn as an event row naming its source. */
+function eventDrawn(id: string, source: string, body: string): Row {
+  return {
+    ...row(id, body),
+    event: { source: `${source}:`, body, expanded: null },
+    testId: "agent-message-event",
+  };
+}
+
+/** The frames `sent` as one observation of `checkPhase` reads them. */
+function capturedOf(sent: readonly Fields[]) {
+  return {
+    messages: new Map(sent.map((value) => [String(fields(value.message).id), value])),
+    results: new Map<string, Fields>(),
+  };
+}
+
+test("Against main's drawing, the rows main drew of a case's heading are drawn as main draws them, row by row", () => {
+  const source = "Envoy notice";
+  const card = "CONVERSATION-CTX-ENVOY-HIDDEN";
+  const notice = "1 Envoy message above arrived with no turn to read it: read it and act on it.";
+  // The old plugin's hidden card, which its baseline expects missing: that omission guard takes
+  // every row of the card's heading, the runtime's own notice among them, in both runs.
+  const hidden = (id: string): Check => ({
+    baseline: "missing",
+    id,
+    kind: "hidden Envoy card",
+    operation: "Pi /conversation-context and @file input",
+    role: "user",
+    source,
+    testId: "agent-message-user",
+  });
+  const noticeFrame = (run: string) => eventFrame(`e:omp:n-${run}`, source, notice);
+  const cardFrame = (run: string) => eventFrame(`e:omp:c-${run}`, source, card);
+  const noticeRow = (run: string) => eventDrawn(`e:omp:n-${run}`, source, notice);
+  const cardRow = (run: string) => eventDrawn(`e:omp:c-${run}`, source, card);
+  const recorded = drawnFrom(
+    hidden("e:omp:c-a"),
+    [noticeFrame("a"), cardFrame("a")],
+    [noticeRow("a"), cardRow("a")],
+    onMain
+  );
+  expect(recorded.count).toBe(2);
+  const judge = (drawn: Row[], sent = [noticeFrame("b"), cardFrame("b")], main = recorded) =>
+    referenceProblems(drawnFrom(hidden("e:omp:c-b"), sent, drawn, onHead), main, sameStyle);
+  expect(judge([noticeRow("b"), cardRow("b")])).toEqual([]);
+  // A head that drops one of main's rows, or draws one more of the heading, fails.
+  expect(judge([cardRow("b")])).toContain("1 matching rendered rows, where main's web draws 2");
+  const another = eventFrame("e:omp:x-b", source, notice);
+  expect(
+    judge(
+      [noticeRow("b"), cardRow("b"), eventDrawn("e:omp:x-b", source, notice)],
+      [noticeFrame("b"), cardFrame("b"), another]
+    )
+  ).toContain("3 matching rendered rows, where main's web draws 2");
+  // Each row is paired with main's row of the same order, at its place and in its words.
+  expect(judge([row("u:other", "an unrelated row"), noticeRow("b"), cardRow("b")])).toContain(
+    "row 1 of 2: drawn at 1, where main's web draws it at 0"
+  );
+  const reworded: Row = { ...cardRow("b"), event: { ...cardRow("b").event, body: "CONVERSATION" } };
+  expect(judge([noticeRow("b"), reworded])).toContain(
+    "row 2 of 2: drawn in other words than main's web draws"
+  );
+  const unheaded: Row = { ...cardRow("b"), event: { ...cardRow("b").event, source: "Envoy:" } };
+  expect(judge([noticeRow("b"), unheaded])).toContain(
+    "row 2 of 2: drawn under Envoy:, where main's web draws it under Envoy notice:"
+  );
+  // A frame identity beyond those main's stack carried fails, though no row draws it.
+  expect(
+    judge([noticeRow("b"), cardRow("b")], [noticeFrame("b"), cardFrame("b"), another])
+  ).toEqual(["duplicate wire identities"]);
+  const once = drawnFrom(hidden("e:omp:c-a"), [cardFrame("a")], [cardRow("a")], onMain);
+  const twice = eventFrame("e:omp:c-b2", source, card);
+  expect(judge([cardRow("b")], [cardFrame("b"), twice], once)).toEqual([
+    "duplicate wire identities",
+  ]);
+});
+
+test("Against main's drawing, a compaction's row is its own case's alone, paired there by count and place but not by the words the model wrote", () => {
+  const prompt =
+    "Use Bash once with `printf CONVERSATION-CC-FG`, then reply. Do not run another tool.";
+  const bridge = (id: string): Check => ({
+    baseline: "wrong source",
+    id,
+    kind: "bridge RPC prompt",
+    marker: prompt,
+    operation: "Claude Code native foreground Bash",
+    role: "user",
+    source: "Legion",
+    testId: "agent-message-user",
+  });
+  const compaction = (id: string): Check => ({
+    baseline: "missing",
+    id,
+    kind: "compaction",
+    operation: "Claude Code local /compact",
+    role: "user",
+    source: "Claude Code compaction",
+    testId: "agent-message-user",
+  });
+  const heading = "Claude Code compaction";
+  // main's summary shortened the prompt, and the head's model quoted it whole.
+  const shortened = "The person asked for one foreground Bash call and a reply.";
+  const quoted = `The person asked: "${prompt}"`;
+  const promptFrame = (run: string) => eventFrame(`e:p-${run}`, "Legion", prompt);
+  const promptRow = (run: string) => eventDrawn(`e:p-${run}`, "Legion", prompt);
+  const mainFrames = [promptFrame("a"), eventFrame("e:boundary-a", heading, shortened)];
+  const mainRows = [promptRow("a"), eventDrawn("e:boundary-a", heading, shortened)];
+  const mainCompaction = drawnFrom(compaction("e:boundary-a"), mainFrames, mainRows, onMain);
+  const mainBridge = drawnFrom(bridge("e:p-a"), mainFrames, mainRows, onMain);
+  const whole = (drawn: Result) => ({ beforeReload: drawn, afterReload: drawn });
+  // The compaction is named from main's own row of the compaction's case, by the id this run's
+  // journal gives that case's row.
+  const compactions = mainCompactions(
+    ["e:boundary-b", "e:p-b"],
+    [whole(mainCompaction), whole(mainBridge)]
+  );
+  expect([...compactions]).toEqual(["e:boundary-b"]);
+  // A compaction main drew as a second row of another case names no case's own row a compaction.
+  const quotedOnMain = drawnFrom(
+    bridge("e:p-a"),
+    [promptFrame("a"), eventFrame("e:boundary-a", heading, quoted)],
+    [promptRow("a"), eventDrawn("e:boundary-a", heading, quoted)],
+    onMain
+  );
+  expect(quotedOnMain.count).toBe(2);
+  expect([...mainCompactions(["e:p-b"], [whole(quotedOnMain)])]).toEqual([]);
+
+  const headCompaction = eventDrawn("e:boundary-b", heading, quoted);
+  const judged = (check: Check, drawn: Row[], sent: Fields[], recorded: Result) =>
+    referenceProblems(
+      assess(
+        check,
+        { row: { line: 65, type: "custom_message" } },
+        drawn,
+        capturedOf(sent),
+        check.baseline,
+        new Set(),
+        true,
+        false,
+        compactions
+      ),
+      recorded,
+      sameStyle
+    );
+  const headFrames = [promptFrame("b"), eventFrame("e:boundary-b", heading, quoted)];
+  const headRows = [promptRow("b"), headCompaction];
+  // The head's compaction quotes the prompt whole, and still no row of the prompt's case.
+  expect(judged(bridge("e:p-b"), headRows, headFrames, mainBridge)).toEqual([]);
+  // Another row that quotes the prompt, under an identity of its own, counts there.
+  const copy = "e:copy-b";
+  expect(
+    judged(
+      bridge("e:p-b"),
+      [...headRows, eventDrawn(copy, "Claude Code command output", prompt)],
+      [...headFrames, eventFrame(copy, "Claude Code command output", prompt)],
+      mainBridge
+    )
+  ).toContain("2 matching rendered rows, where main's web draws 1");
+  // In its own case, the compaction's row is paired by its place, its style and its heading, and
+  // its summary is not compared.
+  const otherwise: Row = {
+    ...headCompaction,
+    event: { ...headCompaction.event, body: "A summary that holds none of its frame's words." },
+  };
+  expect(
+    judged(compaction("e:boundary-b"), [promptRow("b"), otherwise], headFrames, mainCompaction)
+  ).toEqual([]);
+  expect(
+    judged(compaction("e:boundary-b"), [promptRow("b")], [promptFrame("b")], mainCompaction)
+  ).toContain("0 matching rendered rows, where main's web draws 1");
+  expect(
+    judged(compaction("e:boundary-b"), [headCompaction, promptRow("b")], headFrames, mainCompaction)
+  ).toContain("drawn at 0, where main's web draws it at 1");
+  // A head row that only starts with the compaction's heading is compared on its words.
+  const prefixed: Row = {
+    ...promptRow("b"),
+    event: { ...promptRow("b").event, body: `${heading}: ${prompt}` },
+  };
+  expect(judged(bridge("e:p-b"), [prefixed, headCompaction], headFrames, mainBridge)).toContain(
+    otherWords
+  );
+});
+
+test("Against main's drawing, each row's words are read against its own frame, so rows whose words differ between the runs only by a kernel's id pass", () => {
+  const source = "Oh My Pi eval state context";
+  const fixture = "0: Keep each blue kite in order.";
+  const runtime = (kernel: string) =>
+    `Eval runtime state is host-retained.\n- Python: alive; kernel=${kernel}`;
+  const evalState = (run: string): Check => ({
+    baseline: "missing",
+    id: `e:omp:f-${run}`,
+    kind: "eval-state-context",
+    operation: "Pi /conversation-custom-events",
+    role: "user",
+    source,
+    testId: "agent-message-user",
+  });
+  const fixtureFrame = (run: string) => eventFrame(`e:omp:f-${run}`, source, fixture);
+  const runtimeFrame = (run: string, kernel: string) =>
+    eventFrame(`e:omp:r-${run}`, source, runtime(kernel));
+  const drawn = (run: string, said: string) => [
+    eventDrawn(`e:omp:r-${run}`, source, said),
+    eventDrawn(`e:omp:f-${run}`, source, fixture),
+  ];
+  // Live, the runtime's row came from the opening replay, before the live frames began.
+  const live = (run: string, kernel: string, on: typeof onMain) =>
+    drawnFrom(evalState(run), [fixtureFrame(run)], drawn(run, runtime(kernel)), on);
+  expect(
+    referenceProblems(
+      live("b", "15fb92e3d14e8a1b", onHead),
+      live("a", "15fb9030c253d1e0", onMain),
+      sameStyle
+    )
+  ).toEqual([]);
+  const reloaded = (run: string, kernel: string, on: typeof onMain, said = runtime(kernel)) =>
+    drawnFrom(evalState(run), [runtimeFrame(run, kernel), fixtureFrame(run)], drawn(run, said), on);
+  const main = reloaded("a", "15fb9030c253d1e0", onMain);
+  expect(referenceProblems(reloaded("b", "15fb92e3d14e8a1b", onHead), main, sameStyle)).toEqual([]);
+  // A head row that drops its own frame's words still fails.
+  expect(
+    referenceProblems(
+      reloaded("b", "15fb92e3d14e8a1b", onHead, "Eval runtime state is host-retained."),
+      main,
+      sameStyle
+    )
+  ).toEqual(["row 1 of 2: drawn in other words than main's web draws"]);
+});
+
+/**
+ * A reference of `main`'s drawing of `cases`, each read as `main`'s own web read it from `drawn`,
+ * live from the frames `live` and after the reload from `replayed`, each case's record holding
+ * `recorded` beside.
+ */
+function referenceOf(
+  phase: string,
+  cases: readonly Check[],
+  journal: TranscriptRow[],
+  drawn: Row[],
+  live: readonly Fields[],
+  replayed: readonly Fields[],
+  recorded: Fields = {}
+): MainReference {
+  const observed = (sent: readonly Fields[]) =>
+    cases.map((check) =>
+      assess(
+        check,
+        { row: check.select?.(journal) },
+        drawn,
+        capturedOf(sent),
+        check.baseline,
+        new Set(),
+        true,
+        true
+      )
+    );
+  const [before, after] = [observed(live), observed(replayed)];
+  const report = {
+    cases: cases.map((check, index) => ({
+      afterReload: after[index],
+      baseline: check.baseline,
+      beforeReload: before[index],
+      failures: [],
+      kind: check.kind,
+      operation: check.operation,
+      phase,
+      witness: { kind: "journal", line: index + 1, type: "attachment" },
+      ...recorded,
+    })),
+    label: "baseline",
+    olderDispatch: true,
+    plugins: "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798 (git archive into /tmp/plugins-tree)",
+  };
+  return new MainReference("/evidence/reference/report.json", JSON.parse(JSON.stringify(report)));
+}
+
+/** A page that draws `drawn` from `live`'s frames and, after its reload, from `replayed`'s. */
+function drawnTwice(drawn: Row[], live: readonly Fields[], replayed: readonly Fields[]) {
+  return snapshotView([
+    {
+      opening: {
+        rows: drawn,
+        frames: live.map((sent) => ({ frame: sent, mode: "frame" as const })),
+      },
+    },
+    {
+      opening: {
+        rows: drawn,
+        frames: replayed.map((sent) => ({ frame: sent, mode: "replay" as const })),
+      },
+    },
+  ]);
+}
+
+/** An event case of a Claude Code row, by its line, which its baseline expects missing. */
+function claudeEvent(kind: string, source: string, line: number): Check {
+  return {
+    baseline: "missing",
+    id: (taken) => `e:${text(taken.uuid)}`,
+    kind,
+    operation: "Claude Code startup prompt",
+    role: "user",
+    select: (rows) => rows.find((taken) => taken.line === line),
+    source,
+    testId: "agent-message-user",
+  };
+}
+
+test("Against main's drawing, a case stands where main's rows stand and keeps across the reload what main's rows kept, out of journal order as main drew them", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(
+    file,
+    `${["a1", "h1", "h2"].map((uuid) => JSON.stringify({ type: "attachment", uuid })).join("\n")}\n`
+  );
+  const journal = new Journal(file);
+  const date = "Claude Code date context";
+  const tools = "Claude Code tool list change";
+  const cases = [
+    claudeEvent("model-facing attachment (date)", date, 1),
+    claudeEvent("model-facing attachment (tool list)", tools, 3),
+  ];
+  const dated = eventFrame("e:a1", date, "Today's date is 2026-12-20.");
+  const listed = (uuid: string) => eventFrame(`e:${uuid}`, tools, `Tools of ${uuid}`);
+  // main drew both tool lists above the date, and live the first list came from the opening
+  // replay, with no frame of its own.
+  const drawn = [
+    eventDrawn("e:h1", tools, "Tools of h1"),
+    eventDrawn("e:h2", tools, "Tools of h2"),
+    eventDrawn("e:a1", date, "Today's date is 2026-12-20."),
+  ];
+  const live = [dated, listed("h2")];
+  const replayed = [dated, listed("h1"), listed("h2")];
+  const phase = "Claude Code, Load earlier turns";
+  const reports = await checkPhase({
+    baseline: true,
+    cases,
+    journal,
+    mode: "frame",
+    phase,
+    reference: referenceOf(phase, cases, await journal.read(), drawn, live, replayed),
+    scope: (rows) => rows,
+    view: drawnTwice(drawn, live, replayed),
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual(
+    cases.map(({ kind }) => [kind, []])
+  );
+}, 30_000);
+
+test("Against main's drawing, a slash command's output that main draws is no excluded fixture data", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  const content = "<local-command-stdout>Compacted </local-command-stdout>";
+  writeFileSync(
+    file,
+    `${JSON.stringify({ type: "user", uuid: "c1", message: { role: "user", content } })}\n`
+  );
+  const journal = new Journal(file);
+  const output = claudeEvent("slash command output (/compact)", "Claude Code command output", 1);
+  // main's plugin publishes the output's words without its tags, as the head's does.
+  const sent = [eventFrame("e:c1", "Claude Code command output", "Compacted")];
+  const drawn = [eventDrawn("e:c1", "Claude Code command output", "Compacted")];
+  const phase = "Claude Code compaction";
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [output],
+    journal,
+    mode: "frame",
+    phase,
+    reference: referenceOf(phase, [output], await journal.read(), drawn, sent, sent),
+    scope: (rows) => rows,
+    view: drawnTwice(drawn, sent, sent),
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([[output.kind, []]]);
+}, 30_000);
+
+test("Against main's drawing, a Send stands at its journal place, as at the head, wherever main drew it, and is held to that place against each case's own row", async () => {
+  const body = "CONVERSATION-CLAUDE-DISPATCH: reply with OK only.";
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(
+    file,
+    `${[
+      JSON.stringify({ type: "attachment", uuid: "a1" }),
+      JSON.stringify({ type: "attachment", uuid: "y1" }),
+      JSON.stringify({ type: "user", uuid: "s1", message: { role: "user", content: body } }),
+      JSON.stringify({ type: "attachment", uuid: "x1" }),
+    ].join("\n")}\n`
+  );
+  const date = "Claude Code date context";
+  const tools = "Claude Code tool list change";
+  const send: Check = {
+    baseline: "wrong order",
+    dispatch: { id: "send-a", body },
+    id: (taken) => `u:${text(taken.uuid)}`,
+    kind: "Dispatch Send",
+    operation: "Dispatch Send to Claude Code",
+    role: "user",
+    select: (rows) => rows.find((taken) => taken.line === 3),
+    testId: "agent-message-user",
+  };
+  // The later tool list's case also takes the earlier list, which shares its heading and stands
+  // above the Send: its own row stands below it.
+  const cases = [
+    claudeEvent("model-facing attachment (date)", date, 1),
+    send,
+    claudeEvent("model-facing attachment (tool list)", tools, 4),
+  ];
+  const sent = [
+    eventFrame("e:a1", date, "Today's date is 2026-12-20."),
+    eventFrame("e:y1", tools, "Tools at the start"),
+    frame("u:s1", body, "send-a"),
+    eventFrame("e:x1", tools, "Tools after the Send"),
+  ];
+  const dated = eventDrawn("e:a1", date, "Today's date is 2026-12-20.");
+  const first = eventDrawn("e:y1", tools, "Tools at the start");
+  const sendRow = row("u:s1", body, "send-a");
+  const later = eventDrawn("e:x1", tools, "Tools after the Send");
+  const phase = "Claude Code native inputs";
+  // main's older web drew the Send above the rows the session wrote before it.
+  const judged = async (drawn: Row[]) => {
+    const journal = new Journal(file);
+    const rows = await journal.read();
+    const reports = await checkPhase({
+      baseline: true,
+      cases,
+      journal,
+      mode: "frame",
+      phase,
+      reference: referenceOf(phase, cases, rows, [sendRow, dated, first, later], sent, sent),
+      scope: (taken) => taken,
+      view: drawnTwice(drawn, sent, sent),
+    });
+    return reports.map(({ kind, failures }) => [kind, failures]);
+  };
+  const [journalPlace, mainPlace] = await Promise.all([
+    judged([dated, first, sendRow, later]),
+    judged([sendRow, dated, first, later]),
+  ]);
+  expect(journalPlace).toEqual(cases.map(({ kind }) => [kind, []]));
+  expect(mainPlace).toEqual([
+    [cases[0]?.kind, []],
+    [
+      send.kind,
+      [
+        "before reload: transcript order reversed against model-facing attachment (date)",
+        "after reload: transcript order reversed against model-facing attachment (date)",
+      ],
+    ],
+    [cases[2]?.kind, []],
+  ]);
+}, 30_000);
+
+test("Against main's drawing, a post-mode case's journal keeps as many display-only mode records as main's run kept", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const journal = new Journal(file);
+  const date = "Claude Code date context";
+  const witness = {
+    kind: "post-mode context hook" as const,
+    session: "pi-session",
+    turn: "turn-1",
+    turnTimestamp: 1797730528640,
+    promptDigest: "prompt-digest",
+    requests: [],
+    displayRecordIds: ["vibe-1", "vibe-2", "prewalk-1"],
+    modelJournalEntries: 0,
+  };
+  const postMode: Check = {
+    ...claudeEvent("post-mode user input", date, 1),
+    hook: async () => witness,
+  };
+  const sent = [eventFrame("e:a1", date, "Today's date is 2026-12-20.")];
+  const drawn = [eventDrawn("e:a1", date, "Today's date is 2026-12-20.")];
+  const phase = "Oh My Pi native Prewalk and Vibe";
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [postMode],
+    journal,
+    mode: "frame",
+    phase,
+    reference: referenceOf(phase, [postMode], await journal.read(), drawn, sent, sent, {
+      hook: witness,
+    }),
+    scope: (rows) => rows,
+    view: drawnTwice(drawn, sent, sent),
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([[postMode.kind, []]]);
+}, 30_000);
 
 test("On main's web, a head event is drawn once under its id, heading first", () => {
   const source = "Oh My Pi compaction summary";
