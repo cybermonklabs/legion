@@ -1416,6 +1416,7 @@ step_test(
     ],
     deadline = 1200,
     env = {
+        "BUILDX_METADATA_PROVENANCE": "disabled",
         "ENVOY_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)",
         "ENVOY_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy//:proxy)",
         "ENVOY_INFRA_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy_infra//:proxy)",
