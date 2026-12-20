@@ -4,9 +4,9 @@ title: CI intake
 
 Dispatch reads CI copies from `ENVOY_NOTIFICATIONS` through the `dispatch-ci` durable consumer.
 The consumer covers GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses and Dispatch's repair messages.
-Check runs, check suites, workflow runs and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
+Check runs, check suites, workflow runs, workflow jobs and commit statuses update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
 A repair answer with no body about an object the record lacks leaves a stub row of its read facts, which the reader leaves out and the next delivery or answer with a body replaces whole ([CI repair](/legion/dispatch/server/ci-repair/)).
-Statuses are parked as `no_handler` until a build with their handler replays them; a build that adds a handler replays the rows of its kind that an earlier build parked.
+A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
 
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).
@@ -19,6 +19,12 @@ A completed suite is short when the record holds fewer check runs of its newest 
 For attempt 1 every run of the suite counts; for a later attempt only the runs a `workflow_job` row or a `filter=latest` listing places in it.
 A completion counts only when it is the newest attempt's: its `updated_at` is after that attempt's `run_started_at`, or, at the same second or with no start stored, the record stored it after that attempt and no run of that attempt started or ended after it. Otherwise the suite reads as running.
 A gap of a suite touches that suite's check names and every name the record does not hold at the head.
+
+The record keeps the newest status of each context at a commit (`ci_commit_statuses`), in any state, `pending` included, ordered by GitHub's `created_at` and then the status id, with its creator: the delivery's sender, or the creator in the commit's status list; GitHub's `ghost` placeholder or none is an unknown creator.
+A newer status replaces the row whole, its creator included.
+Beside it the record keeps each known creator's newest status of the context (`ci_commit_status_by_creator`), so a bot's older status stays readable under another account's newer one; an unknown creator writes no such row.
+Only statuses from the webhook of the listener's App reach the lane.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while it was last stored before the greatest `gap_to` of the recorded lane gaps; a newer status of the context, or a backfill answer for it, clears that.
 
 Only one Dispatch process holds the intake lease at a time.
 It creates a missing consumer but never deletes or changes an existing consumer on takeover.
