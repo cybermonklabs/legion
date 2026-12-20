@@ -250,15 +250,17 @@ function RoleDocumentPanel({
  * draws the live spec, each requirement's block carries its own marks
  * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
  * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
- * while it is out.
+ * while it is out. The no-requirement line also waits for the spec's document to settle
+ * (`ProofDocument`'s `onSettled`): drawn before the document, the line would be pushed down by it.
  */
 function SpecDocument({
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+}: Omit<ComponentProps<typeof ArtifactDocument>, "onSettled" | "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey));
+  const [documentSettled, setDocumentSettled] = useState(false);
   // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
   // data of the answer before it, and an `artifact.version` event refetches this read
   // (`api/event-refresh.ts`).
@@ -269,11 +271,15 @@ function SpecDocument({
   const live = documentProps.version === undefined;
   return (
     <div className="space-y-4">
-      <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
+      <ArtifactDocument
+        {...documentProps}
+        onSettled={() => setDocumentSettled(true)}
+        requirementCoverage={{ requirements }}
+      />
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
-      {live && requirements?.length === 0 ? (
+      {live && documentSettled && requirements?.length === 0 ? (
         <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
       ) : null}
     </div>

@@ -397,7 +397,9 @@ test("on a phone, the Spec panel's no-requirement line does not move when the sp
     );
     await page.goto(`/issues/${issue.key}`);
     await expect(liveSpec(page)).toHaveAttribute(DOCUMENT_DRAWN, "true");
-    await expect(page.getByText("This spec marks no requirements.", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("This spec marks no requirements.", { exact: true })).toHaveCount(
+      1
+    );
     expect(heldTextReads).toBeGreaterThan(0);
     // Layout shifts reach the observer on a later frame than the one that drew them.
     await page.evaluate(async () => {

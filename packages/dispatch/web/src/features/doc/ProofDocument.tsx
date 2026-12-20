@@ -286,6 +286,11 @@ export interface ProofDocumentProps {
    *  the same view `onEditorConstructed` was given - and with `undefined` as it tears that
    *  editor down. */
   onEditorHandle?(handle: EditorHandle | undefined): void;
+  /** Called each time the live document settles: its editor has drawn it, or the page draws
+   *  something in its place (a load failure, a blocked admission) or has stopped waiting for its
+   *  first sync. A host that draws a line under the document waits for it, so the document does
+   *  not push that line down as it draws. */
+  onSettled?(): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   /** Called in `pane` only, with the server's reason, when the document cannot be opened: a tree
    *  outside the Proof schema, a history that cannot load, or any other failed admission. The
@@ -395,6 +400,7 @@ export function ProofDocument({
   onAskAnswered,
   onEditorConstructed,
   onEditorHandle,
+  onSettled,
   onToolbarChange,
   onUnavailable,
   onVersionChange,
@@ -444,6 +450,8 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   // How many of the person's edits the server's last refusal of an update cost, how many of those
@@ -588,6 +596,14 @@ export function ProofDocument({
     newerContent ||
     removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  const settled =
+    editorHandle !== undefined ||
+    shownLoadError !== undefined ||
+    admissionHidesEditor ||
+    syncGivenUp;
+  useEffect(() => {
+    if (settled) onSettledRef.current?.();
+  }, [settled]);
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
