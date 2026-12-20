@@ -3,10 +3,13 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -132,3 +135,89 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 		})
 	}
 }
+
+// A purge of the stream that takes events the delivery durable has not yet delivered is a gap of
+// the window's events: the server moves the durable past what it purged and leaves no trace in its
+// floor, but the count of messages its filters still hold for it (NumPending, read off each
+// delivery) falls by more than the one delivery took. Nine events are stored while no intake runs,
+// #7's synchronizes but for three of #8's in the middle; the restarted intake takes the first four
+// and holds them, its window write waiting on a lock of merge_window_event_positions, so the
+// durable has four outstanding and delivers nothing more; the stand-in purges #8's subject; the
+// lock goes. The delivery after the four counts one message left where it should count at least
+// four, and the intake records the gap, which owes each repository a cold start. #7's last
+// synchronize is still applied. Control: no gap is recorded before the purge, with the same
+// deliveries.
+//
+// Fails without the check of NumPending: no gap.
+func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	github := newFakeGitHub(t).newTestClient()
+	start := func() func() {
+		in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+		return runIntake(t, in)
+	}
+	observer := intakeTestClient(t)
+	stop := start()
+	awaitBoundDurable(t, observer)
+	stop()
+	for i := 1; i <= 9; i++ {
+		number := 7
+		if i >= 5 && i <= 7 {
+			number = 8
+		}
+		publishWindowBody(t, observer, fmt.Sprintf("pr.%d", number), "pull_request",
+			windowPullRequestBody("synchronize", number, fmt.Sprintf("head-%d", i), fmt.Sprintf("2026-09-03T12:%02d:00Z", i), 1, 1, 0))
+	}
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, lock)
+	if _, err := lock.Exec(ctx, `lock table merge_window_event_positions in share mode`); err != nil {
+		t.Fatalf("hold the window's writes: %v", err)
+	}
+	start()
+	if !windowWaitFor(t, "the durable to hold four deliveries outstanding", func() bool {
+		return deliveryConsumerInfo(t, observer).NumAckPending == 4
+	}) {
+		t.Fatalf("the durable never held four deliveries outstanding while the window's writes waited")
+	}
+	if got := windowGapsRecorded(t, ctx, pool); got != 0 {
+		t.Fatalf("control: %d gaps recorded before the purge, want none", got)
+	}
+	if err := observer.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.8"}); err != nil {
+		t.Fatalf("purge #8's events: %v", err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, observer)
+	if !windowWaitFor(t, "the purge's gap", func() bool { return windowGapsRecorded(t, ctx, pool) == 1 }) {
+		t.Fatalf("%d gaps recorded after the purge, want one", windowGapsRecorded(t, ctx, pool))
+	}
+	if got := windowFactsCounts(t, ctx, pool, 7); got != "head=head-9 files=1 +1 -0" {
+		t.Errorf("#7's facts after the purge = %s, want its last synchronize's head-9", got)
+	}
+}
+
+// windowWaitFor polls until holds answers true, for at most windowTestWait, so a row that fails
+// fails in seconds rather than at the test binary's deadline: a test that holds a lock of its own
+// cannot wait for the intake's stop, which waits for the handler the lock holds.
+func windowWaitFor(t *testing.T, what string, holds func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(windowTestWait)
+	for !holds() {
+		if time.Now().After(deadline) {
+			t.Logf("gave up waiting %s for %s", windowTestWait, what)
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return true
+}
+
+// windowTestWait bounds windowWaitFor: long enough for a bound durable to hand over four messages
+// on a loaded build machine, short enough to leave the binary's deadline for the rest.
+const windowTestWait = 30 * time.Second
