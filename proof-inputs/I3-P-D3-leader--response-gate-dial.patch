@@ -1,0 +1,11 @@
+--- a/internal/session/republished_record_test.go
++++ b/internal/session/republished_record_test.go
+@@ -201,7 +201,7 @@
+ 			if edgeReads {
+ 				options = append(options, bus.WithStreamMessageReads())
+ 			}
+-			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
++			client, err := bus.ConnectOwningStream([]string{func() string { u := testnats.URL(t); if !edgeReads { return testnats.ResponseGateURL(t, u, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_sessions", Key: "ses_edge_launder", Ordinal: 4}, 11*time.Second) }; return u }()}, options...)
+ 			if err != nil {
+ 				t.Fatalf("connect: %v", err)
+ 			}

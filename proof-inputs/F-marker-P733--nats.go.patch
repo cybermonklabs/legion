@@ -1,0 +1,42 @@
+--- a/nats.go
++++ b/nats.go
+@@ -4711,7 +4711,29 @@
+ // publish is the internal function to publish messages to a nats-server.
+ // Sends a protocol data message by queuing into the bufio writer
+ // and kicking the flush go routine. These writes should be protected.
++// F-marker-P733 holds one actual response before its waiter receives it.
++var (
++	forcingMarkerP733Reply atomic.Value
++	forcingMarkerP733Count atomic.Int64
++)
++
++func forcingHoldforcingMarkerP733(nc *Conn, m *Msg) bool {
++	held, _ := forcingMarkerP733Reply.Load().(string)
++	if held == "" || m.Subject != held || !forcingMarkerP733Reply.CompareAndSwap(held, "") {
++		return false
++	}
++	fmt.Println("FORCING FIRED: F-marker-P733")
++	go func() {
++		time.Sleep(11 * time.Second)
++		nc.respHandler(m)
++	}()
++	return true
++}
++
+ func (nc *Conn) publish(subj, reply string, validateReply bool, hdr, data []byte) error {
++	if subj == "$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.ses_q2_victim" && reply != "" && forcingMarkerP733Count.Add(1) == 2 {
++		forcingMarkerP733Reply.Store(reply)
++	}
+ 	if nc == nil {
+ 		return ErrInvalidConnection
+ 	}
+@@ -4830,6 +4852,9 @@
+ // the appropriate channel based on the last token and place
+ // the message on the channel if possible.
+ func (nc *Conn) respHandler(m *Msg) {
++	if forcingHoldforcingMarkerP733(nc, m) {
++		return
++	}
+ 	nc.mu.Lock()
+ 
+ 	// Just return if closed.

@@ -1,0 +1,4 @@
+{
+  "internal/session/republished_record_test.go": "I3-P-D5-leader--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-P-D5-leader--response-gate-add.patch"
+}
