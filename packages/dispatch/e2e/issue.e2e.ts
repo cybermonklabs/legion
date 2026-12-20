@@ -1384,11 +1384,13 @@ test("an open issue's header follows its project's default repository as it is s
   }
 });
 
-// @pr: INFRA-2543's whole point, which only the real stack can show: the server takes a
-// repository other than the project's default, and this is the one row that drives such a
-// repository through the page - typed into the Repository list, given by the row that takes it,
-// written, and read back from the server on a reload.
-test("an issue takes a repository other than its project's default, and keeps it across a reload @pr", async ({
+// INFRA-2543's whole point, which only the real stack can show: the server takes a repository
+// other than the project's default - typed into the Repository list, given by the row that takes
+// it, written, and read back from the server on a reload. On the full lane alone (the merge queue
+// and nightly): `issue-header-sidebar.e2e.ts`'s write row writes such a repository from today's
+// sidebar and re-reads it from the server on the pull-request lane (INFRA-6758 t-header-sidebar's
+// lane budget).
+test("an issue takes a repository other than its project's default, and keeps it across a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

@@ -168,8 +168,11 @@ test("a spec's approval is a human review pinned to its version: requested by th
   }
 });
 
-// @pr: A write the server refuses: a reason past the server's bound shows the server's own words in the Request changes dialog.
-test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog @pr", async ({
+// A write the server refuses: a reason past the server's bound shows the server's own words in the
+// Request changes dialog. On the full lane alone (the merge queue and nightly): it reads one
+// refusal's words, an edge of the approval flow the lane's row at line 76 drives end to end
+// (INFRA-6758 t-header-sidebar's lane budget).
+test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog", async ({
   browser,
 }) => {
   await createProject({ key: "LONGREASON", name: "Long reason" });
