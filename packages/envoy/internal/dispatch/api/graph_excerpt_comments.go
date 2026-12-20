@@ -281,6 +281,8 @@ func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
 			continue
 		}
 		drawing := drawExcerptComments(edge.Excerpt.Text, list.wholeTextOf(index))
+		// SCRATCH negative control (INFRA-6469): #8471's server hiding reverted, an excerpt keeps every comment.
+		drawing.hidden = nil
 		logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, drawing)
 		if len(drawing.hidden) > 0 {
 			if hidden == nil {
