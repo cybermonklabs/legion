@@ -155,6 +155,18 @@ func (h *harness) sweep(opts redeliver.Options) redeliver.Report {
 	return report
 }
 
+// sweepWith runs one running sweep whose GitHub is github.
+func (h *harness) sweepWith(github redeliver.GitHub) redeliver.Report {
+	h.t.Helper()
+	sweeper := h.sweeper()
+	sweeper.GitHub = github
+	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
+	if err != nil {
+		h.t.Fatalf("sweep: %v", err)
+	}
+	return report
+}
+
 // backoffs is the sweep's doubling backoff from the first request to the sixth: the waits a
 // delivery GitHub keeps refusing passes through before its next request is an hour away, which is
 // the longest the sweep leaves between two requests.

@@ -77,18 +77,8 @@ func TestAFailedDeliveryThatArrivesDuringASweepIsFoundByTheNext(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	github := &arrivingDuring{GitHub: h.client}
-	sweep := func() redeliver.Report {
-		t.Helper()
-		sweeper := h.sweeper()
-		sweeper.GitHub = github
-		report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
-		if err != nil {
-			t.Fatalf("sweep: %v", err)
-		}
-		return report
-	}
 	h.deliverAt("guid-before", "workflow_job", http.StatusOK, h.clock.Now().Add(-time.Second))
-	sweep()
+	h.sweepWith(github)
 
 	h.clock.Advance(redeliver.Interval)
 	h.deliverEvenly(150, "workflow_job", h.clock.Now().Add(-redeliver.Interval), h.clock.Now())
@@ -98,7 +88,7 @@ func TestAFailedDeliveryThatArrivesDuringASweepIsFoundByTheNext(t *testing.T) {
 		failed = h.deliverAt("guid-arrived", "workflow_job", http.StatusServiceUnavailable, h.clock.Now())
 		h.deliverAt("guid-arrived-after", "workflow_job", http.StatusOK, h.clock.Now().Add(time.Minute))
 	}
-	during := sweep()
+	during := h.sweepWith(github)
 	if during.ListingRequests < 2 {
 		t.Fatalf("the sweep the delivery arrived during sent %d listing requests, want at least 2: it reads past the page GitHub answered before the delivery arrived", during.ListingRequests)
 	}
@@ -107,7 +97,7 @@ func TestAFailedDeliveryThatArrivesDuringASweepIsFoundByTheNext(t *testing.T) {
 	}
 
 	h.clock.Advance(redeliver.Interval)
-	if next := sweep(); outcome(next, "guid-arrived") != redeliver.Redelivered {
+	if next := h.sweepWith(github); outcome(next, "guid-arrived") != redeliver.Redelivered {
 		t.Fatalf("the next sweep decided the arrived delivery %q, want %q: %+v", outcome(next, "guid-arrived"), redeliver.Redelivered, next.Decisions)
 	}
 	h.requireAskedFor("the sweep after the delivery arrived", failed)
@@ -129,11 +119,7 @@ func TestASweeperThatStartsAgainFindsAFailedDeliveryInsideTheLookBack(t *testing
 	late := h.webhook.RecordListedBelow(newest, githubtest.Attempt{GUID: "guid-late", Event: "workflow_job", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, newest.DeliveredAt.Add(-20*time.Second))
 	h.clock.Advance(redeliver.Interval)
-	restarted := h.sweeper()
-	report, err := restarted.Sweep(context.Background(), redeliver.Options{})
-	if err != nil {
-		t.Fatalf("the restarted sweeper's sweep: %v", err)
-	}
+	report := h.sweep(redeliver.Options{}) // a new Sweeper, with nothing of the last one but the bucket
 	if got := outcome(report, "guid-late"); got != redeliver.Redelivered {
 		t.Fatalf("the restarted sweeper decided the late delivery %q, want %q: %+v", got, redeliver.Redelivered, report.Decisions)
 	}
@@ -228,25 +214,15 @@ func TestASweepThatListsNothingKeepsTheNewestAttemptJudged(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	github := &listingNothingOnce{GitHub: h.client}
-	sweep := func() redeliver.Report {
-		t.Helper()
-		sweeper := h.sweeper()
-		sweeper.GitHub = github
-		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
-		if err != nil {
-			t.Fatalf("sweep: %v", err)
-		}
-		return report
-	}
 	start := h.clock.Now()
 	h.deliverAt("guid-newest-judged", "workflow_job", http.StatusOK, start.Add(-time.Second))
-	sweep()
+	h.sweepWith(github)
 	judged := h.judgedAt()
 
 	failed := h.deliverAt("guid-after-judged", "workflow_job", http.StatusServiceUnavailable, start.Add(10*time.Second))
 	h.clock.Advance(6 * time.Minute)
 	github.empty = true
-	if report := sweep(); !report.Complete || report.ListingRequests != 1 {
+	if report := h.sweepWith(github); !report.Complete || report.ListingRequests != 1 {
 		t.Fatalf("the sweep GitHub listed nothing is complete=%t with %d listing requests, want complete with 1", report.Complete, report.ListingRequests)
 	}
 	if got := h.judgedAt(); !got.Equal(judged) {
@@ -254,7 +230,7 @@ func TestASweepThatListsNothingKeepsTheNewestAttemptJudged(t *testing.T) {
 	}
 
 	h.clock.Advance(redeliver.Interval)
-	if got := outcome(sweep(), "guid-after-judged"); got != redeliver.Redelivered {
+	if got := outcome(h.sweepWith(github), "guid-after-judged"); got != redeliver.Redelivered {
 		t.Fatalf("the sweep after the one GitHub listed nothing decided the failure %q, want %q", got, redeliver.Redelivered)
 	}
 	h.requireAskedFor("the sweep after the one GitHub listed nothing", failed)
