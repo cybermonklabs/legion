@@ -107,10 +107,12 @@ func (g *gitHubTrap) logged() []string {
 }
 
 // settlerServerOptions is what a settler's server is built of beside its database: the
-// listener's CI record it reads, and whether it runs no CI reconcile pass.
+// listener's CI record it reads, whether it runs no CI reconcile pass, and a tracer of every
+// statement its pool sends, nil for none.
 type settlerServerOptions struct {
 	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
+	tracer            pgx.QueryTracer
 }
 
 // newSettlerServer is a server on database, as a second process on the rig's database is, whose
@@ -121,7 +123,7 @@ func newSettlerServer(t *testing.T, database *store.Store, options settlerServer
 	trap, base := newGitHubTrap(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
-		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
+		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry, tracer: options.tracer,
 	})
 	return served, trap
 }
@@ -199,6 +201,20 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
 	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+}
+
+// countedSettler is a settler as newSettler's, of a settler server of its own on the rig's database
+// whose pool records each statement it sends (statementCounter), so a test counts the statements
+// of a settle.
+func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {
+	t.Helper()
+	counter := &statementCounter{}
+	served, _ := newSettlerServer(t, r.database, settlerServerOptions{ciRecords: r.ci.reader, tracer: counter})
+	leases, err := r.callers.For(caller)
+	if err != nil {
+		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
+	}
+	return newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{}), counter
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.

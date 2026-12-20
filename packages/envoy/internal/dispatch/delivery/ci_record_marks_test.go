@@ -557,14 +557,34 @@ func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	}
 }
 
+// list writes what the CI reconcile's listing of the workflow runs of acme/tools#70 at watchH1 writes
+// of suite where the listing gives no run of it (cistore.Writer.RecordWorkflowRuns): the suite held
+// as listed, with no facts and no attempt.
+func (r *recordWatchRig) list(suite string) {
+	r.t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	logger := logging.New("reconcile-writer")
+	writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
+	if changed, err := writer.RecordWorkflowRuns(r.ctx, head, nil, []string{suite}); err != nil || !changed {
+		r.t.Fatalf("list suite %s of acme/tools#%d with no run of it: changed %t, %v", suite, watchedPull, changed, err)
+	}
+}
+
 // TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun: a workflow_run delivery often lands
 // after the check runs of its suite, and a check_run delivery of a run older than the one Checks
 // holds after the newer one, each on a record the listener settles as it stands, so the record
-// watch marks the issues holding the pull request at a write that adds a suite, an attempt or an
-// attempt's start to what it saw of the record, or a run to the record's other runs (Runs), and at
-// no other write of a settlement-ready record. What it saw it reads again from the bucket at each
-// attach, before it marks every open head, so a write after an attach that adds nothing marks
-// nothing.
+// watch marks the issues holding the pull request at a write that adds a suite, also one the CI
+// reconcile's listing holds as listed with no facts and no attempt, an attempt or an attempt's
+// start to what it saw of the record, or a run to the record's other runs (Runs), and at no other
+// write of a settlement-ready record. What it saw it reads again from the bucket at each attach,
+// before it marks every open head, so a write after an attach that adds nothing marks nothing.
 func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -579,6 +599,7 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
 	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
 	r.row("a late run older than the one Checks holds", true, func() { r.record(watchedPull, watchH1, "job-a", 900, "completed", "success") })
+	r.row("a listing that adds a suite held as listed, with no facts and no attempt", true, func() { r.list("200") })
 
 	client.Connection().Close()
 	r.awaitAttaches(2)

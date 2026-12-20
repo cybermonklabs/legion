@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -215,7 +216,9 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 // Each rule of .dispatch/ci-checks.yaml (the seven rules, plus an unknown member
 // and a duplicate key) refuses the file, stores no row, moves no head row, logs
 // the refusal line naming the rule, keeps the stored row, and still imports the
-// architecture notes of the same sync.
+// architecture notes of the same sync. Rule 1 refuses the file by the size the
+// .dispatch listing names, with no blob read, also a size past the bound of a set
+// of notes, and by the length of its blob where the listing names less.
 func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
@@ -267,8 +270,11 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		yaml       string
+		name string
+		yaml string
+		// listedSize, where not zero, is the size the .dispatch listing names in place of
+		// the text's length.
+		listedSize int
 		wantReason []string
 		noBlobRead bool
 	}{
@@ -277,6 +283,19 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 			yaml:       "app_id: 15368\n# " + strings.Repeat("a", cichecks.MaxFileSize),
 			wantReason: []string{"file too large"},
 			noBlobRead: true,
+		},
+		{
+			name:       "rule 1: listed past the bound of a set",
+			yaml:       "app_id: 15368\n# listed past the bound of a set\n",
+			listedSize: notes.MaxSetSize + 1,
+			wantReason: []string{"file too large"},
+			noBlobRead: true,
+		},
+		{
+			name:       "rule 1: a blob over 1 MiB listed under it",
+			yaml:       "app_id: 15368\n# " + strings.Repeat("b", cichecks.MaxFileSize),
+			listedSize: 100,
+			wantReason: []string{"file too large"},
 		},
 		{
 			name:       "rule 2: unknown member",
@@ -361,6 +380,7 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 			noteID := fmt.Sprintf("comp-%d", idx)
 			fake.commit = commit
 			fake.ciChecks = new(tc.yaml)
+			fake.ciChecksSize = tc.listedSize
 			fake.files = map[string]string{
 				noteID + ".md": fmt.Sprintf("---\ntitle: Component %d\n---\nImported beside a bad map.\n", idx),
 			}
@@ -446,52 +466,77 @@ func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 	requireMapHeadOf(t, database, v2, commitBroken)
 }
 
-// A sync whose write another write overtook (errSuperseded) stores no row and
-// moves no head row for the commit it read.
+// A sync whose write another write overtook (errSuperseded) stores no row and moves no head row for
+// the commit it read, whether the later write stored a version of its own or, its file refused,
+// none: a head row the later write left as it was holds no read newer than the overtaken sync's, so
+// the overtake alone keeps that sync's version out.
 func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	v1 := "app_id: 11111\nchecks:\n  stale / job:\n    - stale / new\n"
 	v2 := "app_id: 22222\nchecks:\n  fresh / job:\n    - fresh / new\n"
+	for _, row := range []struct {
+		name, later string
+		// stored is the version the later write stores, nil where it refuses its file.
+		stored *cichecks.Map
+	}{{
+		name:  "the later write stores its version",
+		later: v2,
+		stored: &cichecks.Map{
+			AppID:     new(int64(22222)),
+			Apps:      map[string]int64{},
+			Checks:    map[string][]string{"fresh / job": {"fresh / new"}},
+			Workflows: map[string]string{},
+		},
+	}, {
+		name:  "the later write refuses its file",
+		later: "unknown_member: true\n",
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			branch := newMovingBranch(t, commitOne, map[string]map[string]string{
+				commitOne: validFiles(),
+				commitTwo: infraFiles(),
+			})
+			branch.ciChecks = map[string]string{
+				commitOne: v1,
+				commitTwo: row.later,
+			}
+			branch.holdBlobs(commitOne)
+			a, b, database := twoProcesses(t, branch)
 
-	branch := newMovingBranch(t, commitOne, map[string]map[string]string{
-		commitOne: validFiles(),
-		commitTwo: infraFiles(),
-	})
-	branch.ciChecks = map[string]string{
-		commitOne: v1,
-		commitTwo: v2,
-	}
-	branch.holdBlobs(commitOne)
-	a, b, database := twoProcesses(t, branch)
+			held := syncInBackground(a)
+			branch.waitHeld(t)
+			branch.moveHead(commitTwo)
+			if _, err := b.Sync(ctx, "CORE", archRepo); err != nil {
+				t.Fatalf("second process sync at %s: %v", commitTwo, err)
+			}
+			branch.releaseHeld()
 
-	held := syncInBackground(a)
-	branch.waitHeld(t)
-	branch.moveHead(commitTwo)
-	if _, err := b.Sync(ctx, "CORE", archRepo); err != nil {
-		t.Fatalf("second process sync at %s: %v", commitTwo, err)
-	}
-	branch.releaseHeld()
+			answer := testwait.Receive(t, "the held sync to finish after release", held)
+			if answer.err != nil {
+				t.Fatalf("held sync: %v", answer.err)
+			}
 
-	answer := testwait.Receive(t, "the held sync to finish after release", held)
-	if answer.err != nil {
-		t.Fatalf("held sync: %v", answer.err)
+			got := ciChecksMapRows(t, database)
+			if row.stored == nil {
+				if len(got) != 0 {
+					t.Fatalf("ci_check_maps has %d rows, want none: %#v", len(got), got)
+				}
+				if heads := ciChecksMapHeads(t, database); len(heads) != 0 {
+					t.Fatalf("ci_check_map_heads = %+v, want no row", heads)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("ci_check_maps has %d rows, want only %s's row: %#v", len(got), commitTwo, got)
+			}
+			if got[0].commitSHA != commitTwo || !reflect.DeepEqual(got[0].parsed, *row.stored) {
+				t.Fatalf("stored row = %#v, want commit %s with %#v", got[0], commitTwo, *row.stored)
+			}
+			requireCIChecksMapHead(t, database, archRepo, got[0].id, commitTwo)
+		})
 	}
-
-	got := ciChecksMapRows(t, database)
-	if len(got) != 1 {
-		t.Fatalf("ci_check_maps has %d rows, want only %s's row: %#v", len(got), commitTwo, got)
-	}
-	wantV2 := cichecks.Map{
-		AppID:     new(int64(22222)),
-		Apps:      map[string]int64{},
-		Checks:    map[string][]string{"fresh / job": {"fresh / new"}},
-		Workflows: map[string]string{},
-	}
-	if got[0].commitSHA != commitTwo || !reflect.DeepEqual(got[0].parsed, wantV2) {
-		t.Fatalf("stored row = %#v, want commit %s with %#v", got[0], commitTwo, wantV2)
-	}
-	requireCIChecksMapHead(t, database, archRepo, got[0].id, commitTwo)
 }
 
 // A source whose last_commit already equals the head and whose repository has
@@ -627,10 +672,10 @@ func TestARefusedCIChecksMapIsReadOncePerBlob(t *testing.T) {
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitThree)
 }
 
-// A commit with no .dispatch/ci-checks.yaml stores one row whose blob_sha is empty and the head
-// row that names it, and stores no second row and keeps the head row's version when a later
-// commit also holds no file; a failed GitHub read of the file fails the sync rather than skipping
-// it, and leaves the head row as it was.
+// A commit with no .dispatch/ci-checks.yaml stores one row whose blob_sha is empty, whose apps,
+// entries and workflows are each an empty object, and the head row that names it, and stores no
+// second row and keeps the head row's version when a later commit also holds no file; a failed
+// GitHub read of the file fails the sync rather than skipping it, and leaves the head row as it was.
 func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -646,6 +691,14 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 		t.Fatalf("rows after absent file = %#v, want 1 empty row with blob_sha ''", rows)
 	}
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
+	var apps, entries, workflows string
+	if err := database.Pool.QueryRow(ctx, `select apps::text, entries::text, workflows::text from ci_check_maps where id = $1`,
+		rows[0].id).Scan(&apps, &entries, &workflows); err != nil {
+		t.Fatalf("read the columns of the version of a commit with no file: %v", err)
+	}
+	if apps != "{}" || entries != "{}" || workflows != "{}" {
+		t.Fatalf("the version of a commit with no file stores apps %s, entries %s and workflows %s, want {} each", apps, entries, workflows)
+	}
 
 	// Commit 2: still no file -> stores no second row.
 	fake.commit = commitTwo
@@ -982,7 +1035,9 @@ func requireRetiredMapHead(t *testing.T, database *store.Store) {
 // imports its architecture, retires the head, so ReadHeads answers no map, and marks the check
 // states of the repository's open pull request; its next sync writes its newer read into the
 // retired head and marks nothing. Once OPS's source on trunk is enabled, it names trunk's version
-// again.
+// again. With OPS's source disabled once more, a sync of main whose head lookup fails, as once main
+// is gone, and then one whose .dispatch listing fails, each retires the head too: its failure
+// record writes the retirement.
 func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1032,6 +1087,32 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 	if marked := takeMarks(t, database); !slices.Equal(marked, []string{"CORE-1"}) {
 		t.Fatalf("the source on trunk's import marked %v, want CORE-1", marked)
 	}
+
+	for _, failing := range []struct {
+		read       string
+		fail, mend func()
+	}{
+		{"head lookup", func() { branch.moveBranch("main", "") }, func() { branch.moveBranch("main", commitOne) }},
+		{".dispatch listing", func() { branch.failTrees(http.StatusInternalServerError) }, func() { branch.failTrees(0) }},
+	} {
+		// Each row starts from the head the row before left, so a failed row ends the test.
+		if !t.Run("a failed "+failing.read, func(t *testing.T) {
+			setOPSSourceEnabled(t, database, false)
+			failing.fail()
+			if _, err := importer.Sync(ctx, "CORE", archRepo); err == nil {
+				t.Fatalf("CORE's sync of main whose %s fails answered no error", failing.read)
+			}
+			requireRetiredMapHead(t, database)
+			failing.mend()
+			setOPSSourceEnabled(t, database, true)
+			if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
+				t.Fatalf("OPS's sync of trunk after CORE's failed %s: %v", failing.read, err)
+			}
+			requireMapHeadOf(t, database, onMain, commitOne)
+		}) {
+			return
+		}
+	}
 }
 
 // Two projects' sources of one repository share its map head, and neither's source row orders the
@@ -1064,6 +1145,51 @@ func TestASlowerReadOfAnotherProjectNeverReplacesANewerMapHead(t *testing.T) {
 	rows := ciChecksMapRows(t, database)
 	if len(rows) != 1 || rows[0].commitSHA != commitTwo || rows[0].blobSHA != ciChecksBlobSHA(v2) {
 		t.Fatalf("ci_check_maps = %#v, want only %s's version", rows, commitTwo)
+	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
+}
+
+// A version another sync stored while this one read the same blob keeps the commit that stored it
+// first: CORE's and OPS's sources of one repository are on main, in two processes, each answered by
+// a GitHub of its own whose head holds one text of the map, OPS's at commitOne and CORE's at
+// commitTwo. OPS's sync reads the map head first and is held at its head lookup; CORE's reads the
+// map head after it, finds no version of the blob and is held at the blob read. OPS's sync then
+// stores the version at commitOne, and CORE's write of the same blob, whose read is the newer, adds
+// no row and changes none: the one row keeps commitOne, and the head row names it at commitTwo.
+func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
+	t.Parallel()
+	shared := "checks:\n  test / test:\n    - go / unit\n"
+	commits := map[string]map[string]string{commitOne: validFiles(), commitTwo: validFiles()}
+	opsBranch := newMovingBranch(t, commitOne, commits)
+	opsBranch.ciChecks = map[string]string{commitOne: shared}
+	coreBranch := newMovingBranch(t, commitTwo, commits)
+	coreBranch.ciChecks = map[string]string{commitTwo: shared}
+	core, _, database := twoProcesses(t, coreBranch)
+	seedOPSSourceOn(t, database, "main")
+	ops := processOn(t, database, opsBranch)
+
+	opsBranch.holdNextHeadLookup()
+	opsHeld := make(chan syncAnswer, 1)
+	go func() {
+		source, err := ops.Sync(context.Background(), "OPS", archRepo)
+		opsHeld <- syncAnswer{source: source, err: err}
+	}()
+	opsBranch.waitHeld(t)
+	coreBranch.holdBlobs(commitTwo)
+	coreHeld := syncInBackground(core)
+	coreBranch.waitHeld(t)
+	opsBranch.releaseHeld()
+	if answer := testwait.Receive(t, "OPS's sync to finish after its head lookup", opsHeld); answer.err != nil {
+		t.Fatalf("OPS's sync: %v", answer.err)
+	}
+	coreBranch.releaseHeld()
+	if answer := testwait.Receive(t, "CORE's sync to finish after its blob read", coreHeld); answer.err != nil {
+		t.Fatalf("CORE's sync: %v", answer.err)
+	}
+
+	rows := ciChecksMapRows(t, database)
+	if len(rows) != 1 || rows[0].commitSHA != commitOne || rows[0].blobSHA != ciChecksBlobSHA(shared) {
+		t.Fatalf("ci_check_maps = %#v, want one version of the blob, at %s", rows, commitOne)
 	}
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }

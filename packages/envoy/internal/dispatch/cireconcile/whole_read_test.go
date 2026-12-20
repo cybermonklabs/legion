@@ -92,8 +92,11 @@ func ciRun() object {
 // A read of a head whose record lacks the facts of a GitHub Actions suite of its runs, as one with
 // no record lacks them, lists the head's workflow runs once and writes the suite's workflow file,
 // event, run id and attempt into the record. A head whose record holds them lists nothing, and a
-// listing GitHub fails writes nothing of the suite while the head's runs are still recorded. The
-// control is a read that never lists: the first head's record holds no facts of suite 900.
+// listing GitHub fails writes nothing of the suite while the head's runs are still recorded. A
+// listing that runs past ten pages, a thousand runs, is asked for its first ten pages alone and
+// then fails as GitHub's failure does: it writes nothing of the suite and is named at WARN with the
+// bound, while the head's runs are still recorded. The control is a read that never lists: the
+// first head's record holds no facts of suite 900.
 func TestAReadListsTheWorkflowRunsOfASuiteTheRecordLacks(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -152,19 +155,52 @@ func TestAReadListsTheWorkflowRunsOfASuiteTheRecordLacks(t *testing.T) {
 	if facts, known := record.SuiteFacts["900"]; known {
 		t.Fatalf("a listing GitHub failed wrote suite 900 as %+v, want nothing", facts)
 	}
+
+	paged := head(64)
+	h.listHeads(paged)
+	h.github.setCheckRuns(gitHubRepository, paged.sha, actionsRun(paged, 1, "ci-ok"))
+	runs := []object{ciRun()}
+	for id := int64(1); len(runs) <= 1000; id++ {
+		runs = append(runs, workflowRun(6000+id, 1000+id, "push", ".github/workflows/nightly.yaml", 1, "2026-11-05T02:00:00Z"))
+	}
+	h.github.setWorkflowRuns(gitHubRepository, paged.sha, runs...)
+	sent = h.github.count()
+	h.pass()
+
+	if listed := h.workflowRunListings(sent, paged); listed != 10 {
+		t.Fatalf("the read of a head with %d workflow runs asked for %d pages of them, want 10", len(runs), listed)
+	}
+	record = h.recordOf(paged, paged.number)
+	if record == nil || record.Checks["ci-ok"].CheckRunID != 1 {
+		t.Fatalf("the head whose listing ran past ten pages holds %+v, want its check run recorded", record)
+	}
+	if facts, known := record.SuiteFacts["900"]; known {
+		t.Fatalf("a listing that ran past ten pages wrote suite 900 as %+v, want nothing", facts)
+	}
+	named := false
+	for _, line := range h.lines("ci reconcile read no workflow run of a head") {
+		reason, _ := line["error"].(string)
+		named = named || line["pr"] == strconv.FormatInt(paged.number, 10) && strings.Contains(reason, "the listing did not end within 10 pages")
+	}
+	if !named {
+		t.Fatalf("no WARN line names the listing of #%d that ran past ten pages:\n%s", paged.number, h.logs.String())
+	}
 }
 
 // A read writes the whole listing of a head's check runs: a record an earlier writer rewrote, which
 // holds the newest run of its name alone and no mark that its runs are whole, holds every run of the
-// name after the read, the newest in Checks and the other in Runs, and is marked whole. The control
-// is a read that writes the runs as RecordRuns does: the record is still not whole.
+// name after the read, the newest in Checks and the other in Runs, each with the start GitHub lists
+// it with, and is marked whole. The control is a read that writes the runs as RecordRuns does: the
+// record is still not whole.
 func TestAWholeReadMakesTheRunsWhole(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	pull := head(64)
 	h.listHeads(pull)
 	first := atHead(gitHubRepository, pull.sha, checkRun(1, "ci-ok", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"))
+	first["started_at"] = "2026-11-05T03:00:10Z"
 	second := atHead(gitHubRepository, pull.sha, checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:02:00Z"))
+	second["started_at"] = "2026-11-05T03:00:20Z"
 	h.github.setCheckRuns(gitHubRepository, pull.sha, first, second)
 	h.putRecordAt(gitHubOwner, gitHubName, pull, cistore.State{
 		Checks: map[string]cistore.Check{
@@ -181,11 +217,12 @@ func TestAWholeReadMakesTheRunsWhole(t *testing.T) {
 	if record == nil || !record.RunsWhole {
 		t.Fatalf("after the read the record is %+v, want its runs whole", record)
 	}
-	if newest := record.Checks["ci-ok"]; newest.CheckRunID != 2 {
-		t.Fatalf("the record's ci-ok is run %d, want the newest, run 2", newest.CheckRunID)
+	if newest := record.Checks["ci-ok"]; newest.CheckRunID != 2 || newest.StartedAt != "2026-11-05T03:00:20Z" {
+		t.Fatalf("the record's ci-ok is run %d, started at %q, want the newest, run 2, started at 2026-11-05T03:00:20Z", newest.CheckRunID, newest.StartedAt)
 	}
-	if others := record.Runs["ci-ok"]; len(others) != 1 || others[0].CheckRunID != 1 || others[0].Conclusion != "failure" {
-		t.Fatalf("the record's other runs of ci-ok are %+v, want run 1, failed", others)
+	if others := record.Runs["ci-ok"]; len(others) != 1 || others[0].CheckRunID != 1 || others[0].Conclusion != "failure" ||
+		others[0].StartedAt != "2026-11-05T03:00:10Z" {
+		t.Fatalf("the record's other runs of ci-ok are %+v, want run 1, failed, started at 2026-11-05T03:00:10Z", others)
 	}
 }
 

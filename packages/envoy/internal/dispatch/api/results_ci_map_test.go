@@ -191,15 +191,21 @@ func TestACICheckResolvesToItsExactRunWhenTheHeadHasIt(t *testing.T) {
 // new head holds no run of the old name. While the repository's CI checks map names no new name
 // for it, the check reads absent there; once the map in force gives the old name the new one, the
 // new job's run decides the check, through the one result made of that run, and the check's ci
-// still names the old name.
+// still names the old name. So it does at a head whose pull request row spells the repository
+// Acme/Widgets: the map is keyed as the importer keys its row (refs.RepoKey).
 func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, fake, _ := resultsGitHubCheckRunsOf(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true})
 	issue := issueInRepository(t, handler, "RESMR", "acme/widgets", "A renamed job")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciMapCheck)
 	writeHead(t, database, "acme/widgets", 8, newHeadCommit, "open", issue.Key)
 	fake.set(newHeadCommit, completedRun(51, ciMapUnit, "success"), completedRun(52, "lint", "success"))
 	fake.deliver(t, 8, newHeadCommit)
+	spelled := issueOfProject(t, handler, "RESMR", "A renamed job at a row spelled in capitals", ciMapCheck)
+	spelledHead := fmt.Sprintf("%040x", 9)
+	writeHead(t, database, "Acme/Widgets", 9, spelledHead, "open", spelled)
+	fake.set(spelledHead, completedRun(53, ciMapUnit, "success"))
+	deliverCIRuns(t, fake.record, "Acme/Widgets", 9, spelledHead, []map[string]any{completedRun(53, ciMapUnit, "success")})
 
 	assertNoMappedResult(t, checkOf(t, readResults(t, handler, issue.Key), "c1"), ciCaseAbsent,
 		fmt.Sprintf("No CI run named %s is on %s", ciMapOldJob, newHeadCommit))
@@ -210,6 +216,8 @@ func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 	if check.PassStands.Answer != model.PassStandsYes {
 		t.Fatalf("c1 pass_stands = %+v, want yes through the renamed job's pass", check.PassStands)
 	}
+	assertMappedDerived(t, checkOf(t, readResults(t, handler, spelled), "c1"), model.CIStatePass, "success", spelledHead,
+		ciMappedRun{53, ciMapUnit, "success"})
 }
 
 // TestAnInFlightCheckResolvesTheSameAtAnOldHeadBeforeAndAfterTheMap: a head made before CI split

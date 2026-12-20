@@ -321,12 +321,14 @@ func fixtureCheckRuns(t *testing.T) map[uint64]map[string]any {
 // wrote, but the two that no writer of this module writes, which are put under the head's key: a
 // read that failed (the bus closed, a record that does not decode, one that names another head)
 // and an overflowed record are unknown for read_failed, and only the overflow settles; no record,
-// at a current head and at a former one, is unknown for read_failed; a record without the job's
-// run is no for absent; a run queued or in progress, and a rerun in progress after a success, no
-// for not_completed; success yes of the role ci; neutral, skipped and cancelled no for no_result;
-// each failing conclusion no for fail, under its own word, and a conclusion the event's cases do
-// not list under failure. The expiry of every record a read found comes back by pull request,
-// the overflow's included, which carries the expiry of each key it matched. Then: one run copied
+// at a current head and at a former one, is unknown for read_failed, its detail saying the bucket
+// holds no record; a record without the job's run is no for absent; a run queued or in progress,
+// and a rerun in progress after a success, no for not_completed; success yes of the role ci, also
+// at a former head whose record holds no facts of the run's one suite, which cannot change the
+// answer there; neutral, skipped and cancelled no for no_result; each failing conclusion no for
+// fail, under its own word, and a conclusion the event's cases do not list under failure. The
+// expiry of every record a read found comes back by pull request, the overflow's included, which
+// carries the expiry of each key it matched. Then: one run copied
 // onto two pull requests at one commit with no time, completed in one and in progress in the
 // other, either way round and read in either order, is yes once; the two names of the listener's
 // rules fixture past 2,048 runes are found under the key the listener cut them to; a `ci_check`
@@ -373,6 +375,8 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		failed  bool
 		settles bool
 		expiry  expiryWant
+		// detail, where not empty, is words k3's detail holds.
+		detail string
 	}
 	down := testnats.Connect(t, r.uri)
 	closed := r.open(down)
@@ -396,15 +400,20 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			return map[int]prExpiry{6: {earliest: r.expiresAt("Acme", "Widgets", 6, sha), latest: r.expiresAt(owner, repo, 6, sha), multiKey: true}}
 		}},
 		{name: "no record at a current head", prs: current(7), write: func(string) {},
-			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
+			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none, detail: "holds no record of"},
 		{name: "no record at a former head", prs: []checkStatePullRequest{{number: 8, isFormer: true}}, write: func(string) {},
-			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none},
+			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none, detail: "holds no record of"},
 		{name: "a success at a former head", prs: []checkStatePullRequest{{number: 9, isFormer: true}}, write: func(sha string) {
 			r.webhook(owner, repo, 9, sha, "acme-unit", 90, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": yes}, settles: true, expiry: func(sha string) map[int]prExpiry {
 			expires := r.expiresAt(owner, repo, 9, sha)
 			return map[int]prExpiry{9: {earliest: expires, latest: expires, isFormer: true}}
 		}},
+		{name: "a success at a former head whose record holds no facts of its suite", prs: []checkStatePullRequest{{number: 13, isFormer: true}},
+			write: func(sha string) {
+				r.actionsRun(owner, repo, 13, sha, "acme-unit", 130, 1300, "completed", "success", at, at)
+			},
+			want: map[string]ciStateWant{"k3": yes}, settles: true},
 		{name: "a record without the job's run", prs: current(10), write: func(sha string) {
 			r.webhook(owner, repo, 10, sha, "acme-lint", 100, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": no(model.PassSubjectReasonNoResult, "absent")}, settles: true, expiry: func(sha string) map[int]prExpiry {
@@ -559,6 +568,11 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			want := row.want[check.BlockID]
 			if got.state != want.state || got.reason != want.reason || got.ciCase != want.ciCase || got.proved != want.proved || !slices.Equal(got.roles, want.roles) {
 				t.Fatalf("%s: %s is %+v, want %+v (the read: %+v)", row.name, check.BlockID, got, want, answer.ci)
+			}
+		}
+		if row.detail != "" {
+			if answer := answers["k3"]; answer.ci == nil || !strings.Contains(answer.ci.Detail, row.detail) {
+				t.Fatalf("%s: k3 reads %+v, want a detail holding %q", row.name, answer.ci, row.detail)
 			}
 		}
 		if len(answers) != countProved(row.want) {
