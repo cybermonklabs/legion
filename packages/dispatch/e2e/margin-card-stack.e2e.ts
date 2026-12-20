@@ -48,7 +48,13 @@ const ADDED = "A new paragraph above the decisions.";
 const OWN_COMMENT = "A comment that comes and goes.";
 
 type Arrival =
-  | { readonly kind: "text"; readonly shown: boolean; readonly text: string }
+  | {
+      readonly kind: "text";
+      readonly shown: boolean;
+      readonly text: string;
+      /** A comment card that must also stand under Discussion before the change has arrived. */
+      readonly orphan?: string;
+    }
   | { readonly kind: "viewport"; readonly height: number; readonly width: number }
   | { readonly card: string; readonly kind: "composer"; readonly open: boolean }
   | { readonly kind: "comment cards"; readonly count: number };
@@ -128,7 +134,12 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
         switch (arrival.kind) {
           case "text": {
             const editor = document.querySelector('[role="textbox"][aria-label="Document editor"]');
-            return (editor?.textContent ?? "").includes(arrival.text) === arrival.shown;
+            const orphaned =
+              arrival.orphan === undefined ||
+              margin.querySelector(
+                `section[aria-label="Discussion"] [data-margin-item="${CSS.escape(arrival.orphan)}"]`
+              ) !== null;
+            return (editor?.textContent ?? "").includes(arrival.text) === arrival.shown && orphaned;
           }
           case "viewport":
             return window.innerWidth === arrival.width && window.innerHeight === arrival.height;
@@ -338,16 +349,31 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
   );
 }
 
-/** Missing or hidden cards must fail, rather than leave an empty geometry check. */
-function scope(boxes: readonly Box[], commentCount: number, at: string): string[] {
+/** Missing or hidden cards must fail, rather than leave an empty geometry check. `commentCount`
+ *  counts every comment card; `orphans` names the ones whose anchor names no block, which the
+ *  margin draws under Discussion rather than beside the text. */
+function scope(
+  boxes: readonly Box[],
+  commentCount: number,
+  orphans: readonly string[],
+  at: string
+): string[] {
   const found: string[] = [];
   const decisions = boxes.filter((box) => box.region === "Decisions");
   const comments = boxes.filter((box) => box.region === "Anchored comments");
+  const discussion = boxes.filter((box) => box.region === "Discussion").map((box) => box.id);
   if (decisions.length !== DECISION_CARDS) {
     found.push(`${at}: expected ${DECISION_CARDS} decisions, saw ${decisions.length}`);
   }
-  if (comments.length !== commentCount) {
-    found.push(`${at}: expected ${commentCount} anchored comments, saw ${comments.length}`);
+  if (comments.length !== commentCount - orphans.length) {
+    found.push(
+      `${at}: expected ${commentCount - orphans.length} anchored comments, saw ${comments.length}`
+    );
+  }
+  if (discussion.join(" ") !== orphans.join(" ")) {
+    found.push(
+      `${at}: expected [${orphans.join(", ")}] under Discussion, saw [${discussion.join(", ")}]`
+    );
   }
   if (boxes.length !== DECISION_CARDS + commentCount) {
     found.push(`${at}: unexpected cards or regions`);
@@ -470,8 +496,8 @@ test("the margin's decision and comment cards stay stacked through every change 
       body: "A comment on r4, beside its decisions.",
     }),
   ];
-  const [replied] = anchored;
-  if (replied === undefined) throw new Error("no comment was seeded");
+  const [replied, onR3] = anchored;
+  if (replied === undefined || onR3 === undefined) throw new Error("no comment was seeded");
   await page.setViewportSize(viewportAt(1440));
   await openSpec(page, data.key, REQUIREMENTS.r1);
   const margin = page.getByTestId("margin-sheet");
@@ -488,6 +514,7 @@ test("the margin's decision and comment cards stay stacked through every change 
   const bob = await asUser(browser, "bob");
   const steps: StepRecord[] = [];
   let commentCount = anchored.length;
+  let orphans: readonly string[] = [];
   try {
     const other = await bob.newPage();
     await other.setViewportSize(viewportAt(1440));
@@ -514,8 +541,8 @@ test("the margin's decision and comment cards stay stacked through every change 
         covered,
         overlaps: found,
         scope: [
-          ...scope(seen.settled, commentCount, "settled"),
-          ...scope(seen.later, commentCount, "later"),
+          ...scope(seen.settled, commentCount, orphans, "settled"),
+          ...scope(seen.later, commentCount, orphans, "later"),
         ],
         step: name,
       });
@@ -550,9 +577,12 @@ test("the margin's decision and comment cards stay stacked through every change 
       await other.keyboard.press("Enter");
       await other.keyboard.insertText(ADDED);
     });
+    // Deleting r3 orphans the comment on it, and with no block holding r3's id its anchor names no
+    // block (spec R3), so the margin draws that card under Discussion, not beside the decisions.
+    orphans = [onR3.id];
     await step(
       "block with decisions deleted",
-      { kind: "text", shown: false, text: REQUIREMENTS.r3 },
+      { kind: "text", orphan: onR3.id, shown: false, text: REQUIREMENTS.r3 },
       () =>
         editArtifact(
           data.specArtifactId,
@@ -593,6 +623,11 @@ test("the margin's decision and comment cards stay stacked through every change 
     await step("comment card removed", { count: 3, kind: "comment cards" }, () =>
       added.getByRole("button", { exact: true, name: "Resolve" }).click()
     );
+    const orphan = margin
+      .locator('section[aria-label="Discussion"]')
+      .locator(`[data-margin-item="${onR3.id}"]`);
+    await orphan.getByRole("button", { expanded: false }).click();
+    await expect(orphan.getByText("Text changed.")).toBeVisible();
   } finally {
     await bob.close();
     await writeFile(testInfo.outputPath("margin-stack.json"), JSON.stringify(steps, null, 2));
