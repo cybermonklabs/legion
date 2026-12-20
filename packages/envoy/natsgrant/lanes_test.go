@@ -155,6 +155,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"JSRead()":            natsgrant.JSRead(),
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),

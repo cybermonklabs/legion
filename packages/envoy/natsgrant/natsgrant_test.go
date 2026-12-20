@@ -849,6 +849,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
@@ -1242,6 +1243,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"JSRead()":            natsgrant.JSRead(),
 		"ProofFrontier(EX)":   frontier,
 		"StepDown()":          natsgrant.StepDown(),
