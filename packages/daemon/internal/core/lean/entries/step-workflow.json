@@ -5743,9 +5743,14 @@
       "test": "TestLean_SignOffCases_held_stays"
     },
     {
-      "name": "Workflow.SignOffCases.no_step_before_stays",
+      "name": "Workflow.SignOffCases.acceptance_first_moves",
       "module": "Cores.Workflow.SignOffCases",
-      "test": "TestLean_SignOffCases_no_step_before_stays"
+      "test": "TestLean_SignOffCases_acceptance_first_moves"
+    },
+    {
+      "name": "Workflow.SignOffCases.join_waiting_refused",
+      "module": "Cores.Workflow.SignOffCases",
+      "test": "TestLean_SignOffCases_join_waiting_refused"
     },
     {
       "name": "Workflow.SignOffCases.attesting_held",
@@ -5958,9 +5963,9 @@
       "test": "TestLean_SignOffEventCases_no_plan_refused"
     },
     {
-      "name": "Workflow.SignOffEventCases.first_step_writes_nothing",
+      "name": "Workflow.SignOffEventCases.first_step_moves",
       "module": "Cores.Workflow.SignOffEventCases",
-      "test": "TestLean_SignOffEventCases_first_step_writes_nothing"
+      "test": "TestLean_SignOffEventCases_first_step_moves"
     },
     {
       "name": "Workflow.SignOffEventCases.lingering_writes_row",
@@ -8603,9 +8608,9 @@
       "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
     },
     {
-      "name": "Workflow.Faults.SignOffBeforeJoin.plant_moves",
+      "name": "Workflow.Faults.SignOffBeforeJoin.plant_takes",
       "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
-      "test": "TestLean_Faults_SignOffBeforeJoin_plant_moves"
+      "test": "TestLean_Faults_SignOffBeforeJoin_plant_takes"
     },
     {
       "name": "Workflow.Faults.SignOffBeforeJoin.copy_refuses",
@@ -10982,7 +10987,7 @@
       "id": "sign-off-before-join",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
-      "refutes": "Workflow.SignOffJoined.sign_off_rule",
+      "refutes": "Workflow.SignOffEvent.signOff_refusal",
       "witness": "Workflow.Faults.SignOffBeforeJoin.refutes",
       "test": "TestLean_Faults_SignOffBeforeJoin_refutes",
       "valid": "Workflow.Faults.SignOffBeforeJoin.control",

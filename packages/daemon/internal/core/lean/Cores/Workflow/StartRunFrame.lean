@@ -727,15 +727,12 @@ theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
-/-- The owner's sign-off writes no open run: a refusal and an acceptance with no step before it write nothing, and
-otherwise the acceptance's row is written and the settle's sign-off pass runs. -/
+/-- The owner's sign-off writes no open run: a refusal writes nothing, and otherwise the acceptance's row is written and the settle's sign-off pass runs. -/
 theorem signOff_runsKept (s : State) (t : Core.Time) (task : String) : RunsKept s (signOff s t task) := by
   unfold signOff
   dsimp only
   split
   · exact runsKept_refuse (rf_init s t)
-  split
-  · exact runsKept_same s
   · exact runsKept_of (Rf.settleSignOffs ⟨List.Sublist.refl _, rfl⟩)
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.

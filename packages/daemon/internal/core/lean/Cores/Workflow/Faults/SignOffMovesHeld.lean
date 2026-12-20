@@ -22,7 +22,10 @@ def judgedPastHold (s : State) (task : String) : String × String × Nat :=
   else
     match signOffTaskOf s task with
     | .error (code, words) => (code, words, 0)
-    | .ok ti => ("", "", ti)
+    | .ok ti =>
+      if (s.tasks.getD ti default).wait == WaitJoin then
+        ("SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords (s.tasks.getD ti default).id s.issue, ti)
+      else ("", "", ti)
 
 /-- The sign-off that reads no hold. -/
 def signOffMovesHeld (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
@@ -30,11 +33,9 @@ def signOffMovesHeld (s : State) (at_ : Core.Time) (task : String) : State × Li
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    if !(stepAt t (t.«at» - 1)).2 then (s, [])
-    else
-      let st := Faults.SignOffMutants.pastHold
-        { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
-      (st.s, st.effects)
+    let st := Faults.SignOffMutants.pastHold
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+    (st.s, st.effects)
 
 def stepMovesHeld (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventSignOff then signOffMovesHeld s e.«at» e.signOffTask else step s e

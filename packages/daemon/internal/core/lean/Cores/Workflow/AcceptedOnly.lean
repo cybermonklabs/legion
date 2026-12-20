@@ -754,7 +754,7 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
     generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs
     obtain ⟨step, ok⟩ := p
     simp only [Bool.and_eq_true, beq_iff_eq] at hs
-    exact hs.1.1.1.1.2
+    exact hs.1.1.1.2
   have hbsh : b.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans hsh
   have hT := linked_of_shapes hbsh hlt
   generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
@@ -912,8 +912,6 @@ theorem accOut_signOff (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id
   dsimp only
   split
   · exact accOut_refuse acc_nil
-  split
-  · exact accOut_nil
   · exact accOut_of (AccIn.settleSignOffs acc_nil hN rfl)
 
 theorem accOut_settle (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (settle s t) := by

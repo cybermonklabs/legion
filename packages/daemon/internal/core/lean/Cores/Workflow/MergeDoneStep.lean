@@ -549,8 +549,7 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
-/-- The owner's sign-off: a refusal writes no task, an acceptance with no step before it changes nothing, and otherwise
-the acceptance's row is written and the settle's sign-off pass runs (INFRA-6532 S4). -/
+/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's row is written and the settle's sign-off pass runs (INFRA-6532 S4). -/
 theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.Contract s) (hm : MergeContract s) :
     MainOut s (signOff s t task) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
@@ -559,8 +558,6 @@ theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.C
   dsimp only
   split
   · exact mainOut_refuse hk
-  split
-  · exact mainOut_same hc hm []
   · exact mainOut_of (KeepsMain.settleSignOffs (KeepsMain.mk hk rfl))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that

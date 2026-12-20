@@ -1025,7 +1025,7 @@ theorem KeepsDone.settleSignOffs {a x : Stepping} (h : KeepsDone a x) : KeepsDon
     generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs
     obtain ⟨step, ok⟩ := p
     simp only [Bool.and_eq_true, beq_iff_eq] at hs
-    exact hs.1.1.1.1.2
+    exact hs.1.1.1.2
   generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
     (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
   obtain ⟨entry, _⟩ := q

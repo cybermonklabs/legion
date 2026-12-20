@@ -16,8 +16,9 @@ not attest, unless the case says otherwise.
 - `unsigned_stays`: with no sign-off, nothing moves.
 - `lingering_stays`: in a tree that lingers, nothing moves.
 - `last_step_done`: an acceptance that is the last place of a line with no retro and no merge leaves the task done.
-- `held_stays`, `no_step_before_stays`: a task held at its acceptance, and an acceptance with no step before it, are
-  left.
+- `held_stays`: a task held at its acceptance is left.
+- `acceptance_first_moves`: an acceptance that is the task's first step moves the task on, with no report.
+- `join_waiting_refused`: a sign-off while the task's join waits is refused SIGNOFF_JOIN_WAITING before the holds.
 - `attesting_held`: on an attesting plan the pass moves the task as every move on moves it; on the default steps' line
   the move reads the merge's gate, which nothing opens, so the task waits for its attestation at its acceptance.
 - `attesting_moves`: on an attesting plan whose line holds no merge, the pass moves the task on to its retro.
@@ -97,7 +98,33 @@ def firstState : State := { signedState with
   tasks := [{ (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := defaultLine.drop 2 }],
   rows := [{ signOffRow with place := 1 }] }
 
-theorem no_step_before_stays : step firstState (NewSettle 300) = (firstState, []) := by decide +kernel
+/-- An acceptance that is the task's first step accepts no step's report (`TestASignOffOfAnAcceptanceFirstTaskMovesIt
+OnWithNoReport`, step_signoff_test.go): the sign-off moves the task on to its retro (place 2), tells no notice, and the
+start it owes carries no report and the accepted place 0. -/
+theorem acceptance_first_moves :
+    let out := step firstState (NewSettle 300)
+    (out.1.tasks.getD 0 default).«at» = 2 ∧ out.2.all (·.kind != EffectNotice) = true ∧
+    out.2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && decide (f.owe.report = default) &&
+      f.owe.accepted == 0) = true := by
+  decide +kernel
+
+/-- Task `a` at its acceptance, its step waiting for the join of its needs, with an issue beneath `L-7` still in the
+workflow and no sign-off yet. -/
+def joinWaitingState : State := { beneathState with
+  tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskRunning, wait := WaitJoin, line := defaultLine }],
+  rows := signedState.rows.take 1 }
+
+/-- A sign-off while the join waits is refused SIGNOFF_JOIN_WAITING before the hold of the issue beneath, changing
+nothing but the effect counter (`TestASignOffWhileTheJoinWaitsIsRefused`, step_signoff_test.go); its control: the same
+task with no wait and no issue beneath is signed off. -/
+theorem join_waiting_refused :
+    let out := step joinWaitingState (NewSignOff 300 "a")
+    out.2.map (·.refuse.code) = ["SIGNOFF_JOIN_WAITING"] ∧ out.1.tasks = joinWaitingState.tasks ∧
+      out.1.rows = joinWaitingState.rows ∧
+      (step { joinWaitingState with
+          tasks := joinWaitingState.tasks.map ({ · with wait := "" }), beneath := [] } (NewSignOff 300 "a")).2.all
+        (·.kind != EffectRefuse) = true := by
+  decide +kernel
 
 /-- On an attesting plan the pass moves the task signed off as every move on moves it (the review of
 cybermonklabs/legion#11047, M1): on the default steps' line the acceptance is its last step and the line merges, so
@@ -155,8 +182,10 @@ theorem attesting_moves_silently :
 #guard_msgs in #print axioms last_step_done
 /-- info: 'Workflow.SignOffCases.held_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_stays
-/-- info: 'Workflow.SignOffCases.no_step_before_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_step_before_stays
+/-- info: 'Workflow.SignOffCases.acceptance_first_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms acceptance_first_moves
+/-- info: 'Workflow.SignOffCases.join_waiting_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms join_waiting_refused
 /-- info: 'Workflow.SignOffCases.attesting_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attesting_held
 /-- info: 'Workflow.SignOffCases.attesting_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/

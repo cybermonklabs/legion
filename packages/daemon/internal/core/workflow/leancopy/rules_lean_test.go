@@ -1802,7 +1802,8 @@ var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffC
 	"Workflow.SignOffCases.open_child_refuses", "Workflow.SignOffCases.repeat_changes_nothing",
 	"Workflow.SignOffCases.unsigned_stays", "Workflow.SignOffCases.lingering_stays",
 	"Workflow.SignOffCases.last_step_done", "Workflow.SignOffCases.held_stays",
-	"Workflow.SignOffCases.no_step_before_stays", "Workflow.SignOffCases.attesting_held",
+	"Workflow.SignOffCases.acceptance_first_moves", "Workflow.SignOffCases.join_waiting_refused",
+	"Workflow.SignOffCases.attesting_held",
 	"Workflow.SignOffCases.attesting_moves", "Workflow.SignOffCases.attesting_moves_silently")
 
 func TestLean_SignOffCases_moves_on(t *testing.T) {
@@ -1841,8 +1842,12 @@ func TestLean_SignOffCases_held_stays(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.held_stays")
 }
 
-func TestLean_SignOffCases_no_step_before_stays(t *testing.T) {
-	s4SignOffCases.Check(t, "Workflow.SignOffCases.no_step_before_stays")
+func TestLean_SignOffCases_acceptance_first_moves(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.acceptance_first_moves")
+}
+
+func TestLean_SignOffCases_join_waiting_refused(t *testing.T) {
+	s4SignOffCases.Check(t, "Workflow.SignOffCases.join_waiting_refused")
 }
 
 func TestLean_SignOffCases_attesting_held(t *testing.T) {
@@ -1992,7 +1997,7 @@ var s4SignOffEventCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.Sig
 	"Workflow.SignOffEventCases.open_child_refused", "Workflow.SignOffEventCases.open_child_back_none",
 	"Workflow.SignOffEventCases.waiting_refused", "Workflow.SignOffEventCases.two_at_acceptance",
 	"Workflow.SignOffEventCases.one_of_two", "Workflow.SignOffEventCases.before_reviewer",
-	"Workflow.SignOffEventCases.no_plan_refused", "Workflow.SignOffEventCases.first_step_writes_nothing",
+	"Workflow.SignOffEventCases.no_plan_refused", "Workflow.SignOffEventCases.first_step_moves",
 	"Workflow.SignOffEventCases.lingering_writes_row", "Workflow.SignOffEventCases.attesting_writes_row",
 	"Workflow.SignOffEventCases.attesting_settle_silent")
 
@@ -2052,8 +2057,8 @@ func TestLean_SignOffEventCases_no_plan_refused(t *testing.T) {
 	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.no_plan_refused")
 }
 
-func TestLean_SignOffEventCases_first_step_writes_nothing(t *testing.T) {
-	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.first_step_writes_nothing")
+func TestLean_SignOffEventCases_first_step_moves(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.first_step_moves")
 }
 
 func TestLean_SignOffEventCases_lingering_writes_row(t *testing.T) {
@@ -3164,13 +3169,13 @@ func TestLean_SignOffJoined_sign_off_rule(t *testing.T) {
 }
 
 var faultsSignOffBeforeJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffBeforeJoin",
-	"Workflow.Faults.SignOffBeforeJoin.plant_moves",
+	"Workflow.Faults.SignOffBeforeJoin.plant_takes",
 	"Workflow.Faults.SignOffBeforeJoin.copy_refuses",
 	"Workflow.Faults.SignOffBeforeJoin.refutes",
 	"Workflow.Faults.SignOffBeforeJoin.control")
 
-func TestLean_Faults_SignOffBeforeJoin_plant_moves(t *testing.T) {
-	faultsSignOffBeforeJoin.Check(t, "Workflow.Faults.SignOffBeforeJoin.plant_moves")
+func TestLean_Faults_SignOffBeforeJoin_plant_takes(t *testing.T) {
+	faultsSignOffBeforeJoin.Check(t, "Workflow.Faults.SignOffBeforeJoin.plant_takes")
 }
 
 func TestLean_Faults_SignOffBeforeJoin_copy_refuses(t *testing.T) {

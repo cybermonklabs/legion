@@ -353,16 +353,14 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
-/-- The owner's sign-off: a refusal writes no task, an acceptance with no step before it changes nothing, and
-otherwise the acceptance's row is written, which `DoneSince` does not read, and the settle's sign-off pass runs. -/
+/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's
+row is written, which `DoneSince` does not read, and the settle's sign-off pass runs. -/
 theorem doneOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (signOff s t task) := by
   unfold signOff
   dsimp only
   split
   · exact doneOut_refuse (NoNew.refl hN [] t) (NoNew.refl hN [] t).toKeeps
-  split
-  · exact doneOut_same hN []
   · exact doneOut_keeps (NoNew.same (NoNew.refl hN [] t) rfl rfl)
       (KeepsDone.settleSignOffs (NoNew.same (NoNew.refl hN [] t) rfl rfl).toKeeps)
 

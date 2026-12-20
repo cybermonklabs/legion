@@ -1114,6 +1114,7 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SignOffBeforeJoin": [
         "Cores.Workflow.Faults.SignOffRefused",
+        "Cores.Workflow.SignOffEvent",
     ],
     "Cores.Workflow.Faults.SignOffHoldFirst": [
         "Cores.Workflow.SignOffEvent",

@@ -38,16 +38,16 @@ theorem markAccepted_names (l : List Effect) (n : Nat) (id : String) (a : Int64)
   exact acceptedMark_start id a g hk ht
 
 /-- S4's sign-off, of task `T` from `X` to `Y`: each start of `T` the move emits names `T`'s place before the
-acceptance, which is a place of `T`'s line (the step the owner accepted) whose next place is the acceptance. -/
+acceptance, the place whose next place is the acceptance (the step the owner accepted; no step where the acceptance is
+`T`'s first, Go's `acceptedMove` names that place all the same). -/
 def SignOffNames (X Y : Stepping) (T : Task) : Prop :=
-  StartsName Y.effects X.effects.length T.id (T.«at» - 1) ∧ (stepAt T (T.«at» - 1)).2 = true ∧
-    (stepAt T (T.«at» - 1 + 1)).1.phase = Accepting
+  StartsName Y.effects X.effects.length T.id (T.«at» - 1) ∧ (stepAt T (T.«at» - 1 + 1)).1.phase = Accepting
 
 /-- The sign-off pass's rule names the accepted place: every start a sign-off's move emits carries the place of the
 step the owner accepted. A move the merge's gate holds emits no start. -/
 theorem signOffOne_names {k : Nat} {X Y : Stepping} (h : SignOffOne k X Y) (hk : k < X.s.tasks.length)
     (hs : SignedOff X.s (X.s.tasks.getD k default)) : SignOffNames X Y (X.s.tasks.getD k default) := by
-  refine ⟨?_, hs.2.2.2.2.1, ?_⟩
+  refine ⟨?_, ?_⟩
   · cases hp : (passAttested X k).1
     · obtain ⟨-, effs, -, hY⟩ := (h.1 hs).1 hp
       rw [hY]

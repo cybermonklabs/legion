@@ -3,10 +3,11 @@ import Cores.Workflow.SignOffEvent
 /-!
 # Planted fault: the sign-off's hold read before its task
 
-`judgedHoldFirst` is `signOffJudged` with its last two refusals swapped: after the wait it reads the first hold on the
-acceptance, then the task. Main reads the task first (`signOffRefusal`, `workflow/engine.go:3944-3958`: `actScope`, then
-`acceptanceHeld`), so a sign-off outside the acceptance under an open child is refused SIGNOFF_OUTSIDE_ACCEPTING; this
-fault refuses it SIGNOFF_CHILD_OPEN. `differs` shows the two on `outsideHeld`; `refutes` shows the fault's step fails
+`judgedHoldFirst` is `signOffJudged` with the hold read before the task: after the wait it reads the first hold on the
+acceptance, then the task, then the task's wait for its join. Go reads the task first (`signOffJudged`,
+`core/workflow/signoff.go`: `signOffTaskOf`, then the join, then `acceptanceHoldOf`), so a sign-off outside the
+acceptance under an open child is refused SIGNOFF_OUTSIDE_ACCEPTING; this fault refuses it SIGNOFF_CHILD_OPEN.
+`differs` shows the two on `outsideHeld`; `refutes` shows the fault's step fails
 the refusal statement (`SignOffEvent.SignOffRefusal`); `copy_meets` is the control.
 -/
 
@@ -25,7 +26,10 @@ def judgedHoldFirst (s : State) (task : String) : String × String × Nat :=
   else
     match signOffTaskOf s task with
     | .error (code, words) => (code, words, 0)
-    | .ok ti => ("", "", ti)
+    | .ok ti =>
+      if (s.tasks.getD ti default).wait == WaitJoin then
+        ("SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords (s.tasks.getD ti default).id s.issue, ti)
+      else ("", "", ti)
 
 /-- The copy's sign-off with that judgement. -/
 def signOffHoldFirst (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
@@ -33,10 +37,8 @@ def signOffHoldFirst (s : State) (at_ : Core.Time) (task : String) : State × Li
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    if !(stepAt t (t.«at» - 1)).2 then (s, [])
-    else
-      let st := settleSignOffs { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
-      (st.s, st.effects)
+    let st := settleSignOffs { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+    (st.s, st.effects)
 
 /-- The copy's step with that sign-off. -/
 def stepHoldFirst (s : State) (e : Event) : State × List Effect :=

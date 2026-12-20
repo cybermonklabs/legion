@@ -1,32 +1,58 @@
+import Cores.Workflow.SignOffEvent
 import Cores.Workflow.Faults.SignOffRefused
 
 /-!
-# SignOffBeforeJoin: the sign-off of a task that still waits for the join of its needs moves it
+# SignOffBeforeJoin: the sign-off of a task that still waits for the join of its needs is taken
 
 ClassifyJoinWait (origin/infra-6532/classify-join-wait 949fac16, `local/classify-join-wait.md`): with the Go of LEGION's
 rule of 06:55:33Z (infra-6532/signoff-joined-head-go a83289d2) on #10082 6f689188, on a plan that does not attest, the
-owner's sign-off of an acceptance-first task X that still waits for the join of its needs is taken and moves X out of
-its join wait into merging, its joined head "": the join's row then finishes without acting, and the merger and the
-retro start on a branch that never took X's need's work. LEGION ruled at 11:10:53Z: the sign-off is refused while the
-task waits for the join of its needs.
+owner's sign-off of an acceptance-first task X that still waits for the join of its needs is taken, and X leaves its
+join wait on a branch that never took X's need's work. LEGION ruled at 11:10:53Z: the sign-off is refused while the
+task waits for the join of its needs. The core holds that rule in its judgement (`signOffJudged`, Step.lean; Go's
+`signOffJudged`, `core/workflow/signoff.go`): SIGNOFF_JOIN_WAITING after the task is found and before the holds, so no
+sign-off mark is written.
 
-- `signOffBefore`: the plant, a83289d2's sign-off: no refusal, the copy's move (`moveOn`) whatever the task waits for.
+- `judgedBefore`, `signOffBefore`, `stepBefore`: the plant, the core's sign-off with the join wait not read (a83289d2's
+  sign-off): taken whatever the task waits for.
 - `joinWaiting`: X needs `a`, its one step the owner's acceptance; on a plan that does not attest it stands at its
   acceptance, running, waiting for its first join (attempt 1), with no joined head.
-- `plant_moves`: the plant moves X to its merge, its wait left behind and its joined head "".
-  `copy_refuses`: the copy's sign-off refuses with the reason and leaves X waiting for its join at its acceptance.
-- `refutes`: `SignOffRule` refuses the plant.
+- `plant_takes`: the plant takes the sign-off: no refusal, and the acceptance's row completes (the sign-off mark).
+  `copy_refuses`: the copy refuses SIGNOFF_JOIN_WAITING and changes neither X nor the rows.
+- `refutes`: the refusal statement (`SignOffEvent.SignOffRefusal`) refuses the plant.
 - `control`: once X's join landed (on a plan that attests, its joined head `jx`), the plant and the copy are the same
-  sign-off, taken, and the copy's pass leaves `jx` as X's passed head, the merge's gate holding X for its attestation.
+  sign-off, taken; X's pass records `jx` as its passed head and the merge's gate holds X for its attestation.
 -/
 
 namespace Workflow.Faults.SignOffBeforeJoin
 
-open Workflow Workflow.SignOffJoined Workflow.Faults.SignOffRefused
+open Workflow Workflow.SignOffEvent Workflow.Faults.SignOffRefused
 
-/-- a83289d2's sign-off: no refusal at a task that waits for the join of its needs; the copy's move. -/
-def signOffBefore (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : SignOffAnswer :=
-  { refusal := none, st := moveOn x j c n w }
+/-- The core's judgement with the join wait not read. -/
+def judgedBefore (s : State) (task : String) : String × String × Nat :=
+  if issueStanding s == AwaitingChildren then
+    (waitingOnChildren, signOffWaitingWords s.issue (waitOwner s) s.openChildren, 0)
+  else
+    match signOffTaskOf s task with
+    | .error (code, words) => (code, words, 0)
+    | .ok ti =>
+      if (acceptanceHoldOf s).2.2 then
+        ((acceptanceHoldOf s).1,
+          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD ti default)),
+          ti)
+      else ("", "", ti)
+
+/-- The core's sign-off with that judgement. -/
+def signOffBefore (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
+  let j := judgedBefore s task
+  if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
+  else
+    let t := s.tasks.getD j.2.2 default
+    let st := settleSignOffs { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+    (st.s, st.effects)
+
+/-- The copy's step with that sign-off. -/
+def stepBefore (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventSignOff then signOffBefore s e.«at» e.signOffTask else step s e
 
 /-- X needs `a` and implements nothing; its one step is the owner's acceptance, then its merge. -/
 def taskX (wait joined : String) : Task :=
@@ -34,61 +60,48 @@ def taskX (wait joined : String) : Task :=
                           needs := ["a"], wait, joinAttempt := 1, joinedHead := joined }
 
 /-- X at its acceptance waiting for its first join, on a plan that does not attest. -/
-def joinWaiting : Stepping :=
-  { s := { (default : State) with issue := "L-208", generation := 1, owner := "L-1/architect", attests := false,
-                                  tasks := [taskA, taskX WaitJoin ""] },
-    effects := [], «at» := 300 }
+def joinWaiting : State :=
+  { (default : State) with issue := "L-208", generation := 1, owner := "L-1/architect", attests := false,
+                           tasks := [taskA, taskX WaitJoin ""] }
 
-/-- The plant moves X out of its join wait to its merge, with no joined head. -/
-theorem plant_moves :
-    (signOffBefore joinWaiting 1 default default default).refusal = none ∧
-      ((signOffBefore joinWaiting 1 default default default).st.s.tasks.getD 1 default).«at» = 2 ∧
-      ((signOffBefore joinWaiting 1 default default default).st.s.tasks.getD 1 default).wait = "" ∧
-      ((signOffBefore joinWaiting 1 default default default).st.s.tasks.getD 1 default).joinedHead = "" := by
-  refine ⟨rfl, ?_, ?_, ?_⟩ <;> decide +kernel
+/-- The plant takes the sign-off while X waits for its join: no refusal, and X's acceptance row completes. -/
+theorem plant_takes :
+    (stepBefore joinWaiting (NewSignOff 300 "x")).2.all (·.kind != EffectRefuse) = true ∧
+      (rowAt (stepBefore joinWaiting (NewSignOff 300 "x")).1.rows "x" 1 Architect).completed = 300 := by
+  decide +kernel
 
-/-- The copy refuses the sign-off with the reason, and X waits for its join at its acceptance. -/
+/-- The copy refuses SIGNOFF_JOIN_WAITING and changes neither X nor the rows. -/
 theorem copy_refuses :
-    (signOff joinWaiting 1 default default default).refusal = some (signOffJoinWaiting, joinWaitReason) ∧
-      ((signOff joinWaiting 1 default default default).st.s.tasks.getD 1 default).«at» = 1 ∧
-      ((signOff joinWaiting 1 default default default).st.s.tasks.getD 1 default).wait = WaitJoin := by
-  obtain ⟨h1, h2⟩ := join_wait_refused joinWaiting 1 default default default (by decide +kernel)
-  refine ⟨h1, ?_, ?_⟩ <;> rw [h2] <;> decide +kernel
+    (step joinWaiting (NewSignOff 300 "x")).2.map (·.refuse.code) = ["SIGNOFF_JOIN_WAITING"] ∧
+      (step joinWaiting (NewSignOff 300 "x")).1.tasks = joinWaiting.tasks ∧
+      (step joinWaiting (NewSignOff 300 "x")).1.rows = joinWaiting.rows := by
+  decide +kernel
 
-/-- The rule refuses the plant: at X waiting for its join it asks the refusal, and the plant refuses nothing. -/
-theorem refutes : ¬ SignOffRule signOffBefore := by
+/-- The refusal statement refuses the plant: at X waiting for its join it asks the refusal, and the plant refuses
+nothing. -/
+theorem refutes : ¬ SignOffRefusal stepBefore := by
   intro h
-  have h1 := (h.1 joinWaiting 1 default default default (by decide +kernel)).1
-  have h0 : (signOffBefore joinWaiting 1 default default default).refusal = none := rfl
-  rw [h0] at h1
-  cases h1
+  have hr := h joinWaiting (NewSignOff 300 "x") _ _ rfl (by decide) (refused_of_judged (by decide +kernel))
+  have hd := plant_takes.1
+  rw [hr] at hd
+  exact absurd hd (by decide +kernel)
 
-/-- X once its join landed: on a plan that attests, no wait, its joined head `jx`, the sign-off's row naming no
-commit. -/
-def joined : Stepping :=
-  { s := { (default : State) with issue := "L-208", generation := 1, owner := "L-1/architect", attests := true,
-                                  tasks := [taskA, taskX "" "jx"],
-                                  rows := [{ (default : Row) with task := "x", place := 1, role := Architect,
-                                                                  completed := 300 }] },
-    effects := [], «at» := 300 }
+/-- X once its join landed: on a plan that attests, no wait, its joined head `jx`. -/
+def joined : State :=
+  { (default : State) with issue := "L-208", generation := 1, owner := "L-1/architect", attests := true,
+                           tasks := [taskA, taskX "" "jx"] }
 
-/-- **Control**: after the join the plant and the copy are the same sign-off, taken; the copy's pass leaves `jx` as X's
-passed head, and the merge's gate holds X for its attestation. -/
+/-- **Control**: after the join the plant and the copy are the same sign-off, taken; X's pass records `jx` as its passed
+head, and the merge's gate holds X for its attestation. -/
 theorem control :
-    (∀ c n w, signOff joined 1 c n w = signOffBefore joined 1 c n w) ∧
-      (signOff joined 1 default default default).refusal = none ∧
-      ((passAttested joined 1).2.s.tasks.getD 1 default).passedHead = "jx" ∧
-      (passAttested joined 1).1 = true := by
-  refine ⟨fun c n w => ?_, ?_, ?_, ?_⟩
-  · unfold signOff signOffBefore
-    rw [if_neg (by decide +kernel)]
-  · unfold signOff
-    rw [if_neg (by decide +kernel)]
-  · decide +kernel
-  · decide +kernel
+    stepBefore joined (NewSignOff 300 "x") = step joined (NewSignOff 300 "x") ∧
+      (step joined (NewSignOff 300 "x")).2.all (·.kind != EffectRefuse) = true ∧
+      ((step joined (NewSignOff 300 "x")).1.tasks.getD 1 default).passedHead = "jx" ∧
+      ((step joined (NewSignOff 300 "x")).1.tasks.getD 1 default).wait = WaitAttestation := by
+  decide +kernel
 
-/-- info: 'Workflow.Faults.SignOffBeforeJoin.plant_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plant_moves
+/-- info: 'Workflow.Faults.SignOffBeforeJoin.plant_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms plant_takes
 /-- info: 'Workflow.Faults.SignOffBeforeJoin.copy_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_refuses
 /-- info: 'Workflow.Faults.SignOffBeforeJoin.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

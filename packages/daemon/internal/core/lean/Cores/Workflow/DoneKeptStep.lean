@@ -237,8 +237,8 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 
-/-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, an acceptance with no step before it changes
-nothing, and otherwise the acceptance's row is written and the settle's sign-off pass runs. -/
+/-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the
+acceptance's row is written and the settle's sign-off pass runs. -/
 theorem pastOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (signOff s t task) := by
   have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
@@ -246,8 +246,6 @@ theorem pastOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tas
   dsimp only
   split
   · exact pastOut_refuse hk
-  split
-  · exact pastOut_same hN []
   · exact pastOut_keeps (KeepsPast.settleSignOffs (KeepsPast.mk hk rfl rfl))
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/

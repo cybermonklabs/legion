@@ -419,17 +419,15 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   show AgentInv (endOverRuns { s, effects := [], «at» := at_ } (some p)).s
   exact endOverRuns_keeps _ _ h
 
-/-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant, an acceptance with
-no step before it changes nothing, and otherwise the acceptance's row is written, which no reserve reads, and the
-settle's sign-off pass runs (`settleSignOffs_keeps_of`, `moveOn_keeps`). -/
+/-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
+acceptance's row is written, which no reserve reads, and the settle's sign-off pass runs (`settleSignOffs_keeps_of`,
+`moveOn_keeps`). -/
 theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s) :
     AgentInv (signOff s at_ task).1 := by
   unfold signOff
   dsimp only
   split
   · exact StartAgentMove.keeps_refuse _ _ _ _ h
-  split
-  · exact h
   · refine settleSignOffs_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
     exact calm_keeps (calm_of_tasks rfl rfl rfl rfl fun o ho => ho) h
 

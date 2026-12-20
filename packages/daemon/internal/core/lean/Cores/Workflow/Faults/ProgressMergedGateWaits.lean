@@ -408,18 +408,16 @@ def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ :
     (endOverRuns (settleSignOffsGate gate (settleAttestationsGate gate st)) none)))
   (st.s, st.effects)
 
-/-- `signOff` (`Step.lean:1227-1235`) over the gate `gate`. -/
+/-- `signOff` (`Step.lean`) over the gate `gate`. -/
 def signOffGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) (task : String) :
     State × List Effect :=
   let j := signOffJudged s task
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    if !(stepAt t (t.«at» - 1)).2 then (s, [])
-    else
-      let st := settleSignOffsGate gate
-        { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
-      (st.s, st.effects)
+    let st := settleSignOffsGate gate
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+    (st.s, st.effects)
 
 /-- `step` (`Step.lean:1238-1250`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=

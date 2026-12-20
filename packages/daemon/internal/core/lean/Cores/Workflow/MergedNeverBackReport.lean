@@ -436,8 +436,8 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns (KeepsMerged.settleSignOffs hk (hr.lines hc.2.2))))))
 
-/-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, an acceptance with no step before it changes
-nothing, and otherwise the acceptance's row is written and the settle's sign-off pass runs. -/
+/-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the
+acceptance's row is written and the settle's sign-off pass runs. -/
 theorem mout_signOff (s : State) (at_ : Core.Time) (task : String) (hc : Rows.Contract s) :
     MOut s (signOff s at_ task) := by
   have hk : KeepsMerged { s, effects := [], «at» := at_ } { s, effects := [], «at» := at_ } := KeepsMerged.refl _ hc.1
@@ -445,8 +445,6 @@ theorem mout_signOff (s : State) (at_ : Core.Time) (task : String) (hc : Rows.Co
   dsimp only
   split
   · exact mout_refuse hk
-  split
-  · exact mout_same hc.1 []
   · exact mout_keeps (KeepsMerged.settleSignOffs (KeepsMerged.mk hk rfl) hc.2.2)
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :

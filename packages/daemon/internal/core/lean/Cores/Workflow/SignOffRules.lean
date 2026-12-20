@@ -14,14 +14,15 @@ second pass of a `Settle`:
 - Where the tree does not linger, and none of the three holds on the issue's acceptance holds (`AcceptanceHeld`,
   doc.go:646-647: Beneath, Resting, OpenChildren), each task that stands signed off at its owner's acceptance
   (`SignedOff`: running there with no wait, the acceptance's row completed, which is how the loader presents the
-  owner's sign-off, `corerun/workflowcore/load.go:458-475`, and with a step before it) moves, in task order, from the
+  owner's sign-off, `corerun/workflowcore/load.go:458-475`; an acceptance that is the task's first step too) moves, in
+  task order, from the
   stepping the task before it left (`SignOffOne`). The move first records the task's pass as every move on records it
   (`passAttested`: on a plan that attests, the passed and joined heads, then the merge's gate where the line merges and
   the acceptance is its last step; on any other plan, nothing). Where the gate holds it, the task waits for its
   attestation at the acceptance and its acceptance's run ends; the attestation settle moves it once the gate opens.
   Otherwise it moves on: to the place after its own, entered as a move enters it, not moved back, or done past its
-  line's last place (`SettleAttest.MovesFrom`); carrying the report of the step it accepted (`Accepted`, the engine's
-  `acceptedRoleOn` and `phaseRowOn`, engine.go:3820-3827); its acceptance's run ended passed (`AcceptanceEnd`); with
+  line's last place (`SettleAttest.MovesFrom`); carrying the report of the step it accepted, none where the acceptance
+  is the task's first step (`Accepted`, Go's `acceptedReport`); its acceptance's run ended passed (`AcceptanceEnd`); with
   no phase-finished notice (the engine's `noticeFor` tells none of a sign-off, engine.go:4802-4803); and the start of
   the step it enters names the place of the step it accepted (`markAccepted`, LEGION, 2026-12-18 00:59Z and 01:16Z).
 - A hold refuses every sign-off, as the engine's `signOffRefusal` refuses it (engine.go:3951-3958): nothing moves.
@@ -48,23 +49,26 @@ workflow (Beneath), a root that rests on its approval (Resting), an open Dispatc
 def AcceptanceHeld (s : State) : Prop := s.beneath ≠ [] ∨ s.resting ≠ [] ∨ s.openChildren ≠ []
 
 /-- `T` stands signed off at its owner's acceptance: running at a place of its line whose step is the acceptance, with
-no wait, the acceptance's row completed (the owner's sign-off), and a step before it (the step the sign-off accepts:
-the engine's `acceptedRoleOn` fails the sign-off of an acceptance with none, engine.go:3857-3863). -/
+no wait, and the acceptance's row completed (the owner's sign-off). Go's `SignedOff` (`core/workflow/settle.go`): an
+acceptance that is the task's first step is signed off too. -/
 def SignedOff (s : State) (T : Task) : Prop :=
   (stepAt T T.«at»).2 = true ∧ T.state = TaskRunning ∧ T.wait = "" ∧ (stepAt T T.«at»).1.phase = Accepting ∧
-    (stepAt T (T.«at» - 1)).2 = true ∧ (rowAt s.rows T.id T.«at» (stepAt T T.«at»).1.role).completed ≠ 0
+    (rowAt s.rows T.id T.«at» (stepAt T T.«at»).1.role).completed ≠ 0
 
 instance (s : State) (T : Task) : Decidable (SignedOff s T) := by unfold SignedOff; infer_instance
 
 /-- The report the sign-off of `T`'s acceptance hands on: the report of the step before it, the step the owner
 accepted: that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as Body, under its
-phase's handoff word where the step's role writes that record. -/
+phase's handoff word where the step's role writes that record; none where the acceptance is `T`'s first step (Go's
+`acceptedReport`). -/
 def Accepted (s : State) (T : Task) : Handoff :=
   let step := (stepAt T (T.«at» - 1)).1
   let row := rowAt s.rows T.id (T.«at» - 1) step.role
-  { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
-    version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-    summary := row.summary, body := row.report }
+  if (stepAt T (T.«at» - 1)).2 = true then
+    { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
+      version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
+      summary := row.summary, body := row.report }
+  else default
 
 /-- The run the move ends, as every move names the run it leaves (`endingOf`): the acceptance's task, place and role,
 its row's claim, record and commit, and the entry of its run. `MovesFrom` ends it passed. -/
@@ -117,19 +121,24 @@ theorem signedOff_iff (s : State) (T : Task) : signedOff s T = true ↔ SignedOf
   obtain ⟨step, ok⟩ := p
   simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq]
   constructor
-  · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-    exact ⟨h1, h2, h3, h4, h5, h6⟩
-  · rintro ⟨h1, h2, h3, h4, h5, h6⟩
-    exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+  · rintro ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h6⟩
+    exact ⟨h1, h2, h3, h4, h6⟩
+  · rintro ⟨h1, h2, h3, h4, h6⟩
+    exact ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h6⟩
 
 theorem acceptedReport_eq (s : State) (T : Task) : acceptedReport s T = Accepted s T := by
   unfold acceptedReport Accepted
   dsimp only
-  generalize handoffOf (stepAt T (T.«at» - 1)).1.phase = p
-  obtain ⟨word, writer⟩ := p
-  by_cases h : writer = (stepAt T (T.«at» - 1)).1.role
-  · simp [h]
-  · simp [h]
+  generalize stepAt T (T.«at» - 1) = q
+  obtain ⟨step, before⟩ := q
+  cases before
+  · rfl
+  · dsimp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    generalize handoffOf step.phase = p
+    obtain ⟨word, writer⟩ := p
+    by_cases h : writer = step.role
+    · simp [h]
+    · simp [h]
 
 /-- A move on of a task with no wait that the merge's gate holds: the stepping the pass leaves, then the end of the
 run the move names (`moveOn`'s held branch for a task that did not wait). -/

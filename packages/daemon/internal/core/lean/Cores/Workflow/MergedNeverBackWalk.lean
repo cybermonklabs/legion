@@ -1702,7 +1702,7 @@ theorem MergedNeverBack.signedOff_facts {s : State} {l : List Task} {i : Nat}
     generalize stepAt (l.getD i default) (l.getD i default).«at» = p at h ⊢
     obtain ⟨step, ok⟩ := p
     simp only [Bool.and_eq_true, beq_iff_eq] at h
-    exact ⟨h.1.1.1.1.2, h.1.1.1.1.1, h.1.1.2⟩
+    exact ⟨h.1.1.1.2, h.1.1.1.1, h.1.2⟩
   refine ⟨?_, hf⟩
   by_cases hn : i < l.length
   · exact hn

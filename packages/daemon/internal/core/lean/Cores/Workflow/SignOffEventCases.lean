@@ -34,8 +34,8 @@ not attest.
   before a reviewer moves the task to its reviewer.
 - `no_plan_refused`: a run with no plan rows, a sign-off naming a task: TASK_NOT_AT_PHASE in `intake.TaskOfNoPlan`'s
   words.
-- `first_step_writes_nothing`: an acceptance with no step before it: the engine's `acceptedRoleOn` fails the sign-off,
-  so nothing is written.
+- `first_step_moves`: an acceptance that is the task's first step: the sign-off writes the acceptance's row and moves
+  the task on to its retro with no report (Go's `signOff` has no early return, `acceptedReport` hands on none).
 - `lingering_writes_row`: in a tree that lingers the sign-off writes the acceptance's row and moves nothing.
 - `attesting_writes_row`: on an attesting plan the sign-off writes the row and moves nothing; the attestation settle
   moves the task at the next `Settle`, telling no notice of the sign-off (`attesting_settle_silent`).
@@ -203,7 +203,10 @@ theorem no_plan_refused :
 def firstStep : State := { accepting with
   tasks := [{ (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := defaultLine.drop 2 }] }
 
-theorem first_step_writes_nothing : step firstStep (NewSignOff 300 "") = (firstStep, []) := by
+theorem first_step_moves :
+    let out := step firstStep (NewSignOff 300 "")
+    (out.1.tasks.getD 0 default).«at» = 2 ∧ out.2.all (·.kind != EffectRefuse) = true ∧
+    out.2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && decide (f.owe.report = default)) = true := by
   decide +kernel
 
 def lingering : State := { accepting with lingers := true }
@@ -259,10 +262,8 @@ theorem attesting_settle_silent :
 #guard_msgs in #print axioms before_reviewer
 /-- info: 'Workflow.SignOffEventCases.no_plan_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms no_plan_refused
-/--
-info: 'Workflow.SignOffEventCases.first_step_writes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms first_step_writes_nothing
+/-- info: 'Workflow.SignOffEventCases.first_step_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms first_step_moves
 /-- info: 'Workflow.SignOffEventCases.lingering_writes_row' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms lingering_writes_row
 /-- info: 'Workflow.SignOffEventCases.attesting_writes_row' depends on axioms: [propext, Classical.choice, Quot.sound] -/

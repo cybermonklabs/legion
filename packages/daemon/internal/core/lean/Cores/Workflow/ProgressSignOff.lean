@@ -13,9 +13,9 @@ move emitted (`acceptedMove`, which writes no field the invariant reads and keep
 `ProgressReport.acceptedMove_keeps`): `settleSignOffs_keeps`. A `Settle` runs the pass after the settle of the
 attestations (`ProgressEventsWhole.eventKeeps_settle`).
 
-The event `sign_off` (`signOff`, `signOff_cases`) is refused, which adds its refusal alone; or, where the acceptance has
-no step before it, changes nothing; or writes the acceptance's row, which no part of the invariant reads
-(`ProgressEntry.rows_keeps`), and runs the pass: `eventKeeps_signOff`, the guarantee's case of the event.
+The event `sign_off` (`signOff`, `signOff_cases`) is refused, which adds its refusal alone; or writes the acceptance's
+row, which no part of the invariant reads (`ProgressEntry.rows_keeps`), and runs the pass: `eventKeeps_signOff`, the
+guarantee's case of the event.
 -/
 
 namespace Workflow.ProgressSignOff
@@ -70,11 +70,10 @@ theorem settleSignOffs_keeps {P : List (String × Int64)} (st : Stepping) (h : P
     (fun _ _ c n w hK hi hr hok => ProgressEntry.moveOn_keeps hK hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
     (fun _ p t n hK => ProgressReport.acceptedMove_keeps hK p t n) st h
 
-/-- What the event `sign_off` answers (`signOff`): its refusal alone, from the state; nothing, where the acceptance has no
-step before it; or the sign-off pass over the state with the acceptance's row written. -/
+/-- What the event `sign_off` answers (`signOff`): its refusal alone, from the state; or the sign-off pass over the
+state with the acceptance's row written, an acceptance that is the task's first step included. -/
 theorem signOff_cases (s : State) (at_ : Core.Time) (task : String) :
     (∃ code words, signOff s at_ task = refuse { s, effects := [], «at» := at_ } 409 code words) ∨
-    signOff s at_ task = (s, []) ∨
     ∃ rows : List Row, signOff s at_ task =
       ((settleSignOffs { s := { s with rows }, effects := [], «at» := at_ }).s,
         (settleSignOffs { s := { s with rows }, effects := [], «at» := at_ }).effects) := by
@@ -82,22 +81,19 @@ theorem signOff_cases (s : State) (at_ : Core.Time) (task : String) :
   dsimp only
   split
   · exact Or.inl ⟨_, _, rfl⟩
-  · split
-    · exact Or.inr (Or.inl rfl)
-    · exact Or.inr (Or.inr ⟨_, rfl⟩)
+  · exact Or.inr ⟨_, rfl⟩
 
 /-- **The owner's sign-off keeps the invariant within a fact** (INFRA-6532 S4): `EventKeeps step EventSignOff`. A refusal
-adds its refusal alone; a sign-off of an acceptance with no step before it changes nothing; any other writes the
-acceptance's row, which no part of the invariant reads, then runs the sign-off pass (`settleSignOffs_keeps`). -/
+adds its refusal alone; any other writes the acceptance's row, which no part of the invariant reads, then runs the
+sign-off pass (`settleSignOffs_keeps`). -/
 theorem eventKeeps_signOff : EventKeeps step EventSignOff := by
   intro e s P hk h _ hid
   rw [SignOffEvent.step_signOff_kind hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventSignOff]
   rw [hpend]
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-  rcases signOff_cases s e.«at» e.signOffTask with ⟨code, words, he⟩ | he | ⟨rows, he⟩ <;> rw [he] at hid ⊢
+  rcases signOff_cases s e.«at» e.signOffTask with ⟨code, words, he⟩ | ⟨rows, he⟩ <;> rw [he] at hid ⊢
   · exact ProgressEntry.Keeps.invAt (ProgressEntry.emit_keeps h0 _) hid
-  · exact h
   · exact (settleSignOffs_keeps _ (ProgressEntry.rows_keeps h0 rows)).invAt hid
 
 /-- info: 'Workflow.ProgressSignOff.settleSignOffs_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/

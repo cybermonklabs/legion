@@ -3824,7 +3824,7 @@ theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = Event
     generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs ⊢
     obtain ⟨step, ok⟩ := p
     simp only [Bool.and_eq_true, beq_iff_eq] at hs
-    exact ⟨hs.1.1.1.1.1, hs.1.1.2⟩
+    exact ⟨hs.1.1.1.1, hs.1.2⟩
   have hlt : ti < b.s.tasks.length := by
     by_cases hn : ti < b.s.tasks.length
     · exact hn
@@ -3874,9 +3874,9 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
     exact h1'.2 hd
   exact (Ok.returnLacking (Ok.joinCarried h3) he).good
 
-/-- The sign-off event's effects: a refusal emits only its refusal; an acceptance with no step before it emits nothing;
-otherwise the settle's sign-off pass runs on the state with the acceptance's row written, so each move is a sign-off's
-entry of the event (`C5Frames.SignOffEntry`), as at a `Settle`. -/
+/-- The sign-off event's effects: a refusal emits only its refusal; otherwise the settle's sign-off pass runs on the
+state with the acceptance's row written, so each move is a sign-off's entry of the event (`C5Frames.SignOffEntry`), as
+at a `Settle`. -/
 theorem good_signOff {t : Core.Time} {task : String} (he : e.kind = EventSignOff) : Good s e (signOff s t task).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   unfold Workflow.signOff
@@ -3885,8 +3885,6 @@ theorem good_signOff {t : Core.Time} {task : String} (he : e.kind = EventSignOff
   dsimp only
   split
   · exact good_refuse h0
-  split
-  · exact good_nil
   · have hr : Ok s e s.applied
         { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
       ok_update h0 (C5Frames.lines_refl s)

@@ -1112,25 +1112,27 @@ def signOffHeld (s : State) : Bool :=
   (acceptanceHoldOf s).2.2
 
 /-- Whether `t` stands signed off at its owner's acceptance: running there with no wait, the acceptance's row
-completed (the owner's sign-off, which the loader presents as that row: `corerun/workflowcore/load.go:458-475`), with
-a step before it, the step the sign-off accepts (the engine's `acceptedRoleOn`, `workflow/engine.go:3857-3863`, fails
-the sign-off of an acceptance with none). -/
+completed (the owner's sign-off, which the loader presents as that row: `corerun/workflowcore/load.go:458-475`). Go's
+`SignedOff` (`core/workflow/settle.go`); an acceptance that is the task's first step is signed off too. -/
 def signedOff (s : State) (t : Task) : Bool :=
   let (step, ok) := stepAt t t.«at»
-  ok && t.state == TaskRunning && t.wait == "" && step.phase == Accepting && (stepAt t (t.«at» - 1)).2 &&
+  ok && t.state == TaskRunning && t.wait == "" && step.phase == Accepting &&
     (rowAt s.rows t.id t.«at» step.role).completed != 0
 
 /-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
-accepted (the engine's `acceptedRoleOn` and `phaseRowOn`, `workflow/engine.go:3820-3827`), read as `lastReport` reads
-a step's report. -/
+accepted, read as `lastReport` reads a step's report; none where the acceptance is `t`'s first step, as on the line of
+a task that implements nothing whose one step is the owner's acceptance (Go's `acceptedReport`,
+`core/workflow/settle.go`). -/
 def acceptedReport (s : State) (t : Task) : Handoff :=
   let place := t.«at» - 1
-  let step := (stepAt t place).1
-  let row := rowAt s.rows t.id place step.role
-  let (word, writer) := handoffOf step.phase
-  let word := if writer != step.role then "" else word
-  { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-    verdict := row.verdict, summary := row.summary, body := row.report }
+  let (step, before) := stepAt t place
+  if !before then default
+  else
+    let row := rowAt s.rows t.id place step.role
+    let (word, writer) := handoffOf step.phase
+    let word := if writer != step.role then "" else word
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report }
 
 /-- The owner's sign-off (INFRA-6532 S4, written in the copy first; today the engine's `signOff`,
 `workflow/engine.go:3764-3851`, through `transition` on `TriggerSignOff`). Where the tree does not linger and no hold
@@ -1197,10 +1199,17 @@ def signOffTaskOf (s : State) (task : String) : Except (String × String) Nat :=
 def waitOwner (s : State) : Task :=
   (s.tasks.find? (·.state == TaskAwaitingChildren)).getD default
 
-/-- The judgement of the owner's sign-off of `task`, "" where the call names none, in the engine's order
-(`signOffRefusal`, `workflow/engine.go:3935-3960`): a refusal's code and words, or "" and the index of the task it
-accepts. First the issue's wait on its open children (WAITING_ON_CHILDREN, `waitingRefusal`, where the issue stands in
-awaiting_children); then the task (`signOffTaskOf`); then the first hold on the acceptance (`acceptanceHoldOf`). -/
+/-- The SIGNOFF_JOIN_WAITING words: the owner signed off task `task` at its acceptance while its step waits for the join
+of its needs (Go's `signOffJoinWaitingWords`, `core/workflow/words_signoff.go`). -/
+def signOffJoinWaitingWords (task issue : String) : String :=
+  s!"task {task} of {issue} stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing"
+
+/-- The judgement of the owner's sign-off of `task`, "" where the call names none, in the engine's order (Go's
+`signOffJudged`, `core/workflow/signoff.go`): a refusal's code and words, or "" and the index of the task it accepts.
+First the issue's wait on its open children (WAITING_ON_CHILDREN, `waitingRefusal`, where the issue stands in
+awaiting_children); then the task (`signOffTaskOf`); then a task whose step waits for the join of its needs
+(SIGNOFF_JOIN_WAITING: the move would clear the wait, so the merge and the retro would start on a branch that never
+took the needs' work; LEGION, 2026-12-19 11:10:53Z); then the first hold on the acceptance (`acceptanceHoldOf`). -/
 def signOffJudged (s : State) (task : String) : String × String × Nat :=
   if issueStanding s == AwaitingChildren then
     (waitingOnChildren, signOffWaitingWords s.issue (waitOwner s) s.openChildren, 0)
@@ -1208,7 +1217,9 @@ def signOffJudged (s : State) (task : String) : String × String × Nat :=
     match signOffTaskOf s task with
     | .error (code, words) => (code, words, 0)
     | .ok ti =>
-      if (acceptanceHoldOf s).2.2 then
+      if (s.tasks.getD ti default).wait == WaitJoin then
+        ("SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords (s.tasks.getD ti default).id s.issue, ti)
+      else if (acceptanceHoldOf s).2.2 then
         ((acceptanceHoldOf s).1,
           signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD ti default)),
           ti)
@@ -1220,21 +1231,18 @@ def signedOffRow (s : State) (t : Task) (at_ : Core.Time) : Row :=
   let row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
   if row.completed == 0 then { row with completed := at_ } else row
 
-/-- The owner's sign-off of `task` (`EventSignOff`, INFRA-6532 S4; the engine's `signOff`,
-`workflow/engine.go:3809-3851`): refused, 409, by its judgement (`signOffJudged`), changing nothing but the effect
-counter; otherwise, where the acceptance has a step before it (else the engine's `acceptedRoleOn` fails the sign-off
-and nothing is written), the acceptance's row completes at the event's time, keeping a completion it holds (the
-engine's `MarkSignedOff` keeps the first moment), and the settle's sign-off pass runs (`settleSignOffs`): one rule,
-with one guard, for the event and the `Settle`. -/
+/-- The owner's sign-off of `task` (`EventSignOff`, INFRA-6532 S4; Go's `signOff`, `core/workflow/signoff.go`):
+refused, 409, by its judgement (`signOffJudged`), changing nothing but the effect counter; otherwise the acceptance's
+row completes at the event's time, keeping a completion it holds (the store's `MarkSignedOff` keeps the first moment),
+and the settle's sign-off pass runs (`settleSignOffs`): one rule, with one guard, for the event and the `Settle`. An
+acceptance that is the task's first step accepts no step's report and hands on none (`acceptedReport`). -/
 def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
   let j := signOffJudged s task
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    if !(stepAt t (t.«at» - 1)).2 then (s, [])
-    else
-      let st := settleSignOffs { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
-      (st.s, st.effects)
+    let st := settleSignOffs { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+    (st.s, st.effects)
 
 /-- Go's `Step`. -/
 def step (s : State) (e : Event) : State × List Effect :=
