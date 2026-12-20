@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cybermonklabs/legion/packages/stockgit"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -1458,14 +1459,20 @@ const (
 // workspace-init's PATH names no directory on the issue's disk, so the git and jj it resolves are
 // never ones an agent put there. Nothing here sizes a wait on another pod: each issue pod
 // provisions its own clone on the issue's own disk, which no other pod mounts at the same time.
-// The git origin comes last, and only where the deployment configures one (gitOriginEnvironment).
+// The repository cache's bearer is named where the cache is the repository cache: a git cache
+// (stockgit.IsGitServer) checks the provisioning token instead, as the vws sidecar's does
+// (vwsTokenKey). The git origin comes last, and only where the deployment configures one
+// (gitOriginEnvironment).
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
+	cache := []corev1.EnvVar{{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL}}
+	if !stockgit.IsGitServer(l.cacheURL) {
+		cache = append(cache, corev1.EnvVar{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey})
+	}
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
-		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
+	}, cache, []corev1.EnvVar{
 		{Name: repocache.CacheCAFileEnv, Value: ProvisionDir + "/" + cacheCAKey},
 	}, xdgEnvironment(), r.gitOriginEnvironment())
 }

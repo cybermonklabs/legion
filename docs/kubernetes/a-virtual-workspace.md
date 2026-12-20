@@ -10,7 +10,7 @@ The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change
 A virtual-mode pod is the microVM issue pod of [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod), its template labelled `legion.dev/workspace: virtual`, with the differences below.
 A launch that keeps a live pod reads that label for the workspace the pod was made with, never the configuration.
 
-- The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the repository cache's address, CA and bearer, privileged as root.
+- The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the cache's address and CA and the token that cache takes ([The cache](#the-cache)), privileged as root.
   Its startup probe is `vwsd status --run /vws/run`, so the next container starts once vwsd answers, ready or not.
 
 - `workspace-init` runs `provision --virtual`, with `--listing lazy` where the block's `listing` is `lazy`.
@@ -30,6 +30,20 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 - The overlay's options are `lowerdir=…,upperdir=…,workdir=…,redirect_dir=on,metacopy=off,index=off`.
 - Every file of the lower layer is owned by `1000:1000` and dated 2000-01-01 (946684800), and the kernel keeps its entries, attributes and misses for 24 hours.
 - `/vws/commits/<40-hex commit>` is a read-only view of the lower layer's root, in which a lookup of a default-branch commit's id loads that commit's tree.
+
+## The cache
+
+`LEGION_REPOSITORY_CACHE_URL` names the cache the pod reads, and vwsd, `workspace-init` and the pod's manifest read it by one rule, `stockgit.IsGitServer` (`packages/stockgit`, which lattice's `vwsd` imports too):
+
+- `https://HOST:PORT`, with no path, is the repository cache ([The repository cache](the-repository-cache.md#the-repository-cache)).
+  The sidecar and `workspace-init` take its bearer, `LEGION_REPOSITORY_CACHE_TOKEN`; `workspace-init` asks its `POST /v1/independent` for the fork point and streams its `/tar` into a checkout instead.
+
+- `git+https://HOST/…/<owner>/<repo>`, or `https://HOST/…/<owner>/<repo>` with or without `.git`, is a git cache, stock git served over HTTPS (INFRA-4651).
+  It checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`, so neither the sidecar nor `workspace-init` is told the repository cache's bearer.
+  `workspace-init` fetches the default branch's commits from it with no tree and no blob, once a provision, where it must tell which commits are on the default branch, and runs `git merge-base --independent` over them; a checkout instead fetches the default branch from it (`git-cache-fetch`) before the delta from GitHub.
+  The address must end in the repository `--repo` names, and `LEGION_REPOSITORY_CACHE_CA_FILE` must name the CA its certificate chains to.
+
+A git cache is `--virtual`'s alone: a checkout pod told a `git+https://` address refuses it, since the checkout's own clone from the git cache is INFRA-4651's design step 6.
 
 ## The two sockets
 

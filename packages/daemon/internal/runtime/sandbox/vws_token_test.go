@@ -15,6 +15,8 @@ import (
 // The git cache's pod is the golden root-microvm-virtual-git.json and the repository cache's is
 // root-microvm-virtual.json (TestVirtualPodShape). Neither pod names the other store's token
 // anywhere in vwsd's command line, and each names a file its provisioning volume projects.
+// workspace-init, which reads the same address by the same rule, is told the bearer's file
+// (LEGION_REPOSITORY_CACHE_TOKEN_FILE) by the repository cache's pod alone.
 func TestVwsTokenFileFollowsTheStore(t *testing.T) {
 	t.Parallel()
 	const (
@@ -54,6 +56,15 @@ func TestVwsTokenFileFollowsTheStore(t *testing.T) {
 		}
 		if !projected {
 			t.Errorf("store %s: the pod's %s volume does not project %s at its name, so vws's token file would not exist", tc.store, provisionVolume, tc.want)
+		}
+		var told bool
+		for _, container := range pod.InitContainers {
+			if container.Name == initContainer {
+				told = slices.ContainsFunc(container.Env, func(e corev1.EnvVar) bool { return e.Name == "LEGION_REPOSITORY_CACHE_TOKEN_FILE" })
+			}
+		}
+		if told != (tc.want == bearer) {
+			t.Errorf("store %s: workspace-init is told LEGION_REPOSITORY_CACHE_TOKEN_FILE: %v, want it told where the store is the repository cache alone", tc.store, told)
 		}
 	}
 }

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "daemon.go",
         "fixturegit.go",
+        "gitcache.go",
         "githost.go",
         "github.go",
         "layout.go",

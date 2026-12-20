@@ -350,10 +350,6 @@
                 "value": "git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke"
               },
               {
-                "name": "LEGION_REPOSITORY_CACHE_TOKEN_FILE",
-                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN"
-              },
-              {
                 "name": "LEGION_REPOSITORY_CACHE_CA_FILE",
                 "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_CA"
               },

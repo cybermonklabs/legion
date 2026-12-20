@@ -92,6 +92,7 @@ step_test(
         "//packages/pi-envoy:tree",
         "//packages/pi-legion:context_tree",
         "//packages/pi-shared:tree",
+        "//packages/stockgit:context_files",
         "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",

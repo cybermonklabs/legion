@@ -2,11 +2,13 @@ package main
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
@@ -77,6 +79,73 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 			}
 			if target, err := os.Readlink(link); err != nil || target != v.workspace("LEGION-42") {
 				t.Errorf("the virtual workspace %s links to %q (%v), want the checkout %s", link, target, err, v.workspace("LEGION-42"))
+			}
+		})
+	}
+}
+
+// `provision --virtual` reads the cache its address names, by the rule the vws sidecar's token
+// follows (stockgit.IsGitServer): a git+https address, and an https address with a path, are the
+// git cache, which the fallback checkout fetches the default branch from with git, sending the
+// provisioning token as Basic auth and never the repository cache's bearer, which no run here is
+// told; https://HOST:PORT is the repository cache, whose stream (/tar, with its bearer) fills the
+// checkout as before. The sidecar answers UNAVAILABLE, so each run is the checkout that reads the
+// cache, and the git cache is served for every row: the repository cache's row reaches it never.
+func TestWorkspaceInitVirtualReadsTheCacheItsAddressNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		store func(cache *fixturegit.GitCache) string
+	}{
+		{"git+https", func(cache *fixturegit.GitCache) string { return "git+" + cache.URL + "/acme/widgets" }},
+		{"https with a path", func(cache *fixturegit.GitCache) string { return cache.URL + "/acme/widgets" }},
+		{"the repository cache", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := newIssueVolume(t).withRemote(t, "main")
+			v.provisionEnv()
+			cache := fixturegit.ServeGitCache(t, "ghs_test", map[string]string{winitRepo: v.env["WINIT_REMOTE"]})
+			var store string
+			if tc.store != nil {
+				store = tc.store(cache)
+				v.env[repocache.CacheCAFileEnv] = cache.CAFile
+			} else {
+				store, _ = v.narrowedCacheTarServer(t)
+				v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+			}
+			v.env[cacheURLEnv] = store
+			vwsd := vwstest.Serve(t, func(*vwsv1.Request) *vwsv1.Envelope {
+				return vwstest.Status(vwsv1.StatusResult_UNAVAILABLE, "mknod /dev/fuse: operation not permitted")
+			})
+			v.proc.vwsRun = vwsd.Run
+			v.proc.virtualRoot = filepath.Join(t.TempDir(), "vws", "workspaces")
+
+			code, stdout, stderr := v.run(append(v.args("LEGION-42"), "--virtual"))
+			if code != 0 {
+				t.Fatalf("exit %d, stderr %q, stdout %q", code, stderr, stdout)
+			}
+			lines := strings.Split(strings.TrimSpace(stdout), "\n")
+			if last, want := lines[len(lines)-1], "workspace-init: "+v.workspace("LEGION-42")+" on legion/LEGION-42 from main"; last != want {
+				t.Errorf("the last line is %q, want %q", last, want)
+			}
+			if tc.store == nil {
+				if requests := cache.Requests(); len(requests) != 0 {
+					t.Errorf("a provision from the repository cache asked the git cache %+v", requests)
+				}
+				if want := " bytes from the repository cache " + store + " in "; !strings.Contains(stdout, want) {
+					t.Errorf("stdout %q, want the repository cache's line %q", stdout, want)
+				}
+				return
+			}
+			cache.Admitted(t, "/acme/widgets/")
+			for _, request := range cache.Requests() {
+				if path.Base(request.Path) == "healthz" || path.Base(request.Path) == "tar" || path.Base(request.Path) == "packs" {
+					t.Errorf("the git cache was asked the repository cache's %s", request.Path)
+				}
+			}
+			if want := " bytes from the git cache " + cache.URL + "/acme/widgets in "; !strings.Contains(stdout, want) {
+				t.Errorf("stdout %q, want the git cache's line %q", stdout, want)
 			}
 		})
 	}

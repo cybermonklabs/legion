@@ -9,6 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.47.4
 	github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.75.0
 	github.com/aws/smithy-go v1.28.6
+	github.com/cybermonklabs/legion/packages/stockgit v0.0.0
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
@@ -258,6 +259,10 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../envoy
+
+// stockgit is this repository's own public module, which lattice's vwsd requires by version: the
+// daemon builds it from the checkout, as the root go.work does.
+replace github.com/cybermonklabs/legion/packages/stockgit => ../stockgit
 
 // A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to the
 // daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it

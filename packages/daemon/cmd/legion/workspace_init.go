@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/stockgit"
 	"github.com/spf13/cobra"
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,8 +33,9 @@ const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> -
 // provisionTokenFileEnv points `workspace-init provision` at the mounted provisioning token.
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 
-// cacheURLEnv names the ready repository cache that provision streams before fetching its issue
-// delta from GitHub.
+// cacheURLEnv names the ready cache that provision reads before fetching its issue delta from
+// GitHub: the repository cache, whose stream fills the clone, or, for --virtual, a git cache
+// where the address is one (stockgit.IsGitServer).
 const cacheURLEnv = "LEGION_REPOSITORY_CACHE_URL"
 
 // commandBudget is the slow-command budget of the runners workspace-init's provision and cache
@@ -139,7 +141,7 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, mode provisionMode, stdout io.Writer) error {
 	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
 	steps := workspace.NewSteps(ws.clock, log)
-	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper)
+	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper, mode.virtual)
 	if err == nil {
 		err = mode.check(inputs)
 	}
@@ -160,9 +162,13 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
 	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
 	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
+	source := workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, inputs.cacheCA, ws.clock, ws.fetchBound, procgroup.NoReaper, log)
+	if inputs.gitCache.URL != "" {
+		source = workspace.ForIssuePodFromGitCache(inputs.token, ws.tempDir(), inputs.gitCache, ws.clock, ws.fetchBound, log)
+	}
 	provisioned, err := mode.provisioner(ws)(ctx, run, workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
-		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, inputs.cacheCA, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
+		Source: source, Log: log,
 		Origin: inputs.origin,
 		Steps:  steps,
 	})
@@ -214,9 +220,9 @@ func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, wo
 }
 
 // provisionInput is what `provision` reads before it touches the volume: the repository, the
-// credentials, the repository cache's address, token and CA, the tools it runs, the issue's
-// workspace on the volume and the git origin the clone reaches (workspace.GitOriginFrom over its
-// environment).
+// credentials, the repository cache's address, token and CA or the git cache's address and CA,
+// the tools it runs, the issue's workspace on the volume and the git origin the clone reaches
+// (workspace.GitOriginFrom over its environment).
 type provisionInput struct {
 	repository ghrepo.Repository
 	tools      map[string]string
@@ -225,17 +231,16 @@ type provisionInput struct {
 	cacheURL   string
 	cacheToken string
 	cacheCA    *x509.CertPool
+	gitCache   workspace.GitCache
 	origin     workspace.GitOrigin
 }
 
 // provisionInputs is every check `provision` makes before it touches the volume, --repo first,
-// then the cache inputs (an https:// address, its token's file and its CA's file,
-// repocache.CacheCAFileEnv, which must hold one CA certificate), the git origin
-// (workspace.GitBaseURLVariable and the CA bundle's file, workspace.GitOriginCAFileVariable, which
-// must read and not be blank, as the token must: config.ReadSecretPointer), the readable
-// provisioning token and the provisioner's tools. It writes nothing, so no refusal of it has a
-// cause on the volume.
-func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string) (provisionInput, error) {
+// then the cache inputs (cacheInputs), the git origin (workspace.GitBaseURLVariable and the CA
+// bundle's file, workspace.GitOriginCAFileVariable, which must read and not be blank, as the token
+// must: config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
+// writes nothing, so no refusal of it has a cause on the volume.
+func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, virtual bool) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
 		return provisionInput{}, err
@@ -253,28 +258,8 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 		return provisionInput{}, fmt.Errorf("--default-branch is required: %s", workspaceProvisionUsage)
 	}
 	inputs := provisionInput{repository: repository, cacheURL: ws.getenv(cacheURLEnv)}
-	if inputs.cacheURL != "" {
-		if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-			return provisionInput{}, fmt.Errorf("%s must be an https:// URL (got %q)", cacheURLEnv, inputs.cacheURL)
-		}
-		tokenFile, set := ws.lookup(repocache.CacheTokenFileEnv)
-		if !set {
-			return provisionInput{}, errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
-		}
-		if inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile); err != nil {
-			return provisionInput{}, err
-		}
-		caFile, set := ws.lookup(repocache.CacheCAFileEnv)
-		if !set {
-			return provisionInput{}, errors.New(repocache.CacheCAFileEnv + " is not set: a repository cache needs the CA its certificate chains to")
-		}
-		ca, err := config.ReadSecretPointer(repocache.CacheCAFileEnv, caFile)
-		if err != nil {
-			return provisionInput{}, err
-		}
-		if inputs.cacheCA, err = repocache.CAPool([]byte(ca)); err != nil {
-			return provisionInput{}, fmt.Errorf("%s names %s: %w", repocache.CacheCAFileEnv, caFile, err)
-		}
+	if err := inputs.cacheInputs(ws, virtual); err != nil {
+		return provisionInput{}, err
 	}
 	if inputs.origin, err = workspace.GitOriginFrom(ws.lookup); err != nil {
 		return provisionInput{}, err
@@ -298,6 +283,78 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 	}
 	inputs.located = located
 	return inputs, nil
+}
+
+// cacheInputs reads the cache cacheURLEnv names, where it names one, by the rule the vws sidecar
+// reads it by (stockgit.IsGitServer, which internal/runtime/sandbox's vwsTokenKey keys the
+// sidecar's token on). With --virtual, a git+https:// address, or an https:// one with a path, is
+// a git cache: an https URL with no user information, which names the repository --repo names,
+// and the file of the CA its certificate chains to (repocache.CacheCAFileEnv, which must hold one
+// CA certificate); the cache checks the provisioning token, so the repository cache's bearer is not
+// read. Every other address is the repository cache's, as it is without --virtual: an https://
+// address, its bearer's file (repocache.CacheTokenFileEnv) and its CA's file. A git cache without
+// --virtual is refused as no https:// address: the checkout's clone from one is INFRA-4651's
+// design step 6.
+func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) error {
+	if inputs.cacheURL == "" {
+		return nil
+	}
+	if virtual && stockgit.IsGitServer(inputs.cacheURL) {
+		return inputs.gitCacheInputs(ws)
+	}
+	if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return fmt.Errorf("%s must be an https:// URL (got %q)", cacheURLEnv, inputs.cacheURL)
+	}
+	tokenFile, set := ws.lookup(repocache.CacheTokenFileEnv)
+	if !set {
+		return errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
+	}
+	var err error
+	if inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile); err != nil {
+		return err
+	}
+	caFile, set := ws.lookup(repocache.CacheCAFileEnv)
+	if !set {
+		return errors.New(repocache.CacheCAFileEnv + " is not set: a repository cache needs the CA its certificate chains to")
+	}
+	ca, err := config.ReadSecretPointer(repocache.CacheCAFileEnv, caFile)
+	if err != nil {
+		return err
+	}
+	if inputs.cacheCA, err = repocache.CAPool([]byte(ca)); err != nil {
+		return fmt.Errorf("%s names %s: %w", repocache.CacheCAFileEnv, caFile, err)
+	}
+	return nil
+}
+
+// gitCacheInputs reads a git cache's address and CA (cacheInputs). The address must end in
+// /<owner>/<name> of --repo, with or without .git, as vwsd's git store requires of the same address.
+func (inputs *provisionInput) gitCacheInputs(ws workspaceProcess) error {
+	address := stockgit.RepositoryURL(inputs.cacheURL)
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+		return fmt.Errorf("%s must be an https:// or git+https:// URL with no user information (got %q)", cacheURLEnv, inputs.cacheURL)
+	}
+	named := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(parsed.Path, "/"), ".git"))
+	if !strings.HasSuffix(named, "/"+strings.ToLower(inputs.repository.String())) {
+		return fmt.Errorf("%s %q is not the address of %s on a git cache", cacheURLEnv, inputs.cacheURL, inputs.repository)
+	}
+	caFile, set := ws.lookup(repocache.CacheCAFileEnv)
+	if !set {
+		return errors.New(repocache.CacheCAFileEnv + " is not set: a git cache needs the CA its certificate chains to")
+	}
+	if !filepath.IsAbs(caFile) {
+		return fmt.Errorf("%s must be an absolute path (got %q)", repocache.CacheCAFileEnv, caFile)
+	}
+	ca, err := config.ReadSecretPointer(repocache.CacheCAFileEnv, caFile)
+	if err != nil {
+		return err
+	}
+	if _, err := repocache.CAPool([]byte(ca)); err != nil {
+		return fmt.Errorf("%s names %s: %w", repocache.CacheCAFileEnv, caFile, err)
+	}
+	inputs.gitCache = workspace.GitCache{URL: address, CAFile: caFile}
+	return nil
 }
 
 // tools resolves the named tools a provisioning step runs on the environment's PATH — in an init

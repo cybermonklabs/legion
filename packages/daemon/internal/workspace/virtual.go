@@ -42,8 +42,10 @@ import (
 // out`, runs Provision at the issue volume's workspace (Location), makes the virtual workspace's
 // path a symlink to that checkout, and logs `virtual-miss reason=<reason>`, so the pod counts as a
 // miss. A clone this provision made is taken away first, so the checkout's own fill makes the
-// clone a checkout needs. request.Source must be the issue pod's (ForIssuePod) with a repository
-// cache, which answers independence queries and serves vwsd.
+// clone a checkout needs. request.Source must be the issue pod's with a cache, which answers
+// independence queries and serves vwsd: a repository cache (ForIssuePod), or a git cache
+// (ForIssuePodFromGitCache), which answers them from the default branch's commits (gitCacheHeads)
+// and fills the checkout instead.
 func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client) (Workspace, error) {
 	workspace, err := LocationIn(cmp.Or(request.WorkspaceRoot, VirtualRoot), request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -83,8 +85,8 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		return Workspace{}, errors.New("workspace request names no repository source")
 	}
 	source, ok := request.Source.(issuePodSource)
-	if !ok || source.cacheURL == "" {
-		return Workspace{}, errors.New("a virtual workspace needs the issue pod's source with its repository cache")
+	if !ok || source.cacheURL == "" && source.gitCache.URL == "" {
+		return Workspace{}, errors.New("a virtual workspace needs the issue pod's source with its repository cache or git cache")
 	}
 	if err := source.check(request.Repo); err != nil {
 		return Workspace{}, err
@@ -127,6 +129,9 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		defaultBranch: request.DefaultBranch,
 		bookmark:      workspace.Bookmark,
 		cache:         CacheStream{Repo: request.Repo, URL: issue.cacheURL, Token: issue.cacheToken, CA: issue.cacheCA},
+		gitCache:      issue.gitCache,
+		token:         issue.token,
+		history:       filepath.Join(opened.dir, "default-history.git"),
 	}
 	fetch.deadline = issue.clock.Now().Add(fetch.request.bound())
 

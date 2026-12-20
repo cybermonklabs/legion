@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
@@ -81,15 +82,18 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 // virtualRig is a virtual provision of WIDGETS-42 of acme/widgets: a bare remote that stands in
 // for GitHub and a git clone of it to make history in (history), a stand-in repository cache that
 // answers independence queries from the remote's default branch alone and streams a fallback checkout
-// (virtualCache), a stand-in vwsd (vwstest), and a runner that acts out jj's vws working copy
-// (k6Runner). Its virtual root, state directory and vwsd run directory are the test's own.
+// (virtualCache), or, for a rig made on a git cache (newVirtualRigOnGitCache), the git cache that
+// serves the remote (gitCache), a stand-in vwsd (vwstest), and a runner that acts out jj's vws
+// working copy (k6Runner). Its virtual root, state directory and vwsd run directory are the test's
+// own.
 type virtualRig struct {
-	t       *testing.T
-	run     *k6Runner
-	history *history
-	cache   *virtualCache
-	vwsd    *vwstest.Server
-	request Request
+	t        *testing.T
+	run      *k6Runner
+	history  *history
+	cache    *virtualCache
+	gitCache *fixturegit.GitCache
+	vwsd     *vwstest.Server
+	request  Request
 
 	mu       sync.Mutex
 	logged   []string
@@ -160,13 +164,24 @@ func (r *virtualRig) mounted() []*vwsv1.MountRequest {
 // provision runs ProvisionVirtual once, from the remote as it stands, failing the test on an error.
 func (r *virtualRig) provision() Workspace {
 	r.t.Helper()
-	request := r.request
-	request.Source = ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), r.cache.serve(r.t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
-	working, err := ProvisionVirtual(testwait.Context(r.t), r.run, request, vwsclient.New(r.vwsd.Run))
+	working, err := r.try()
 	if err != nil {
 		r.t.Fatalf("ProvisionVirtual: %v\nit logged:\n%s", err, strings.Join(r.lines(), "\n"))
 	}
 	return working
+}
+
+// try runs ProvisionVirtual once, from the remote as it stands, reading the rig's git cache where
+// it has one and its repository cache where not.
+func (r *virtualRig) try() (Workspace, error) {
+	r.t.Helper()
+	request := r.request
+	if r.gitCache != nil {
+		request.Source = ForIssuePodFromGitCache(staticToken(testInstallationToken), r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
+	} else {
+		request.Source = ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), r.cache.serve(r.t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+	}
+	return ProvisionVirtual(testwait.Context(r.t), r.run, request, vwsclient.New(r.vwsd.Run))
 }
 
 // virtualDir is the workspace ProvisionVirtual mounts: <WorkspaceRoot>/acme/widgets/widgets-42.

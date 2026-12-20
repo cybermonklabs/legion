@@ -73,11 +73,12 @@ PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 // WINIT_FETCH_SLEEP seconds when that is set. With WINIT_FETCH_FAILURES set (failFetches), a fetch
 // then counts itself in that directory's `attempts`, and an attempt whose number names a file there
 // fails as git does: it writes the file to stderr with @TOKEN@ replaced by the token it was handed,
-// and exits with the status the directory's `status` file holds. Every other invocation is the real
-// git's. With WINIT_GIT_CONFIG_LOG set, every invocation first appends one line to that file, in
-// one write: who started it (WINIT_GIT_STARTER, "jj" for fakeJJ's children, else workspace-init),
-// GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pair in order, and its argv,
-// separated by tabs (gitConfigCalls). jj's own git children reach this git too: the runner hands jj
+// and exits with the status the directory's `status` file holds. Every other invocation, a fetch
+// from a git cache among them, is the real git's. With WINIT_GIT_CONFIG_LOG set, every invocation
+// first appends one line to that file, in one write: who started it (WINIT_GIT_STARTER, "jj" for
+// fakeJJ's children, else workspace-init), GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=
+// GIT_CONFIG_VALUE_<i> pair in order, and its argv, separated by tabs (gitConfigCalls). jj's own
+// git children reach this git too: the runner hands jj
 // --config=git.executable-path=<this git>, and fakeJJ passes that flag on.
 const fakeGit = `#!/bin/sh
 if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
@@ -93,7 +94,11 @@ fi
 while [ "$1" = "-c" ]; do
 	shift 2
 done
-if [ "$2" = fetch ]; then
+github=
+for arg in "$@"; do
+	[ "$arg" != https://github.com/acme/widgets ] || github=1
+done
+if [ "$2" = fetch ] && [ -n "$github" ]; then
 	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
 	if [ -n "$WINIT_FETCH_SLEEP" ]; then
 		sleep "$WINIT_FETCH_SLEEP"
@@ -769,6 +774,43 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			},
 			code: 3,
 			says: func(*issueVolume) string { return "the repository cache's CA is not one PEM certificate" },
+		},
+		{
+			// A git cache is --virtual's alone: the checkout's own clone from one is INFRA-4651's
+			// design step 6.
+			name: "a git+https LEGION_REPOSITORY_CACHE_URL without --virtual",
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+https://git-cache.example/acme/widgets" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL must be an https:// URL (got "git+https://git-cache.example/acme/widgets")`
+			},
+		},
+		{
+			name: "--virtual with a git+http LEGION_REPOSITORY_CACHE_URL",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+http://git-cache.example/acme/widgets" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL must be an https:// or git+https:// URL with no user information (got "git+http://git-cache.example/acme/widgets")`
+			},
+		},
+		{
+			name: "--virtual with a git cache address of another repository",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+https://git-cache.example/acme/gadgets" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL "git+https://git-cache.example/acme/gadgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache and no LEGION_REPOSITORY_CACHE_CA_FILE",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "https://git-cache.example/acme/widgets.git" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_REPOSITORY_CACHE_CA_FILE is not set: a git cache needs the CA its certificate chains to"
+			},
 		},
 		{
 			name: "no git on PATH",

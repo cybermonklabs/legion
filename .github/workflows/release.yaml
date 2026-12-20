@@ -25,7 +25,10 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
+      # stockgit, a module go.work uses that `legion` links.
+      - "packages/stockgit/**"
+      - "!packages/stockgit/**/*_test.go"
+      # tools, the other module go.work uses outside the other paths here (packages/envoy/** holds
       # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
       - "tools/go.mod"
       - "tools/go.sum"
@@ -150,6 +153,7 @@ env:
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlsalert/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
+    packages/stockgit/ :(exclude)packages/stockgit/**/*_test.go
     tools/go.mod tools/go.sum go.work go.work.sum
     tools/moves/cmd/ tools/moves/internal/
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**

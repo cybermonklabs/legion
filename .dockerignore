@@ -48,6 +48,8 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
+# stockgit: its tests, which no image compiles.
+packages/stockgit/**/*_test.go
 # The envoy-infra Pulumi plugin's module, which no image built through this file compiles, so the
 # context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
 # in its data, through //packages/envoy:context_tree. No route selects that target by its data: a

@@ -15,9 +15,11 @@ import (
 	"time"
 )
 
-// virtualFetch is what a virtual provision's transfers from GitHub and its asks of the repository
-// cache share: the fetch's request, credential and deadline (FetchRequest, fetchCredential), the
-// repository's URL at the origin, its default branch and the issue's bookmark, and the cache.
+// virtualFetch is what a virtual provision's transfers from GitHub and its asks of the pod's cache
+// share: the fetch's request, credential and deadline (FetchRequest, fetchCredential), the
+// repository's URL at the origin, its default branch and the issue's bookmark, and the cache: the
+// repository cache (cache), or a git cache (gitCache), read under the provisioning token (token)
+// into history, a bare repository of the default branch's commits, which hasHistory says is filled.
 type virtualFetch struct {
 	request       FetchRequest
 	held          *fetchCredential
@@ -26,6 +28,10 @@ type virtualFetch struct {
 	defaultBranch string
 	bookmark      string
 	cache         CacheStream
+	gitCache      GitCache
+	token         func() (string, error)
+	history       string
+	hasHistory    bool
 }
 
 // transfer runs `git fetch <args…>` into gitDir as a transfer from GitHub (transferWithRetries), in
@@ -55,8 +61,8 @@ type virtualHistory struct {
 // of their own that forkPoint reads: the clone may hold commits of the branch and of the default
 // branch from an earlier provision, which no local read tells apart. A fetch against the default
 // branch's history selects no commit of a branch that holds none of its own, so where that fetch
-// fails and the repository cache holds the branch's head (independentHeads), the branch is one of
-// the default branch's commits and is fetched at depth one.
+// fails and the pod's cache holds the branch's head as a commit of the default branch (heads), the
+// branch is one of the default branch's commits and is fetched at depth one.
 func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scratch string, deepen bool) (virtualHistory, error) {
 	gitDir := filepath.Join(dir, ".git")
 	defaultRef, branchRef := "refs/heads/"+f.defaultBranch, "refs/heads/"+f.bookmark
@@ -88,9 +94,9 @@ func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scrat
 			return virtualHistory{}, err
 		}
 		if fetched := f.transfer(ctx, run, scratch, scratch, "--filter=tree:0", "--shallow-exclude="+defaultRef, f.url, "+"+branchRef+":"+branchRef); fetched != nil {
-			heads, err := independentHeads(ctx, f.cache, []string{history.branch})
+			heads, err := f.heads(ctx, run, []string{history.branch})
 			if err != nil || !slices.Equal(heads, []string{history.branch}) {
-				return virtualHistory{}, fmt.Errorf("%w; the repository cache does not hold the branch's head %s as a commit of %s either (%v)", fetched, history.branch, f.defaultBranch, err)
+				return virtualHistory{}, fmt.Errorf("%w; %s does not hold the branch's head %s as a commit of %s either (%v)", fetched, f.cacheName(), history.branch, f.defaultBranch, err)
 			}
 			history.onMain = true
 		}
@@ -111,10 +117,10 @@ func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scrat
 // default branch's head where there is no branch).
 //
 // Otherwise P is the parents that the branch's own commits (scratch, shallowHistory) name and that
-// are not among them. One parent is F. Several are asked of the repository cache
-// (independentHeads): the shallow boundary stops at the newest commit with a parent on the default
-// branch, so P holds that commit's other parents, the branch's, as well, which the cache, holding
-// the default branch alone, answers it does not hold; each is taken out and the rest asked again.
+// are not among them. One parent is F. Several are asked of the pod's cache (heads): the shallow
+// boundary stops at the newest commit with a parent on the default branch, so P holds that
+// commit's other parents, the branch's, as well, which the cache, answering for the default branch
+// alone, says it does not hold; each is taken out and the rest asked again.
 // One head is F, and more than one is no fork point: `fork point not unique`.
 //
 // F decides only how large the upper directory is, never what the workspace holds: jj's vws working
@@ -143,7 +149,7 @@ func forkPoint(ctx context.Context, run Runner, f *virtualFetch, history virtual
 		return boundary[0], "", nil
 	}
 	for len(boundary) > 0 {
-		heads, err := independentHeads(ctx, f.cache, boundary)
+		heads, err := f.heads(ctx, run, boundary)
 		var uncached *uncachedCommit
 		switch {
 		case errors.As(err, &uncached):
@@ -154,10 +160,10 @@ func forkPoint(ctx context.Context, run Runner, f *virtualFetch, history virtual
 		case len(heads) == 1:
 			return heads[0], "", nil
 		default:
-			return "", fmt.Sprintf("fork point not unique: the repository cache names %s as the heads of %s", strings.Join(heads, ", "), strings.Join(boundary, ", ")), nil
+			return "", fmt.Sprintf("fork point not unique: %s names %s as the heads of %s", f.cacheName(), strings.Join(heads, ", "), strings.Join(boundary, ", ")), nil
 		}
 	}
-	return "", fmt.Sprintf("fork point not found: the repository cache holds none of the parents of %s's own commits", f.bookmark), nil
+	return "", fmt.Sprintf("fork point not found: %s holds none of the parents of %s's own commits", f.cacheName(), f.bookmark), nil
 }
 
 // scratchCommits is every commit scratch holds, and every parent each names, read from the commit
@@ -290,4 +296,68 @@ func independentHeads(ctx context.Context, stream CacheStream, commits []string)
 		return nil, fmt.Errorf("POST %s/v1/independent named no head of %s", cache, strings.Join(commits, ", "))
 	}
 	return heads.Heads, nil
+}
+
+// heads answers independentHeads' question of the pod's cache: the repository cache's POST
+// /v1/independent, or a git cache's answer (gitCacheHeads).
+func (f *virtualFetch) heads(ctx context.Context, run Runner, commits []string) ([]string, error) {
+	if f.gitCache.URL == "" {
+		return independentHeads(ctx, f.cache, commits)
+	}
+	return f.gitCacheHeads(ctx, run, commits)
+}
+
+// cacheName is how a miss names the pod's cache.
+func (f *virtualFetch) cacheName() string {
+	if f.gitCache.URL == "" {
+		return "the repository cache"
+	}
+	return "the git cache"
+}
+
+// gitCacheHeads is independentHeads answered from the git cache, with git. The default branch's
+// commits, with no tree and no blob, fetched once a provision into history, are every commit the
+// default branch reaches and no other: a commit history lacks is an *uncachedCommit, as the
+// repository cache, which holds the default branch alone, answers it; of the rest, the heads are
+// `git merge-base --independent`'s. Every read of history fetches nothing it lacks
+// (GIT_NO_LAZY_FETCH).
+func (f *virtualFetch) gitCacheHeads(ctx context.Context, run Runner, commits []string) ([]string, error) {
+	if !f.hasHistory {
+		if _, err := RunChecked(ctx, run, []string{"git", "init", "--bare", "--quiet", f.history}, isolatedGitConfig, filepath.Dir(f.history)); err != nil {
+			return nil, err
+		}
+		if _, err := CacheGit(ctx, run, f.history, "config", "remote.origin.promisor", "true"); err != nil {
+			return nil, err
+		}
+		timeout, err := remaining(f.request.Clock, f.deadline, "fetch's", f.request.bound(), "the fetch from the git cache")
+		if err != nil {
+			return nil, err
+		}
+		ref := "refs/heads/" + f.defaultBranch
+		if err := fetchFromGitCache(ctx, run, f.gitCache, f.token, f.history, timeout, []string{"--filter=tree:0"}, "+"+ref+":"+ref); err != nil {
+			return nil, err
+		}
+		f.hasHistory = true
+	}
+	noFetch := slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"})
+	for _, commit := range commits {
+		probe := slices.Concat(isolatedGit, []string{"--git-dir=" + f.history, "cat-file", "-e", commit + "^{commit}"})
+		held, err := runCommand(ctx, run, probe, noFetch, f.history)
+		if err := answered(probe, held, err); err != nil {
+			return nil, err
+		}
+		if held.ExitCode != 0 {
+			return nil, &uncachedCommit{commit: commit}
+		}
+	}
+	independent := slices.Concat(isolatedGit, []string{"--git-dir=" + f.history, "merge-base", "--independent"}, commits)
+	listed, err := RunChecked(ctx, run, independent, noFetch, f.history)
+	if err != nil {
+		return nil, err
+	}
+	heads := OutputLines(listed.Stdout)
+	if len(heads) == 0 {
+		return nil, fmt.Errorf("git merge-base --independent named no head of %s", strings.Join(commits, ", "))
+	}
+	return heads, nil
 }

@@ -166,7 +166,7 @@ func (r remote) remove() error {
 
 // Source is how provisioning reaches the repository. The tmux runtime uses FromGitHub; a
 // Kubernetes issue pod uses ForIssuePod, which fills its one clone from its repository cache and
-// GitHub under the provisioning token.
+// GitHub under the provisioning token, or, where its cache is a git cache, ForIssuePodFromGitCache.
 type Source interface {
 	// check refuses a Source that cannot reach repository, before provisioning runs anything.
 	check(repository ghrepo.Repository) error
@@ -209,11 +209,28 @@ func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheTok
 	}
 }
 
+// ForIssuePodFromGitCache is ForIssuePod's source for a pod whose cache is a stock git cache,
+// cache: GitHub is reached as ForIssuePod reaches it, and the cache is read with git, sending the
+// provisioning token as it stands at each read, which the cache checks with GitHub (stockgit). A
+// virtual provision asks it which commits the default branch reaches (ProvisionVirtual), and its
+// checkout instead fills the clone from it before the delta from GitHub (issuePodClone). Nothing
+// of it reads or streams from a repository cache.
+func ForIssuePodFromGitCache(token func() (string, error), credentialDir string, cache GitCache, clock Clock, bound time.Duration, log func(string)) Source {
+	return issuePodSource{
+		gitHubSource: gitHubSource{token: token, credentialDir: credentialDir},
+		gitCache:     cache,
+		clock:        clock,
+		bound:        bound,
+		log:          log,
+	}
+}
+
 type issuePodSource struct {
 	gitHubSource
 	cacheURL   string
 	cacheToken string
 	cacheCA    *x509.CertPool
+	gitCache   GitCache
 	clock      Clock
 	bound      time.Duration
 	start      procgroup.Starter
@@ -229,6 +246,9 @@ func (s issuePodSource) check(repository ghrepo.Repository) error {
 	}
 	if s.cacheURL != "" && s.cacheCA == nil {
 		return errors.New("workspace provision: a repository cache needs the CA its certificate chains to")
+	}
+	if s.cacheURL != "" && s.gitCache.URL != "" {
+		return errors.New("workspace provision: a pod reads one cache, a repository cache or a git cache")
 	}
 	if s.clock == nil {
 		return errors.New("workspace provision clock is required")
@@ -419,12 +439,14 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 }
 
 // issuePodClone fills the pod's only repository. The cache's refs, which come with its packs from
-// its bucket or its /tar (StreamCache), serve solely for Git's pack negotiation; the GitHub fetch
-// and the cleanup below establish every ref the clone keeps. The log says which of the cache's
-// sources filled the clone (logCacheSource), then its summary line. It begins each of the fill's
-// steps on the issue pod's step clock where the step starts: the cache's in StreamCache, GitHub's
-// in fetchIssuePod, and the clone's jj here (jj-init, jj-clone-working-copy, jj-track, which goes
-// on to the clone's rename into place in ensureRepoClone).
+// its bucket or its /tar (StreamCache), or, from a git cache, with the default branch's fetch
+// (fillFromGitCache), serve solely for Git's pack negotiation; the GitHub fetch and the cleanup
+// below establish every ref the clone keeps. The log says which of the repository cache's sources
+// filled the clone (logCacheSource), then its summary line. It begins each of the fill's steps on
+// the issue pod's step clock where the step starts: the cache's in StreamCache or
+// fillFromGitCache, GitHub's in fetchIssuePod, and the clone's jj here (jj-init,
+// jj-clone-working-copy, jj-track, which goes on to the clone's rename into place in
+// ensureRepoClone).
 func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary string, source remote) error {
 	issue := source.issue
 	gitDir := filepath.Join(temporary, ".git")
@@ -433,7 +455,9 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 
 	var stream StreamReport
-	if issue.cacheURL != "" {
+	var fromGitCache gitCacheFill
+	switch {
+	case issue.cacheURL != "":
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken, CA: issue.cacheCA,
@@ -441,6 +465,11 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {
+			return err
+		}
+	case issue.gitCache.URL != "":
+		var err error
+		if fromGitCache, err = fillFromGitCache(ctx, run, issue.issuePodSource, source.steps(), gitDir, issue.defaultRef); err != nil {
 			return err
 		}
 	}
@@ -456,7 +485,12 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		return err
 	}
 	issue.fetched = true
-	if issue.cacheURL == "" {
+	switch {
+	case issue.gitCache.URL != "":
+		issue.log(fmt.Sprintf("%s bytes from the git cache %s in %s; %s bytes from GitHub for the delta (%s)",
+			groupedBytes(fromGitCache.bytes), issue.gitCache.URL, fromGitCache.took.Round(time.Millisecond), groupedBytes(bytes), refCount(refs)))
+		return nil
+	case issue.cacheURL == "":
 		issue.log(fmt.Sprintf("no repository cache named: fetched the default branch of %s from GitHub (%s bytes)", issue.repository, groupedBytes(bytes)))
 		return nil
 	}
