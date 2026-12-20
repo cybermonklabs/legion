@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -20,6 +20,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
@@ -41,8 +42,11 @@ import {
 
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
 // view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
-// for, and the fixture's removal of the reservations below runs within it.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" }));
+// for, the fixture's removal of the reservations below runs within it, and each row's waits end by
+// it (`useRowGuard`), naming what they waited for.
+const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
+setDefaultTimeout(ROW_LIMIT_MS);
+beforeEach(() => useRowGuard(ROW_LIMIT_MS));
 
 // Each row's work directory, reserved here (the fixture's hook makes it before the rows run).
 const works = {
