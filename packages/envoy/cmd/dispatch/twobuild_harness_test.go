@@ -40,11 +40,8 @@
 // entry of the commit where the leg restored one. This file carries no tag:
 // the task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
 // start their two builds with the same harness, so every build of the package's tests compiles it,
-// the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags. A
-// constraint naming both tags would keep it out of that build, but the CI planner's filter for a
-// tag (TaggedFilter in tools/bazelci/configurations/tagged.go) takes a tag only in its bare form
-// and refuses a file whose constraint names it any other way. It holds no test, so it adds none to
-// any tag's filter.
+// the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags.
+// It holds no test, so it adds none to any tag's filter.
 //
 // Rows normally call t.Parallel first. They resolve every shared database template before
 // reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
@@ -236,26 +233,31 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// commit of this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel
-// target declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	var current twoBuildExecutable
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-		current = currentTwoBuildExecutable(t)
-	} else {
-		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
-	}
+	current := currentExecutableBeside(t, build)
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
 		executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
+}
+
+// currentExecutableBeside is this tree's server for a pair with build. It carries the commit of
+// this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel target
+// declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both servers
+// register one commit, each would count the other as its own build (docs' tick.AnotherBuild
+// compares those commits), and the pair would run none of the paths only a roll reaches. There it
+// is the unstamped same-source control, whose empty commit keeps the two servers two builds; its
+// binary keeps its current-build receipt, and its records name the control.
+func currentExecutableBeside(t *testing.T, build previousBuild) twoBuildExecutable {
+	t.Helper()
+	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+		return currentTwoBuildExecutable(t)
+	}
+	current := unstampedTwoBuildExecutable(t, "same-source-pair")
+	keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	return current
 }
 
 // laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
