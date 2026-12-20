@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // defaultChangeKeys are the two recorded roots that inherit the project's default repository:
@@ -74,7 +75,7 @@ func newDefaultChangeRig(t *testing.T) *defaultChangeRig {
 		return at
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger(), workflowtest.Core)
 	for index, key := range defaultChangeKeys {
 		r.recordRoot(key, index)
 	}

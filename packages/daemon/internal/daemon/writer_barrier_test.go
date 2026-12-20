@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // barrierRig is one cloned database whose pool's transactions take testpg.Project's barrier, with
@@ -79,7 +80,7 @@ func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(c
 // without one, and waitHolds' body calls it once the barrier is taken.
 func withWorkflowEngine(_ *testing.T, rig *barrierRig) {
 	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 }
 
 // onOwner is the row of an owner of success work (commit_outcome_owners_test.go), run once over

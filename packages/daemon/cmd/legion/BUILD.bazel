@@ -371,6 +371,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -444,6 +445,7 @@ filegroup(
     srcs = glob(["testdata/gh-help/*"]),
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/ghtool:__pkg__",
     ],
 )
 

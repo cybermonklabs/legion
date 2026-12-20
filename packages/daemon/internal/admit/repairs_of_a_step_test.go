@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // twoStepsRoot and twoStepsKey are the tree and the member twoReviewerSteps seeds.
@@ -109,7 +110,7 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 // twoStepsEngine is the workflow engine of these repairs, of the test project.
 func twoStepsEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 // reviewerStartsOf is each start of the reviewer of twoStepsKey the outbox holds, as its task, the

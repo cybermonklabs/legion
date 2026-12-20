@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The fact transaction of a listener's report runs at read committed, whatever level the database
@@ -47,7 +48,7 @@ func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDataba
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 
 	holding, release, ended := make(chan int32, 1), make(chan struct{}), make(chan error, 1)
 	go func() {

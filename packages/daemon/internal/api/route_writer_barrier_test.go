@@ -22,8 +22,7 @@ var routeWriterRows = []struct {
 		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 		seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-		written := implementer.writeHandoff("implement", 2)
-		request := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2}
+		request := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: implementer.report("implement", 2)}
 		return h.store.Pool(), func(context.Context) error {
 			h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete", request, nil)
 			return nil

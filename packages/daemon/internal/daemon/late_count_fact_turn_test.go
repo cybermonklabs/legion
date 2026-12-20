@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // countLateFinal's transaction holds the project barrier exclusive, as every fact does, until it
@@ -190,7 +191,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	s := &supervision{log: quietLogger(), supervisor: sup, finalKept: engine.CountLateFinal}
 	agent, err := claim.NewToken("legion", "LEGION-208", claim.RolePlanner)

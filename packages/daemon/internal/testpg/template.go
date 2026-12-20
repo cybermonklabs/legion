@@ -3,6 +3,7 @@ package testpg
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -66,15 +67,29 @@ func Counted(pool store.TxPool) store.TxPool {
 
 // ForProject is pool through Counted, naming Project as the project whose barrier its transactions
 // take (store.Pool.UseProject): a pool that names no project refuses every barrier
-// (treelock.ErrNoHeld). A daemon pool that names a project already keeps it, and any other pool is
-// answered as it is.
+// (treelock.ErrNoHeld). It answers one daemon pool for each raw fixture pool, as the daemon runs one
+// pool: the workflow core's runner opens its own transaction inside a fact's (corerun's Apply),
+// which joins the fact's only on the same pool (pg.ErrTransactionOnAnotherPool), and the writes of
+// one database wait in that one pool's fact gate. A daemon pool that names a project already keeps
+// it, and any other pool is answered as it is.
 func ForProject(pool store.TxPool) store.TxPool {
-	counted := Counted(pool)
-	if p, ok := counted.(*store.Pool); ok && p.Project() == "" {
+	if raw, ok := pool.(*pgxpool.Pool); ok {
+		if counted, ok := projectPools.Load(raw); ok {
+			return counted.(*store.Pool)
+		}
+		counted := store.NewPool(raw)
+		counted.UseProject(Project)
+		stored, _ := projectPools.LoadOrStore(raw, counted)
+		return stored.(*store.Pool)
+	}
+	if p, ok := pool.(*store.Pool); ok && p.Project() == "" {
 		p.UseProject(Project)
 	}
-	return counted
+	return pool
 }
+
+// projectPools holds the daemon pool ForProject answered for each raw fixture pool.
+var projectPools sync.Map
 
 // OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
 // Project as the project whose barrier its transactions take (ForProject).

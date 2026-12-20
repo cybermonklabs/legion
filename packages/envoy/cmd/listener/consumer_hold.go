@@ -88,7 +88,8 @@ func consumerFloorReadBound() time.Duration {
 // passRecords): main.go's asks the server once per refusal episode and answers yes with no read
 // while a consumer call succeeded recently, so a delivery pays a read only at an episode's turn. A
 // no is taken only where the refusal is known (consumerGrantAnswer.knownRefused). A grant read
-// that did not answer, as in a NATS outage, also answers no, and a granted listener that left the
+// that did not answer, as in a NATS outage, also answers no, its error left to the takeover pass
+// that waits for the connection on it (holdsConsumerGrant), and a granted listener that left the
 // copy then would lose the wake of every session whose process ended in that time; it reads
 // instead, and a consumer read that does not answer either reports the wake (consumerTookCopy).
 // The grant read is bounded by consumerFloorReadBound on cfg's clock.
@@ -98,7 +99,8 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
 	defer cancel()
-	return cfg.holdsConsumerGrant(ctx) || !cfg.consumerGrant.knownRefused()
+	holds, _ := cfg.holdsConsumerGrant(ctx)
+	return holds || !cfg.consumerGrant.knownRefused()
 }
 
 // decideConsumerCopy decides a stored copy on the agent subject of a session whose own consumer
