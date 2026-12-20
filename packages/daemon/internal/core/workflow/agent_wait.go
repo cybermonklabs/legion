@@ -44,6 +44,9 @@ func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	return a
 }
 
+// agentRunning says whether a task other than except runs a step under the agent identity. A merge
+// is a step as any other: its merger runs under its agent and is busy while it runs (LEGION's rule
+// of 2026-12-18, agreed 03:02Z as one rule, with no special case for a merge).
 func agentRunning(s State, except string, identity agentIdentity) bool {
 	if s.RunningAgentsKnown {
 		for _, running := range s.RunningAgents {
@@ -62,7 +65,7 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 			step, ok = stepAt(task, place)
 		}
 		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || task.AgentHeldByChildren || step.Owner || step.Phase == Merging {
+			task.Wait != "" || task.AgentHeldByChildren || step.Owner {
 			continue
 		}
 		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
@@ -85,10 +88,12 @@ func (st *stepping) forgetRunningAgent(task string) {
 }
 
 // rememberRunningAgent records that t occupies the agent its step runs as at its place
-// (startIdentity), so a run stored under an agent-named claim keeps that name in the snapshot the
-// step leaves, as the record's own next read gives it.
+// (startIdentity), the merge's merger as any other (LEGION's rule of 2026-12-18 03:02Z), so a run
+// stored under an agent-named claim keeps that name in the snapshot the step leaves, as the
+// record's own next read gives it. The task with no id, the one task of a run with no plan rows,
+// occupies nothing: the record lists that run's steps as task "default".
 func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
-	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Owner || step.Phase == Merging {
+	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Owner {
 		return
 	}
 	a := startIdentity(st.s, t, step, claim)
