@@ -1168,7 +1168,7 @@ func issueKeyedSummaryTerms(chain string) string {
 	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOnSeen(chain) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
-		where c.depth = 1 and c.seen_open
+		where c.depth = 1
 	)`
 }
 
