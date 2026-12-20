@@ -161,6 +161,51 @@ func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 	}
 }
 
+// A paragraph whose first code span opens a tilde fence wherever its line feed is written steps
+// every code span after it for that one's misread, though each reads back as written. The restore
+// brings them back together in one reading, and its halves leave the first one lossy, so the work
+// grows with the paragraph: a restore that read one node at a time would read it once a node.
+func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
+	const child = "PMDOC_BATCHED_RESTORE_BYTE_WORK_ALONE"
+	if !alonetest.Child(child) {
+		alonetest.Run(t, child, 2)
+		return
+	}
+	var perByte []float64
+	for _, count := range []int{250, 1_000} {
+		inline := []*Node{roundTripText("x "), roundTripCode("a\n~~~")}
+		for range count {
+			inline = append(inline, roundTripText(" a "), roundTripCode("&\n``"))
+		}
+		blocks := []*Node{roundTripParagraph(inline...)}
+		filler := strings.TrimSpace(strings.Repeat("filler text ", 30))
+		for range (MaxDocumentBytes - 64*1024) / (len(filler) + 2) * count / 1_000 {
+			blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
+		}
+		tree := roundTripDoc(blocks...)
+		EnsureBlockIDs(tree)
+		first := firstChoiceSize(t, tree)
+		before, started := spellWorkSnapshot(), time.Now()
+		spelling, s, missed := spelledWith(t, tree, 0)
+		work, took := spellWorkSnapshot().minus(before), time.Since(started)
+		requireReadsBack(t, spelling.Markdown, spelling.Tree)
+		if len(missed) != 0 {
+			t.Fatalf("whole reading misread blocks %v", missed)
+		}
+		if paragraph := s.blocks[0]; paragraph.reading.rounds < 2 || len(spelling.Losses) != 1 {
+			t.Fatalf("Spell() stepped the paragraph %d times and lost %v, want a step for the first code span and its loss alone",
+				paragraph.reading.rounds-1, spelling.Losses)
+		}
+		name := fmt.Sprintf("batched restore, %d candidates", count)
+		requireSpellByteBudget(t, name, first, len(spelling.Markdown), work)
+		perByte = append(perByte, workPerByte(first, len(spelling.Markdown), work))
+		alonetest.Measured(t, "%s: first=%d final=%d readings=%d rendered=%d parsed=%d scanned=%d copied=%d total=%d, %v",
+			name, first, len(spelling.Markdown), s.blocks[0].spent.readings, work.rendered, work.parsed, work.scanned, work.copied, work.total(), took)
+		requireNoListedSpellingReadsBack(t, s)
+	}
+	requireWorkGrowsLinearly(t, "batched restore", perByte[0], perByte[1])
+}
+
 // A paragraph of nodes that no faithful rung writes in any place (holdsUnkeptLine) is spelled with
 // no restore trial of theirs, so its work grows with the paragraph, not with its square.
 func TestUntriedNodesKeepTheirByteWorkBudget(t *testing.T) {

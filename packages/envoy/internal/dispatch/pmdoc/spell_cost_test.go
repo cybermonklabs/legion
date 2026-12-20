@@ -81,10 +81,10 @@ func TestManyCandidatesInOneBlockAreSpelledWithinTheRestoresBudget(t *testing.T)
 	}
 }
 
-// The review's rows: an HTML value beside emphasis and beside a link's text, at the mark's edge and
-// between two runs of it (an HTML node carries no mark); an HTML value holding a line break before
-// a later candidate's backtick on its line, where the restore of either changes the other's info
-// string; and a heading whose two code spans want different forms.
+// Rows the restore reads back: an HTML value beside emphasis and beside a link's text, at the
+// mark's edge and between two runs of it (an HTML node carries no mark); an HTML value holding a
+// line break before a later candidate's backtick on its line, where the restore of either changes
+// the other's info string; and a heading whose two code spans want different forms.
 func TestTheRestoreReadsMarksInfoStringsAndHeadingForms(t *testing.T) {
 	t.Parallel()
 	emphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
