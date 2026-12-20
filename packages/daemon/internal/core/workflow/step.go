@@ -182,7 +182,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
-	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	// A Completed of 0 reads as not completed, so a report taken at time 0 still stands its work.
+	row.Completed, row.FailedTasks = max(at, 1), slices.Clone(r.FailedTasks)
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
