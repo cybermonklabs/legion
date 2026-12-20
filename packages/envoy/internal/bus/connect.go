@@ -366,7 +366,7 @@ type connectCallbacks struct {
 // options starts from nats.GetDefaultOptions: Connect fills in only some zero fields, and the
 // defaults are what turn on reconnecting, the client's pings and the drain and flusher timeouts. A
 // lost server is reconnected in place, forever, so JetStream handles taken from the connection
-// keep working.
+// keep working, unless the client's settings apply WithoutReconnect's nats.NoReconnect.
 //
 // No callback writes its line on nats.go's callback goroutine. A write there that waits on its
 // sink (a file under write-back, a full pipe) would hold every later event of the connection, and
@@ -383,9 +383,10 @@ type connectCallbacks struct {
 // keeps every subscription open through an outage, so a KV watcher never ends on its own and only
 // this callback says its cache stopped following the bucket. ClosedCB fires on Close or Drain, and
 // also when nats.go gives up on the connection itself: the same authorization error twice in a
-// row, or a server -ERR it does not classify. Those two are why onClosed still starts a recovery
-// that dials a replacement. It hands callbacks.closed the connection that closed and the channel
-// the writer closes once it has written the close's line and every line before it, so the client
+// row, or a server -ERR it does not classify. Those two are why onClosed starts a recovery that
+// dials a replacement, except on a client made with WithoutReconnect. It hands callbacks.closed
+// the connection that closed and the channel the writer closes once it has written the close's
+// line and every line before it, so the client
 // can tell which of its connections' closes it has handled and keeps that channel with the close
 // (closeHandled), and a failed start waits on it until the close's lines are written
 // (closeSettled). The reconnect buffer is off, so nothing is held and sent after its caller saw an

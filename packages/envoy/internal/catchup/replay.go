@@ -70,7 +70,7 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 	if err != nil {
 		return listenerwire.CatchupFramesResult{}, err
 	}
-	taken, err := s.captureTail(ctx)
+	taken, err := s.captureTail(ctx, s.store)
 	if err != nil {
 		return listenerwire.CatchupFramesResult{}, err
 	}

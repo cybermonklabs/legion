@@ -32,22 +32,22 @@ type storedMessage struct {
 }
 
 // ENVOY_NOTIFICATIONS's exported source limit admits the largest sourced head. The limit,
-// 87,197 bytes, is the figure the contracts' spec states in R5: a head of 82,589 bytes under a
+// 87,762 bytes, is a head of 83,154 bytes, the largest the catch-up service writes, under a
 // 4,608-byte header block, sized with a subject token of 4,032 bytes, so it stays an upper bound as
 // the native session-id bound falls. By size: the shared case's head under its header block fits it,
 // and the head subject, as long as the head key's subject and at most SubjectMaxBytes, counts
 // toward no size. On a NATS server: a stream whose max_msg_size is the limit sources
 // KV_envoy_context_records through the head source's two filters and two transforms, and an
-// 82,589-byte value written to the head key of a session id at NativeSessionIDMaxBytes is stored on
+// 83,154-byte value written to the head key of a session id at NativeSessionIDMaxBytes is stored on
 // its head subject with its Nats-Stream-Source header, whose header block is at most 4,608 bytes
 // and which with the body fits the limit. At the bound of 1,905 bytes that head is a 1,998-byte
-// subject, a 2,226-byte header block and the 82,589-byte body: 84,815 of the 87,197 bytes. The
+// subject, a 2,226-byte header block and the 83,154-byte body: 85,380 of the 87,762 bytes. The
 // value is opaque bytes: its encoding is the catch-up service's, and only its size is read here.
 func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	limit := vectors.SourceLimit
-	if native.NotificationsSourceLimitMinBytes != limit.SourceLimitMinBytes || native.NotificationsSourceLimitMinBytes < limit.SourcedHeadBytes+limit.HeaderBlockBytes || native.NotificationsSourceLimitMinBytes < 87197 {
-		t.Fatalf("NotificationsSourceLimitMinBytes = %d, want the shared %d, at least a %d-byte head under a %d-byte header block, 87197",
+	if native.NotificationsSourceLimitMinBytes != limit.SourceLimitMinBytes || native.NotificationsSourceLimitMinBytes < limit.SourcedHeadBytes+limit.HeaderBlockBytes || native.NotificationsSourceLimitMinBytes < 87762 {
+		t.Fatalf("NotificationsSourceLimitMinBytes = %d, want the shared %d, at least a %d-byte head under a %d-byte header block, 87762",
 			native.NotificationsSourceLimitMinBytes, limit.SourceLimitMinBytes, limit.SourcedHeadBytes, limit.HeaderBlockBytes)
 	}
 	headSubject, err := native.ContextSubject(longestSessionID, contextOfVectors)

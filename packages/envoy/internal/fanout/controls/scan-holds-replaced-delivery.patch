@@ -7,8 +7,8 @@ It must fail TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStrea
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -458,11 +458,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
- 	}, state); err != nil {
+@@ -487,11 +487,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
+ 	}, next); err != nil {
  		return false, err
  	}
 -	if p.identity != rec.Chain.Identity {

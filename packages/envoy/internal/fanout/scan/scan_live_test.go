@@ -241,7 +241,7 @@ func notificationsFill(p *scan.Partition) func() softlimit.Fill {
 func (w *world) awaitTaken(t *testing.T, seq uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("partition 0's durable to deliver %d", seq), func() (uint64, bool) {
-		c, err := w.operator.Consumer(testnats.Context(t), bus.Stream, scan.Durable(0))
+		c, err := w.ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, scan.Durable(0))
 		if err != nil {
 			t.Fatalf("read partition 0's durable: %v", err)
 		}
@@ -389,7 +389,7 @@ func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 		t.Fatalf("the former owner's pass after the takeover's copy fence: %v; want its stop", err)
 	}
 
-	durable, err := w.operator.Consumer(ctx, bus.Stream, scan.Durable(0))
+	durable, err := w.ops.JetStream(bus.Stream).Consumer(ctx, bus.Stream, scan.Durable(0))
 	if err != nil {
 		t.Fatalf("open partition 0's durable: %v", err)
 	}
@@ -581,7 +581,7 @@ func TestAnAgentInputCopyAtTheSoftLimitWaitsAndUsesNoReserve(t *testing.T) {
 // streamLastSeq is stream's last sequence, as its leader answers.
 func (w *world) streamLastSeq(t *testing.T, stream string) uint64 {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -591,7 +591,7 @@ func (w *world) streamLastSeq(t *testing.T, stream string) uint64 {
 // streamBytes is stream's stored bytes, as its leader answers.
 func (w *world) streamBytes(t *testing.T, stream string) uint64 {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s's bytes: %v", stream, err)
 	}
@@ -634,7 +634,7 @@ func (w *world) deleteOneFiller(t *testing.T) {
 	if len(filler) == 0 {
 		t.Fatalf("ENVOY_MAILBOXES holds no filler to take away")
 	}
-	s, err := w.operator.Stream(testnats.Context(t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}

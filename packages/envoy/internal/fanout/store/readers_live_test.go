@@ -42,7 +42,7 @@ func sessionOf(t *testing.T, prefix string, partition, partitions uint32) string
 // bucket is the operator's handle on one of the rig's buckets.
 func (w *world) bucket(t *testing.T, name string) jetstream.KeyValue {
 	t.Helper()
-	kv, err := w.operator.KeyValue(testnats.Context(t), name)
+	kv, err := w.ops.JetStream("KV_"+name).KeyValue(testnats.Context(t), name)
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
@@ -122,33 +122,6 @@ func requireNoRetirement(t *testing.T, checks <-chan checked) {
 	}
 }
 
-// ageOut has envoy_presence's stream remove every message it holds by age, as the operator, and
-// then keep its messages again, so its first sequence is past each one stored before.
-func (w *world) ageOut(t *testing.T) {
-	t.Helper()
-	stream := "KV_" + native.PresenceBucket
-	s, err := w.operator.Stream(testnats.Context(t), stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", stream, err)
-	}
-	kept := s.CachedInfo().Config
-	aged := kept
-	aged.MaxAge, aged.Duplicates = time.Second, time.Second
-	if _, err := w.operator.UpdateStream(testnats.Context(t), aged); err != nil {
-		t.Fatalf("give %s an age of a second: %v", stream, err)
-	}
-	testwait.Until(t, stream+" to remove its messages by age", func() (uint64, bool) {
-		info, err := s.Info(testnats.Context(t))
-		if err != nil {
-			t.Fatalf("read %s: %v", stream, err)
-		}
-		return info.State.Msgs, info.State.Msgs == 0
-	})
-	if _, err := w.operator.UpdateStream(testnats.Context(t), kept); err != nil {
-		t.Fatalf("give %s its configuration back: %v", stream, err)
-	}
-}
-
 // A partition's first start resets its presence reader to envoy_presence's first sequence: with
 // age removal having raised the stream's first sequence above 1, the reader reads from the first
 // stored message, the presence of a session whose context its former owner left a minute short of
@@ -160,7 +133,7 @@ func TestAFirstStartReadsThePresenceBucketFromItsFirstStoredMessage(t *testing.T
 	const partitions = 2
 	sid := sessionOf(t, "ses_first", 0, partitions)
 	w.putPresence(t, sessionOf(t, "ses_filler", 1, partitions), "instance-filler")
-	w.ageOut(t)
+	fanouttest.AgeOutPresence(t, w.ops)
 	first := w.putPresence(t, sid, "instance-a")
 	if first <= 1 {
 		t.Fatalf("the presence is stored at %d, want a first sequence above 1", first)
@@ -221,7 +194,7 @@ func TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence(t *testing.T) {
 	proxy.FreezeServerReplies()
 	held.Release()
 	testwait.Until(t, "the presence durable to deliver the newest presence", func() (uint64, bool) {
-		got := fanouttest.ReaderDelivered(t, w.operator, native.PresenceBucket, 0)
+		got := fanouttest.ReaderDelivered(t, w.ops, native.PresenceBucket, 0)
 		return got, got >= newest
 	})
 	delivered := pulls()
@@ -420,7 +393,8 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 // identity a restore writes.
 func (w *world) setIdentity(t *testing.T, stream, identity string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	js := w.ops.JetStream(stream)
+	s, err := js.Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -435,7 +409,7 @@ func (w *world) setIdentity(t *testing.T, stream, identity string) {
 		metadata[bus.StreamIDMetadataKey] = identity
 	}
 	cfg.Metadata = metadata
-	if _, err := w.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+	if _, err := js.UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("set %s's identity to %q: %v", stream, identity, err)
 	}
 }

@@ -16,6 +16,25 @@ body: |-
   the open transfer key as the head's activation member (`CatchupHeadTransfer`), which its context
   record carries too. Catch-up uses the native session-id bound exported by the contracts; its
   largest queued request encodes to 12,139 bytes.
+  Every context head, creation record, sync record and owner retirement request carries version 2;
+  its decoder refuses every other version. Heads hold the registration's and newest change's
+  identities, a nullable registration witness, and the mailbox stream identity captured with the
+  registration's watermark. The head maximum is 83,154 bytes, and the least notifications source
+  limit is 87,762 bytes, including its 4,608-byte header allowance. Shared budget and pagination
+  vectors use that raised floor.
+  A tail check's answer holds exactly one of its result, the native challenge answer (`challenge`)
+  and a refusal, and its result may carry the registration in force (`registration`: its change
+  id, resolved pair, captured watermark triple and first watermark, at most 417 bytes with its
+  key). `CatchupRegisterRequest` takes `acknowledges`, the native binding; the native binding,
+  challenge answer and commit answer are each read by their own decoder from the member's own
+  text, so a piece padded past its bound or naming a member twice is refused inside a catch-up
+  body too. `CatchupRegisterResult` refuses a commit answer whose `seq` is not its
+  `registration_seq`. `catchupGenerationKey` and `parseCatchupGenerationKey` build and read the
+  generation key `g.<generation>`. `CATCHUP_RESOLUTION_VECTORS` and `CATCHUP_RESOLUTION_REFUSALS`
+  declare the shared vectors of the registration resolver, which `scripts/gen-go.ts` writes to
+  `packages/envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json`. The largest
+  registration request, with `acknowledges` at the largest native binding, encodes to 2,062,289
+  bytes.
 time: 2026-12-12T02:02:15Z
 custom:
     Issue: INFRA-8632

@@ -21,9 +21,9 @@ import (
 // starts fanouttest.SurvivorStart after the renewal, so that its read finds the key gone as late as
 // its read interval allows: 10.9 s after the renewal with reads each second, its default, and 14.9 s
 // with reads every five seconds, as a five-second default would read. Its proxy drops the answers
-// to some of its deletes of the crashed owner's fence versions, and holds each other delete or its
-// answer just under the delete timeout (fanouttest.AnsweredDeleteLate); every delete reaches the
-// stream.
+// to some of its deletes of the crashed owner's fence versions, and, in a row that weighs the time
+// a takeover takes, holds each other delete or its answer 0.6 s, just under the delete timeout
+// (fanouttest.AnsweredDeleteLate); every delete reaches the stream.
 //
 // With reads each second and two answers lost, one to each fence's delete, the second replica sends
 // each delete again, takes the partition over and copies the message within 15 s of the renewal.
@@ -32,12 +32,14 @@ import (
 // that delete is held the copy fence holds the crashed owner's two versions alone, never three.
 // With a third answer lost, the takeover stops there, reporting NATS unavailable
 // (store.ErrUnavailable), before any copy and with no further delete: a takeover that sent the
-// delete again would install the mailbox fence and copy, and report nothing. The deletes are then
-// answered again, and its next round takes the partition over within 120 s of the renewal
-// (fanouttest.RetryBound), installing both fences, and copies the message and one stored after the
-// report, each once. With reads every five seconds and one answer lost, the copy lands past the
-// 15 s. Each takeover leaves each fence holding its own version alone: no delete takes the current
-// one.
+// delete again would install the mailbox fence and copy, and report nothing. So it does where the
+// stream answers the copy fence's delete twice at 0.75 s, past the timeout
+// (fanouttest.SlowDeleteAnswer), and the mailbox fence's delete loses its answer: both slow answers
+// count as lost. The deletes are then answered again, and its next round takes the partition over
+// within 120 s of the renewal (fanouttest.RetryBound), installing both fences, and copies the
+// message and one stored after the report, each once. With reads every five seconds and one answer
+// lost, the copy lands past the 15 s. Each takeover leaves each fence holding its own version
+// alone: no delete takes the current one.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -50,8 +52,9 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		// contendEvery is the second replica's ContendEvery, 0 for the arm's default.
 		contendEvery time.Duration
 		// lostCopy and lostMailbox are how many answers to its deletes of the crashed owner's
-		// copy-fence and mailbox-fence versions its proxy drops.
-		lostCopy, lostMailbox int
+		// copy-fence and mailbox-fence versions its proxy drops, and slowCopy how many answers to
+		// its deletes of the copy-fence version its proxy holds fanouttest.SlowDeleteAnswer.
+		lostCopy, lostMailbox, slowCopy int
 		// leftover says the crashed owner left an older copy-fence version below its newest, as a
 		// refresh that stopped before deleting the version it replaced leaves it, and the proxy
 		// drops one answer to its delete.
@@ -61,6 +64,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		{name: "reads each second, two answers lost", lostCopy: 1, lostMailbox: 1, want: resumes},
 		{name: "reads each second, a leftover, one answer lost", leftover: true, want: resumes},
 		{name: "reads each second, three answers lost", lostCopy: 2, lostMailbox: 1, want: unavailable},
+		{name: "reads each second, two slow answers and one lost", slowCopy: 2, lostMailbox: 1, want: unavailable},
 		{name: "reads every five seconds, one answer lost", contendEvery: 5 * time.Second, lostCopy: 1, want: late},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -71,15 +75,15 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			a := w.startArm(t, 0, w.config("replica-a", unbounded))
 			w.awaitOwned(t, a.Arm, "replica A to own the partition")
 			w.awaitMarker(t, sid, ctxN(1))
-			copyFence := fanouttest.LastOn(t, w.leader, bus.Stream, native.CopyFenceSubject(0)).Sequence
-			mailboxFence := fanouttest.LastOn(t, w.leader, native.MailboxStream, native.MailboxFenceSubject(0)).Sequence
+			copyFence := fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(0)).Sequence
+			mailboxFence := fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(0)).Sequence
 
-			renewed := fanouttest.AwaitRenewal(t, w.operator, 0)
+			renewed := fanouttest.AwaitRenewal(t, w.ops, 0)
 			a.crash(t)
 			src := w.directMail(t, sid)
 			var leftover uint64
 			if row.leftover {
-				leftover, copyFence = fanouttest.StoreLeftover(t, w.leader, w.operator, bus.Stream, native.CopyFenceSubject(0))
+				leftover, copyFence = fanouttest.StoreLeftover(t, w.ops.Leader(bus.Stream), w.ops.JetStream(bus.Stream), bus.Stream, native.CopyFenceSubject(0))
 			}
 			testwait.Pause(time.Until(renewed.Add(fanouttest.SurvivorStart)))
 
@@ -88,13 +92,24 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			var logs logtest.Recorder
 			cfg.Logger = slog.New(&logs)
 			b := w.startArm(t, 1, cfg)
-			lostCopy := fanouttest.LoseDeleteAnswers(b.proxy, bus.Stream, copyFence, row.lostCopy)
-			lostMailbox := fanouttest.LoseDeleteAnswers(b.proxy, native.MailboxStream, mailboxFence, row.lostMailbox)
+			// A row that weighs where the takeover stops passes every answer after the ones it
+			// drops or slows on at once, so a slow machine adds no loss of its own.
+			lose := fanouttest.LoseDeleteAnswers
+			if row.want == unavailable {
+				lose = fanouttest.LoseDeleteAnswersOnly
+			}
+			var lostCopy *testnats.LostAnswers
+			if row.slowCopy > 0 {
+				lostCopy = fanouttest.SlowDeleteAnswers(b.proxy, bus.Stream, copyFence, row.slowCopy)
+			} else {
+				lostCopy = lose(b.proxy, bus.Stream, copyFence, row.lostCopy)
+			}
+			lostMailbox := lose(b.proxy, native.MailboxStream, mailboxFence, row.lostMailbox)
 			var lostLeftover *testnats.LostAnswers
 			if row.leftover {
 				lostLeftover = fanouttest.LoseDeleteAnswers(b.proxy, bus.Stream, leftover, 1)
 				held := fanouttest.HoldDelete(b.proxy, bus.Stream, leftover)
-				fanouttest.AwaitLeftoverDelete(t, w.leader, held, bus.Stream, native.CopyFenceSubject(0), leftover, copyFence)
+				fanouttest.AwaitLeftoverDelete(t, w.ops.Leader(bus.Stream), held, bus.Stream, native.CopyFenceSubject(0), leftover, copyFence)
 			}
 
 			switch row.want {
@@ -122,7 +137,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 					fanouttest.RequireLost(t, "the leftover's delete", lostLeftover)
 				}
 			}
-			took := fanouttest.CopiedAt(t, w.leader, mailboxOf(t, sid, ctxN(1)), src).Sub(renewed)
+			took := fanouttest.CopiedAt(t, w.ops.Leader(native.MailboxStream), mailboxOf(t, sid, ctxN(1)), src).Sub(renewed)
 			switch {
 			case row.want == resumes && took > fanouttest.ReplicaLossBound:
 				t.Fatalf("the partition resumed %v after the lost owner's renewal, past %v", took, fanouttest.ReplicaLossBound)
@@ -132,8 +147,8 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 				t.Fatalf("the partition resumed %v after the lost owner's renewal, within %v: a contender that reads every 5 s cannot see the loss in time", took, fanouttest.ReplicaLossBound)
 			}
 			t.Logf("the partition resumed %v after the lost owner's renewal", took)
-			fanouttest.RequireNewVersionAlone(t, w.leader, bus.Stream, native.CopyFenceSubject(0), copyFence)
-			fanouttest.RequireNewVersionAlone(t, w.leader, native.MailboxStream, native.MailboxFenceSubject(0), mailboxFence)
+			fanouttest.RequireNewVersionAlone(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(0), copyFence)
+			fanouttest.RequireNewVersionAlone(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(0), mailboxFence)
 		})
 	}
 }
@@ -155,13 +170,13 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 	// test reads through, and replica A connect through member 0, and replica B through member 1.
 	const lost = 2
 	w := startWorld(t, 1, fanouttest.Options{})
-	w.rig.MoveLeader(t, w.operator, native.MailboxStream, lost)
+	w.rig.MoveLeader(t, w.ops.JetStream(native.MailboxStream), native.MailboxStream, lost)
 	sid := w.sessionIn(t, "ses_lost_leader", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	a := w.startArm(t, 0, w.config("replica-a", unbounded))
 	w.awaitOwned(t, a.Arm, "replica A to own the partition")
 	w.awaitMarker(t, sid, ctxN(1))
-	mailboxFence := fanouttest.LastOn(t, w.leader, native.MailboxStream, native.MailboxFenceSubject(0)).Sequence
+	mailboxFence := fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(0)).Sequence
 	a.crash(t)
 	src := w.directMail(t, sid)
 
@@ -186,7 +201,7 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 		// A read sent across the election can draw no answer, so each waits two seconds at most.
 		ctx, cancel := context.WithTimeout(testnats.Context(t), 2*time.Second)
 		defer cancel()
-		s, err := w.operator.Stream(ctx, native.MailboxStream)
+		s, err := w.ops.JetStream(native.MailboxStream).Stream(ctx, native.MailboxStream)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -197,7 +212,7 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 		return cluster.Leader, cluster.Leader != "" && cluster.Leader != w.rig.Name(lost)
 	})
 	w.awaitCopies(t, "once ENVOY_MAILBOXES has a leader again", sid, ctxN(1), src)
-	took := fanouttest.CopiedAt(t, w.leader, mailboxOf(t, sid, ctxN(1)), src).Sub(lostAt)
+	took := fanouttest.CopiedAt(t, w.ops.Leader(native.MailboxStream), mailboxOf(t, sid, ctxN(1)), src).Sub(lostAt)
 	if took > fanouttest.FenceStreamLossBound {
 		t.Fatalf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent, past %v", took, fanouttest.FenceStreamLossBound)
 	}

@@ -36,10 +36,10 @@ var errNoLiveHead = errors.New("the context's head key holds no value")
 // refusal of a context with no head; then the key again. Each append waits recordAttemptWait for
 // its acknowledgement; a refused or unacknowledged one starts again, and its first read finds the
 // key young where the append landed.
-func (s *Service) storeFenced(ctx context.Context, sid, cid, key string, value []byte, age time.Duration) error {
+func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, key string, value []byte, age time.Duration) error {
 	subject := keyPrefix() + key
 	decide := func() (revision uint64, data []byte, store bool, err error) {
-		msg, err := s.store.LastBySubject(ctx, contextRecordsStream, subject)
+		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 			return 0, value, value != nil, nil
@@ -56,11 +56,11 @@ func (s *Service) storeFenced(ctx context.Context, sid, cid, key string, value [
 		if _, _, store, err := decide(); err != nil || !store {
 			return err
 		}
-		g, err := s.bucketLast(ctx)
+		g, err := s.bucketLast(ctx, conn)
 		if err != nil {
 			return err
 		}
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, conn, sid, cid)
 		if err != nil {
 			return err
 		}
@@ -71,11 +71,12 @@ func (s *Service) storeFenced(ctx context.Context, sid, cid, key string, value [
 		if err != nil || !store {
 			return err
 		}
+		s.hooks.bucketWrites(ctx, subject)
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 		if revision == 0 {
-			_, err = s.store.CreateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, data, g)
+			_, err = conn.CreateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, data, g)
 		} else {
-			_, err = s.store.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, data, revision, g)
+			_, err = conn.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, data, revision, g)
 		}
 		cancel()
 		switch {
@@ -91,9 +92,9 @@ func (s *Service) storeFenced(ctx context.Context, sid, cid, key string, value [
 // ensureChangeKey is ensureKey for a change of context cid of session sid: a registration whose head
 // key a collector deleted stores its creation record again (prepareRegistrationHead) and then the
 // key, and any other change is refused as a context with no head key is.
-func (s *Service) ensureChangeKey(ctx context.Context, sid, cid string, registration bool, key string, value []byte) error {
+func (s *Service) ensureChangeKey(ctx context.Context, conn *bus.Client, sid, cid string, registration bool, key string, value []byte) error {
 	for {
-		err := s.ensureKey(ctx, sid, cid, key, value)
+		err := s.ensureKey(ctx, conn, sid, cid, key, value)
 		if !registration || !errors.Is(err, errNoLiveHead) {
 			return err
 		}

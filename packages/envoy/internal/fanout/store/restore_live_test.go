@@ -183,7 +183,7 @@ func (r *restoreRig) recoverAndRebuild(t *testing.T, cw *store.CopyWriter, state
 // snapshot is a snapshot of stream, taken as the operator.
 func (r *restoreRig) snapshot(t *testing.T, stream string) testnats.StreamSnapshot {
 	t.Helper()
-	snap, err := testnats.SnapshotStream(testnats.Context(t), r.operatorConn, stream)
+	snap, err := testnats.SnapshotStream(testnats.Context(t), r.ops.Conn(stream), stream)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", stream, err)
 	}
@@ -199,18 +199,18 @@ func (r *restoreRig) snapshot(t *testing.T, stream string) testnats.StreamSnapsh
 // a link of the stream's chain.
 func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSnapshot, identity, recoveryID string) listenerwire.RecoveryLink {
 	t.Helper()
-	if err := r.operator.DeleteStream(testnats.Context(t), stream); err != nil {
+	if err := r.ops.JetStream(stream).DeleteStream(testnats.Context(t), stream); err != nil {
 		t.Fatalf("delete %s before its restore: %v", stream, err)
 	}
-	if err := testnats.RestoreStream(testnats.Context(t), r.operatorConn, stream, snap); err != nil {
+	if err := testnats.RestoreStream(testnats.Context(t), r.ops.Conn(stream), stream, snap); err != nil {
 		t.Fatalf("restore %s: %v", stream, err)
 	}
-	legacy, err := r.operatorConn.JetStream(testnats.MaxWait(t))
+	legacy, err := r.ops.Conn(stream).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.AwaitStreamCopies(t, legacy, stream, 3)
-	s, err := r.operator.Stream(testnats.Context(t), stream)
+	s, err := r.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read the restored %s: %v", stream, err)
 	}
@@ -238,7 +238,7 @@ func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSn
 	metadata[bus.StreamIDMetadataKey] = identity
 	metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(record)
 	cfg.Metadata = metadata
-	if _, err := r.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+	if _, err := r.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("write the test-written recovery record into %s's configuration: %v", stream, err)
 	}
 	return link
@@ -664,6 +664,63 @@ func TestALiveOwnerRebuildsInPlaceToTheSourceItReachedAfterARestore(t *testing.T
 	}
 }
 
+// The writer hold of a store account ends every connection fan-out holds in its serving account,
+// so fan-out writes nothing under the state it held before a restore under the hold. Owner A, on a
+// storage connection that reconnects, copies s1 and checkpoints it, and fan-out holds a second
+// connection that reconnects; ENVOY_MAILBOXES is snapshotted; the hold ends every connection of
+// every declared account but the operators', and ENVOY_MAILBOXES is restored from the snapshot
+// under a new identity before fan-out writes again. The hold ended each of fan-out's connections,
+// which each reconnected, and A's next copy is refused until it recovers in place
+// (store.ErrRecoverInPlace), so no copy of s2 lands in the restored stream. The test's log names
+// the hold it ran.
+func TestTheWriterHoldEndsEveryConnectionFanoutHolds(t *testing.T) {
+	r := startRestoreRig(t)
+	t.Log("writer hold: fanouttest.Rig.HoldWriters, the stand-in that ends every connection of every declared account but the operators'; the writer hold's own operation needs the auth callout, which the rig does not run")
+	a, aConn, _ := r.acquireReconnecting(t, 0, config(0, holderA))
+	other, _ := r.rig.ConnectFanout(t, 1, reconnecting()...)
+	aw := writerOf(t, a, 0)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1 := ctxN(1)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, s1)
+	snap := r.snapshot(t, native.MailboxStream)
+
+	type held struct {
+		conn               *natsgo.Conn
+		member             int
+		cid, reconnections uint64
+	}
+	var fanout []held
+	for _, conn := range []*natsgo.Conn{aConn, other} {
+		cid, err := conn.GetClientID()
+		if err != nil {
+			t.Fatalf("the server's id of fan-out's connection: %v", err)
+		}
+		fanout = append(fanout, held{conn: conn, member: r.rig.Member(conn.ConnectedServerName()), cid: cid, reconnections: conn.Stats().Reconnects})
+	}
+	ended := r.rig.HoldWriters(t)
+	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	for _, h := range fanout {
+		if !slices.Contains(ended[h.member], h.cid) {
+			t.Fatalf("the writer hold left fan-out's connection %d on %s open; it ended %v", h.cid, r.rig.Name(h.member), ended)
+		}
+		testwait.Until(t, "fan-out's connection to reconnect after the hold", func() (uint64, bool) {
+			reconnections := h.conn.Stats().Reconnects
+			return reconnections, reconnections > h.reconnections && h.conn.IsConnected()
+		})
+	}
+
+	ack, err := r.ops.JetStream(bus.Stream).Publish(testnats.Context(t), restoreTopic, []byte(`{"test":"after the hold"}`))
+	if err != nil {
+		t.Fatalf("store a source after the hold: %v", err)
+	}
+	if err := aArm.Process(testnats.Context(t), r.storedSource(t, ack.Sequence)); !errors.Is(err, store.ErrRecoverInPlace) {
+		t.Fatalf("A's copy of %d after the hold and the restore under it: %v, want it refused until A recovers in place", ack.Sequence, err)
+	}
+	r.requireLog(t, mailboxOf(t, sid(0), c1), native.MarkerRegistration, copyAt(r.streamID(t, bus.Stream), s1))
+}
+
 // A former holder that reads a restore after a writer hold stops, and writes nothing, where a
 // fence no longer holds its version, even where the restore put its mailbox fence back. Owner A
 // copies s1 and checkpoints it; ENVOY_MAILBOXES is snapshotted, holding A's mailbox fence; B takes
@@ -989,7 +1046,7 @@ func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *test
 	r.commit(t, a, aw, s1)
 	r.publish(t, restoreTopic, bus.Stream)
 	s3 := r.publish(t, restoreTopic, bus.Stream)
-	s, err := r.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
@@ -1233,7 +1290,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	ctx := testnats.Context(t)
 	makeDurable := func() {
 		t.Helper()
-		if _, err := r.operator.CreateConsumer(ctx, bus.Stream, scan.ConsumerConfig(partition)); err != nil {
+		if _, err := r.ops.JetStream(bus.Stream).CreateConsumer(ctx, bus.Stream, scan.ConsumerConfig(partition)); err != nil {
 			t.Fatalf("make partition %d's durable as provisioning does: %v", partition, err)
 		}
 	}
@@ -1254,7 +1311,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	if session == "" {
 		t.Fatal("no fixture session belongs to the owner's partition")
 	}
-	c := fanouttest.ContextHeads(t, r.operatorConn).Context(session, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+	c := fanouttest.ContextHeads(t, r.ops).Context(session, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
 	copyThrough := func(seq uint64) {
 		t.Helper()
 		for owner.Settled() < seq {
@@ -1299,7 +1356,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	}
 	copyThrough(n1)
 	commit()
-	recreated, err := r.operator.Consumer(ctx, bus.Stream, scan.Durable(partition))
+	recreated, err := r.ops.JetStream(bus.Stream).Consumer(ctx, bus.Stream, scan.Durable(partition))
 	if err != nil {
 		t.Fatalf("open the recreated durable: %v", err)
 	}

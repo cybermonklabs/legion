@@ -202,7 +202,7 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 	t.Helper()
 	var out []authorityRecord
 	for next := after + 1; ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), bus.Stream, "notifications.envoy.authority.>", next)
+		msg, err := w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(t), bus.Stream, "notifications.envoy.authority.>", next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -232,7 +232,7 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 // lastSeq is ENVOY_NOTIFICATIONS' last sequence, as the operator reads it.
 func (w *world) lastSeq(t *testing.T) uint64 {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}

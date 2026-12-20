@@ -31,7 +31,7 @@ func (c *Client) Send(msg SubjectWrite) error {
 	}
 	out := &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data}
 	if err := conn.PublishMsg(out); err != nil {
-		return fmt.Errorf("bus: send on %s: %w", msg.Subject, c.refused(err, out))
+		return fmt.Errorf("bus: send on %s: %w", msg.Subject, c.readConnectionError(c.refused(err, out)))
 	}
 	return nil
 }
@@ -49,7 +49,7 @@ func (c *Client) Flush(ctx context.Context) error {
 	ctx, cancel := c.flushBound(ctx)
 	defer cancel()
 	if err := conn.FlushWithContext(ctx); err != nil {
-		return fmt.Errorf("bus: flush: %w", Reconnecting(err))
+		return fmt.Errorf("bus: flush: %w", c.readConnectionError(err))
 	}
 	return nil
 }

@@ -441,7 +441,7 @@ input:
 - of `catchup`, each naming its path, as `catchup.replicas`: an image not pinned by digest, fewer
   than 2 `replicas`, an identity's `seedSecretName` that is not a DNS subdomain or `seedSecretKey`
   that is no Secret's key, a `contextCap` below 2, a `clockSkew` that is not a Go duration of at
-  least `0s` or a `readBound`, `maxQueueAge` or `responseThreshold` that is not one of at least
+  least `0s` and below `1h` or a `readBound`, `maxQueueAge` or `responseThreshold` that is not one of at least
   `1s`, a `pageBytes`, `notificationsSoftLimit` or `writerBytes` below 1, a `readingAge` that is not a Go duration above 0, a `landingWait` below `1ms` or not a Go duration, and a sender limit refused as the listener's is;
 - no `users` without a session listener, and a user refused as
   [The hub's users](docs/nats-hub.md#the-hubs-users) lists, a user whose machine id gives the
@@ -6802,8 +6802,12 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix; and publication of catch-up's removal of a
+session's follow for its own identity alone, `envoy.catchup.v1.unfollow.dispatch.<identity>`,
+where `<identity>` is the machine id in the listener's spelling, a dot written `%2E`, as
+`listenerwire.CatchupDispatchUnfollowSubject` builds it; a machine id that builder refuses gets
+no such entry. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI

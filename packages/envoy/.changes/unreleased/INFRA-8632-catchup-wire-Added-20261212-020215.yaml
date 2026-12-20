@@ -11,6 +11,23 @@ body: |-
   encodes to 12,139 bytes. Registration and the test writer compute `registration_stream` with
   `native.RegistrationStream`; a registration whose stream identity the builder refuses answers
   unavailable and stores no record.
+  Context heads, creation records, sync records and owner retirement requests use version 2, and
+  their decoders refuse every other version. New logical commits take their identity's origin
+  from the context bucket's stream metadata, with a null revision. A registration writes the same
+  identity in its descriptor and keeps the captured mailbox stream identity with its watermark.
+  Other writes preserve the identities they read; the registration witness remains null until a
+  reader writes it. A head admits 83,154 bytes, and the notifications source-limit floor is 87,762
+  bytes, including a 4,608-byte header allowance.
+  `CatchupTailAnswer` holds exactly one of `Result`, `Challenge` (`native.ContextChallenge`) and
+  `Refusal`, and `CatchupTailResult.Registration` (`CatchupTailRegistration`) names the
+  registration in force; `CatchupRegisterRequest.Acknowledges` is a `native.ContextBinding`; and
+  `CatchupRegisterResult` refuses a commit answer whose `Seq` is not its `RegistrationSeq`.
+  `CatchupGenerationKey` and `ParseCatchupGenerationKey` build and read the generation key
+  `g.<generation>`. `testdata/catchup/CatchupResolutionVector.json` holds the registration
+  resolver's shared vectors, which `internal/contextstate`'s tests read through the filegroup
+  `reads_contextstate`. `CatchupRequestMaxBytes` is 2,062,289 bytes, and
+  `CatchupTailRegistrationMaxBytes` 417. The catch-up program's start and the infrastructure
+  component's catch-up input each refuse an `ENVOY_CATCHUP_CLOCK_SKEW` of one hour or more.
 time: 2026-12-12T02:02:15Z
 custom:
     Issue: INFRA-8632

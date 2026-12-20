@@ -38,18 +38,21 @@ const (
 	messageTTLHeader = "Nats-TTL"
 )
 
-// collector is one replica's collection, with the ages it judges keys by.
+// collector is one replica's collection, with the ages it judges keys by and the connection it makes
+// every call on: the storage client for a pass, and the pinned connection of the registration
+// attempt whose admission count runs it (collectContext), so that attempt spans one connection.
 type collector struct {
 	s          *Service
+	conn       *bus.Client
 	refreshAge time.Duration
 	deleteAge  time.Duration
 	every      time.Duration
 	markerTTL  string
 }
 
-// collector is the replica's collection at the ages of R7.
+// collector is the replica's collection at the ages of R7, on the storage client.
 func (s *Service) collector() collector {
-	return collector{s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: collectionEvery, markerTTL: collectionMarkerTTL}
+	return collector{s: s, conn: s.store, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: collectionEvery, markerTTL: collectionMarkerTTL}
 }
 
 // runCollection runs a collection pass at once and then once every hour until ctx ends, when it
@@ -58,11 +61,14 @@ func (s *Service) runCollection(ctx context.Context) error {
 	return s.collector().run(ctx)
 }
 
-// collectContext collects the context whose head the caller read as h. force says the caller found
-// that the stream no longer holds the record of h's retirement, so that retirement counts as older
-// than the deletion age while the head in force is still that retirement.
-func (s *Service) collectContext(ctx context.Context, h head, force bool) error {
-	return s.collector().context(ctx, h, force)
+// collectContext collects the context whose head the caller read as h, with every call on conn.
+// force says the caller found that the stream no longer holds the record of h's retirement, so
+// that retirement counts as older than the deletion age while the head in force is still that
+// retirement.
+func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head, force bool) error {
+	c := s.collector()
+	c.conn = conn
+	return c.context(ctx, h, force)
 }
 
 func (c collector) run(ctx context.Context) error {
@@ -84,7 +90,7 @@ func (c collector) run(ctx context.Context) error {
 // more than refreshAge ago, and collects each context one of them belongs to.
 func (c collector) pass(ctx context.Context) error {
 	cutoff := c.s.now().Add(-c.refreshAge)
-	status, err := c.s.store.StreamStatus(ctx, contextRecordsStream, "")
+	status, err := c.conn.StreamStatus(ctx, contextRecordsStream, "")
 	if err != nil {
 		return fmt.Errorf("read the sequences of %s: %w", contextRecordsStream, err)
 	}
@@ -98,7 +104,7 @@ func (c collector) pass(ctx context.Context) error {
 	unnamed := 0
 	var firstErr error
 	for from := status.FirstSequence; from <= status.LastSequence; {
-		msg, err := c.s.store.NextBySubject(ctx, contextRecordsStream, prefix+">", from)
+		msg, err := c.conn.NextBySubject(ctx, contextRecordsStream, prefix+">", from)
 		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
@@ -151,7 +157,7 @@ func (c collector) pass(ctx context.Context) error {
 // replaces its sole stored message between pages.
 func (c collector) headKeys(ctx context.Context) (map[string]head, error) {
 	filter := keyPrefix() + native.ContextHeadKeyToken + ".*.*"
-	status, err := c.s.store.StreamStatus(ctx, contextRecordsStream, filter)
+	status, err := c.conn.StreamStatus(ctx, contextRecordsStream, filter)
 	if err != nil {
 		return nil, fmt.Errorf("enumerate context head keys: %w", err)
 	}
@@ -231,12 +237,12 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 	now := c.s.now()
 	a := &collection{c: c, sid: h.sid, cid: h.cid, now: now, deleteBefore: now.Add(-c.deleteAge), callerChange: h.change()}
 	prefix := keyPrefix()
-	last, err := c.s.bucketLast(ctx)
+	last, err := c.s.bucketLast(ctx, c.conn)
 	if err != nil {
 		return nil, err
 	}
 	for from := uint64(1); from <= last; {
-		msg, err := c.s.store.NextBySubject(ctx, contextRecordsStream, prefix+ckey+".>", from)
+		msg, err := c.conn.NextBySubject(ctx, contextRecordsStream, prefix+ckey+".>", from)
 		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
@@ -262,7 +268,7 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 	if err != nil {
 		return nil, err
 	}
-	msg, err := c.s.store.LastBySubject(ctx, contextRecordsStream, prefix+key)
+	msg, err := c.conn.LastBySubject(ctx, contextRecordsStream, prefix+key)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
@@ -278,13 +284,13 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 // again each needed one still older than refreshAge by the fenced store (storeFenced), and chooses
 // each unneeded one older than deleteAge. A head key that a refresh finds deleted is errHeadMoved.
 func (a *collection) prepare(ctx context.Context, force bool) error {
-	s := a.c.s
+	s, conn := a.c.s, a.c.conn
 	for {
-		h, err := s.readHead(ctx, a.sid, a.cid)
+		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil {
 			return err
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, conn, h)
 		if err != nil {
 			return err
 		}
@@ -292,7 +298,7 @@ func (a *collection) prepare(ctx context.Context, force bool) error {
 			continue
 		}
 		if h.registered() && !h.confirmed() {
-			if _, err := s.confirm(ctx, h, landed); err != nil && !errors.Is(err, errHeadMoved) {
+			if _, err := s.confirm(ctx, conn, h, landed); err != nil && !errors.Is(err, errHeadMoved) {
 				return err
 			}
 			continue
@@ -309,7 +315,7 @@ func (a *collection) prepare(ctx context.Context, force bool) error {
 	for _, k := range a.keys {
 		switch {
 		case needed(k):
-			if err := s.storeFenced(ctx, a.sid, a.cid, k.key, nil, a.c.refreshAge); err != nil {
+			if err := s.storeFenced(ctx, conn, a.sid, a.cid, k.key, nil, a.c.refreshAge); err != nil {
 				if errors.Is(err, errNoLiveHead) {
 					return errHeadMoved
 				}
@@ -380,8 +386,12 @@ func (a *collection) retirementPassed(ctx context.Context, force bool) (bool, er
 	if err != nil {
 		return false, err
 	}
+	prefix, err := notificationsSourcePrefix(ctx, a.c.conn)
+	if err != nil {
+		return false, err
+	}
 	for from := recordSearchStart(a.h); ; {
-		record, found, err := a.c.s.nextRecord(ctx, subject, from)
+		record, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from, prefix)
 		if err != nil {
 			return false, err
 		}
@@ -403,9 +413,13 @@ func (a *collection) touched(ctx context.Context, keep map[string]bool) error {
 	if err != nil {
 		return err
 	}
+	prefix, err := notificationsSourcePrefix(ctx, a.c.conn)
+	if err != nil {
+		return err
+	}
 	previous := ""
 	for from := uint64(1); ; {
-		r, found, err := a.c.s.nextRecord(ctx, subject, from)
+		r, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from, prefix)
 		if err != nil || !found {
 			return err
 		}
@@ -441,9 +455,9 @@ func (a *collection) commit(ctx context.Context) error {
 	collect := &listenerwire.CatchupHeadCollect{Keys: keys}
 	var err error
 	if a.h.value != nil {
-		value := *a.h.value
+		value := a.h.kept()
 		value.Collect = collect
-		recorded.revision, err = a.c.s.writeHead(ctx, a.h, value, softlimit.Settling, nil, 0)
+		recorded.revision, err = a.c.s.writeHead(ctx, a.c.conn, a.h, value, softlimit.Settling, nil, 0)
 		recorded.value = &value
 	} else {
 		creation := listenerwire.CatchupContextCreation{Create: true, Collect: collect}
@@ -490,7 +504,7 @@ func (a *collection) remove(ctx context.Context) error {
 func (a *collection) deleteKey(ctx context.Context, k collectedKey) (bool, error) {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err := a.c.s.store.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: a.c.markerHeader()}, "", k.revision)
+		_, err := a.c.conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: a.c.markerHeader()}, "", k.revision)
 		cancel()
 		switch {
 		case err == nil:
@@ -500,7 +514,7 @@ func (a *collection) deleteKey(ctx context.Context, k collectedKey) (bool, error
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return false, fmt.Errorf("delete the key %s at %d: %w", k.key, k.revision, err)
 		}
-		msg, err := a.c.s.store.LastBySubject(ctx, contextRecordsStream, k.subject)
+		msg, err := a.c.conn.LastBySubject(ctx, contextRecordsStream, k.subject)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 			return true, nil
@@ -524,7 +538,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 	if !a.dropHead {
 		return false, nil
 	}
-	landed, err := a.c.s.awaitLanding(ctx, *a.recorded)
+	landed, err := a.c.s.awaitLanding(ctx, a.c.conn, *a.recorded)
 	if err != nil || landed.stale {
 		return false, err
 	}
@@ -541,7 +555,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 		if err != nil || !empty {
 			return false, err
 		}
-		h, err := a.c.s.readHead(ctx, a.sid, a.cid)
+		h, err := a.c.s.readHead(ctx, a.c.conn, a.sid, a.cid)
 		if err != nil || h.revision != a.recorded.revision {
 			return false, err
 		}
@@ -549,7 +563,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err = a.c.s.store.PublishIfLastSubjectAndStreamSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: a.c.markerHeader()}, a.recorded.revision, g)
+		_, err = a.c.conn.PublishIfLastSubjectAndStreamSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: a.c.markerHeader()}, a.recorded.revision, g)
 		cancel()
 		switch {
 		case err == nil:
@@ -559,7 +573,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return false, fmt.Errorf("delete the head key %s at %d and the stream's last sequence %d: %w", key, a.recorded.revision, g, err)
 		}
-		h, err = a.c.s.readHead(ctx, a.sid, a.cid)
+		h, err = a.c.s.readHead(ctx, a.c.conn, a.sid, a.cid)
 		if err != nil {
 			return false, err
 		}
@@ -579,12 +593,12 @@ func (a *collection) emptyPrefix(ctx context.Context) (uint64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	status, err := a.c.s.store.StreamStatus(ctx, contextRecordsStream, keyPrefix()+ckey+".>")
+	status, err := a.c.conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+ckey+".>")
 	if err != nil {
 		return 0, false, fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
 	}
 	for subject := range status.Subjects {
-		msg, err := a.c.s.store.LastBySubject(ctx, contextRecordsStream, subject)
+		msg, err := a.c.conn.LastBySubject(ctx, contextRecordsStream, subject)
 		if errors.Is(err, bus.ErrNoMessage) {
 			continue
 		}
@@ -616,7 +630,7 @@ func (c collector) writeCreation(ctx context.Context, h head, creation listenerw
 	if _, err := c.s.admit(ctx, softlimit.Settling, charge); err != nil {
 		return 0, err
 	}
-	revision, err := c.s.store.UpdateKey(ctx, native.ContextRecordsBucket, key, body, h.revision)
+	revision, err := c.conn.UpdateKey(ctx, native.ContextRecordsBucket, key, body, h.revision)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

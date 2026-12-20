@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -39,34 +40,46 @@ const headsDeliverSubject = "envoy.fanouttest.context.heads.1"
 // each head conditional on the revision it read, and waits until the bucket's source has stored
 // each head in ENVOY_NOTIFICATIONS.
 type Heads struct {
-	t      testing.TB
-	kv     jetstream.KeyValue
-	leader *bus.Client
+	t  testing.TB
+	kv jetstream.KeyValue
+	// records and notifications make the reads at the leaders of envoy_context_records' stream and
+	// of ENVOY_NOTIFICATIONS, each as its store account's operator.
+	records, notifications *bus.Client
 	// stream is the SHA-256 of ENVOY_NOTIFICATIONS' identity, a registration's registration_stream.
 	stream string
 }
 
-// ContextHeads makes envoy_context_records on the cluster conn reaches, with the copies
-// ENVOY_NOTIFICATIONS keeps, one version of each key and no age limit, and the bucket's source into
-// ENVOY_NOTIFICATIONS as provisioning configures it for the first epoch: the durable consumer
-// store.ContextHeadsConsumer(1) of the bucket's stream, pushed to the source and acknowledged by
-// flow control, from sequence 1, filtered to the head keys and the sync key, and the source's two
-// subject transforms onto the head subjects and the sync subject. It returns a writer of heads on
-// conn. conn's user may ask anything of JetStream's API: the operator. nats.go declares no consumer
-// of a source, so the consumer and the source are made by the API's own requests.
-func ContextHeads(t testing.TB, conn *natsgo.Conn) *Heads {
+// ContextHeads makes envoy_context_records in its store account (nativeaccounts.AccountOf), with
+// the copies ENVOY_NOTIFICATIONS keeps, one version of each key and no age limit, and the bucket's
+// source into ENVOY_NOTIFICATIONS as provisioning configures it for the first epoch: the durable
+// consumer store.ContextHeadsConsumer(1) of the bucket's stream, pushed to the source and
+// acknowledged by flow control, from sequence 1, filtered to the head keys and the sync key, and the
+// source's two subject transforms onto the head subjects and the sync subject. It returns a writer
+// of heads as the bucket's operator. nats.go declares no consumer of a source, so the consumer and
+// the source are made by the API's own requests, each as the operator of the account that holds
+// its stream.
+func ContextHeads(t testing.TB, ops Operators) *Heads {
 	t.Helper()
 	ctx := testnats.Context(t)
-	js, err := jetstream.New(conn)
+	recordsConn, notificationsConn := ops.Conn(store.ContextRecordsStream), ops.Conn(bus.Stream)
+	if recordsConn != notificationsConn {
+		t.Fatalf("envoy_context_records sits in %s and ENVOY_NOTIFICATIONS in %s: a source across accounts names its API prefix in each head's Nats-Stream-Source, which fan-out's head-record adapter takes as no record",
+			nativeaccounts.AccountOf(store.ContextRecordsStream), nativeaccounts.AccountOf(bus.Stream))
+	}
+	notifications, err := jetstream.New(notificationsConn)
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	notifications, err := js.Stream(ctx, bus.Stream)
+	stream, err := notifications.Stream(ctx, bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
-	info := notifications.CachedInfo()
-	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
+	info := stream.CachedInfo()
+	records, err := jetstream.New(recordsConn)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	kv, err := records.CreateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket: native.ContextRecordsBucket, History: 1, Storage: jetstream.FileStorage, Replicas: info.Config.Replicas,
 	})
 	if err != nil {
@@ -74,7 +87,7 @@ func ContextHeads(t testing.TB, conn *natsgo.Conn) *Heads {
 	}
 	consumer := store.ContextHeadsConsumer(1)
 	keys := "$KV." + native.ContextRecordsBucket + "."
-	apiRequest(t, conn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
+	apiRequest(t, recordsConn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
 		"stream_name": store.ContextRecordsStream,
 		"config": map[string]any{
 			"durable_name":    consumer,
@@ -91,7 +104,7 @@ func ContextHeads(t testing.TB, conn *natsgo.Conn) *Heads {
 	var current struct {
 		Config map[string]any `json:"config"`
 	}
-	apiAnswer(t, conn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
+	apiAnswer(t, notificationsConn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
 	current.Config["sources"] = []any{map[string]any{
 		"name":     store.ContextRecordsStream,
 		"consumer": map[string]any{"name": consumer, "deliver_subject": headsDeliverSubject},
@@ -100,9 +113,9 @@ func ContextHeads(t testing.TB, conn *natsgo.Conn) *Heads {
 			map[string]any{"src": native.ContextSyncKeySubject, "dest": native.ContextSyncSubject},
 		},
 	}}
-	apiRequest(t, conn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
+	apiRequest(t, notificationsConn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
 	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
-	return &Heads{t: t, kv: kv, leader: &bus.Client{Conn: conn}, stream: hex.EncodeToString(sum[:])}
+	return &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:])}
 }
 
 // apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
@@ -293,7 +306,7 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 		if err != nil {
 			c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
 		}
-		msg, err := c.h.leader.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
+		msg, err := c.h.records.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
 		if err != nil {
 			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
 		}
@@ -414,7 +427,7 @@ func (c *HeadContext) landed(revision uint64) uint64 {
 	next := uint64(0)
 	return testwait.Until(c.h.t, fmt.Sprintf("the sourced head of %s at revision %d", subject, revision), func() (uint64, bool) {
 		for {
-			msg, err := c.h.leader.NextBySubject(testnats.Context(c.h.t), bus.Stream, subject, next)
+			msg, err := c.h.notifications.NextBySubject(testnats.Context(c.h.t), bus.Stream, subject, next)
 			if errors.Is(err, bus.ErrNoMessage) {
 				return 0, false
 			}

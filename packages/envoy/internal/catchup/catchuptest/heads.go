@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -202,22 +202,16 @@ func (w *Writer) Records(sid, ctx string) []HeadRecord {
 	}
 }
 
-// sourcedRevision is the revision of the bucket's stream a Nats-Stream-Source header names, and
-// false for a message no source of the bucket stored.
+// sourcedRevision is the revision of the bucket's stream a Nats-Stream-Source header names
+// (contextstate.ReadSourceOrigin), and false for a message no source of the bucket stored. The
+// rig's source reads the bucket in its own account, under no external API prefix.
 func sourcedRevision(header map[string][]string) (uint64, bool) {
 	values := header["Nats-Stream-Source"]
 	if len(values) == 0 {
 		return 0, false
 	}
-	fields := strings.Split(values[0], " ")
-	if len(fields) < 2 {
-		return 0, false
-	}
-	if stream, _, _ := strings.Cut(fields[0], ":C="); stream != ContextRecordsStream {
-		return 0, false
-	}
-	revision, err := strconv.ParseUint(fields[1], 10, 64)
-	return revision, err == nil
+	origin, ok := contextstate.ReadSourceOrigin(values[0], ContextRecordsStream, "")
+	return origin.Revision, ok
 }
 
 // AwaitLanded waits under ctx until the record of revision of session sid's context cid's head key
@@ -299,7 +293,7 @@ func (w *Writer) WriteHead(sid, ctx string, value any, revision uint64) uint64 {
 }
 
 // Registration is a registration a Writer commits as the catch-up service does: of a context of
-// scope, read-only and projects, accepting topics, with the pair it keeps.
+// scope, read-only and projects, accepting topics, with the watermark triple it keeps.
 type Registration struct {
 	SessionID, ContextID string
 	Scope                string
@@ -315,9 +309,10 @@ type Registration struct {
 
 // Register commits r in envoy_context_records as the catch-up service commits a first registration
 // or one again: each topic text and authority part whose key holds none, a creation record where the
-// head key holds nothing, the registration's commit on the head's revision, and once its record has
-// landed its confirmation with that position and r's registration_stream. It returns the
-// registration's position, its cut, once the confirmation has landed too.
+// head key holds nothing, the registration's commit on the head's revision, both its identities
+// under the bucket's identity now with no revision and no witness, and once its record has landed
+// its confirmation with that position and r's registration_stream. It returns the registration's
+// position, its cut, once the confirmation has landed too.
 func (w *Writer) Register(r Registration) uint64 {
 	w.t.Helper()
 	digests := make([]string, 0, len(r.Topics))
@@ -368,12 +363,13 @@ func (w *Writer) Register(r Registration) uint64 {
 	for _, digest := range touched {
 		touches = append(touches, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(digests, digest), B: slices.Contains(before, digest)})
 	}
+	identity := listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}
 	value := listenerwire.CatchupContextHead{
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: statusBefore,
-		Registration: listenerwire.CatchupHeadRegistration{ID: change, Accepted: digests, Watermark: r.Watermark, Transfer: r.Transfer},
+		Registration: listenerwire.CatchupHeadRegistration{ID: change, Identity: identity, Accepted: digests, Watermark: r.Watermark, Transfer: r.Transfer},
 		Follows:      digests,
-		Change:       listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Change:       listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:        uint64(len(parts)),
 	}
 	committed := w.WriteHead(r.SessionID, r.ContextID, value, head.Revision)

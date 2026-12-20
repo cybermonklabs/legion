@@ -53,11 +53,10 @@ var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, Wr
 type world struct {
 	rig        *fanouttest.Rig
 	partitions uint32
-	// operator may ask anything of JetStream: the reads at each stream's leader, the durables
-	// fan-out never creates, and filler's removal.
-	operator jetstream.JetStream
-	// leader makes the operator's reads at each stream's leader, on the operator's connection.
-	leader *bus.Client
+	// ops are the operator's connections, one to each store account, which may ask anything of its
+	// JetStream: the reads at each stream's leader, the durables fan-out never creates, and filler's
+	// removal.
+	ops fanouttest.Operators
 	// writer stores the test sources and filler; role is the role-service stand-in, which
 	// publishes sender notices; heads writes contexts' heads into envoy_context_records as the
 	// catch-up service writes them, which the bucket's source stores in ENVOY_NOTIFICATIONS.
@@ -80,26 +79,25 @@ func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *wo
 		durables = append(durables, scan.Durable(p))
 	}
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions})
-	operatorConn := rig.Connect(t, 0, rig.Operator)
+	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
-	fanouttest.Stores(t, operatorConn, options)
-	heads := fanouttest.ContextHeads(t, operatorConn)
+	fanouttest.Stores(t, ops, options)
+	heads := fanouttest.ContextHeads(t, ops)
 	w := &world{
 		rig:        rig,
 		partitions: partitions,
-		operator:   jetStream(t, operatorConn),
-		leader:     &bus.Client{Conn: operatorConn},
+		ops:        ops,
 		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		role:       jetStream(t, rig.Connect(t, 1, rig.RoleService)),
 		cipher:     startCipher(t),
 		heads:      heads,
 	}
 	for p := range partitions {
-		if _, err := w.operator.CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
+		if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
 			t.Fatalf("create partition %d's durable: %v", p, err)
 		}
 	}
-	s, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
@@ -394,7 +392,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMe
 	t.Helper()
 	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		msg, err := w.ops.Leader(stream).NextBySubject(testnats.Context(t), stream, subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
@@ -471,7 +469,7 @@ func (w *world) awaitMarker(t *testing.T, sid, ctx string) {
 func (w *world) checkpoint(t *testing.T, partition uint32) uint64 {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}
@@ -505,7 +503,7 @@ func (w *world) requireCheckpoint(t *testing.T, partition uint32, what string, w
 // consumers is the name of each consumer stream holds, in ascending order.
 func (w *world) consumers(t *testing.T, stream string) []string {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}
@@ -548,7 +546,7 @@ func (w *world) fill(t *testing.T, stream string, bytes int) {
 // since ENVOY_MAILBOXES refuses a purge: capacity returns.
 func (w *world) purgeFiller(t *testing.T, stream string) {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), stream)
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
 	}

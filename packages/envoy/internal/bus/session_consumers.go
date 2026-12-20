@@ -360,7 +360,12 @@ func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 // it: every pull in progress ends (ErrSessionPullReconnected, SessionPull.take) and its caller
 // pulls again. It is a seam for tests, which measure what a relay does with a lost pull; nothing
 // else calls it.
-func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
+func (s *SessionConsumers) ForceReconnect() error {
+	if s.client.withoutReconnect {
+		return errors.New("bus: a client made with WithoutReconnect cannot force a reconnect")
+	}
+	return s.client.Conn.ForceReconnect()
+}
 
 // CloseConnection closes the client's connection as nats.go closes one it gives up on, with the
 // client still running, so the client's recovery and its callers' waits (Reconnected) dial its

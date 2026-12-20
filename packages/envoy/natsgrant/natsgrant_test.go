@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -117,15 +118,25 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// withCatchupUnfollow is dispatch, a Dispatch set, with the publish row of Dispatch's removal
+// endpoint for machineID, which Dispatch gained after the merge base, as the last entry of its
+// publish list: listenerwire's endpoint builder for the machine id in the listener's spelling.
+func withCatchupUnfollow(t *testing.T, dispatch set, machineID string) set {
+	t.Helper()
+	subject, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID))
+	require.NoError(t, err)
+	return set{Publish: append(slices.Clone(dispatch.Publish), subject), Subscribe: dispatch.Subscribe}
+}
+
 // Every set this package builds is, element for element and in order, the set infra/core built at
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withRoomSubjects,
+// withCatchupUnfollow), added to the Dispatch set alone, and the selection bucket. The listener's
+// two sets end their publish list with the selection bucket's reads and writes
+// (withSelectionBucket), which the fresh consumer naming mode needs, while Host, Dispatch, the
+// session's set and the daemon's gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -137,7 +148,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCatchupUnfollow(t, withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), id), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"

@@ -12,17 +12,15 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The readers of envoy_presence and envoy_session_positions: one pull durable for each partition on
-// each bucket (scan.ReaderConsumerConfig), which provisioning makes and fan-out never creates, and
-// the publishes fan-out's storage user sends to read through them.
-
-// ReaderBuckets are the buckets each partition's owner reads through a reader durable of its own.
-var ReaderBuckets = []string{native.PresenceBucket, native.PositionsBucket}
+// each bucket (scan.ReaderConsumerConfig), which provisioning makes and fan-out never creates.
+// Fan-out's user reads through them by the crossings nativeaccounts declares for them.
 
 // ReaderConsumer is one reader durable as provisioning makes it: the stream of its bucket and its
 // configuration.
@@ -32,11 +30,11 @@ type ReaderConsumer struct {
 }
 
 // ReaderConsumers are the reader durables of each partition below partitions on each bucket of
-// ReaderBuckets, which the rig makes (ProvisionReaders) and a benchmark harness or a replay of its
-// own cluster makes the same way.
+// nativeaccounts.ReaderBuckets, which the rig makes (ProvisionReaders) and a benchmark harness or a
+// replay of its own cluster makes the same way.
 func ReaderConsumers(partitions uint32) []ReaderConsumer {
 	var out []ReaderConsumer
-	for _, bucket := range ReaderBuckets {
+	for _, bucket := range nativeaccounts.ReaderBuckets {
 		for p := range partitions {
 			out = append(out, ReaderConsumer{Stream: "KV_" + bucket, Config: scan.ReaderConsumerConfig(bucket, p)})
 		}
@@ -45,44 +43,19 @@ func ReaderConsumers(partitions uint32) []ReaderConsumer {
 }
 
 // ProvisionReaders makes the reader durables of each partition below partitions
-// (ReaderConsumers) on the cluster conn reaches, whose user may create a consumer on either
-// bucket: the operator, the writer, or an anonymous client of a cluster with no users.
-func ProvisionReaders(t testing.TB, conn *natsgo.Conn, partitions uint32) {
+// (ReaderConsumers), each as the operator of the store account that holds its bucket.
+func ProvisionReaders(t testing.TB, ops Operators, partitions uint32) {
 	t.Helper()
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
 	for _, c := range ReaderConsumers(partitions) {
-		if _, err := js.CreateConsumer(testnats.Context(t), c.Stream, c.Config); err != nil {
+		if _, err := ops.JetStream(c.Stream).CreateConsumer(testnats.Context(t), c.Stream, c.Config); err != nil {
 			t.Fatalf("make the reader durable %s on %s as provisioning does: %v", c.Config.Durable, c.Stream, err)
 		}
 	}
 }
 
-// ReaderGrant are the publishes fan-out's storage user sends to read through the reader durables of
-// each partition below partitions: each bucket's stream information, and each durable's
-// information, next-message requests and resets. It holds no consumer create, so fan-out can make
-// no consumer of either bucket.
-func ReaderGrant(partitions uint32) []string {
-	var publish []string
-	for _, bucket := range ReaderBuckets {
-		publish = append(publish, jetStreamAPI+"STREAM.INFO.KV_"+bucket)
-	}
-	for _, c := range ReaderConsumers(partitions) {
-		durable := c.Stream + "." + c.Config.Durable
-		publish = append(publish,
-			jetStreamAPI+"CONSUMER.INFO."+durable,
-			jetStreamAPI+"CONSUMER.MSG.NEXT."+durable,
-			jetStreamAPI+"CONSUMER.RESET."+durable,
-		)
-	}
-	return publish
-}
-
-// PutPresence stores, as js, a presence of sid's client instance in envoy_presence, as its library
-// does, and returns its sequence.
-func PutPresence(t testing.TB, js jetstream.JetStream, sid, instance string) uint64 {
+// PutPresence stores, as the operator of envoy_presence's account, a presence of sid's client
+// instance in envoy_presence, as its library does, and returns its sequence.
+func PutPresence(t testing.TB, ops Operators, sid, instance string) uint64 {
 	t.Helper()
 	p := native.Presence{SessionID: sid, ClientInstanceID: instance, Plugin: "envoy-test", PluginVersion: "1.0.0", Host: "host-a", Dir: "/work", Title: "a test session"}
 	key, err := p.Key()
@@ -93,7 +66,7 @@ func PutPresence(t testing.TB, js jetstream.JetStream, sid, instance string) uin
 	if err != nil {
 		t.Fatalf("encode a presence of %s: %v", sid, err)
 	}
-	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	kv, err := ops.JetStream("KV_"+native.PresenceBucket).KeyValue(testnats.Context(t), native.PresenceBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", native.PresenceBucket, err)
 	}
@@ -104,12 +77,13 @@ func PutPresence(t testing.TB, js jetstream.JetStream, sid, instance string) uin
 	return revision
 }
 
-// AgeOutPresence has envoy_presence's stream remove every message it holds by age, as js, whose
-// user may change the stream, and then keep its messages again: the stream's first sequence is
-// then past each message stored before.
-func AgeOutPresence(t testing.TB, js jetstream.JetStream) {
+// AgeOutPresence has envoy_presence's stream remove every message it holds by age, as the operator
+// of its account, and then keep its messages again: the stream's first sequence is then past each
+// message stored before.
+func AgeOutPresence(t testing.TB, ops Operators) {
 	t.Helper()
 	stream := "KV_" + native.PresenceBucket
+	js := ops.JetStream(stream)
 	s, err := js.Stream(testnats.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read %s: %v", stream, err)
@@ -133,10 +107,11 @@ func AgeOutPresence(t testing.TB, js jetstream.JetStream) {
 }
 
 // ReaderDelivered is the last stream sequence partition's reader durable on bucket has delivered,
-// read as js: what the partition's owner has taken from it, or a pull outstanding on it.
-func ReaderDelivered(t testing.TB, js jetstream.JetStream, bucket string, partition uint32) uint64 {
+// read as the operator of bucket's account: what the partition's owner has taken from it, or a pull
+// outstanding on it.
+func ReaderDelivered(t testing.TB, ops Operators, bucket string, partition uint32) uint64 {
 	t.Helper()
-	c, err := js.Consumer(testnats.Context(t), "KV_"+bucket, scan.ReaderDurable(bucket, partition))
+	c, err := ops.JetStream("KV_"+bucket).Consumer(testnats.Context(t), "KV_"+bucket, scan.ReaderDurable(bucket, partition))
 	if err != nil {
 		t.Fatalf("read partition %d's reader durable of %s: %v", partition, bucket, err)
 	}
@@ -147,10 +122,10 @@ func ReaderDelivered(t testing.TB, js jetstream.JetStream, bucket string, partit
 	return info.Delivered.Stream
 }
 
-// BucketLast is bucket's stream's last sequence, read as js.
-func BucketLast(t testing.TB, js jetstream.JetStream, bucket string) uint64 {
+// BucketLast is bucket's stream's last sequence, read as the operator of its account.
+func BucketLast(t testing.TB, ops Operators, bucket string) uint64 {
 	t.Helper()
-	s, err := js.Stream(testnats.Context(t), "KV_"+bucket)
+	s, err := ops.JetStream("KV_"+bucket).Stream(testnats.Context(t), "KV_"+bucket)
 	if err != nil {
 		t.Fatalf("read %s's stream: %v", bucket, err)
 	}
@@ -167,7 +142,7 @@ func PausedPull(t testing.TB, conn *natsgo.Conn, bucket string, partition uint32
 	if err != nil {
 		t.Fatalf("subscribe to the paused pull's inbox: %v", err)
 	}
-	next := jetStreamAPI + "CONSUMER.MSG.NEXT.KV_" + bucket + "." + scan.ReaderDurable(bucket, partition)
+	next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + bucket + "." + scan.ReaderDurable(bucket, partition)
 	if err := conn.PublishRequest(next, inbox, []byte(`{"batch":1,"expires":120000000000}`)); err != nil {
 		t.Fatalf("send the paused pull: %v", err)
 	}
@@ -199,16 +174,16 @@ type PositionWriter struct {
 	position native.NativePosition
 }
 
-// NewPositionWriter is a writer, as js, of the positions of sid's context ctx, whose mailbox is
-// mailbox in ENVOY_MAILBOXES of identity mailboxes, registered at sequence 1 of ENVOY_NOTIFICATIONS
-// of identity notifications.
-func NewPositionWriter(t testing.TB, js jetstream.JetStream, sid, ctx, mailbox, mailboxes, notifications string) *PositionWriter {
+// NewPositionWriter is a writer, as the operator of envoy_session_positions' account, of the
+// positions of sid's context ctx, whose mailbox is mailbox in ENVOY_MAILBOXES of identity
+// mailboxes, registered at sequence 1 of ENVOY_NOTIFICATIONS of identity notifications.
+func NewPositionWriter(t testing.TB, ops Operators, sid, ctx, mailbox, mailboxes, notifications string) *PositionWriter {
 	t.Helper()
 	key, err := native.NativePositionKey(sid, ctx)
 	if err != nil {
 		t.Fatalf("the position key of %s/%s: %v", sid, ctx, err)
 	}
-	kv, err := js.KeyValue(testnats.Context(t), native.PositionsBucket)
+	kv, err := ops.JetStream("KV_"+native.PositionsBucket).KeyValue(testnats.Context(t), native.PositionsBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", native.PositionsBucket, err)
 	}

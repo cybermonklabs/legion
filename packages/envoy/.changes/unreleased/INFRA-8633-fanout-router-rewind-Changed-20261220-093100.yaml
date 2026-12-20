@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  After a writer hold the fan-out router stops where a restore of `envoy_fanout` took its owner key
+  back, as a partition owner does, and where the restore put back a router checkpoint below the one
+  it committed, it goes back to it (`store.Owner.Rewind`) and routes each later source again, read
+  from the stream, one copy step each.
+time: 2026-12-20T09:31:00Z
+custom:
+    Issue: INFRA-8633

@@ -189,8 +189,11 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 	return r, nil
 }
 
-// readAfterHold refreshes the source identity and recovery chain after a writer hold. Positions
-// above a restored tail name lost sources, not the new sources that reuse their sequences.
+// readAfterHold reads what a writer hold may have changed. It stops the router, which routes
+// nothing more, where a restore of envoy_fanout took the router's owner key back
+// (store.Owner.HoldsOwnerKey); it refreshes the source identity and recovery chain, since positions
+// above a restored tail name lost sources, not the new sources that reuse their sequences; and it
+// takes the router back to a checkpoint a restore of envoy_fanout put back (rewind).
 func (r *Router) readAfterHold(ctx context.Context) error {
 	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
@@ -198,6 +201,11 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	}
 	if r.identity != "" && reconnects == r.reconnects && violation == r.violation {
 		return nil
+	}
+	if r.identity != "" {
+		if err := r.owner.HoldsOwnerKey(ctx); err != nil {
+			return err
+		}
 	}
 	records := r.cfg.Records
 	if records == nil {
@@ -237,25 +245,65 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 		r.deliveries = nil
 	}
 	r.identity, r.mailboxes = chain.Identity, mailboxes.Identity
+	if err := r.rewind(ctx); err != nil {
+		return err
+	}
 	r.reconnects, r.violation = reconnects, violation
 	r.owner.ObserveNotifications(chain)
 	return nil
+}
+
+// rewind takes the router back to its checkpoint where a restore of envoy_fanout put back one
+// below the last it committed, under the stream identity it routes: each owner's checkpoint went
+// back with it, so the router routes again every source after it, one CopyStep each and in stream
+// order, read from the stream, since its durable acknowledged them and delivers none of them again.
+func (r *Router) rewind(ctx context.Context) error {
+	checkpoint, err := r.storedCheckpoint(ctx)
+	if err != nil || checkpoint == nil || checkpoint.SourceStreamID != r.identity || checkpoint.SourceSeq >= r.committed {
+		return err
+	}
+	if err := r.owner.Rewind(*checkpoint); err != nil {
+		return err
+	}
+	again, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
+	if err != nil {
+		return err
+	}
+	sources := make([]protocol.Source, 0, len(again)+len(r.incoming))
+	for _, raw := range again {
+		sources = append(sources, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
+	}
+	r.log.Warn("a restore of envoy_fanout took the router's checkpoint back; it routes each source after it again",
+		"checkpoint", checkpoint.SourceSeq, "committed", r.committed, "routed", r.copied)
+	r.incoming = append(sources, r.incoming...)
+	r.committed, r.copied, r.once = checkpoint.SourceSeq, checkpoint.SourceSeq, false
+	r.window, r.last = nil, map[uint32]uint64{}
+	return nil
+}
+
+// storedCheckpoint is the router's checkpoint as envoy_fanout's leader holds it, nil with none.
+func (r *Router) storedCheckpoint(ctx context.Context) (*listenerwire.FanoutCheckpoint, error) {
+	msg, err := r.client.LastBySubject(ctx, stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
+	if errors.Is(err, bus.ErrNoMessage) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("router: read its checkpoint: %w", err)
+	}
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
+	if err != nil {
+		return nil, fmt.Errorf("router: its checkpoint: %w", err)
+	}
+	return &checkpoint, nil
 }
 
 // readCheckpoint is the router's checkpoint, read at envoy_fanout's leader: its source sequence, or
 // 0 with none, or where it names another identity of ENVOY_NOTIFICATIONS than the stream's now,
 // whose sequences a restore made another stream's.
 func (r *Router) readCheckpoint(ctx context.Context) (uint64, error) {
-	msg, err := r.client.LastBySubject(ctx, stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
-	if errors.Is(err, bus.ErrNoMessage) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("router: read its checkpoint: %w", err)
-	}
-	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
-	if err != nil {
-		return 0, fmt.Errorf("router: its checkpoint: %w", err)
+	checkpoint, err := r.storedCheckpoint(ctx)
+	if err != nil || checkpoint == nil {
+		return 0, err
 	}
 	if checkpoint.SourceStreamID != r.identity {
 		r.log.Warn("the router's checkpoint names another identity of its stream; it routes from the stream's first source",

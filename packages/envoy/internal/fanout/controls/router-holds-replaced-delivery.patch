@@ -7,7 +7,7 @@ It must fail TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity:
 
 --- a/packages/envoy/internal/fanout/router/route.go
 +++ b/packages/envoy/internal/fanout/router/route.go
-@@ -248,9 +248,7 @@ func (r *Router) readAfterHold(ctx context.Context) error {
+@@ -256,9 +256,7 @@
  			r.last[p] = mapPosition(seq)
  		}
  		r.once = false
@@ -17,4 +17,4 @@ It must fail TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity:
 +		// Control router-holds-replaced-delivery: the replaced stream's deliveries are kept.
  	}
  	r.identity, r.mailboxes = chain.Identity, mailboxes.Identity
- 	r.reconnects, r.violation = reconnects, violation
+ 	if err := r.rewind(ctx); err != nil {

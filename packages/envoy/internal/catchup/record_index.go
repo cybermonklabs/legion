@@ -136,17 +136,17 @@ func (r *subjectRecords) count() int {
 
 // indexRecords adds the records of subject stored after the last one this replica read. A record
 // that does not decode stops the read there, so the records before it can still be found.
-func (s *Service) indexRecords(ctx context.Context, subject string, records *subjectRecords) error {
+func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, subject string, records *subjectRecords, apiPrefix string) error {
 	for {
 		from := records.scanned + 1
-		msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read the records of %s from %d: %w", subject, from, err)
 		}
-		r, ok, err := headRecordOf(msg)
+		r, ok, err := headRecordOf(msg, apiPrefix)
 		if err != nil {
 			return err
 		}

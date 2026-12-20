@@ -7,7 +7,7 @@ It must fail TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -646,7 +646,8 @@
+@@ -686,7 +686,8 @@ func (p *Partition) commitProgress(ctx context.Context) error {
  	through, state := p.checkpointState()
  	identity, mailboxes := p.identity, ""
  	if k := p.kept; k != nil {
@@ -15,5 +15,5 @@ It must fail TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed:
 +		// Control commit-settles-restore: the commit names the identities the owner reads now.
 +		through, state = k.through, k.state
  	}
- 	changed, next, err := p.changes(state)
+ 	changed, next, err := p.changes(state.state)
  	if err != nil {

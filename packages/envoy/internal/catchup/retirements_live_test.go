@@ -25,7 +25,7 @@ func TestTheServiceCommitsEquivalentOwnerRetirementRequestsOnce(t *testing.T) {
 	request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: head.Revision}
 	subject := native.RetirementRequestSubject(0)
 	r.writer.Notification(subject, encode(t, request))
-	last := r.writer.Notification(subject, []byte(fmt.Sprintf("{\n \"revision\": %d, \"ctx\": %q, \"v\": 1, \"sid\": %q, \"term\": 7\n}", head.Revision, c.ctx, c.sid)))
+	last := r.writer.Notification(subject, []byte(fmt.Sprintf("{\n \"revision\": %d, \"ctx\": %q, \"v\": 2, \"sid\": %q, \"term\": 7\n}", head.Revision, c.ctx, c.sid)))
 	retired := testwait.Until(t, "the owner request to commit a retired head", func() (uint64, bool) {
 		value := r.writer.Head(c.sid, c.ctx)
 		return value.Revision, value.Value != nil && value.Value.Status == listenerwire.CatchupStatusRetired

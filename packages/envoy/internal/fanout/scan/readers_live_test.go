@@ -29,7 +29,7 @@ import (
 func (w *world) fullCheckpoint(t *testing.T, partition uint32) listenerwire.FanoutCheckpoint {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if err != nil {
 		t.Fatalf("read partition %d's checkpoint at the leader: %v", partition, err)
 	}
@@ -45,7 +45,7 @@ func (w *world) fullCheckpoint(t *testing.T, partition uint32) listenerwire.Fano
 func (w *world) presenceAt(t *testing.T, sid, n string) time.Time {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+".context."+sid+"."+contextOf(t, sid, n)
-	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return time.Time{}
 	}
@@ -62,12 +62,12 @@ func (w *world) presenceAt(t *testing.T, sid, n string) time.Time {
 // positionWriter writes the positions of sid's context named n as its library does.
 func (w *world) positionWriter(t *testing.T, sid, n string) *fanouttest.PositionWriter {
 	t.Helper()
-	s, err := w.operator.Stream(testnats.Context(t), native.MailboxStream)
+	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}
 	mailboxes := s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
-	return fanouttest.NewPositionWriter(t, w.operator, sid, contextOf(t, sid, n), mailboxOf(t, sid, n), mailboxes, w.notifications)
+	return fanouttest.NewPositionWriter(t, w.ops, sid, contextOf(t, sid, n), mailboxOf(t, sid, n), mailboxes, w.notifications)
 }
 
 // activated is partition's owner of cfg, activated on a connection of its own through member and
@@ -119,9 +119,9 @@ func TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition(t *testing.T) 
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_first", 0)
 	w.register(t, sid, ctxN(1), alpha)
-	fanouttest.PutPresence(t, w.operator, w.sessionIn(t, "ses_filler", 0), "instance-filler")
-	fanouttest.AgeOutPresence(t, w.operator)
-	first := fanouttest.PutPresence(t, w.operator, sid, "instance-a")
+	fanouttest.PutPresence(t, w.ops, w.sessionIn(t, "ses_filler", 0), "instance-filler")
+	fanouttest.AgeOutPresence(t, w.ops)
+	first := fanouttest.PutPresence(t, w.ops, sid, "instance-a")
 	if first <= 1 {
 		t.Fatalf("the presence is stored at %d, want a first sequence above 1", first)
 	}
@@ -170,13 +170,13 @@ func TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites(t *testing
 	before := w.fullCheckpoint(t, 0)
 	held := a.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(0), "")
 
-	presence := fanouttest.PutPresence(t, w.operator, sid, "instance-a")
+	presence := fanouttest.PutPresence(t, w.ops, sid, "instance-a")
 	position := positions.Write(t, func(p *native.NativePosition) {
 		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 1, 1, w.notifications, 1
 	})
 	testwait.Until(t, "the former owner's readers to take both writes", func() (uint64, bool) {
-		got := fanouttest.ReaderDelivered(t, w.operator, native.PresenceBucket, 0)
-		return got, got >= presence && fanouttest.ReaderDelivered(t, w.operator, native.PositionsBucket, 0) >= position && a.Counts().Receipts == 1
+		got := fanouttest.ReaderDelivered(t, w.ops, native.PresenceBucket, 0)
+		return got, got >= presence && fanouttest.ReaderDelivered(t, w.ops, native.PositionsBucket, 0) >= position && a.Counts().Receipts == 1
 	})
 	testwait.Receive(t, "the former owner's checkpoint batch, held back", held.Held())
 	a.crash()
@@ -222,7 +222,7 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	pulled := fanouttest.PausedPull(t, paused, native.PresenceBucket, 0)
 
 	w.startPartition(t, 1, w.config("replica-b", unbounded), 0)
-	fanouttest.PutPresence(t, w.operator, first, "instance-a")
+	fanouttest.PutPresence(t, w.ops, first, "instance-a")
 	took, err := pulled.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("the paused pull's delivery: %v", err)
@@ -230,7 +230,7 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	if meta, err := took.Metadata(); err != nil || meta.Sequence.Consumer != 1 {
 		t.Fatalf("the paused pull took %+v (%v), want the first presence after the successor's reset", meta, err)
 	}
-	fanouttest.PutPresence(t, w.operator, second, "instance-b")
+	fanouttest.PutPresence(t, w.ops, second, "instance-b")
 	testwait.Until(t, "the successor's state to hold the presence its own pull took", func() (bool, bool) {
 		return true, !w.presenceAt(t, second, ctxN(1)).IsZero()
 	})
@@ -238,9 +238,9 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 		t.Errorf("the successor's state holds no presence of %s, whose write the paused pull took", first)
 	}
 
-	fanouttest.ResetReader(t, paused, native.PresenceBucket, 0, fanouttest.BucketLast(t, w.operator, native.PresenceBucket)+2)
-	fanouttest.PutPresence(t, w.operator, passed, "instance-c")
-	fanouttest.PutPresence(t, w.operator, after, "instance-d")
+	fanouttest.ResetReader(t, paused, native.PresenceBucket, 0, fanouttest.BucketLast(t, w.ops, native.PresenceBucket)+2)
+	fanouttest.PutPresence(t, w.ops, passed, "instance-c")
+	fanouttest.PutPresence(t, w.ops, after, "instance-d")
 	testwait.Until(t, "the successor's state to hold the presence after the former owner's reset", func() (bool, bool) {
 		return true, !w.presenceAt(t, after, ctxN(1)).IsZero()
 	})

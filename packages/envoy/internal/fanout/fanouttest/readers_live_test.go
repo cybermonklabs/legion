@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -18,13 +19,13 @@ import (
 // durable's alike, while the user reads each partition's provisioned reader durable.
 func TestTheFanoutUserCreatesNoConsumerOnEitherBucket(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: 1})
-	fanouttest.Stores(t, rig.Connect(t, 0, rig.Operator), fanouttest.Options{Partitions: 1})
+	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{Partitions: 1})
 	conn, _ := rig.ConnectFanout(t, 0)
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	for _, bucket := range fanouttest.ReaderBuckets {
+	for _, bucket := range nativeaccounts.ReaderBuckets {
 		stream := "KV_" + bucket
 		for _, subject := range []string{
 			"$JS.API.CONSUMER.CREATE." + stream,

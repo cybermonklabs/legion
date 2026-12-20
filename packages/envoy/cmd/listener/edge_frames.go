@@ -16,7 +16,6 @@ package main
 // other ways it withholds one.
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -26,6 +25,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -36,11 +36,11 @@ const withheldProjectNotHeld = "project_not_held"
 
 // withheldAmbiguousKey is the reason envoy_edge_github_withheld_total counts a frame under that
 // names a field the edge judges by under more than one top-level key, or under a key that differs
-// from the field's name only in case (errAmbiguousFrameKey).
+// from the field's name only in case (githubevent.ErrAmbiguousKey).
 const withheldAmbiguousKey = "ambiguous_key"
 
 // withheldPrototypeKey is the reason envoy_edge_github_withheld_total counts a frame under that
-// holds a top-level "__proto__" key (errPrototypeFrameKey).
+// holds a top-level "__proto__" key (githubevent.ErrPrototypeKey).
 const withheldPrototypeKey = "prototype_key"
 
 // withheldDispatchProjectUnread is the reason envoy_edge_github_withheld_total counts a Dispatch
@@ -53,10 +53,10 @@ const withheldPrototypeKey = "prototype_key"
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 // frameKeyWithheld is the verdict on a frame whose read of a field the edge judges by answered err
-// (exactFrameField): withheld, counted under withheldPrototypeKey for a "__proto__" key and under
-// withheldAmbiguousKey for a key readers disagree on, so the log and the count say why.
+// (githubevent.ExactField): withheld, counted under withheldPrototypeKey for a "__proto__" key and
+// under withheldAmbiguousKey for a key readers disagree on, so the log and the count say why.
 func frameKeyWithheld(err error) frameVerdict {
-	if errors.Is(err, errPrototypeFrameKey) {
+	if errors.Is(err, githubevent.ErrPrototypeKey) {
 		return frameDrops(withheldPrototypeKey)
 	}
 	return frameDrops(withheldAmbiguousKey)
@@ -107,16 +107,17 @@ func frameAnswerUnknownVerdict() frameVerdict {
 
 // edgeFrameVerdict is whether the edge withholds from sessionID, whose token lists projects, a
 // frame of the message stored on subject with data, and why. Every field of data it judges by is
-// read by its exact top-level key, as the session's plugin reads the frame (exactFrameField), and
-// a frame that holds such a field under more than one key, or under a key that differs from the
-// field's name only in case, is withheld: readers disagree on which of those keys a field is. A
-// frame with a top-level "__proto__" key is withheld too, on every branch: the plugin reads that
-// key's fields as the envelope's own (errPrototypeFrameKey). A Dispatch frame (source "dispatch")
-// is withheld, on every branch and before its subject or topic is judged, unless its payload is an
-// event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
-// (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
-// conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
-// project is withheld under dispatch_project_unread.
+// read by its exact top-level key, as the session's plugin reads the frame
+// (githubevent.ExactField), and a frame that holds such a field under more than one key, or under
+// a key that differs from the field's name only in case, is withheld: readers disagree on which of
+// those keys a field is. A frame with a top-level "__proto__" key is withheld too, on every
+// branch: the plugin reads that key's fields as the envelope's own (githubevent.ErrPrototypeKey).
+// A Dispatch frame (source "dispatch") is withheld, on every branch and before its subject or
+// topic is judged, unless its payload is an event the session's plugin shows
+// (contracts.DispatchPayloadIsEvent) of a project the token lists (dispatchFrameWithheld,
+// dispatchEventProject), or a person's message in the session's own conversation on its own agent
+// subject (dispatchDirectMessage); one the edge cannot place in a project is withheld under
+// dispatch_project_unread.
 //
 //   - a GitHub event is the repository rule's (relayVerdict), with no reader withheld
 //     answer_unknown, and one whose envelope names a topic that is no GitHub event's is withheld;
@@ -133,8 +134,8 @@ func frameAnswerUnknownVerdict() frameVerdict {
 //     names: the session's own agent subject is a message to the session, a send or a dead
 //     letter, which passes, and any other topic is judged as a frame of that topic. A forward of
 //     a GitHub event or of another agent subject, an envelope that names no topic, and a frame
-//     encoding/json does not read (frameIsJSON) that is no role message whose topic is a role lane
-//     or an agent subject, are withheld;
+//     encoding/json does not read (githubevent.IsJSON) that is no role message whose topic is a
+//     role lane or an agent subject, are withheld;
 //   - every other frame passes when contracts.SubjectProject gives it a project the token lists
 //     and, where its envelope names a topic, that topic is of the same project: the subject a
 //     relay header names and the envelope it carries are both what a publisher on the relay
@@ -182,14 +183,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		// (contracts.RoleClaimOf). A frame whose role mark readers disagree on - one under more
 		// than one "role" key, or under a key that differs from "role" only in case, which
 		// readRoleFrame passes over and encoding/json takes - is withheld first, as one whose topic
-		// they disagree on is above (exactFrameField). A role mark is judged by its role only
+		// they disagree on is above (githubevent.ExactField). A role mark is judged by its role only
 		// where a role message's topic is (roleFrameVerdict): the plugin shows the frame by its
 		// topic, so a mark of the token's project on another project's event would pass that
 		// event. A message whose role that read cannot tell is no role message, as the relay sends
 		// it, and is judged by its topic below, and so is a role-marked frame roleFrameVerdict
-		// leaves to it; one encoding/json does not read (frameIsJSON) is withheld there, as it was
-		// when the edge read the topic with encoding/json.
-		if _, _, err := exactFrameField(data, "role"); err != nil {
+		// leaves to it; one encoding/json does not read (githubevent.IsJSON) is withheld there, as it
+		// was when the edge read the topic with encoding/json.
+		if _, _, err := githubevent.ExactField(data, "role"); err != nil {
 			return frameKeyWithheld(err)
 		}
 		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
@@ -197,7 +198,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 				return verdict
 			}
 		}
-		if !named || !frameIsJSON(data) {
+		if !named || !githubevent.IsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if ownFrameAgentSubject(sessionID, projects, topic) {
@@ -221,14 +222,15 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 }
 
 // exactFrameTopic is the topic of the envelope that data holds, read by its exact top-level key
-// (exactFrameField), and false when data holds no JSON object or its object names no topic. It
-// answers errAmbiguousFrameKey for a frame whose topic readers disagree on: the session's plugin
-// reads the last "topic" key (JSON.parse), and encoding/json, which the edge read the topic with
-// before, the last key equal to "topic" ignoring case, so a later "Topic" key passed a frame under
-// one topic that the session then read under another. It answers errPrototypeFrameKey for a frame
-// with a top-level "__proto__" key, whose "topic" the plugin reads when the frame holds none.
+// (githubevent.ExactField), and false when data holds no JSON object or its object names no topic.
+// It answers githubevent.ErrAmbiguousKey for a frame whose topic readers disagree on: the
+// session's plugin reads the last "topic" key (JSON.parse), and encoding/json, which the edge read
+// the topic with before, the last key equal to "topic" ignoring case, so a later "Topic" key passed
+// a frame under one topic that the session then read under another. It answers
+// githubevent.ErrPrototypeKey for a frame with a top-level "__proto__" key, whose "topic" the
+// plugin reads when the frame holds none.
 func exactFrameTopic(data []byte) (string, bool, error) {
-	return exactFrameField(data, "topic")
+	return githubevent.ExactField(data, "topic")
 }
 
 // roleFrameVerdict is the edge's verdict on frame, a role message on the session's own agent
@@ -280,55 +282,6 @@ func roleMarkOnAgentSubject(projects []string, topic string) bool {
 	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
 }
 
-// errAmbiguousFrameKey is exactFrameField's answer for a field that a frame names under more than
-// one top-level key, or under a key that differs from the field's name only in case.
-var errAmbiguousFrameKey = errors.New("a frame names the field under more than one key, or under a key that differs from its name in case")
-
-// errPrototypeFrameKey is exactFrameField's answer for a frame with a top-level key that reads as
-// "__proto__", however its escapes spell it. The plugin's envelope read
-// (packages/envoy-client/src/delivery.ts, InboundEnvelopeSchema, a zod object with .passthrough())
-// copies each key the schema does not name onto the envelope by assignment, so that key's value
-// becomes the envelope's prototype, and every field the frame does not hold itself - the topic, the
-// payload - is read through it: a field no reader of the frame's own keys can see.
-var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
-
-// frameIsJSON reports whether data, past one leading byte order mark, is JSON encoding/json reads
-// (json.Valid). A frame it is not is either text JSON.parse refuses too, such as an object with
-// text after it or a misspelt literal, or a document nested deeper than 10,000. The edge withholds
-// such a frame on an agent subject unless the relay's read tells it a role message whose topic is
-// a role lane or an agent subject, which is judged by its role (readRoleFrame, roleFrameVerdict),
-// and names no repository for such a GitHub event, as it did when it read both with encoding/json;
-// on any other subject it judges such a frame by the topic exactFrameTopic reads, or by its subject
-// when it names none, as it judged it then.
-func frameIsJSON(data []byte) bool {
-	return json.Valid(bytes.TrimPrefix(data, utf8BOM))
-}
-
-// exactFrameField is the string value of the top-level field key of the JSON object that data
-// holds past one leading byte order mark, as the plugins read a frame, and whether data names it
-// (exactJSONString).
-func exactFrameField(data []byte, key string) (string, bool, error) {
-	return exactJSONString(bytes.TrimPrefix(data, utf8BOM), key)
-}
-
-// exactFramePayload is the JSON document a frame's payload holds: the string under its exact
-// top-level "payload" key (exactFrameField), and false for a frame that names none or whose
-// payload is no JSON encoding/json reads (json.Valid: text JSON.parse refuses too, which the plugin
-// shows raw for a GitHub event and only as unrecognised for a Dispatch one, or a document nested
-// deeper than 10,000). A GitHub event's and a Dispatch event's payloads are each such a document
-// (eventRepository, dispatchFrameEvent).
-func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
-	payload, named, err := exactFrameField(data, "payload")
-	if err != nil || !named {
-		return nil, false, err
-	}
-	doc := json.RawMessage(payload)
-	if !json.Valid(doc) {
-		return nil, false, nil
-	}
-	return doc, true, nil
-}
-
 // dispatchFrameWithheld is the edge's verdict on a Dispatch frame (an envelope whose exact "source"
 // key holds "dispatch", as the plugin tells one, packages/envoy-client/src/delivery.ts) and true
 // when it withholds it: under withheldProjectNotHeld when the project of the event it carries
@@ -343,7 +296,7 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 // edge alone (sessionRelays.edgeWithholds, relaySocket.forward), so a listener that is no edge one
 // hands a Dispatch frame on as before.
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
-	source, _, err := exactFrameField(data, "source")
+	source, _, err := githubevent.ExactField(data, "source")
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
@@ -386,10 +339,10 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 // message the API sends), whose event is its "event" field and which holds those two keys and no
 // other, so nothing beside the event can disagree with it; any other payload is the event itself
 // (an outbox copy on an owner topic, a route, a follow or a role forward). A key of the payload or
-// the event that readers disagree on is errAmbiguousFrameKey or errPrototypeFrameKey
+// the event that readers disagree on is githubevent.ErrAmbiguousKey or githubevent.ErrPrototypeKey
 // (exactJSONObject).
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
-	payload, named, err := exactFramePayload(data)
+	payload, named, err := githubevent.ExactPayload(data)
 	if err != nil || !named {
 		return nil, nil, err
 	}
@@ -481,16 +434,16 @@ func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMe
 }
 
 // exactJSONObject is the top-level fields of the JSON object doc by their exact keys, read once
-// (topLevelJSONFields), and nil for a doc that is no JSON object. A doc holding a key twice, or
-// two keys equal ignoring case as encoding/json matches a key into a struct field
-// (strings.EqualFold), is errAmbiguousFrameKey: readers disagree on which value such a field
-// has. A doc with a top-level "__proto__" key is errPrototypeFrameKey.
+// (githubevent.TopLevelFields), and nil for a doc that is no JSON object. A doc holding a key
+// twice, or two keys equal ignoring case as encoding/json matches a key into a struct field
+// (strings.EqualFold), is githubevent.ErrAmbiguousKey: readers disagree on which value such a
+// field has. A doc with a top-level "__proto__" key is githubevent.ErrPrototypeKey.
 func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	fields := map[string]json.RawMessage{}
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
+	_, err := githubevent.TopLevelFields(doc, func(token, raw []byte) {
+		name := githubevent.Key(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -506,9 +459,9 @@ func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	case err != nil:
 		return nil, nil
 	case prototype:
-		return nil, errPrototypeFrameKey
+		return nil, githubevent.ErrPrototypeKey
 	case ambiguous:
-		return nil, errAmbiguousFrameKey
+		return nil, githubevent.ErrAmbiguousKey
 	}
 	return fields, nil
 }
@@ -542,60 +495,6 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 		}
 	}
 	return true
-}
-
-// exactJSONString is the string value of the top-level field key of the JSON object doc, read by
-// its exact key as JSON.parse reads one (exactJSONField), and whether doc names it: false for a doc
-// that is no JSON object, that has no key, or whose value under it is null, empty or no string.
-func exactJSONString(doc []byte, key string) (string, bool, error) {
-	value, found, err := exactJSONField(doc, key)
-	if err != nil || !found {
-		return "", false, err
-	}
-	var text string
-	if err := json.Unmarshal(value, &text); err != nil || text == "" {
-		return "", false, nil
-	}
-	return text, true, nil
-}
-
-// exactJSONField is the raw value of the top-level field key of the JSON object doc, read by its
-// exact key as JSON.parse reads one, and whether doc names it: false for a doc that is no JSON
-// object (topLevelJSONFields, the reader the relay's readRoleFrame reads through too) or that has
-// no key. It reads the fields of an object with text after it, which frameIsJSON judges. A doc
-// whose top-level keys hold key more than once, or hold a key that equals key ignoring case as
-// encoding/json matches a key into a struct field (strings.EqualFold) and is not key, is
-// errAmbiguousFrameKey whatever its values: JSON.parse takes the last key, encoding/json the last
-// of any case, and another reader the first, so no read of such a field is the one every reader
-// of the frame makes. A doc with a top-level "__proto__" key is errPrototypeFrameKey, whichever
-// field is asked for.
-func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
-	var value json.RawMessage
-	found, ambiguous, prototype := false, false, false
-	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := jsonKey(token)
-		if name == "__proto__" {
-			prototype = true
-			return
-		}
-		if !strings.EqualFold(name, key) {
-			return
-		}
-		if name != key || found {
-			ambiguous = true
-			return
-		}
-		found, value = true, raw
-	})
-	switch {
-	case err != nil:
-		return nil, false, nil
-	case prototype:
-		return nil, false, errPrototypeFrameKey
-	case ambiguous:
-		return nil, false, errAmbiguousFrameKey
-	}
-	return value, found, nil
 }
 
 // ownFrameAgentSubject reports whether subject is sessionID's own agent subject in a form a

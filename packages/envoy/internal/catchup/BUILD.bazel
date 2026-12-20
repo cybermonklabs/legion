@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "admission.go",
         "budget.go",
+        "classify.go",
         "collect.go",
         "context_endpoint.go",
         "contexts.go",
@@ -19,6 +20,7 @@ go_library(
         "merged.go",
         "observed.go",
         "parts.go",
+        "pinned_connection.go",
         "predecessors.go",
         "queue.go",
         "read.go",
@@ -37,6 +39,7 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
@@ -55,6 +58,11 @@ go_library(
 go_test(
     name = "catchup_test",
     srcs = [
+        "admission_live_test.go",
+        "challenge_live_test.go",
+        "classify_export_test.go",
+        "classify_live_test.go",
+        "classify_rows_test.go",
         "collect_export_test.go",
         "collect_live_test.go",
         "context_reply_live_test.go",
@@ -62,6 +70,7 @@ go_test(
         "daemonread_live_test.go",
         "deadletter_live_test.go",
         "endpoints_live_test.go",
+        "epochs_test.go",
         "export_test.go",
         "frames_live_test.go",
         "heads_export_test.go",
@@ -73,12 +82,17 @@ go_test(
         "ops_live_test.go",
         "parts_export_test.go",
         "parts_live_test.go",
+        "pinned_export_test.go",
+        "pinned_lifecycle_live_test.go",
+        "pinned_live_test.go",
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_live_test.go",
         "record_index_test.go",
         "records_live_test.go",
         "registration_watermark_live_test.go",
+        "report_before_replacement_live_test.go",
+        "resolution_cases_live_test.go",
         "retention_live_test.go",
         "retire_count_live_test.go",
         "retirements_live_test.go",
@@ -87,6 +101,8 @@ go_test(
         "start_live_test.go",
         "tail_live_test.go",
         "transfer_live_test.go",
+        "witness_live_test.go",
+        "writerhold_live_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
@@ -99,8 +115,10 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/catchuptest",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/senderbudget",
         "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
@@ -119,14 +137,14 @@ go_test(
 
 # The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
 # in-process NATS cluster and dials it. They run one after another for longer than a 600 s deadline;
-# five shards keep the slowest shard, the one holding the thousand-cycle collection test, near 60%
+# ten shards keep the slowest shard, the one holding the thousand-cycle collection test, near half
 # of it.
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     of = "catchup_test",
     deadline = 600,
-    shard_count = 5,
+    shard_count = 10,
     tag = "natslive",
     tags = [
         "no-sandbox",

@@ -1,3 +1,5 @@
+//go:build natslive
+
 package catchup_test
 
 import (
@@ -19,10 +21,10 @@ func TestAnOwnerRetirementsChangeIDHashesItsDecodedValues(t *testing.T) {
 	for _, row := range []struct {
 		name, body, want string
 	}{
-		{"the canonical body", `{"v":1,"sid":"ses_a","ctx":"` + ctx + `","term":7,"revision":120}`, "d9447d0b23cf4eead990ea41671e3bbc"},
-		{"whitespace and another member order", "{ \"revision\": 120,\n  \"term\": 7, \"ctx\": \"" + ctx + "\", \"sid\": \"ses_a\", \"v\": 1 }", "d9447d0b23cf4eead990ea41671e3bbc"},
-		{"another term", `{"v":1,"sid":"ses_a","ctx":"` + ctx + `","term":8,"revision":120}`, "7a947a2f8e92cd26539f8e40db16fa81"},
-		{"another revision", `{"v":1,"sid":"ses_a","ctx":"` + ctx + `","term":7,"revision":121}`, "26736f3aa4c15a29c9dbd6031497d638"},
+		{"the canonical body", `{"v":2,"sid":"ses_a","ctx":"` + ctx + `","term":7,"revision":120}`, "d9447d0b23cf4eead990ea41671e3bbc"},
+		{"whitespace and another member order", "{ \"revision\": 120,\n  \"term\": 7, \"ctx\": \"" + ctx + "\", \"sid\": \"ses_a\", \"v\": 2 }", "d9447d0b23cf4eead990ea41671e3bbc"},
+		{"another term", `{"v":2,"sid":"ses_a","ctx":"` + ctx + `","term":8,"revision":120}`, "7a947a2f8e92cd26539f8e40db16fa81"},
+		{"another revision", `{"v":2,"sid":"ses_a","ctx":"` + ctx + `","term":7,"revision":121}`, "26736f3aa4c15a29c9dbd6031497d638"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

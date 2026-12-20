@@ -39,7 +39,7 @@ var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegister
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration and rebuild_complete markers, and a gap marker of each session gap kind,
 // which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
-var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention", "stream_replaced", "repository_withheld"}
+var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention", "stream_replaced", "repository_withheld", "context_unknown"}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each
 // bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, which waits on a person's

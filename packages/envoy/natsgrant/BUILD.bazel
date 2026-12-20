@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -23,6 +24,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "catchup_subjects_test.go",
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
         "edge_selection_test.go",
@@ -55,6 +57,7 @@ go_test(
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

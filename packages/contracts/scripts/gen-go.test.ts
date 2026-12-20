@@ -50,6 +50,10 @@ const generated = [
   resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
+  resolve(
+    import.meta.dir,
+    "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+  ),
   resolve(import.meta.dir, "../../envoy/listenerwire/fanout_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");

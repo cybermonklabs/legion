@@ -645,7 +645,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 			entered, release := make(chan struct{}), make(chan struct{})
 			var armed, tracking atomic.Bool
 			var attempts atomic.Int64
-			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: func(ctx context.Context, subject string) {
+			writing := func(ctx context.Context, subject string) {
 				if tracking.Load() {
 					attempts.Add(1)
 				}
@@ -656,7 +656,8 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 					case <-ctx.Done():
 					}
 				}
-			}}})
+			}
+			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: writing}})
 			c := r.contextOf(1, rigSession, 0)
 			if !row.registration {
 				c.registered()
@@ -666,11 +667,9 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 			verb := listenerwire.CatchupVerbFollow
 			request := encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: change, Topics: []string{topic}})
 			part := native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}}
+			var registration listenerwire.CatchupRegisterRequest
 			if row.registration {
 				verb = listenerwire.CatchupVerbRegister
-				registration := c.registerRequest(topic)
-				registration.Change = change
-				request = encode(t, registration)
 				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 				if err != nil {
 					t.Fatal(err)
@@ -678,6 +677,12 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				part.Items = append(part.Items, native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]})
 			}
 			collectionPart(c, verb, part)
+			if row.registration {
+				first := c.registerRequest(topic)
+				registration = acknowledging(first, challenged(t, "the registration over the creation record", c.registerWith(first)).Challenge)
+				registration.Change = change
+				request = encode(t, registration)
+			}
 			clock.advance(23 * time.Hour)
 			tracking.Store(true)
 			armed.Store(true)
@@ -698,7 +703,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				}
 				r.writer.Landed(c.sid, c.ctx, r.writer.Head(c.sid, c.ctx).Revision)
 				secondClock := &collectionClock{}
-				b := r.start("b", 2, replicaConfig{now: secondClock.now})
+				b := r.start("b", 2, replicaConfig{now: secondClock.now, hooks: catchup.Hooks{RecordWriting: writing}})
 				secondClock.advance(73 * time.Hour)
 				collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"})
 			}
@@ -716,8 +721,16 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				raw = collectionReply(t, collectionAsync(c, verb, request))
 			}
 			if row.registration {
-				if answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw); err != nil || answer.Commit.Change != change {
-					t.Fatalf("resumed registration = %q, %v", raw, err)
+				// The collection moved the head the acknowledgement bound, so the resumed attempt
+				// classifies the new head and answers its challenge, which the library reports and
+				// acknowledges in turn.
+				challenge, err := native.DecodeContextChallenge(raw)
+				if err != nil || challenge.Change != change || challenge.Challenge.Revision == registration.Acknowledges.Revision {
+					t.Fatalf("resumed registration = %q, %v; want the challenge of the head the collection left", raw, err)
+				}
+				again := acknowledging(registration, challenge.Challenge)
+				if answer := admitted(t, "the registration acknowledging the new head", c.registerWith(again)); answer.Commit.Change != again.Change {
+					t.Fatalf("the registration acknowledging the new head answered %+v", answer.Commit)
 				}
 			} else if answer, err := native.DecodeContextCommitAnswer(raw); err != nil || answer.Change != change {
 				t.Fatalf("resumed follow = %q, %v", raw, err)
@@ -950,9 +963,9 @@ func commitStoredAt(t *testing.T, r *rig, seq uint64) time.Time {
 
 // Another registration of the session confirms every unconfirmed head it counts, so it can confirm
 // a registration's head while that registration waits for its own commit's acknowledgement. The
-// first registration then finds its change already committed, and must still answer the pair it
-// captured itself: the saved watermark's identity test (savedWatermarkIdentity) is for a pair
-// another request saved, which a rig stream younger than the clock-skew bound refuses.
+// first registration then finds its change already committed, and answers the pair of its own
+// commit with the triple it captured itself. Both contexts are new, so each registration is sent
+// acknowledging its context's challenge.
 func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var armed atomic.Bool
@@ -968,10 +981,11 @@ func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *
 			close(entered)
 			return
 		}
-		entered <- a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
+		entered <- a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
 	}}})
 	first, second := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
-	request := first.registerRequest()
+	request := acknowledging(first.registerRequest(), challenged(t, "the first registration", first.registerWith(first.registerRequest())).Challenge)
+	secondRequest := acknowledging(second.registerRequest(), challenged(t, "the second registration", second.registerWith(second.registerRequest())).Challenge)
 	armed.Store(true)
 	done := collectionAsync(first, listenerwire.CatchupVerbRegister, encode(t, request))
 	var commitAck *testnats.Withheld
@@ -989,7 +1003,7 @@ func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *
 	case <-testnats.Context(t).Done():
 		t.Fatal("the first registration's commit was never stored")
 	}
-	other := collectionAsync(second, listenerwire.CatchupVerbRegister, encode(t, second.registerRequest()))
+	other := collectionAsync(second, listenerwire.CatchupVerbRegister, encode(t, secondRequest))
 	testwait.Until(t, "the second registration to confirm the first one's head", func() (*listenerwire.CatchupContextHead, bool) {
 		h := r.writer.Head(first.sid, first.ctx)
 		return h.Value, h.Value != nil && h.Value.Registration.ID == request.Change && h.Value.Registration.Seq != nil
@@ -1097,7 +1111,7 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 	const topic = "notifications.test.collect.delayed.writer"
 	key := collectionTopic(t, c.ctx, topic)
 	subject := "$KV." + native.ContextRecordsBucket + "." + key
-	keyWrite := a.proxy.Withhold(subject, "")
+	keyWrite := a.pinned.Withhold(subject, "")
 	defer keyWrite.Release()
 	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}})
 	if err != nil {
@@ -1124,7 +1138,7 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstWriteAck := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
+	firstWriteAck := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
 	defer firstWriteAck.Release()
 	keyWrite.Release()
 	select {
@@ -1133,7 +1147,9 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 		t.Fatal("writer did not reach its first durable post-deletion write")
 	}
 	a.proxy.Cut()
+	a.pinned.Cut()
 	defer a.proxy.Restore()
+	defer a.pinned.Restore()
 	firstWriteAck.Release()
 	testwait.Until(t, "the old head deletion marker to be replaced or expire", func() (bool, bool) {
 		msg, held := collectionKey(t, r, headKey)
@@ -1163,7 +1179,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstRefresh := status.LastSequence + 1
-	firstAck := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, firstRefresh)
+	firstAck := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, firstRefresh)
 	defer firstAck.Release()
 	clock.advance(73 * time.Hour)
 	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{topic}}
@@ -1173,7 +1189,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 	case <-testnats.Context(t).Done():
 		t.Fatal("follow did not refresh its old text in step 1")
 	}
-	stepTwoStore := a.proxy.Withhold("$KV."+native.ContextRecordsBucket+"."+key, topic)
+	stepTwoStore := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, topic)
 	defer stepTwoStore.Release()
 	firstAck.Release()
 	select {
@@ -1202,6 +1218,10 @@ func TestCollectionSettlesItsRecordAndHeadDeleteAtTheSoftLimit(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered("notifications.test.collect.softlimit")
 	c.retired()
+	// The new context's challenge is read before the fill, so the registration at the soft limit is
+	// one that writes: its creation record is an ordinary write.
+	other := r.contextOf(1, rigSession, 1)
+	request := acknowledging(other.registerRequest(), challenged(t, "the new context's registration", other.registerWith(other.registerRequest())).Challenge)
 	client := &bus.Client{Conn: r.operator}
 	fill := []byte(strings.Repeat("x", 262144))
 	for {
@@ -1224,8 +1244,7 @@ func TestCollectionSettlesItsRecordAndHeadDeleteAtTheSoftLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := r.contextOf(1, rigSession, 1)
-	raw := collectionReply(t, collectionAsync(other, listenerwire.CatchupVerbRegister, encode(t, other.registerRequest())))
+	raw := collectionReply(t, collectionAsync(other, listenerwire.CatchupVerbRegister, encode(t, request)))
 	if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
 		t.Fatalf("ordinary registration at the soft limit = %q, %v; want unavailable", raw, err)
 	}
@@ -1277,30 +1296,42 @@ func collectionReply(t *testing.T, done <-chan collectionResponse) []byte {
 	}
 }
 
+// collectionMultipartRegister registers c in parts, its authority as parts and topic's text, as a
+// library does: a manifest answered a challenge is staged and sent again under a new change id with
+// acknowledges set to that challenge's binding, at most acknowledgementRounds times.
 func collectionMultipartRegister(c *contextClient, parts [][]byte, topic string) listenerwire.CatchupRegisterResult {
 	c.t.Helper()
-	change := newChangeID()
-	for n, part := range parts {
-		collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{
-			Kind: native.ContextPartStagedAuthorityPart, Index: uint64(n), Bytes: part,
-		}}})
-	}
-	collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{
-		Kind: native.ContextPartTopicText, Bytes: []byte(topic),
-	}}})
 	digest, err := native.TopicDigest(topic)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	raw := collectionManifest(c, listenerwire.CatchupVerbRegister, native.ContextManifest{
-		Change: change, Kind: native.ContextChangeRegistration, Parts: uint64(len(parts)),
-		Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}},
-	})
-	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw)
-	if err != nil || answer.Commit.Change != change {
-		c.t.Fatalf("multipart registration = %q, %v", raw, err)
+	var acknowledges *native.ContextBinding
+	for range acknowledgementRounds + 1 {
+		change := newChangeID()
+		for n, part := range parts {
+			collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{
+				Kind: native.ContextPartStagedAuthorityPart, Index: uint64(n), Bytes: part,
+			}}})
+		}
+		collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{
+			Kind: native.ContextPartTopicText, Bytes: []byte(topic),
+		}}})
+		raw := collectionManifest(c, listenerwire.CatchupVerbRegister, native.ContextManifest{
+			Change: change, Kind: native.ContextChangeRegistration, Parts: uint64(len(parts)),
+			Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}, Acknowledges: acknowledges,
+		})
+		if challenge, err := native.DecodeContextChallenge(raw); err == nil && challenge.Change == change {
+			acknowledges = &challenge.Challenge
+			continue
+		}
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw)
+		if err != nil || answer.Commit.Change != change {
+			c.t.Fatalf("multipart registration = %q, %v", raw, err)
+		}
+		return answer
 	}
-	return answer
+	c.t.Fatalf("the multipart registration of %s was still challenged after %d acknowledgements", c.ctx, acknowledgementRounds)
+	return listenerwire.CatchupRegisterResult{}
 }
 
 func TestCollectionTwoReplicasCommitConcurrentChangesExactlyOnce(t *testing.T) {
@@ -1619,7 +1650,7 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, before.LastSequence+1)
+	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, before.LastSequence+1)
 	defer ack.Release()
 	const topic = "notifications.test.collect.lost.acknowledgement"
 	type partResult struct {
@@ -1771,8 +1802,10 @@ func headerBlockBytes(header map[string][]string) int {
 // R7's 256 bytes for an unsourced record. The marker's sourced record in ENVOY_NOTIFICATIONS
 // carries no condition, since a source strips every Nats-Expected- header, and its header block and
 // stored size, also at the native session-id bound and a 20-digit revision, stay within the sourced
-// header's 4,608 bytes and the 91,250 bytes a head write is charged at most, and within the charge
-// the collector admits the marker at.
+// header's 4,608 bytes and the 91,250 bytes a head write is charged at most. The charge the
+// collector admits the marker at is at least its stored size, and exceeds it by no more than the
+// digits of the largest revision past the marker's own and the 9 bytes the source header's
+// cross-account form adds to this rig's direct one.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
@@ -1863,8 +1896,9 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	if worstStored > headChargeMax {
 		t.Errorf("the sourced marker takes %d stored bytes at the bounds, past %d", worstStored, headChargeMax)
 	}
-	if stored > admitted {
-		t.Errorf("the sourced marker takes %d stored bytes, past the %d the collector admitted it at", stored, admitted)
+	chargeGrowth := uint64(len(strconv.FormatInt(native.JSONSequenceMax, 10))-len(fields[1])) + 9
+	if stored > admitted || admitted-stored > chargeGrowth {
+		t.Errorf("the sourced marker takes %d stored bytes and the collector admitted it at %d; want at least the stored size and at most %d more", stored, admitted, chargeGrowth)
 	}
 }
 

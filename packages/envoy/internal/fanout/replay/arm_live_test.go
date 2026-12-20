@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -382,13 +383,16 @@ type routerArm struct {
 	router *router.Router
 	rconn  connection
 	// routed is the last source of ENVOY_NOTIFICATIONS the router has routed, clamped by heal to a
-	// restore's last kept sequence, past which the router routes the sources that reuse them.
-	routed uint64
-	clocks map[int]*clocktest.Fake
-	acq    map[int]*router.OwnerAcquisition
-	owners map[int]*router.Owner
-	stops  map[int]func()
-	conns  map[int]connection
+	// restore's last kept sequence, past which the router routes the sources that reuse them, and
+	// to the router's checkpoint where a restore of envoy_fanout took it below committed, the
+	// router's last committed checkpoint, after which the router routes each source again
+	// (router.Router.CopyStep).
+	routed, committed uint64
+	clocks            map[int]*clocktest.Fake
+	acq               map[int]*router.OwnerAcquisition
+	owners            map[int]*router.Owner
+	stops             map[int]func()
+	conns             map[int]connection
 	// watch is a storage connection no hold cuts, on which resumedThrough asks an owner its
 	// position.
 	watch *natsgo.Conn
@@ -425,6 +429,7 @@ func (a *routerArm) activateRouter() error {
 		return err
 	}
 	a.router = r
+	a.committed, _ = a.storedCheckpoint()
 	a.w.t.Cleanup(r.Close)
 	a.watch, _ = a.w.rig.ConnectFanout(a.w.t, 2)
 	return nil
@@ -573,7 +578,7 @@ func (a *routerArm) advance(term int, d time.Duration) {
 // routes to decides each and confirms it.
 func (a *routerArm) copyThrough(_ int, seq uint64) error {
 	for a.routed < seq {
-		next, err := a.w.leader.NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
+		next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
 		if err != nil {
 			return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
 		}
@@ -591,7 +596,25 @@ func (a *routerArm) copyThrough(_ int, seq uint64) error {
 func (a *routerArm) commit(int) error {
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
-	return a.router.CommitStep(ctx)
+	if err := a.router.CommitStep(ctx); err != nil {
+		return err
+	}
+	a.committed, _ = a.storedCheckpoint()
+	return nil
+}
+
+// storedCheckpoint is the router's checkpoint as envoy_fanout's leader holds it, and the identity
+// of ENVOY_NOTIFICATIONS it names; 0 and "" with none.
+func (a *routerArm) storedCheckpoint() (uint64, string) {
+	data, _, ok := a.w.stateKey(store.CheckpointKey(store.RouterSlot))
+	if !ok {
+		return 0, ""
+	}
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](data)
+	if err != nil {
+		a.w.t.Fatalf("decode the router's checkpoint: %v", err)
+	}
+	return checkpoint.SourceSeq, checkpoint.SourceStreamID
 }
 
 // pass moves term's owner's clock past its authority interval, so its run's next turn passes, and
@@ -634,13 +657,17 @@ func (a *routerArm) hold() {
 
 // heal reconnects the held connections. While they were held nothing wrote ENVOY_NOTIFICATIONS
 // but a restore, so its last sequence now is the restore's last kept one, to which the router
-// maps its own position (router.Router.CopyStep).
+// maps its own position, and a restore of envoy_fanout that took the router's checkpoint below
+// the last it committed takes the router back to it (router.Router.CopyStep).
 func (a *routerArm) heal() {
-	info, err := a.w.operator.Stream(testnats.Context(a.w.t), bus.Stream)
+	info, err := a.w.ops.JetStream(bus.Stream).Stream(testnats.Context(a.w.t), bus.Stream)
 	if err != nil {
 		a.w.t.Fatalf("read %s before the held connections reconnect: %v", bus.Stream, err)
 	}
 	a.routed = min(a.routed, info.CachedInfo().State.LastSeq)
+	if checkpoint, identity := a.storedCheckpoint(); identity == info.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey] && checkpoint < a.committed {
+		a.routed, a.committed = checkpoint, checkpoint
+	}
 	for _, c := range append([]connection{a.rconn}, values(a.conns)...) {
 		before := c.conn.Stats().Reconnects
 		c.proxy.Restore()
