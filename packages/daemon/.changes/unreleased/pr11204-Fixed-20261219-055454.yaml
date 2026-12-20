@@ -12,7 +12,9 @@ body: >-
   row as before. A root set back to todo no longer strands a member at its merge either: the clear
   of the tree's generation keeps the member's own pull request, closed or merged, while the member
   stands at its merge, and it empties each phase row's completion with its handoff, so the merger
-  the root's return restarts is owed its turn rather than read as having completed it.
+  the root's return restarts is owed its turn rather than read as having completed it. The merge of
+  a task's own pull request now opens its own production check whatever its date, beside a linked
+  pull request merged in the run, also for a merge a release before recorded.
 time: 2026-12-19T05:54:54Z
 custom:
     Issue: pr11204

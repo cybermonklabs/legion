@@ -10,8 +10,8 @@ whose close GitHub made before the run began (`workflow/pullrequest.go:1774-1809
 running at its merge, wait "", its merger's row completed, #45 gone, nothing queued. The states here use the names
 LEGION-208, sjawhar/legion#45 of `m`, #44 of `x`.
 
-- `earlierRunToday`, `handleToday`: the plant, today's `earlierRunChange` (no guard on the own row at its merge), in
-  the same handlers (`OwnPullChange.handleWith`).
+- `earlierRunToday`, `handleToday`: the plant, the unguarded `earlierRunChange` (no guard on the own row at its
+  merge), in the same handlers (`OwnPullChange.handleWith`).
 - `atRest`: `m` stands at its merge, the only step of its line, running with no wait; its merger's run of entry 1 open,
   its row completed at 200 (the merger's `handoff_complete`, before it merges); #45 open, `m`'s own.
 - `lateClose`: GitHub closed #45 at 100, before the run's start at 150; #44 of `x` still open holds the close.
@@ -23,8 +23,8 @@ LEGION-208, sjawhar/legion#45 of `m`, #44 of `x`.
 - `route_unmerged`, `route_read`: with no other open pull request, `pr-closed-unmerged` at once where no branch is to be
   read, else the branch read owed, whose end tells `pr-closed-unmerged`.
 - `control_not_own`: a late close of `x`'s #44, which is not the own pull request of the task that merges, clears as
-  today under both. `control_not_at_merge`: a late close of `m`'s own #45 while `m` still implements clears as today
-  under both. `control_timely`: a timely close is the same under both, and tells.
+  without the guard, under both. `control_not_at_merge`: a late close of `m`'s own #45 while `m` still implements
+  clears as without the guard, under both. `control_timely`: a timely close is the same under both, and tells.
 - `refutes`, `refutes_kept`: the plant breaks `CloseRule` and `RowKept`.
 -/
 
@@ -33,7 +33,7 @@ namespace Workflow.Faults.LateCloseCleared
 open Workflow Workflow.OwnPullChange
 open Workflow.Progress (ReportOwed closeFact)
 
-/-! ## The plant: today's `earlierRunChange` -/
+/-! ## The plant: the unguarded `earlierRunChange` -/
 
 /-- `earlierRunChange` before LEGION's ruling: a row the record holds merged and a change of no known time are the
 handler's; any other row whose change GitHub made before the run began is cleared, the own pull request of a task at
@@ -41,7 +41,7 @@ its merge included. -/
 def earlierRunToday (s : State) (c : Change) : Bool :=
   s.pullRequest.state != PullRequestMerged && c.made != 0 && !changedInRun c
 
-/-- Today's handlers. -/
+/-- The unguarded handlers. -/
 def handleToday : State → Change → State × List Effect := handleWith earlierRunToday
 
 /-! ## The state -/
@@ -151,14 +151,14 @@ def mImplementing : State :=
     tasks := [{ mergeTask with line := [implStep, mergeStep] }, xTask], openRuns := [], runs := [], rows := [] }
 
 /-- **Control, not the task's own**: a late close of `x`'s #44, not the own pull request of the task that merges, clears
-as today under both. -/
+as without the guard, under both. -/
 theorem control_not_own :
     handleToday xPull { lateClose with own := false } = (cleared xPull, []) ∧
       handle xPull { lateClose with own := false } = (cleared xPull, []) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
-/-- **Control, not at its merge**: a late close of `m`'s own #45 while `m` still implements clears as today under
-both. -/
+/-- **Control, not at its merge**: a late close of `m`'s own #45 while `m` still implements clears as without the
+guard, under both. -/
 theorem control_not_at_merge :
     handleToday mImplementing lateClose = (cleared mImplementing, []) ∧
       handle mImplementing lateClose = (cleared mImplementing, []) := by

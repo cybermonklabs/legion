@@ -594,11 +594,10 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
 // merged own row the clear leaves is this generation's. A merge of another pull request of the set
 // counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
-// and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
-// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
-// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
-// merge snapshot (newestMergeOfRun).
+// and is no other task's. Where none counts, the merge the snapshot names, while the record holds
+// its row merged, is the run's one merge (heldSnapshotMerge), whose reader names the caller in its
+// log line. Each merge it answers opens a production check of its own (the leave,
+// openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {

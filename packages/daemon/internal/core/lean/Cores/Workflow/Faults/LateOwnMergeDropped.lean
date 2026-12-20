@@ -15,6 +15,10 @@ namespace Workflow.Faults.LateOwnMergeDropped
 
 open Workflow.OwnPullChange
 
+/-- The count before the fix: the own row only where GitHub made its merge in the run. -/
+def runMergesOld (own : MergeRow) (set : List MergeRow) : List MergeRow :=
+  (if own.inRun then [own] else []) ++ set.filter (·.inRun)
+
 /-- `#43`, the own pull request merged as its task's own an hour before the run: by the old count, in
 no run merge. -/
 def ownLate : MergeRow := { repo := "sjawhar/legion", number := 43, mergedAsOwn := true, inRun := false }

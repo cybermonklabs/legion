@@ -52,6 +52,8 @@ tells as effects with no id:
 
 What the copy's state cannot hold is carried by the change (`Change`), each field the engine's own reading. The own
 merge's production check is modelled below (`runMerges`): a late own merge opens its own check, as a timely one does.
+The door of an architect's done (`mergedThisGeneration`, `close_wait.go`) counts the own row by the same rule and is
+not modelled.
 Not modelled, and the same for a late and a timely change of the rule's row: the merge's tells to other issues
 (`tellBaseMerged`), its closes of other tasks' pull requests (`closeOtherTaskPullRequests`), its snapshot write, the
 notices of a merge that is not the take of a task at its merge (`pr-merged`, the base-merged notice), the judge
@@ -485,10 +487,6 @@ task's own (`MergedAsOwn`), whatever its date, then each other row of the set th
 production check of its own (`openChecksInVerifying`). -/
 def runMerges (own : MergeRow) (set : List MergeRow) : List MergeRow :=
   (if own.inRun || own.mergedAsOwn then [own] else []) ++ set.filter (·.inRun)
-
-/-- The count before the fix: the own row only where GitHub made its merge in the run. -/
-def runMergesOld (own : MergeRow) (set : List MergeRow) : List MergeRow :=
-  (if own.inRun then [own] else []) ++ set.filter (·.inRun)
 
 /-- The run's merges count the issue's own merged row (open its production check) whenever it merged as its task's own,
 whatever its date. -/

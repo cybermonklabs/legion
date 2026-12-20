@@ -214,7 +214,7 @@ func TestALateOwnMergeAndALinkedMergeEachOpenAProductionCheck(t *testing.T) {
 // A late merge of the own pull request of a task at its merge, with no other merge of the set,
 // moves the member to verifying and opens exactly one check, of the own merge: a merged own row
 // whose merged_at is before the run's start is the run's one merge, as the snapshot's merge is on
-// main (heldSnapshotMerge, D10).
+// main (heldSnapshotMerge).
 func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -240,9 +240,9 @@ func TestALateOwnMergeWithNoOtherMergeOpensOneCheck(t *testing.T) {
 
 // A merged own row as a release before this one wrote it and the migration flagged it
 // merged_as_own, its merge made before the run began and the issue's merge snapshot naming it: the
-// row D10 reads. The leave reads it as the run's one merge where no other merge of the set counts,
-// as on main (heldSnapshotMerge), and beside a linked merge made in the run where one does, each
-// the merge of a check of its own (mergesOfRun's MergedAsOwn).
+// row heldSnapshotMerge reads. The leave reads it as the run's one merge where no other merge of
+// the set counts, as on main (heldSnapshotMerge), and beside a linked merge made in the run where
+// one does, each the merge of a check of its own (mergesOfRun's MergedAsOwn).
 func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	t.Parallel()
 	const child, root = "LEGION-209", "LEGION-208"
@@ -314,6 +314,57 @@ func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 				t.Fatalf("the leave of %s reads the merges %q, want %q", child, got, tc.want)
 			}
 		})
+	}
+}
+
+// The door of an architect's done on a child (mergedThisGeneration) counts the child's own merge by
+// the leave's rule: a merged own row merged as its task's own (merged_as_own) before the run began,
+// while the issue's merge snapshot names another merge, an earlier generation's, which the clear of
+// that generation's rows left behind. The leave takes that row (mergesOfRun's MergedAsOwn), so the
+// door does too: the owning architect's done is set back, the architect is told, and the child
+// stays in reviewing. The fault it catches: a door that counts the own merge by madeInRun alone,
+// under which the done stands on a child whose merge the leave takes.
+func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	r := newRetroRig(t)
+	r.seedOwner(t)
+	r.root(t, phase.Implementing)
+	r.member(t, child, "LEGION-208", phase.Admitted, 43)
+	firstStep(t, r.pool, r.engine, child)
+	r.walkTo(t, child, phase.Reviewing)
+	merge := retroOpened.Add(-time.Hour)
+	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
+		Branch: "legion/" + child, HeadSHA: retroHead(43), MergeSHA: "merge-43", Base: "main", MergedAt: merge, MergedAsOwn: true,
+		Failing: []string{}})
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 41, Head: retroHead(41), SHA: "merge-41",
+			Base: "main", Repo: "sjawhar/legion", MergedAt: merge.Add(-24 * time.Hour)})
+		return err
+	})
+	issue := issueRecord(t, r.pool, child)
+	if issue.Merge.Number != 41 {
+		t.Fatalf("premise: the snapshot of %s = %+v, want #41, an earlier generation's merge", child, issue.Merge)
+	}
+	if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedAsOwn ||
+		!pr.MergedAt.Before(retroOpened) {
+		t.Fatalf("premise: #43 is %+v, want it merged as its task's own before the run's start %s", pr, retroOpened)
+	}
+	if row, found := runRetroOf(t, r.pool, child, issue.Generation); !found || !row.startedAt.Equal(retroOpened) {
+		t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found,
+			retroOpened.Format(time.RFC3339))
+	}
+	r.at(3 * time.Hour)
+	r.owner(t, child, record.DoneStatus)
+	if got := issueAt(t, r.pool, child); got != phase.Reviewing {
+		t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge counts at the door as at the leave",
+			child, got)
+	}
+	setBack := func(n record.Notice) bool {
+		return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
+	}
+	if told := noticesOf(t, r.pool, "LEGION-208", "close-waits"); !slices.ContainsFunc(told, setBack) {
+		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
 	}
 }
 

@@ -11,14 +11,14 @@ event missed and delivered late, stood at its merge for ever: the merge GitHub n
 merge subtests of `TestAMergeTaskWhoseOwnPullRequestMergesTakesTheMerge` (`workflow/merge_at_closed_pull_test.go`)
 hold it: the late merge is red on main, the timely merge is green.
 
-- The plant is `LateCloseCleared.handleToday`, today's `earlierRunChange` in the same handlers.
+- The plant is `LateCloseCleared.handleToday`, the unguarded `earlierRunChange` in the same handlers.
 - `lateMerge`: GitHub merged #45 into the issue's base at 100, before the run's start at 150.
 - `route_today`: the plant clears #45 and takes nothing; the close of the fact (`Progress.closeFact`, no engine act)
   changes nothing and no report is owed (`Progress.ReportOwed`): the stall.
 - `route`: the copy keeps #45 merged and takes `m`'s merge at its merge place, as the merged event at its time does.
-- `control_not_own`: a late merge of `x`'s #44 clears as today under both. `control_not_at_merge`: a late merge of `m`'s
-  own #45 while `m` still implements clears as today under both. `control_timely`: a timely merge is the same under
-  both, and takes the merge.
+- `control_not_own`: a late merge of `x`'s #44 clears as without the guard, under both. `control_not_at_merge`: a late
+  merge of `m`'s own #45 while `m` still implements clears as without the guard, under both. `control_timely`: a
+  timely merge is the same under both, and takes the merge.
 - `refutes`: the plant breaks `MergeRule`; `refutes_kept`: and `RowKept`.
 -/
 
@@ -61,14 +61,14 @@ theorem route :
 
 /-! ## The controls -/
 
-/-- **Control, not the task's own**: a late merge of `x`'s #44 clears as today under both. -/
+/-- **Control, not the task's own**: a late merge of `x`'s #44 clears as without the guard, under both. -/
 theorem control_not_own :
     handleToday xPull { lateMerge with own := false } = (cleared xPull, []) ∧
       handle xPull { lateMerge with own := false } = (cleared xPull, []) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
-/-- **Control, not at its merge**: a late merge of `m`'s own #45 while `m` still implements clears as today under
-both. -/
+/-- **Control, not at its merge**: a late merge of `m`'s own #45 while `m` still implements clears as without the
+guard, under both. -/
 theorem control_not_at_merge :
     handleToday mImplementing lateMerge = (cleared mImplementing, []) ∧
       handle mImplementing lateMerge = (cleared mImplementing, []) := by
