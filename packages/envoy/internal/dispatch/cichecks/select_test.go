@@ -628,7 +628,7 @@ func TestTheNewestSuiteAndTheLatestRunOfOneWorkflowDecideWhereTheyAgree(t *testi
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 			}, ran(10, selectName, 100, "success", 1), ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7)),
-			want: answerWant{ciCase: CaseAmbiguous, says: []string{"distinct names"}, saysNot: []string{"two outcomes"}},
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"distinct names"}, saysNot: []string{"two outcomes", "do not give one outcome", "newest suite"}},
 		},
 		{
 			name: "a newer workflow_dispatch suite of the file is no newest suite",
