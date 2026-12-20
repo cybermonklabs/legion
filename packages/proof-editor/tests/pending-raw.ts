@@ -80,3 +80,14 @@ export async function storedRowsOf(artifactId: string): Promise<Record<string, u
     (row) => row.artifactId === artifactId || row.artifactId === newForm
   );
 }
+
+/** Deletes every row the store holds for `artifactId`, in either form, below the code under test:
+ *  what a browser's clearing of the site's data leaves of the document. */
+export async function deleteStoredRowsOf(artifactId: string): Promise<void> {
+  const newForm = newFormKey(artifactId, 0, 0)[0];
+  await inTransaction("readwrite", (store) => {
+    store.delete(v36DocumentRange(artifactId));
+    store.delete(v36DocumentRange(newForm));
+    return undefined;
+  });
+}

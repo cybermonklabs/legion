@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -115,13 +114,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// silently miss a kind a later change adds — the mark would stop being written for it, with
 	// nothing failing to say so — and three of the six movements are no fact of their own anyway:
 	// a phase change, a start and a recorded handoff are consequences several different facts
-	// reach. So each site sits at the write it is about. Nine are in this package: this one, the
+	// reach. So each site sits at the write it is about. Eight are in this package: this one, the
 	// Dispatch event of the issue; the pull request's row (Engine.putPullRequest); the phase
 	// write (Engine.transition and Engine.retryPhase); the hold a failed claim writes
-	// (Engine.claimFailed); the handoff's phase row and the completion that records it
-	// (Engine.handoff); the wait on a person a root enters (enterAwaiting); the resume of a root
+	// (Engine.claimFailed); the wait on a person a root enters (enterAwaiting); the resume of a root
 	// a person answered, which starts its architect again (ResumeAwaitedRoot, for the promotion
-	// that answers the wait and for the root told in place alike); and the start (StartOrOwe).
+	// that answers the wait and for the root told in place alike); and the start (StartOrOwe). The
+	// handoff's phase row and the completion that records it are the workflow core's
+	// (internal/corerun/workflowcore's Save).
 	//
 	// The other two are the admission pass's own writes of a phase and of a start, which no
 	// fact of the issue carries and which this package therefore never sees: the re-admission

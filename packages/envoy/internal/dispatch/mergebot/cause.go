@@ -65,9 +65,10 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     canonical command line names the deleted packages; each failed target's inputs read and
 //     resolve to files of the checkout; and no failed target can read a state no input shows: no
 //     tag or attribute runs it outside Bazel's sandbox (the tags no-sandbox and local, the rule's
-//     local = True), lets it reach the network (requires-network), or gives it a server the job's
-//     tests share (job-service=<service>). A build failure stops the command, so targets after it
-//     have no result: false. A missing field reads false.
+//     local = True), lets it reach the network (requires-network), gives it a server the job's
+//     tests share (job-service=<service>), or marks its result as one its inputs do not decide
+//     (external). A build failure stops the command, so targets after it have no result: false.
+//     A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or

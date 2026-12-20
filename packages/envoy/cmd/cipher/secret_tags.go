@@ -127,7 +127,7 @@ func checkGitHubOwners(owners string, orNone bool) (string, error) {
 func checkGitHubOwnersFor(secretType, owners string, named bool) error {
 	if !policy.TypeNeedsGitHubOwners(secretType) {
 		if named {
-			return usageErr{fmt.Errorf("--github-owners is read only on a %s or %s secret, and this one's type is %q", policy.TypeGitHubApp, policy.TypeGitHubInstallations, secretType)}
+			return usageErr{fmt.Errorf("--github-owners is read only on a %s, %s or %s secret, and this one's type is %q", policy.TypeGitHubApp, policy.TypeGitHubAppKMS, policy.TypeGitHubInstallations, secretType)}
 		}
 		return nil
 	}

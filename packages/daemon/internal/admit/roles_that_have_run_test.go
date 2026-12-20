@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A re-admitted tree brings back the roles of its members that have run, and no others. The claim
@@ -143,7 +144,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	}
 
 	t.Run("a mid-phase member brings back the roles that have run", func(t *testing.T) {
