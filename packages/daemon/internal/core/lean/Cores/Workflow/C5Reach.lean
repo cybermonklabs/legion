@@ -632,7 +632,7 @@ theorem forIn_keep' {α β : Type} (P : β → Prop) {l : List α} {init : β} {
 theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
     (h : (returnAttested st ti c).1 = false) : (returnAttested st ti c).2 = st := by
   revert h
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only []
   split
   · intro _; rfl
@@ -669,11 +669,11 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
     (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (returnAttested st ti c).2.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [Id.run_pure, hg, ↓reduceIte]
     exact h
   by_cases hf : (failedFor st ti).length == 0
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
@@ -804,10 +804,10 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
     ids (returnAttested st ti c).2.s.tasks = ids st.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [Id.run_pure, hg, ↓reduceIte]
   by_cases hf : (failedFor st ti).length == 0
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]

@@ -192,7 +192,7 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
 
 theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff)
     (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c = (false, st) := by
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only [id_pure, id_run, h, Bool.or_true, Bool.true_or, ↓reduceIte]
 
 /-- `returnPlace` read as the rule, for a task that stands at a step place. -/

@@ -133,7 +133,7 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
       (returnAttested st ti c).1 = true) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
       returnAttested st ti c = (false, st)) := by
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only [Id.run_pure, Id.run_bind]
   refine ⟨fun h => ?_, fun ha hi hne hfn => ?_, fun ha hi hne hf => ?_⟩
   · have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||

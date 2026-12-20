@@ -521,7 +521,7 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnAttestedAt]
   repeat' rf_step
 
 theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

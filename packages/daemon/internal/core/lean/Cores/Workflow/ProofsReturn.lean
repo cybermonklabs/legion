@@ -409,6 +409,46 @@ theorem WriteShape.waitAgent {st q : Stepping} {t : Task}
   simp only [putTask, emit_eq]
   rw [hi']
 
+/-- A member's entry at a step place writes no task: what `q` kept, it keeps. -/
+theorem WriteShape.enterMember {st q : Stepping} {k : Nat} {t : Task} (u : Task) (p : Int64) (mb : Bool)
+    (c : Handoff) (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (h : WriteShape st q k t)
+    (hp : isStepPlace u p = true) :
+    WriteShape st (Workflow.enterMember q u p mb c reason told fa fd) k t := by
+  have hm' : ((stepAt u p).1.phase == Merging) = false := by simpa using (isStepPlace_eq_true hp).2.2
+  unfold Workflow.enterMember
+  dsimp only [Id.run, pure, bind]
+  split
+  · write_shape h
+  · split
+    · repeat' split
+      all_goals write_shape h
+    · unfold enterReady
+      simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      dsimp only [Id.run, pure, bind]
+      repeat' split
+      all_goals try simp only [Id.run_pure]
+      all_goals write_shape h
+
+theorem WriteShape.enterMembers {st : Stepping} {k : Nat} {t : Task} (u : Task) (mb : Bool) (c : Handoff)
+    (reason : String) :
+    ∀ (ps : List Int64) (q : Stepping) (told : Notice), WriteShape st q k t → (∀ p ∈ ps, isStepPlace u p = true) →
+      WriteShape st (Workflow.enterMembers q u mb c reason ps told) k t
+  | [], _, _, h, _ => h
+  | p :: ps, q, told, h, hp => by
+    simp only [Workflow.enterMembers]
+    exact WriteShape.enterMembers u mb c reason ps _ default
+      (WriteShape.enterMember u p mb c reason told false default h (hp p List.mem_cons_self))
+      (fun x hx => hp x (List.mem_cons_of_mem _ hx))
+
+/-- A group's entry writes the task at its id's index, keeping its id, place and line. -/
+theorem WriteShape.enterGroup (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) (hu : isStepPlace u u.«at» = true) :
+    WriteShape q (Workflow.enterGroup q u mb c reason ended) (taskIndex q.s.tasks u.id).1 u := by
+  unfold Workflow.enterGroup
+  dsimp only
+  refine WriteShape.enterMembers _ mb c reason _ _ _ (WriteShape.put _ rfl rfl rfl rfl rfl rfl)
+    (fun p hp => mem_groupOf_isStepPlace (t := { u with groupTaken := [], groupReturnTo := 0 }) hu hp)
+
 /-- `q` kept the task at `k` to `t`'s id, place and line, so does any state written from it. -/
 theorem WriteShape.getD {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t)
     (hput : (st.s.tasks.getD k default).id = t.id ∧ (st.s.tasks.getD k default).«at» = t.«at» ∧
@@ -463,6 +503,10 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     right
     generalize st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default = t'
     have h0 := WriteShape.refl st' (taskIndex st'.s.tasks t'.id).1 t'
+    by_cases hgrp : (grouped t' && isStepPlace t' t'.«at») = true
+    · rw [ite_eq_left hgrp]
+      exact WriteShape.enterGroup st' t' mb c reason ended ((Bool.and_eq_true _ _).mp hgrp).2
+    rw [ite_eq_right hgrp]
     by_cases haccept : ((stepAt t' t'.«at»).1.phase == Accepting) = true
     · rw [ite_eq_left haccept]
       dsimp only [Id.run, pure]
@@ -580,6 +624,29 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
     mootOwed_attests, mootAgentTask_attests, rememberRunningAgent_attests]
 
 set_option backward.split false in
+theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (fa : Bool) (fd : FailedInput) :
+    (enterMember q u p mb c reason told fa fd).s.attests = q.s.attests := by
+  unfold enterMember
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals simp only [Id.run, pure, bind, tellEnded_attests, mootOwed_attests, enterReady_attests]
+
+theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (q : Stepping) (told : Notice),
+      (enterMembers q u mb c reason ps told).s.attests = q.s.attests
+  | [], _, _ => rfl
+  | p :: ps, q, told => by
+    simp only [enterMembers]
+    rw [enterMembers_attests u mb c reason ps _ default, enterMember_attests]
+
+theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    (enterGroup q u mb c reason n).s.attests = q.s.attests := by
+  unfold enterGroup
+  dsimp only
+  rw [enterMembers_attests]
+
+set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).s.attests = st.s.attests := by
   have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
@@ -593,7 +660,7 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, takeMerge_attests, owe_attests,
-      mootOwed_attests, waitAgent_attests, enterReady_attests]
+      mootOwed_attests, waitAgent_attests, enterReady_attests, enterGroup_attests]
   · simp only [↓reduceIte, ite_true]
     rw [rememberHeldRetroAgent_attests]
     exact h
@@ -929,7 +996,7 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     (returnAttested st ti carried).2 =
       (returnInputTrace first t row carried (failedFor st ti)).2 := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
-  unfold returnAttested returnInputs
+  unfold returnAttested returnAttestedAt returnInputs
   simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
@@ -1041,7 +1108,7 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     fun _ h => returns_of_shape hi h.2 h.1
   have hfst : (returnAttested st ti c).1 = true := by
     obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
-    unfold returnAttested
+    unfold returnAttested returnAttestedAt
     simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   refine ⟨hfst, ?_⟩
   rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]

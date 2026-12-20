@@ -856,7 +856,7 @@ theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-- `returnAttested` only adds effects. -/
 theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st (returnAttested st ti c).2 := by
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only [Id.run_pure, Id.run_bind]
   split
   · exact Grows.refl _
@@ -875,7 +875,7 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) :
     (returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2 := by
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only [Id.run_pure, Id.run_bind]
   split
   · intro hb; exact Bool.noConfusion hb

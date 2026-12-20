@@ -378,8 +378,8 @@ theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
 
 /-- A member's entry at a step place writes no task. -/
 theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (hp : isStepPlace t p = true) :
-    (enterMember st t p mb c reason told).s.tasks = st.s.tasks := by
+    (told : Notice) (fa : Bool) (fd : FailedInput) (hp : isStepPlace t p = true) :
+    (enterMember st t p mb c reason told fa fd).s.tasks = st.s.tasks := by
   have hm := (isStepPlace_eq_true hp).2.2
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
@@ -397,7 +397,21 @@ theorem enterMembers_tasks (t : Task) (mb : Bool) (c : Handoff) (reason : String
   | p :: ps, st, told, h => by
     simp only [enterMembers]
     rw [enterMembers_tasks t mb c reason ps _ default (fun q hq => h q (List.mem_cons_of_mem _ hq)),
-      enterMember_tasks _ _ _ _ _ _ _ (h p List.mem_cons_self)]
+      enterMember_tasks _ _ _ _ _ _ _ _ _ (h p List.mem_cons_self)]
+
+/-- A hand-off of a group's start writes no task, each member at a step place. -/
+theorem handMembers_tasks (ti : Nat) (start : Owe) :
+    ∀ (ps : List Int64) (st : Stepping),
+      (∀ p ∈ ps, isStepPlace (st.s.tasks.getD ti default) p = true) →
+      (handMembers ti start ps st).s.tasks = st.s.tasks
+  | [], _, _ => rfl
+  | p :: ps, st, h => by
+    simp only [handMembers]
+    split
+    · exact handMembers_tasks ti start ps st (fun q hq => h q (List.mem_cons_of_mem _ hq))
+    · have hm := enterMember_tasks st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed (h p List.mem_cons_self)
+      rw [handMembers_tasks ti start ps _ (fun q hq => by rw [hm]; exact h q (List.mem_cons_of_mem _ hq)), hm]
 
 /-- A group's entry writes the task only to clear what its group took. -/
 theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)

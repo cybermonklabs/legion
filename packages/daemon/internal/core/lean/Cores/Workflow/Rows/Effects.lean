@@ -303,7 +303,8 @@ theorem starts_waitAgent_eq (id : String) (st : Stepping) (t : Task) (step : Lin
 /-! ## A group's entry removes no task's start -/
 
 theorem starts_enterMember_ge (id : String) (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
-    (reason : String) (told : Notice) : starts id st ≤ starts id (enterMember st t p mb c reason told) := by
+    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) :
+    starts id st ≤ starts id (enterMember st t p mb c reason told fa fd) := by
   have hr := fun a b c d e f g h i j => starts_enterReady_ge id a b c d e f g h i j
   have hmo := fun x m b => starts_mootOwed id x m b
   unfold enterMember
@@ -319,13 +320,15 @@ theorem starts_enterMembers_ge (id : String) (t : Task) (mb : Bool) (c : Handoff
   | [], _, _ => Nat.le_refl _
   | p :: ps, st, told => by
     simp only [enterMembers]
-    exact Nat.le_trans (starts_enterMember_ge id st t p mb c reason told)
+    exact Nat.le_trans (starts_enterMember_ge id st t p mb c reason told false default)
       (starts_enterMembers_ge id t mb c reason ps _ _)
 
 theorem starts_enterGroup_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) : starts id st ≤ starts id (enterGroup st t mb c reason ended) := by
   unfold enterGroup
-  exact starts_enterMembers_ge id _ _ _ _ _ _ _
+  dsimp only
+  refine Nat.le_trans ?_ (starts_enterMembers_ge id _ _ _ _ _ _ _)
+  exact Nat.le_refl _
 
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)

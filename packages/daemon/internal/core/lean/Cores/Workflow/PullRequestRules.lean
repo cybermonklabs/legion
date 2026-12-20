@@ -268,7 +268,7 @@ theorem namesNoGroup_of_no_joins {s : State} {p : PullRequestEvent}
   apply grouped_no_joins
   rw [List.getD_eq_getElem?_getD]
   cases hx : s.tasks[ti]? with
-  | none => simp
+  | none => exact fun x hx' => nomatch (show x ∈ ([] : List LineStep) from hx')
   | some u => exact h u (List.mem_of_getElem? hx)
 
 theorem rowOf_loop (c : Row → Bool) : ∀ l : List Row,

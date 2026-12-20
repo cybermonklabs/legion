@@ -469,13 +469,15 @@ def subjectOf (issue task : String) (place : Int64) (role : String) (entry : Int
 
 /-- Go's `groupTake`: what a member's report came to under the report's group: whether it reported at all (a pass or
 a fail, which `moveOn` and `returnWork` take in place of moving), whether it failed, the step it named to return to and
-its reason. -/
+its reason, and whether the report reached a settle of the attestations (`settle`), which the report owes once the
+group took it (`afterMemberReport`), so no settle runs while a group is set. -/
 structure GroupTake where
   place : Int64
   reported : Bool := false
   failed : Bool := false
   returnTo : Int64 := 0
   reason : String := ""
+  settle : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `stepping`: the state the step writes, the effects it emitted in emission order, and the

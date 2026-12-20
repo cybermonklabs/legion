@@ -76,7 +76,7 @@ def returnNotBeforeWords (n : Int64) (role task issue sent : String) : String :=
 def failedTasksUnexpectedWords : String := "this completion attests no current inputs; nothing was recorded"
 
 def reportRequiredWords (role : String) (reported : Phase) (issue word : String) : String :=
-  s!"the {role}'s completion of phase {reported} of {issue} carries no report, and the completion of that phase carries its {word} handoff report as one JSON object in report; nothing was recorded"
+  s!"the {role}'s completion of phase {reported} of {issue} carries no report: phase {reported} of {issue} ends with its {word} handoff, which the completion carries as one JSON object in report; nothing was recorded"
 
 def reportUnexpectedWords (role : String) (reported : Phase) (issue : String) : String :=
   s!"the {role}'s completion of phase {reported} of {issue} carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"

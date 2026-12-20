@@ -500,7 +500,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>
       have hlt : i < ({ s := { s with pullRequest := pr, movedAt := «at» }, effects := [], «at» } : Stepping).s.tasks.length := hi
-      rcases (SettleFrame.moveOn_frame _ i _ _ _ hlt hN).2 with ⟨hw, -⟩ | ⟨l, hl', f, hf, hk, ht'⟩
+      rcases (SettleFrame.moveOn_frame _ i _ _ _ hlt hN).2 rfl with ⟨hw, -⟩ | ⟨l, hl', f, hf, hk, ht'⟩
       · exact Or.inl hw
       · refine Or.inr ⟨f, by rw [hl']; exact List.mem_append_right _ hf, hk, ?_⟩
         rw [ht']
