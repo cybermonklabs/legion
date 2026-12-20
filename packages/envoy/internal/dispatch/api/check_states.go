@@ -1123,16 +1123,18 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
 // repository: pull_request_heads.ci_record_expires_at, which the CI reconcile pass reads to read a
 // current head again once its record expires. It sets a row's first expiry and moves one that has
-// not passed later (greatest), and leaves one that has passed as it is, for the reconcile pass to
-// read the head whole (cireconcile's checkExpired): the record may be one a webhook made again
-// after the bucket dropped the one before, holding only the runs written since, and a settle reads
-// when the newest key expires but not when it was put, so it cannot tell. It then sets
-// computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
-// record of a former head, which no reconcile pass reads again; one of a pull request whose
-// record is under more than one key, of which one can go while another stays; one of a pull
-// request whose read GitHub refused for good (ci_gave_up_sha at its head), which the reconcile
-// pass reads no more; and, in a process that runs no reconcile pass (currentHeadExpiry), every
-// one. A settle at that time reads the record again, with no call to GitHub.
+// not passed later (greatest), and leaves one that has passed as it is, the -infinity the
+// reconcile pass leaves on a head it left unread with its record gone among them (cireconcile's
+// clearExpiry), for the reconcile pass to read the head whole (cireconcile's checkExpired): the
+// record may be one a webhook made again after the bucket dropped the one before, holding only
+// the runs written since, and a settle reads when the newest key expires but not when it was put,
+// so it cannot tell. It then sets computed.expiresAt to the earliest expiry of a record that no
+// write will mark once it goes: a record of a former head, which no reconcile pass reads again;
+// one of a pull request whose record is under more than one key, of which one can go while
+// another stays; one of a pull request whose read GitHub refused for good (ci_gave_up_sha at its
+// head), which the reconcile pass reads no more; and, in a process that runs no reconcile pass
+// (currentHeadExpiry), every one. A settle at that time reads the record again, with no call to
+// GitHub.
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
 		for number, pr := range subject.byPR {

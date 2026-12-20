@@ -456,12 +456,19 @@ func ciRecordGap(recorded ciRecordedHead, noBucket, whole bool) string {
 // of the names the map reads for them (cichecks.Map.RunNames), its suites' facts and whether its
 // runs are whole, with current, whether head is an open pull request's current head. byID holds
 // each run the selection got, by id, for the result derived from one (ciAnswerOfSelection).
+//
+// The record holds each run under its name's key (contracts.CheckNameKey), which cuts a name past
+// the envelope's bound, so each run takes back the whole name the map and the check name it by.
 func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
-	wanted := ciMap.RunNames(names)
+	wanted := map[string]string{}
+	for name := range ciMap.RunNames(names) {
+		wanted[contracts.CheckNameKey(name)] = name
+	}
 	var runs []cichecks.Run
 	byID := map[int64]*ciRun{}
 	for _, run := range recorded.Runs {
-		if _, ok := wanted[run.Name]; ok {
+		if name, ok := wanted[run.Name]; ok {
+			run.Name = name
 			runs = append(runs, run)
 			byID[run.ID] = ciRunOfSelection(run)
 		}

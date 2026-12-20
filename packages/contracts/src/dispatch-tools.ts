@@ -3279,14 +3279,22 @@ export const dispatchToolSpecs = [
       "every head and whatever their event. A skipped run counts for nothing, so it never replaces " +
       "a run of its name. Within one suite, a run whose start, end and conclusion equal those of a " +
       "run of its name with a lower id (GitHub's copy of a job that a partial re-run did not run) " +
-      "counts for nothing; runs that all concluded alike decide; else, where the suite holds one " +
-      "job of the name, its newest recorded attempt decides. Where the counting runs stand in " +
-      "suites of one workflow file, the suite of the name's latest counting run decides. Else the " +
+      "counts for nothing, where the suite's recorded attempts allow it: c such runs, the first " +
+      "in attempt s, are one job's run and its copies only where no other run of the name, " +
+      "skipped or not, starts in attempts s+1 to s+c-1, else they are two jobs and none is " +
+      "dropped; runs that all concluded alike decide; else, where the suite holds one " +
+      "job of the name, its newest recorded attempt decides. Runs of an App other than GitHub " +
+      "Actions have no workflow run, so the name's latest counting run across its suites decides " +
+      "them. Where the counting runs stand in " +
+      "suites of one workflow file, the newest suite by id and the suite of the name's latest run " +
+      "that did not conclude skipped, a copy included, are read, and one outcome of the two decides. " +
+      "Else the " +
       "check has no result, with the case ambiguous, and the reading names each run and the " +
       "recovery: for runs of two or more workflow files, a workflows entry for the name in a pull " +
       "request of that repository; for two or more runs of the name in one attempt of one suite, " +
       "distinct job names or a new head; where earlier attempts of the suite are not recorded, a " +
-      "new head. The derived result at the open pull request of the highest " +
+      "new head; for two suites of one workflow file that give two outcomes, a re-run of the job in " +
+      "the newest workflow run or a new head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +

@@ -365,9 +365,11 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
+// newComparisonReader is the reader of one results read at at, holding repos, the repositories
+// the read already resolved by issue key (repositoryOf).
+func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
@@ -1641,17 +1643,19 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 }
 
 // repositoryOf is checkIssueRepository read once per read of the results: the repository the
-// check's issue resolves to, and whether the resolve answered at all. The memo keeps the three
-// states apart as the resolve states them, so an issue that resolves to none, a resolve that
-// failed and a repository each cost one resolve rather than one per result — and the failed
-// one is never read again as an issue that resolves to no repository.
+// check's issue resolves to, and whether the resolve answered at all. The read's own issue costs
+// no resolve here: readIssueChecks gives the reader its answer from the read of its Verification
+// document (verificationDocumentOfRead). The memo keeps the three states apart as the resolve
+// states them, so an issue that resolves to none, a resolve that failed and a repository each
+// cost one resolve rather than one per result — and the failed one is never read again as an
+// issue that resolves to no repository.
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
-	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
-	return repo, answered
+	answer := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	c.repos[issueKey] = answer
+	return answer.repo, answer.answered
 }
 
 // defaultBranchIn is the default branch of repo and what the App's read of it said of Dispatch's

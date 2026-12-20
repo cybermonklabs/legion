@@ -18,7 +18,11 @@ import (
 // goes to the real listener, and each state is read as Dispatch published it on the broker, as
 // Dispatch's check_states holds it, and as the daemon took it (its store and its engine's line). In
 // every row the stand-in of GitHub's log holds no request attributable to state settlement
-// (settler-requests).
+// (settler-requests). Each run's workflow_run delivery, which gives the facts of its check suite,
+// reaches the listener before the run's first check_run delivery, as GitHub sends them, since
+// Dispatch reads a run of an open pull request's current head only once the record holds its
+// suite's facts; where no webhook of a run comes, the CI reconcile pass lists the head's workflow
+// runs from GitHub for them.
 //
 //   - before-start: #n opens at H; with Dispatch stopped, the terminal success of acme-unit at H
 //     reaches the listener, which records it and is killed before its summary loop settles it, so
@@ -41,11 +45,13 @@ import (
 //   - recovered-current: two pull requests whose events are as old (statesBackdated). #c opens at
 //     Hc and no webhook of acme-unit at Hc ever reaches the listener, while GitHub holds its
 //     terminal success: the CI reconcile pass reads Hc from GitHub (recovery-read), writes the run
-//     into the record, the listener settles Hc, and k3 at Hc is published yes after that read and
-//     that settlement and never before the read (current-yes). #e was opened at He with acme-unit
-//     running there before the first row (prepareExpired), and GitHub holds its terminal success
-//     since: the record of He expires (expired), the pass reads He again (expired-recovery-read),
-//     and k3 at He is published yes after that read and a settlement of #e (expired-yes).
+//     into the record, and k3 at Hc is published yes after that read, never before it, and the
+//     listener settles Hc (current-yes). The record watch marks Hc's issue at the write that adds
+//     the run, so Dispatch can settle k3 before the listener's settlement, which trails its
+//     debounce. #e was opened at He with acme-unit running there before the first row
+//     (prepareExpired), and GitHub holds its terminal success since: the record of He expires
+//     (expired), the pass reads He again (expired-recovery-read), and k3 at He is published yes
+//     after that read, and the listener settles #e (expired-yes).
 
 // statesCIResultsGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesCIResultsGroup = "ci-results-from-record"
@@ -227,6 +233,7 @@ func (r *statesProof) beforeStart() {
 	}()
 	run := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(head, run)
+	r.listener.post("workflow_run", workflowRunHook("requested", pull, head, run))
 	r.listener.post("check_run", checkRunHook("completed", pull, head, run))
 	written := time.Now()
 	r.listener.kill()
@@ -273,9 +280,10 @@ func (r *statesProof) recordOnly() {
 	r.note("opened #%d at %.12s: k3 there is %s", pull.number, head, first)
 	run := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(head, run)
+	r.listener.post("workflow_run", workflowRunHook("requested", pull, head, run))
 	terminal := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, run))
-	r.note("posted acme-unit's terminal success at %.12s (check run %d), its one delivery", head, run.id)
+	r.note("posted acme-unit's workflow run, then its terminal success at %.12s (check run %d), its one check_run delivery", head, run.id)
 	yes := r.awaitState(issue, head, terminal, "the terminal success", "yes", isYes)
 	if yes.ciCase != "success" {
 		r.fail("yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
@@ -300,6 +308,7 @@ func (r *statesProof) lateTerminal() {
 	started := time.Now()
 	running := nextRun("in_progress", "", started)
 	r.github.holds(head, running)
+	r.listener.post("workflow_run", workflowRunHook("requested", pull, head, running))
 	r.listener.post("check_run", checkRunHook("created", pull, head, running))
 	r.note("posted acme-unit's check run %d at %.12s in progress; its terminal event is withheld", running.id, head)
 	progress := r.awaitState(issue, head, started, "the in-progress delivery", "no-yes-before-terminal", func(event statesEvent) bool {
@@ -356,6 +365,7 @@ func (r *statesProof) formerHead() {
 	running := nextRun("in_progress", "", time.Now())
 	r.github.holds(h1, running)
 	atH1 := issue.pullAt(h1, updated)
+	r.listener.post("workflow_run", workflowRunHook("requested", atH1, h1, running))
 	r.listener.post("check_run", checkRunHook("created", atH1, h1, running))
 	pull := r.open(issue, h1, updated)
 	r.note("posted acme-unit's check run %d at H1 %.12s in progress, then opened #%d at H1 (updated_at %s ago); H1's terminal event never comes",
@@ -366,6 +376,7 @@ func (r *statesProof) formerHead() {
 	success := nextRun("completed", "success", time.Now().Add(-time.Minute))
 	r.github.holds(h2, success)
 	atH2 := issue.pullAt(h2, updated.Add(time.Second))
+	r.listener.post("workflow_run", workflowRunHook("requested", atH2, h2, success))
 	r.listener.post("check_run", checkRunHook("completed", atH2, h2, success))
 	r.github.pull(atH2)
 	r.listener.post("pull_request", pullRequestHook("synchronize", atH2, h1))
@@ -404,6 +415,23 @@ func (r *statesProof) formerHead() {
 	r.note("read back: a CI reconcile pass after the move took up #%d at H2 %.12s, and no request of any maker read H1 %.12s (%s)", pull.number, h2, h1, r.github.summary(from))
 	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
+}
+
+// awaitSettlement waits for the listener's first settlement of pull request number at or after
+// from, taking it only within statesWait of from, and fails assertion naming the wait where none
+// comes by then.
+func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
+	r.t.Helper()
+	deadline := from.Add(statesWait)
+	for {
+		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 && !settled[0].at.After(deadline) {
+			return settled[0]
+		}
+		if time.Now().After(deadline) {
+			r.fail(assertion, "the listener published no settlement of #%d within %s of %s", number, statesWait, from.UTC().Format("15:04:05.000"))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // awaitPassAfter waits for a CI reconcile pass that began after from to end (Dispatch's
@@ -449,6 +477,7 @@ func (r *statesProof) prepareExpired() statesExpiredPrep {
 	prep.run = nextRun("in_progress", "", time.Now())
 	prep.pull = issue.pullAt(prep.head, updated)
 	r.github.holds(prep.head, prep.run)
+	r.listener.post("workflow_run", workflowRunHook("requested", prep.pull, prep.head, prep.run))
 	r.listener.post("check_run", checkRunHook("created", prep.pull, prep.head, prep.run))
 	prep.written = time.Now()
 	r.open(issue, prep.head, updated)
@@ -477,14 +506,12 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 		r.fail("current-yes", "k3 at %.12s was published yes before the CI reconcile pass read it: %s", head, eventLines(early))
 	}
 	yes := r.awaitState(issue, head, read.at, "the CI reconcile pass's read", "current-yes", isYes)
-	settled := r.bus.settlementsOf(pull.number, read.at)
-	if len(settled) == 0 || settled[0].at.After(yes.at) {
-		r.fail("current-yes", "the yes of k3 at %.12s (%s) came before the listener's settlement of the recovered record of #%d (%d settlements since the read)", head, yes, pull.number, len(settled))
-	}
 	if yes.ciCase != "success" {
 		r.fail("current-yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
 	}
-	r.note("read back: the listener's settlement of #%d, %s after the read, then %s", pull.number, settled[0].at.Sub(read.at).Round(time.Millisecond), yes)
+	settled := r.awaitSettlement(pull.number, read.at, "current-yes")
+	r.note("read back: %s, %s after the read; the listener's settlement of #%d, %s after the read", yes, yes.at.Sub(read.at).Round(time.Millisecond),
+		pull.number, settled.at.Sub(read.at).Round(time.Millisecond))
 	r.daemonHoldsYes(issue, yes)
 
 	// The expired record.
@@ -502,11 +529,9 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	again := r.awaitRead(expired.head, expired.from, statesWait+cireconcileInterval, "expired-recovery-read")
 	r.note("read back: the CI reconcile pass read the check runs of %.12s from GitHub again: %s", expired.head, again)
 	yesAgain := r.awaitState(expired.issue, expired.head, again.at, "the CI reconcile pass's read of the expired head", "expired-yes", isYes)
-	settledAgain := r.bus.settlementsOf(expired.pull.number, again.at)
-	if len(settledAgain) == 0 || settledAgain[0].at.After(yesAgain.at) {
-		r.fail("expired-yes", "the yes of k3 at %.12s (%s) came before the listener's settlement of the recovered record of #%d", expired.head, yesAgain, expired.pull.number)
-	}
-	r.note("read back: the listener's settlement of #%d, then %s", expired.pull.number, yesAgain)
+	settledAgain := r.awaitSettlement(expired.pull.number, again.at, "expired-yes")
+	r.note("read back: %s, %s after the read; the listener's settlement of #%d, %s after the read", yesAgain, yesAgain.at.Sub(again.at).Round(time.Millisecond),
+		expired.pull.number, settledAgain.at.Sub(again.at).Round(time.Millisecond))
 	r.daemonHoldsYes(expired.issue, yesAgain)
 	r.noSettlerRequests(from)
 	r.noSettlerRequests(expired.from)

@@ -17,11 +17,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -322,12 +324,12 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 	for index, row := range []struct {
 		name     string
 		state    string
-		recorded func(head string, number int)
+		recorded func(t *testing.T, head string, number int)
 		read     func(t *testing.T, key, head string, number int)
 		asks     bool
 	}{
 		{name: "a writer's read beside a suite the record never got", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, _ string, _ int) {
@@ -335,7 +337,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			}, asks: true},
 		{name: "a writer's read of a head with no record", state: "open", asks: true},
 		{name: "the merge gate's read at a head", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
@@ -344,7 +346,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				}
 			}},
 		{name: "a read-only caller's read", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
@@ -359,7 +361,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				readResults(t, rig.handler, key)
 			}, asks: true},
 		{name: "a record that holds a run of each suite", state: "open",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 				recordCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{unheld()})
 			},
@@ -367,11 +369,11 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
 			}},
 		{name: "a merged pull request's final head", state: "merged",
-			recorded: func(head string, number int) {
+			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			}},
 		{name: "an overflowed record", state: "open",
-			recorded: func(head string, number int) { fake.record.overflow("acme", "widgets", number, head) }},
+			recorded: func(t *testing.T, head string, number int) { fake.record.overflow("acme", "widgets", number, head) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,7 +382,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			writeHead(t, rig.database, "acme/widgets", number, head, row.state, key)
 			fake.set(head, held(), unheld())
 			if row.recorded != nil {
-				row.recorded(head, number)
+				row.recorded(t, head, number)
 			}
 			if row.read != nil {
 				row.read(t, key, head, number)
@@ -503,5 +505,35 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 					*settled.ci, result, check.CI.State, check.CI.Case, check.CI.Result)
 			}
 		})
+	}
+}
+
+// The listener holds a check run whose name passes the envelope's bound under the name's key
+// (contracts.CheckNameKey), and the settler's and the gate's selection (ciSelectRecorded) find it
+// by the whole name, asked as a check's own name and through the map alike.
+func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("l", 3000)
+	started := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	recorded := ciRecordedHead{Found: true, RunsWhole: true,
+		Runs: []cichecks.Run{{ID: 41, Name: contracts.CheckNameKey(long), AppID: cichecks.GitHubActionsAppID, SuiteID: 7,
+			Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: started.Add(time.Minute)}},
+		Suites: map[int64]cichecks.Suite{7: {State: cichecks.SuiteKnown, Path: ".github/workflows/ci.yaml", Event: "pull_request",
+			WorkflowRunID: 70, Attempts: []cichecks.Attempt{{Number: 1, StartedAt: started}}}},
+	}
+	head := delivery.NewestHead{Repo: "acme/widgets", Number: 7, HeadSHA: strings.Repeat("a", 40)}
+	for _, row := range []struct {
+		name  string
+		ciMap cichecks.Map
+		asked string
+	}{
+		{"asked by its whole name", cichecks.Map{}, long},
+		{"asked through the map", cichecks.Map{Checks: map[string][]string{"short / test": {long}}}, "short / test"},
+	} {
+		answers, byID := ciSelectRecorded(recorded, row.ciMap, []string{row.asked}, true, head)
+		answer := answers[row.asked]
+		if answer.Case != "" || answer.Conclusion != "success" || len(answer.Runs) != 1 || answer.Runs[0].ID != 41 || byID[41] == nil {
+			t.Errorf("%s: the selection answered case %q, conclusion %q, runs %v, want run 41's success", row.name, answer.Case, answer.Conclusion, answer.Runs)
+		}
 	}
 }
