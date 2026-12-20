@@ -126,8 +126,9 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 }
 
 // Before the reconcile's first complete read the snapshot has no base, and the worker refuses a
-// request without one. The pass asks the worker nothing, posts what it posts with the carry unread
-// (Not judged: GitHub not read yet), and completes, so it is not retried until its input changes.
+// request without one. The pass asks the worker nothing, for #1's approval of an earlier head
+// either, posts what it posts (Not judged: GitHub not read yet), and completes, so it is not
+// retried until its input changes.
 func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -137,7 +138,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	h.Evaluator.Worker = worker
 	p, q := fmt.Sprintf("%040x", 1), fmt.Sprintf("%040x", 2)
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueRank(2, "INFRA", "A"), atHead(p), approvedEarlier), pull(2, issueRank(1, "INFRA", "A"), atHead(q)))
+		s := window(pull(1, issueAt("INFRA", 30), atHead(p), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }), pull(2, issueAt("INFRA", 20), atHead(q)))
 		s.DefaultBranch, s.BaseSHA, s.Unread = "", "", "GitHub not read yet"
 		return s, nil
 	}
