@@ -196,6 +196,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		t.Fatalf("%s needs text, normalized and class columns, got %q", corpus, header)
 	}
 	classesByNormalized := make(map[string]string)
+	records := 0
 	for {
 		record, err := r.Read()
 		if err == io.EOF {
@@ -206,6 +207,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		}
 		// Trust classcorpus label's column: normalizing large texts is slow, and classcorpus diff normalizes census texts without an exact match.
 		sql, normalized, written := record[textCol], record[normalizedCol], record[classCol]
+		records++
 		if first, ok := classesByNormalized[normalized]; ok {
 			if first != written {
 				t.Errorf("%s: normalized text %q has conflicting written classes %q and %q (text %q)", corpus, normalized, first, written, sql)
@@ -229,6 +231,9 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		if !matched {
 			t.Errorf("%s: %q has no recognized written class: %q", corpus, sql, written)
 		}
+	}
+	if want := max(4096, 2*records); classCacheBound != want {
+		t.Errorf("classCacheBound = %d, want max(4096, 2*%d) = %d: the spec sets it at twice the %d distinct texts of %s", classCacheBound, records, want, records, corpus)
 	}
 }
 

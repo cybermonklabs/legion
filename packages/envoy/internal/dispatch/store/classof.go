@@ -52,10 +52,11 @@ const (
 // (cf7ed9c6967353d56188e098daba46b23688ca2c), ce5e30e7989318c62570aae89e738927e355656e
 // (f76986f94fc99850d093a98d3d86e9cabe2a7d8d), the incremental censuses at
 // 9849e6711c59eadb0f4af59c050f47e42adf6a65 and a3c5ff794f9745f1886e34e359ce6913cf909b25, and the
-// census at 622c564ce2a6ba4b6d21bcadc2bd6a83ee3aac4d (tree 5660d62baa76b76efa070c51969f5c11a8de450f)
-// counted 24,856 distinct texts sent by the server's tests (testdata/classof_sent.tsv.gz).
+// census at 622c564ce2a6ba4b6d21bcadc2bd6a83ee3aac4d (tree 5660d62baa76b76efa070c51969f5c11a8de450f),
+// with the text-only captures there of the tests its selection left out, counted 24,859 distinct
+// texts sent by the server's tests (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*24856)
+const classCacheBound = max(4096, 2*24859)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 
