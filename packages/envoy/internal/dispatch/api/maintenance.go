@@ -184,7 +184,7 @@ func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.
 }
 
 func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, resume func(context.Context) error) {
-	duty.RunLeasedOn(ctx, c, nil, leases, DeliveryResumeLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
+	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := withSweepCutoff(ctx, c, interval)
 		defer stop()
 		if err := sweepPassError(pass, resume(pass)); err != nil {
