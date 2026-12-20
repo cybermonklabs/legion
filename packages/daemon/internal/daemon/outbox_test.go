@@ -833,6 +833,12 @@ func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
 						if !tc.cancelled {
 							return nil
 						}
+						// A re-admission cancels the fence in the transaction that moves the root on
+						// to its next generation with its linger cleared (admit's readmit and
+						// endTreeGeneration).
+						if err := seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Admitted, Generation: 3, Status: "todo", DispatchStatus: "todo", HandedOver: true}); err != nil {
+							return err
+						}
 						return records.CancelTreeHandovers(context.Background(), tx, root, 2)
 					}(),
 				} {

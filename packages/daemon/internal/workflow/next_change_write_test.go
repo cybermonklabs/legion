@@ -279,12 +279,18 @@ func promotedChild(t *testing.T, rig *waitRig) string {
 // generation leaves it waiting: the fence of that hand-over (record.Handover) and the hand-over's
 // status row, queued over the status Dispatch shows. A valid fence is one no reopen has cancelled:
 // a person closed the root, its linger at that generation has ended, and it still lingers at that
-// generation (record.Issue.LingersAt). A stale one is one a reopen of the root cancelled.
+// generation (record.Issue.LingersAt). A stale one is one a reopen of the root cancelled: the
+// reopen moves the root on to its next generation with its linger cleared, in the transaction
+// that cancels the fence (admit's readmit and endTreeGeneration).
 func (r *waitRig) handOverFence(stale bool) record.Handover {
 	r.t.Helper()
 	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
-	if !stale {
-		root := r.issue(waitRoot)
+	root := r.issue(waitRoot)
+	if stale {
+		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
+		seedAt(r.t, r.pool, root, phase.Admitted)
+	} else {
 		// The hand-over row stands only once the root's linger has ended (workflow's
 		// lingerExpired), so the deadline is the engine's clock, not after it.
 		until := r.now
