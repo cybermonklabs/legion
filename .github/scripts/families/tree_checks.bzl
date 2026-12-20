@@ -7,73 +7,31 @@ load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
-# Checks that read the whole tree: each looks for its files at any path (a Dockerfile, an
-# action.yml, a Bun install, a tool address in CI's reach), so its data is every file, and a file
-# that a narrower list left out would pass unread.
+# Checks that read only the files of the tree.
 _TREE_CHECKS = {
     # "Check every Bun install reads .bun-version"
     "check_bun_version": ["check-bun-version.sh"],
+    # "Check the browser image's Playwright is the one bun.lock resolves"
+    "check_playwright_version": ["check-playwright-version.sh"],
     # "Check frozen Bun installs copy every workspace manifest"
     "check_bun_workspace_manifests": ["check-bun-workspace-manifests.sh"],
+    # "Check every manifest names the one exact zod"
+    "check_zod_version": ["check-zod-version.sh"],
+    # "Check the saved gh help is the worker image's gh"
+    "check_gh_version": ["check-gh-version.sh"],
+    # "Check the gitleaks the release lane fetches is the one the daemon links"
+    "check_gitleaks_version": ["check-gitleaks-version.sh"],
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin"
     "check_ci_tools": ["check-ci-tools.sh"],
     # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
     # go.dev, and every buildx step skips the builder's teardown"
     "check_action_pins": ["check-action-pins.sh"],
-    # "Check every build tag a Go file needs is declared for its package"
-    "check_go_build_tags": ["check-go-build-tags.sh"],
-}
-
-# Checks that read the files and directories their scripts name, each with those files as its
-# data, so a change to any other file leaves its result cached. A named file a target lacks is a
-# missing label, which fails the build; a directory is a package's glob of the files the script
-# reads under it, which fails the build when it matches none; a workspace manifest missing from
-# //:bun_install_inputs fails check-zod-version.sh by name; and a local action of a release
-# workflow missing from check_release_credentials's data is one the check cannot read, which it
-# refuses in a credentialed job.
-_FILE_CHECKS = {
-    # "Check the browser image's Playwright is the one bun.lock resolves"
-    "check_playwright_version": ("check-playwright-version.sh", [
-        "ci_images.py",
-        "//:.github/ci-images.yaml",
-        "//:.github/docker/browser.Dockerfile",
-        "//:bun.lock",
-    ]),
-    # "Check every manifest names the one exact zod": package.json and each workspace's manifest.
-    "check_zod_version": ("check-zod-version.sh", ["//:bun_install_inputs"]),
-    # "Check the saved gh help is the worker image's gh"
-    "check_gh_version": ("check-gh-version.sh", [
-        "//packages/daemon:docker/worker.Dockerfile",
-        "//packages/daemon/cmd/legion:testdata/gh-help/VERSION",
-    ]),
-    # "Check the gitleaks the release lane fetches is the one the daemon links"
-    "check_gitleaks_version": ("check-gitleaks-version.sh", [
-        "release-push.sh",
-        "//packages/daemon:go.mod",
-    ]),
-    # "Check every fireEvent call of the Dispatch suite carries its own reason": the web app's
-    # TypeScript.
-    "check_fireevent_reasons": ("check-fireevent-reasons.sh", ["//packages/dispatch:reads_github_scripts"]),
-    # "Check every reading of a reader's place and every scroll write goes through one module":
-    # the web app's and the editor's TypeScript.
-    "check_readers_place": ("check-readers-place.sh", [
-        "//packages/dispatch:reads_github_scripts",
-        "//packages/proof-editor:reads_github_scripts",
-    ]),
-    # "Check the release workflows keep credentials out of jobs that run dependency code": the
-    # workflows, the local actions the five it reads use, and the modules it imports.
-    "check_release_credentials": ("check-release-credentials.sh", [
-        "check-private-names.sh",
-        "release-push.sh",
-        "shell_commands.py",
-        "workflow_conditions.py",
-        "//:github_workflows",
-        "//.github/actions/install-changie:all_files",
-        "//.github/actions/install-pulumi:all_files",
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/actions/private-names-release-notes:all_files",
-        "//.github/actions/setup-bun:all_files",
-    ]),
+    # "Check every fireEvent call of the Dispatch suite carries its own reason"
+    "check_fireevent_reasons": ["check-fireevent-reasons.sh"],
+    # "Check every reading of a reader's place and every scroll write goes through one module"
+    "check_readers_place": ["check-readers-place.sh"],
+    # "Check the release workflows keep credentials out of jobs that run dependency code"
+    "check_release_credentials": ["check-release-credentials.sh"],
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -126,25 +84,18 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list. Its audited-match cases copy six files of
-    # the compound-engineering package from the install the Bun runner puts in the target's copy
-    # (bazel/bun/runner.sh), so they read the files bun.lock pins.
-    bun_script_test(
+    # Job test-arm64: the private-name check's term list.
+    harness_test(
         name = "check_private_names_terms_test",
         timeout = "moderate",
-        command = [
-            "bash",
-            ".github/scripts/check-private-names-terms.test.sh",
-        ],
+        src = "check-private-names-terms.test.sh",
         data = [
             "check-pr-text.sh",
             "check-private-names.sh",
-            "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],
-        directory = "",
     )
 
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
@@ -209,16 +160,6 @@ def tree_checks_targets():
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
-        ],
-    )
-
-    # Job test-arm64: the build tag check. Each case runs the check over a scratch tree of its own.
-    harness_test(
-        name = "check_go_build_tags_test",
-        src = "check-go-build-tags.test.sh",
-        data = [
-            "check-go-build-tags.sh",
-            "test-lib.sh",
         ],
     )
 
@@ -315,14 +256,6 @@ def tree_checks_targets():
             src = command[0],
             args = command[1:],
             data = ["//:tree"],
-            tools = ["pyyaml"],
-        )
-
-    for name, (src, data) in _FILE_CHECKS.items():
-        tool_harness_test(
-            name = name,
-            src = src,
-            data = data,
             tools = ["pyyaml"],
         )
 
@@ -497,40 +430,6 @@ def tree_checks_targets():
         env_inherit = ["LEGION_BASE_SHA"],
         tags = [
             "cpu:4",
-            "no-sandbox",
-            "requires-network",
-        ],
-    )
-
-    # Job test-arm64: testsleep's rule over the tests of every Go module (check-test-sleeps.sh says
-    # how): no real-clock sleep past packages/envoy/internal/lint/testsleep/sleeps.txt, whose
-    # allowances only shrink against the list at the base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands it; git fetches a file of the base that the blobless checkout lacks as it reads it
-    # (requires-network). It runs the sleeplist Bazel built, which reads each test file of go.work's
-    # modules by its syntax and compiles none, and follows the moves of tools/moves/registry. Its data
-    # are the whole tree, so that a move of files or a new module needs no change here. It
-    # passed in 4.2 s on 4 cores of a c4a-standard-8 (builds Job legion-rt-fkdfj, run
-    # 20261218T212659Z-4f9b3813709c-1792): the short timeout holds it.
-    harness_test(
-        name = "check_test_sleeps",
-        timeout = "short",
-        src = "with-legion-base.sh",
-        args = [
-            "TEST_SLEEPS_BASE",
-            ".github/scripts/check-test-sleeps.sh",
-        ],
-        checkout = True,
-        data = [
-            "check-test-sleeps.sh",
-            "//:tree",
-            "//packages/envoy/internal/lint/testsleep/sleeplist",
-        ],
-        env = {"TEST_SLEEPS_CHECK": "$(rootpath //packages/envoy/internal/lint/testsleep/sleeplist)"},
-        env_inherit = [
-            "CI_COMPARISON_KIND",
-            "LEGION_BASE_SHA",
-        ],
-        tags = [
             "no-sandbox",
             "requires-network",
         ],

@@ -23,6 +23,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import {
@@ -71,7 +72,7 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
+})
 
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
@@ -269,7 +270,12 @@ async function startSharedAppServer(
   stops.push(async () => {
     try {
       app.stdin.end()
-      const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
+      // The stand-in exits once its input ends. A wait that fails at the row's deadline leaves it
+      // and its children running, so they are killed.
+      const exited = await settled("the stand-in app server's exit", app.exited).then(
+        () => true,
+        () => false,
+      )
       if (exited !== true) {
         for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
         app.kill("SIGKILL")
