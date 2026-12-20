@@ -162,6 +162,13 @@ read them whole after a start, and whenever it has stopped following them for lo
 2-minute stale bound), such a delivery is answered 503 (`github ci record failed`, or
 `github ci suite record failed` for a suite) and publishes nothing, a finished default-branch
 job's envelope included, so it is asked for again.
+A `status` delivery of the webhook of the listener's own App (`ENVOY_MERGE_WINDOW_APP_ID`: hook
+target type `integration` and that App's id) goes onto the records the listener holds of its commit
+the same way, in `success`, `failure` or `error` alone, and is logged `github ci status record
+refused` or `failed` the same way; a `pending` status, one whose delivery lists one to nine
+branches none of which is at the commit, and a `status` delivery of any other webhook change no
+record. Dispatch's own CI record keeps every state of each status, `pending` included, with its
+creator (the [CI intake](/legion/dispatch/server/ci-intake/) guide).
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
