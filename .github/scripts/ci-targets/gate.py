@@ -5,7 +5,8 @@ The `gate` job of ci.yaml runs .github/scripts/ci-targets/gate.sh: it reads the 
 (pr-state.sh), runs `decide` here, and cancels the runs that decision replaces (cancel-runs.sh).
 .github/workflows/ci-approved.yaml runs start-approved-tests.sh, which runs `approved` here.
 It tests a head only where an approving review stands and the merge window does not hold the pull
-request; the merge group runs every required test whatever the gate decided.
+request, or where it cannot read the pull request's state, which it tests as if there were no gate
+and cancels nothing; the merge group runs every required test whatever the gate decided.
 
 decide --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
   The first row of `decide_run` that matches. It prints the whole record first, as one log line

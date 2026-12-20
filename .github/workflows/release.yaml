@@ -11,6 +11,10 @@ name: Release Packages
 # The worker image's attestation, which holds id-token and attestations: write, is a second call
 # of worker-image.yaml, so it never runs in the job that ran the Dockerfile, and
 # worker_image_release verifies it before it names the image on the legion release.
+# Its version tag is a copy of the one manifest the build pushed: `imagetools create
+# --prefer-index=false`, where the default would wrap that manifest in a new index of another
+# digest, so the tag, the attestation and the release note name one digest. The runner's own docker
+# buildx runs imagetools, so that job sets up no BuildKit builder.
 #
 # A condition below a job that can be skipped calls always() and tests the result of each job
 # whose outputs it reads: an `if:` with no status function is false once any job upstream was
