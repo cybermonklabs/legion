@@ -349,6 +349,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
     So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
 
+94. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
