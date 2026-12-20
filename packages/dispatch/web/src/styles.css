@@ -2157,3 +2157,12 @@ html:has([data-issue-page])
 .dispatch-doc code::after {
   content: none;
 }
+
+/* Scratch control for row 27, never merged: the head on two rows, the search box alone on the
+   first, under the page's title on a row of its own. */
+[data-inbox-head] [data-control="control-row"] {
+  flex-wrap: wrap !important;
+}
+[data-inbox-head] [data-control="control-row"] > [data-row-search] {
+  flex-basis: 100% !important;
+}

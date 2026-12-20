@@ -1499,7 +1499,7 @@ function InboxBody({
     header.kind === "page" ? (
       columns ? (
         <div className={tightHead ? "mb-2" : "mb-4"} data-inbox-head="">
-          <h1 className="sr-only">Inbox</h1>
+          <h1 className="text-[22px] font-semibold">Inbox</h1>
           {controls ?? <ControlRow lead={doneControl} search={pageSearch} searchGivesWay />}
         </div>
       ) : phonePage ? null : (
