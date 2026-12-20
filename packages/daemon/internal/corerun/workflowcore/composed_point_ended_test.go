@@ -15,7 +15,7 @@ import (
 // point's row, which the delivery's delete leaves to that run), answers false, applies no event,
 // spends no key and tells nobody (composedCore.PointEvent). The same point handed while the
 // obligation is open applies once and tells the owner. The outbox's core_point kind has no
-// validator (internal/daemon's descriptors), so this answer is the one guard against a stale point.
+// validator (internal/daemon's descriptors).
 func TestAPointOfAnEndedObligationIsNotDelivered(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

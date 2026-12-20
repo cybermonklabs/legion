@@ -164,10 +164,7 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 		}
 		if !current {
 			r.log.Info("outbox wait-time start is stale; finished without a launch or delivery", "row", row.ID, "wait", payload.WaitID, "claim", token)
-			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
-				return "", err
-			}
-			return "its wait time is stale", nil
+			return r.owedDropped(ctx, issue.Key, payload, "its wait time is stale")
 		}
 	}
 	finished, err := r.startOnStepSuspension(ctx, row, issue, payload, start.machine, start.found)
@@ -188,8 +185,7 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 // workflowStartStale is why a start of a role in the workflow (workflowStart) finishes before it
 // acts on the issue as it stands, "" for none, or the wait of a child's own architect's first start
 // for its tree. found is whether the daemon supervises the start's claim. A stale start tells the
-// workflow core it is done with the start it owed (owedRowDropped) before it says why, and a
-// failure to tell it is the error the row retries on.
+// workflow core it is done with the start it owed before it says why (owedDropped).
 //
 // An issue the workflow has taken out — closed, parked, iceboxed, sent back to triage — has had its
 // Sandbox given back by the departure that took it out, so a start that reaches the runner behind
@@ -215,10 +211,7 @@ func (r *outbox) workflowStartStale(ctx context.Context, row record.OutboxRow, p
 	if record.OutOfWorkflow(issue.Status) {
 		r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 			"issue", issue.Key, "status", issue.Status, "role", payload.Role)
-		if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
-			return "", err
-		}
-		return "its issue has left the workflow", nil
+		return r.owedDropped(ctx, issue.Key, payload, "its issue has left the workflow")
 	}
 	// The role of a stopped task's step starts again only when its task does
 	// (workflow.StoppedStepRole): the start that a later version of the plan, or a person's todo on
@@ -241,10 +234,7 @@ func (r *outbox) workflowStartStale(ctx context.Context, row record.OutboxRow, p
 		if stopped == payload.Role {
 			r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
 				"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
-			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
-				return "", err
-			}
-			return "it starts the role of a stopped task's step", nil
+			return r.owedDropped(ctx, issue.Key, payload, "it starts the role of a stopped task's step")
 		}
 	}
 	// A tree that lingers has left the workflow, and linger holds each member where it stood: a
@@ -273,10 +263,7 @@ func (r *outbox) workflowStartStale(ctx context.Context, row record.OutboxRow, p
 	if root != nil && root.Lingers() {
 		r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
 			"tree", issue.Tree, "role", payload.Role)
-		if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
-			return "", err
-		}
-		return "its tree lingers", nil
+		return r.owedDropped(ctx, issue.Key, payload, "its tree lingers")
 	}
 	return "", nil
 }

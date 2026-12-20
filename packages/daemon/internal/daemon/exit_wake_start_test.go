@@ -19,9 +19,9 @@ import (
 // marked as an exit's wake (record.SuperviseRequest.ExitWake), and the outbox's start executor
 // resumes the claim's kept session for it, since an exit's suspension is one the daemon's rules may
 // lift (supervise.Claim.RuleMayResume). Every other claim the start meets, it finishes without
-// acting: the executor passes over a wake start of a claim the daemon itself suspended, and an
-// exit's wake start of a claim no longer suspended by its exit. So the same start for a root the
-// operator or the controller suspended resumes nothing, since each of their holds waits for its own
+// acting: a wake start of a claim the daemon itself suspended, and an exit's wake start of a claim
+// no longer suspended by its exit. So the same start for a root the operator or the controller
+// suspended resumes nothing, since each of their holds waits for its own
 // resume, and one for a root another resume already brought back, as a delivery's exitWake does
 // when this start is queued after its read, resumes nothing, records no start and hands the running
 // session no task that says its own exit stopped it.

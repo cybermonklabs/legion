@@ -46,6 +46,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	stateEventRetry := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
 		// record.LaneLifecycle
+		// Two of its checks stay in its executor because each follows an act there: the drop of a start whose issue left the workflow, or whose tree began to linger, while it created its claim (retireUnstartedOfLeftIssue reads the issue after the create), and the end of a start whose launch a stop cut short (supervise.ErrStartStopped, which only the launch answers).
 		validated(r, r.validateSupervise, r.superviseEffect, none),
 		// Its stale checks are atomic with its act: the runtime's pod lock, and store.IssueSuspension under the lifecycle serializer.
 		effect(r, r.suspendIssue, none),
@@ -147,7 +148,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
 		// record.LaneCorePoint
-		// No validator: its one stale check, an obligation the table holds no more, must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent; TestAPointOfAnEndedObligationIsNotDelivered): a validator outside that lock would race a concurrent apply and could drop a point still owed.
+		// No validator: its stale checks must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent; TestAPointOfAnEndedObligationIsNotDelivered).
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
 			return r.corePoint(ctx, row.Issue, p)
 		}, none),
