@@ -291,7 +291,9 @@ by `--record` have mode 0600. Review their contents before sharing them.
 Exit status 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means
 UNKNOWN. An unreadable input or an empty population cannot produce PASS.
 `go run` reports a child exit status but returns its own nonzero status. Build the
-binary when a caller needs to distinguish exit 3 from exit 1.
+binary when a caller needs to distinguish exit 3 from exit 1. Under `bazel run` the working
+directory is the binary's runfiles: goal reads `main`'s history in `BUILD_WORKSPACE_DIRECTORY`,
+but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
 
 ## Local tests
 
