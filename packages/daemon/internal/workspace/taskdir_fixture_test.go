@@ -1,7 +1,5 @@
 package workspace
 
-//ci:reads packages/contracts/fixtures/daemon-api/task-dirs.json TestTheTaskDirFixture reads the task directory answers checked by both plugins
-
 import (
 	"flag"
 	"path/filepath"

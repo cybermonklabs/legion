@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -23,17 +24,18 @@ type IntrospectionResult struct {
 	Err    error
 }
 
-// IntrospectBatch answers each token in order, including duplicates. Invalid HMACs cost no
-// storage read. One primary statement reads every remaining access-token row, ordinary and
-// narrowed, without trying refresh storage. A failed statement fails the whole call. The issuer
-// ring is pinned once, first, for every token of the call (pinIssuer), and an unreadable ring
-// fails the whole call with *oauthstore.IssuerUnavailableError rather than answering any token.
-// Every live position's validity is counted from one reading of the provider's clock, taken once
-// every position's token checks and hold decision are done, as Introspect counts its one answer's
-// (withValidity). The hold gate is asked on goroutines of the call's own, where no HTTP server
-// recovers a panic, so a check that panics leaves its person uncheckable (decideHold) rather than
-// ending the broker.
-func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]IntrospectionResult, error) {
+// IntrospectBatch answers each token in order, including duplicates, for reader, the listed
+// caller (BROKER_API_ACCOUNTS) that asks, whom each token's binding holds as IntrospectAs's does.
+// Invalid HMACs cost no storage read. One primary statement reads every remaining access-token
+// row, ordinary and narrowed, without trying refresh storage. A failed statement fails the whole
+// call. The issuer ring is pinned once, first, for every token of the call (pinIssuer), and an
+// unreadable ring fails the whole call with *oauthstore.IssuerUnavailableError rather than
+// answering any token. Every live position's validity is counted from one reading of the
+// provider's clock, taken once every position's token checks and hold decision are done, as
+// Introspect counts its one answer's (withValidity). The hold gate is asked on goroutines of the
+// call's own, where no HTTP server recovers a panic, so a check that panics leaves its person
+// uncheckable (decideHold) rather than ending the broker.
+func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader identity.Account) ([]IntrospectionResult, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return nil, err
@@ -68,6 +70,11 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]Intr
 	slot := make([]int, len(tokens))
 	personIndex := make(map[string]int)
 	var distinct []string
+	// elsewhere is the batch's first position answered not live as bound to other listed callers
+	// (or as a binding claim that does not read), and boundCount the count of such positions,
+	// logged once after the loop (boundElsewhere.log).
+	var elsewhere *boundElsewhere
+	boundCount := 0
 	for i, row := range rows {
 		at := positions[i]
 		switch {
@@ -87,7 +94,13 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]Intr
 		// request. Keep its scope deduplication and session mapping here too.
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, err := introspectionAnswer(request)
+		answer, person, refused, err := introspectionAnswer(request, &reader)
+		if refused != nil {
+			if elsewhere == nil {
+				elsewhere = refused
+			}
+			boundCount++
+		}
 		results[at] = IntrospectionResult{Answer: answer, Err: err}
 		if err != nil || !answer.Active {
 			continue
@@ -103,6 +116,9 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]Intr
 			}
 			slot[at] = index
 		}
+	}
+	if elsewhere != nil {
+		elsewhere.log(boundCount)
 	}
 	// Token rows are closed before asking the gate. Four Decide calls at a time bound concurrent
 	// Dispatch calls and standing reads without serializing thousands of independent people.

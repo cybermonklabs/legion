@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -136,6 +137,12 @@ type ExchangeConfig struct {
 	// lifetime its decision held a token to counts from (StartAccessLifetime). Nil is the real
 	// clock, which every deployment uses; a test sets a fake one.
 	Clock clock.Clock
+	// Introspectors is BROKER_EXCHANGE_INTROSPECTORS: the account of each exchange entry it binds,
+	// answering the listed callers (BROKER_API_ACCOUNTS) that alone read that entry's tokens back.
+	// decide writes them onto the token of the entry whose principal the account's provider spells
+	// (oauthwire.Claims.Introspectors). Nil binds no entry, and every listed caller reads every
+	// token back.
+	Introspectors map[identity.Account][]identity.Account
 }
 
 // lifetimeClock is Clock, or the real clock where Clock is nil.
@@ -147,8 +154,10 @@ func (c *ExchangeConfig) lifetimeClock() clock.Clock {
 }
 
 // validate refuses a configuration the exchange could not serve: a configured type that mints a
-// launcher credential with no MachineCredentials to mint it, and a configured sign-in type with no
-// PersonSignIns to record the sign-in.
+// launcher credential with no MachineCredentials to mint it, a configured sign-in type with no
+// PersonSignIns to record the sign-in, and an Introspectors entry that binds an account no listing
+// names, whose tokens it could never reach, or binds it to no account, whose tokens nobody could
+// read back. config.Load refuses each binding before it gets here; this holds a wiring of its own.
 func (c ExchangeConfig) validate() error {
 	for _, tt := range c.Registry.TokenTypes() {
 		if tt.Launcher != identity.LauncherNone && c.MachineCredentials == nil {
@@ -158,7 +167,45 @@ func (c ExchangeConfig) validate() error {
 			return errors.New("oauth: a broker that accepts a person's Google identity token needs PersonSignIns: the first trade records the sign-in the box key belongs to, and every later one is held to it")
 		}
 	}
+	for account, readers := range c.Introspectors {
+		provider, known := c.Registry.Provider(account.Kind)
+		if !known {
+			return fmt.Errorf("oauth: BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s, an account of no provider this broker runs", account.Address)
+		}
+		if _, listed := c.Registry.Policy().Listed(provider.Principal(account.Address)); !listed {
+			return fmt.Errorf("oauth: BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s, which no exchange entry lists", account.Address)
+		}
+		if len(readers) == 0 {
+			return fmt.Errorf("oauth: BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s to no account, so no caller could read them back", account.Address)
+		}
+	}
 	return nil
+}
+
+// introspectorsOf is oauthwire.Claims.Introspectors for a token of the entry whose principal is
+// principal: the accounts Introspectors binds that entry to, each spelled by introspectorName, in
+// the order the setting names them, and nil for an entry bound to none. Each bound account is
+// spelled as a principal by its own kind's provider, as the entry's decision spells the principal
+// it answers.
+func (c ExchangeConfig) introspectorsOf(principal string) []string {
+	for account, readers := range c.Introspectors {
+		if provider, known := c.Registry.Provider(account.Kind); !known || provider.Principal(account.Address) != principal {
+			continue
+		}
+		names := make([]string, len(readers))
+		for i, reader := range readers {
+			names[i] = introspectorName(reader)
+		}
+		return names
+	}
+	return nil
+}
+
+// introspectorName spells a listed caller's account as oauthwire.Claims.Introspectors holds it and
+// the introspection's refusal line names it: its kind, a colon and its address, so accounts of two
+// kinds never spell one string.
+func introspectorName(account identity.Account) string {
+	return string(account.Kind) + ":" + account.Address
 }
 
 // MachineCredential is the launcher credential one machine's exchange asks for. The broker's
@@ -1006,13 +1053,31 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			}
 		}
 		if err == nil {
-			claims, err = provider.Decide(identity.Trade{TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects})
+			// The raw subject token goes along for a decision that has another service review it
+			// again: a person's pod's, whose cluster reviews the very token traded.
+			claims, err = provider.Decide(identity.Trade{
+				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
+				Context: ctx, Token: form.Get("subject_token"),
+			})
 		}
+	}
+	if errors.Is(err, podperson.ErrClusterUnavailable) {
+		// The person pods' cluster did not answer whom the pod acts for: no refusal of the
+		// pod's, so the client asks again.
+		return "", oauth2.ErrTemporarilyUnavailable.WithHint("The person pods' cluster could not be asked whom this pod acts for; try again.").WithWrap(err).WithDebugError(err)
+	}
+	if errors.Is(err, podperson.ErrRosterUnavailable) {
+		return "", oauth2.ErrTemporarilyUnavailable.WithHint("The pod's roster is unavailable; try again.").WithWrap(err).WithDebugError(err)
 	}
 	if err != nil {
 		// The refusal's own text is the hint: every sentence the exchange policy refuses with
 		// names what to fix, and repeats nothing of the token but the public identity it claimed.
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
+	}
+	if claims.PersonPod {
+		if refused := p.personPodKind(ctx, claims.Person); refused != nil {
+			return "", refused
+		}
 	}
 	if read && claims.Job {
 		// A job's token holds no OAuth scope and the broker has no narrowed word for it, so a
@@ -1034,6 +1099,10 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	// Every token carries its person and its service, even empty, and a machine only for the one
 	// kind of trade that has an actor at all (oauthwire.Claims).
 	written.Session, written.Person, written.Service, written.Machine = claims.Session, claims.Person, claims.Service, claims.Actor
+	written.PersonPod = claims.PersonPod
+	// A token records the accounts its own entry is bound to, or none: no binding carries over
+	// from a session read back out of a subject token's row.
+	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	// No account carries over from a session read back out of a subject token's row: a token
 	// records the account its own trade names (personSignIn, approverAccount), or none, and the
 	// creation time of its own credential.
@@ -1356,6 +1425,30 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	}
 	err = fmt.Errorf("%w: %q for %s", projectaccess.ErrUnknownMemberKind, kind, approver)
 	return exchange.ApproverUnknown, unknownMemberKind(err)
+}
+
+// personPodKind refuses the trade of a person's pod (exchange.Claims.PersonPod) that acts for
+// person where Dispatch calls that person a restricted member: such a token acts as its person
+// (the person scope), which a restricted member's token never does, as a restricted member's own
+// machine login is held to one project under the named scope instead (exchange.Set.Machine). It
+// asks what approverKind asks for a machine login, and answers its refusals, so while Dispatch
+// cannot be asked the trade is refused temporarily_unavailable and mints nothing: the person is
+// read from the pod's label, and no operator's entry chose them. A broker that checks no project
+// against Dispatch asks nothing.
+func (p *Provider) personPodKind(ctx context.Context, person string) error {
+	kind, refused := p.approverKind(ctx, person)
+	if errors.Is(refused, oauth2.ErrTemporarilyUnavailable) {
+		// A machine login's words name its approver, which a person's pod has none of: the person
+		// is the pod's own label, read at its cluster.
+		return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.").WithWrap(refused).WithDebugError(refused)
+	}
+	if refused != nil {
+		return refused
+	}
+	if kind == exchange.ApproverRestricted {
+		return oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: the pod acts for %s, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.", person)
+	}
+	return nil
 }
 
 // projectAccess holds the claims decide wrote onto session to what Dispatch says, before the

@@ -476,7 +476,7 @@ export function rowsOfFiles(directory: string, files: readonly string[]): SuiteR
 }
 
 /** Every `*.e2e.ts` file under `directory`, relative to it and sorted. The walk is recursive
- *  because Playwright's is: `testDir: "."` with `testMatch: /.*\.e2e\.ts/`
+ *  because Playwright's is: `testDir: "."` with `testMatch: /\.e2e\.ts$/`
  *  (`e2e/playwright.config.ts`) takes every matching file below the `e2e` directory, so a spec in
  *  a subdirectory is in the suite as surely as one beside the config. None is today.
  *  `node_modules` is skipped, as Playwright's own default ignores it, and `test-results` with it:

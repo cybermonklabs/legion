@@ -148,7 +148,7 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	for i, row := range rows {
 		tokens[i] = row.token
 	}
-	results, err := f.provider.IntrospectBatch(t.Context(), tokens)
+	results, err := f.provider.IntrospectBatch(t.Context(), tokens, batchReader)
 	if err != nil || len(results) != len(rows) {
 		t.Fatalf("IntrospectBatch = %d results, %v; want %d", len(results), err, len(rows))
 	}

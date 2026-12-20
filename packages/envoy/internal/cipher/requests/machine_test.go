@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -54,9 +55,9 @@ const (
 func fixturePrincipal(t testing.TB, m *Machine, enrollmentID string) SessionPrincipal {
 	t.Helper()
 	var e enrollmentRow
-	if err := m.Store.Pool.QueryRow(context.Background(), `select e.id, e.kind, e.operator, c.service, e.subject, coalesce(e.session_id,''), e.projects
+	if err := m.Store.Pool.QueryRow(context.Background(), `select e.id, e.kind, e.operator, c.service, e.subject, coalesce(e.session_id,''), e.projects, e.issuer
 		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, enrollmentID).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Subject, &e.SessionID, &e.Projects); err != nil {
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Subject, &e.SessionID, &e.Projects, &e.Issuer); err != nil {
 		t.Fatalf("read fixture principal: %v", err)
 	}
 	return m.principalOf(e)
@@ -173,6 +174,7 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 	m = &Machine{
 		Store:             st,
+		Persons:           &enroll.Service{},
 		Policy:            appCurrent(t, local, apps...),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,

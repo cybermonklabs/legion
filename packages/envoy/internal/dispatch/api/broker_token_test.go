@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -359,6 +360,10 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
+			// The rig's tests read what the broker answers, not the five-second introspection
+			// bound, and a runner busy enough to stall the whole test binary holds the stub's
+			// answer past it.
+			WaitArm: testwait.BoundArm(t),
 		}
 		for _, option := range options {
 			option(&opts)

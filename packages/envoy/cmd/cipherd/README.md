@@ -45,6 +45,11 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+The NATS auth service also admits a standalone webhook receiver through
+`BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
+This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
+Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
+The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 **Introspection and strict readers**
 
@@ -64,6 +69,8 @@ Keep capacity at least twice the measured peak.
 The metrics are described in `cmd/dispatch/README.md` and the docs site's Dispatch/Envoy page.
 
 `POST /v1/oauth/introspect/batch` reads up to 50,000 access tokens for the same listed callers as scalar introspection.
+Each position enforces `BROKER_EXCHANGE_INTROSPECTORS` for the authenticated caller, as scalar introspection does.
+A token bound to other callers is `{"active":false}` at its position, before its person's hold is read.
 Its JSON body is `{"tokens":[...]}`, limited to 32 MiB.
 The broker streams the array and refuses the first excess token before reading the remainder.
 Invalid JSON, a wrong shape, an excess token or an oversized body returns `400 INVALID_REQUEST`.
@@ -72,7 +79,7 @@ Each call spends the introspection address bucket once, before caller verificati
 The response is `{"results":[...]}`, with one item per input position, including duplicates.
 Each item contains either `answer`, the full scalar answer with `valid_for`, or `error` with `status`, `code` and `message`.
 An uncheckable hold is a per-position `503 HOLD_UNCHECKABLE`, never an inactive answer.
-A malformed stored claim is `500 STORED_CLAIM_MALFORMED`.
+A malformed stored claim is `500 STORED_CLAIM_MALFORMED`, except a binding claim (`introspectors`) that does not read, which is `{"active":false}` as a token bound to other callers is.
 A row that cannot decode or names an unregistered client is `503 DATABASE_UNAVAILABLE`.
 One primary array statement reads ordinary and narrowed token state.
 The existing hold gate then decides once per distinct canonical person, including machine operators.
@@ -244,7 +251,8 @@ goes to a member's own sessions at once and waits for a member's approval from a
 A group in `requesters` admits its members' sessions. A list, revoke or dismissal that names a
 group as its approver, rather than a member, is refused `400 APPROVER_IS_GROUP`.
 
-The broker reads the members of each group a served secret names with the Directory API's
+The broker reads the members of each group a served secret names, and of each roster group
+`BROKER_PERSON_ROSTER_GROUPS` names (the operate page's "What to run"), with the Directory API's
 `members.list`, nested members included (`internal/cipher/groups`): a group the five-minute policy
 load names that it has not read yet, at once, a group whose first read failed included, and every
 group once an hour after that. At start, the pod waits up to 15 seconds for its first reads before
@@ -271,12 +279,12 @@ which the broker's own credential holds `roles/iam.serviceAccountTokenCreator`. 
 that account's access token at IAM's `generateAccessToken` with the one scope
 `admin.directory.group.member.readonly`, and sends it to the Directory API alone, which refuses
 the pod's own token. Unset, the broker reads no group, each read logs
-`result="no directory account"`, and every group admits nobody. The broker refuses to start on an
-account that `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a secret, since a grant of that secret
-would release the token the group read uses. `BROKER_DIRECTORY_URL` is the Directory API's base
-URL, Google's `https://admin.googleapis.com` when unset; a test names its stand-in there. It is an
-https URL, or http to a loopback host for a run on one machine, since the reader account's token
-goes to it.
+`result="no directory account"`, and every group admits nobody; the broker refuses to start on
+`BROKER_PERSON_ROSTER_GROUPS` without it. The broker refuses to start on an account that
+`BROKER_SERVICE_ACCOUNT_SECRETS` binds to a secret, since a grant of that secret would release the
+token the group read uses. `BROKER_DIRECTORY_URL` is the Directory API's base URL, Google's
+`https://admin.googleapis.com` when unset; a test names its stand-in there. It is an https URL, or
+http to a loopback host for a run on one machine, since the reader account's token goes to it.
 
 A grant a member approved records the group as its approver and the member as the person who
 decided it, and it releases only while the group admits that member. When the group does not, the

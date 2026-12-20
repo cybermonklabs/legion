@@ -11,7 +11,7 @@ import (
 
 // The class of a KeySetRoutes row, which names the authentication of routes() that serves it.
 const (
-	KeySetAccount      = "account"       // accountAuth
+	KeySetAccount      = "account"       // accountAuth and introspectorAuth
 	KeySetService      = "service"       // serviceAuth
 	KeySetEdgeListener = "edge listener" // edgeListenerAuth
 	KeySetOperator     = "operator"      // operatorAuth
@@ -35,8 +35,8 @@ type KeySetRoute struct {
 	Bound                  time.Duration
 }
 
-// KeySetRoutes is every row of routes() that accountAuth, serviceAuth, edgeListenerAuth or
-// operatorAuth serves, in the table's order.
+// KeySetRoutes is every row of routes() that accountAuth, introspectorAuth, serviceAuth,
+// edgeListenerAuth or operatorAuth serves, in the table's order.
 func KeySetRoutes() []KeySetRoute {
 	var rows []KeySetRoute
 	for _, route := range routes() {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -149,7 +150,8 @@ func (ts *testServer) restart(t *testing.T, podOperators map[string]string) *tes
 	booted := ts.deps.Machine
 	restarted := &requests.Machine{
 		Store: booted.Store, Policy: booted.Policy, Secrets: booted.Secrets, PendingTTL: booted.PendingTTL,
-		Audience: srv.URL, Skew: booted.Skew, Replay: booted.Replay, Subjects: booted.Subjects, PodOperators: podOperators,
+		Audience: srv.URL, Skew: booted.Skew, Replay: booted.Replay, Subjects: booted.Subjects,
+		Persons: &enroll.Service{PodOperators: podOperators},
 	}
 	restarted.Chain = requests.NewChainVerifier(booted.Store, srv.URL, booted.Skew, booted.Policy)
 	deps := ts.deps
@@ -160,7 +162,7 @@ func (ts *testServer) restart(t *testing.T, podOperators map[string]string) *tes
 
 // TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest: one session of a person's pod,
 // whose enrollment records dana, the person its login carried. BROKER_POD_OPERATORS is read when
-// the broker boots (the request Machine's PodOperators) and applied at each request. The first
+// the broker boots (the request Machine's Persons.PodOperators) and applied at each request. The first
 // broker boots mapping the pod's account to dana: the session's principal acts for dana, and its
 // request is decided for dana and audited as hers. A broker then starts again over the same
 // database with the account mapped to erin, and the same session, with the same enrollment and
@@ -178,7 +180,7 @@ func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T)
 	ctx := context.Background()
 	// BROKER_POD_OPERATORS as the first broker boots with it, set before it serves anything.
 	first := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.PodOperators = map[string]string{mappingPodAccount: mappingPodPerson}
+		d.Machine.Persons = &enroll.Service{PodOperators: map[string]string{mappingPodAccount: mappingPodPerson}}
 	})
 	enrollmentID, key := first.newPersonPodEnrollment(t, mappingPodAccount, mappingPodPerson, mappingPodSession)
 
@@ -270,9 +272,9 @@ func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing
 			logged := &logtest.Recorder{}
 			var restrict atomic.Bool
 			ts := newTestServerWith(t, func(d *api.Deps) {
-				d.Machine.PodOperators = map[string]string{}
+				d.Machine.Persons = &enroll.Service{PodOperators: map[string]string{}}
 				if row.mapped {
-					d.Machine.PodOperators[mappingPodAccount] = mappingPodPerson
+					d.Machine.Persons.PodOperators[mappingPodAccount] = mappingPodPerson
 				}
 				d.Machine.ServicesByAccount = map[string]string{mappingPodAccount: service}
 				d.Machine.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)

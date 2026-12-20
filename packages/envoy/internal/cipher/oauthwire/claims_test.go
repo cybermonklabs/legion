@@ -11,13 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// theEighteenClaims is every claim a token session's Extra map holds, by the key it is stored
+// storedClaims is every claim a token session's Extra map holds, by the key it is stored
 // under: the inventory TestEveryClaimFieldHasARoundTripRow holds Claims' serialized fields and its
 // own rows to.
-var theEighteenClaims = []string{
+var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
+	"introspectors", "person_pod",
 }
 
 // claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
@@ -119,14 +120,24 @@ func claimRows() []claimRow {
 			`"credential_id":"11111111-2222-4333-8444-555555555555","operator":"ada@example.com",` +
 			`"record_id":"22222222-3333-4444-8555-666666666666","host":"example-host","dispatch_scopes":["person"]}`,
 	}, {
+		name:   "a token bound to two listed introspectors",
+		claims: []string{"introspectors"},
+		typed:  oauthwire.Claims{Introspectors: []string{"kubernetes:system:serviceaccount:example:dispatch", "google:dispatch@example.com"}},
+		stored: `{"introspectors":"kubernetes:system:serviceaccount:example:dispatch google:dispatch@example.com"}`,
+	}, {
+		name:   "a person's pod token is distinct from the person's own decision",
+		claims: []string{"person_pod"},
+		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true},
+		stored: `{"person":"ada@example.com","person_pod":true}`,
+	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
 	}}
 }
 
-// TestEveryClaimFieldHasARoundTripRow: the eighteen claims are Claims' serialized fields, no more
-// and no fewer, and each has a row below. Each row's claims are written through the one writer
+// TestEveryClaimFieldHasARoundTripRow: each of Claims' serialized fields has a row below.
+// Each row's claims are written through the one writer
 // (Claims.Extra), encoded as a row of the store encodes them, decoded as JSON decodes numbers by
 // default, and read through the one reader (ReadClaims): the stored object is the one the broker
 // has always stored, projects a joined string and times a number, and the claims read back equal
@@ -147,8 +158,8 @@ func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
 		}
 		tags = append(tags, tag)
 	}
-	if want := slices.Sorted(slices.Values(theEighteenClaims)); !slices.Equal(slices.Sorted(slices.Values(tags)), want) {
-		t.Fatalf("Claims' serialized fields are %v, want the eighteen %v", slices.Sorted(slices.Values(tags)), want)
+	if want := slices.Sorted(slices.Values(storedClaims)); !slices.Equal(slices.Sorted(slices.Values(tags)), want) {
+		t.Fatalf("Claims' serialized fields are %v, want %v", slices.Sorted(slices.Values(tags)), want)
 	}
 	covered := map[string]bool{}
 	for _, row := range claimRows() {
@@ -187,7 +198,7 @@ func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
 			}
 		})
 	}
-	for _, claim := range theEighteenClaims {
+	for _, claim := range storedClaims {
 		if !covered[claim] {
 			t.Errorf("the claim %s has no round-trip row", claim)
 		}
@@ -220,8 +231,7 @@ type malformedClaim struct {
 	value      any
 }
 
-// malformedClaims are, for each of the eighteen claims, a stored value of a type its writer never
-// stores: each is a row this broker did not write.
+// malformedClaims are stored values of types their writers never store.
 func malformedClaims() []malformedClaim {
 	return []malformedClaim{
 		{"session", "a number", 7.0},
@@ -247,6 +257,9 @@ func malformedClaims() []malformedClaim {
 		{"act", "a string", "not an actor"},
 		{"act", "an object naming its sub as a number", map[string]any{"sub": 1.0}},
 		{"act", "an object naming a key no act claim holds", map[string]any{"iss": "https://issuer.example"}},
+		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
+		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
+		{"person_pod", "a string rather than a Boolean", "true"},
 	}
 }
 

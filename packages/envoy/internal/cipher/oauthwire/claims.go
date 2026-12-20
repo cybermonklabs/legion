@@ -19,6 +19,8 @@ const (
 	ClaimSession = "session"
 	// ClaimPerson is the person the session acts for.
 	ClaimPerson = "person"
+	// ClaimPersonPod marks a token exchanged from a person's pod.
+	ClaimPersonPod = "person_pod"
 	// ClaimService is the service a token that names no person is.
 	ClaimService = "service"
 	// ClaimMachine is the machine account a person signed in on acted through.
@@ -58,6 +60,9 @@ const (
 	// ClaimActor is RFC 8693 Section 4.1's act claim, which names the party acting for the
 	// subject of a delegation.
 	ClaimActor = "act"
+	// ClaimIntrospectors is the listed callers a token's exchange entry is bound to
+	// (BROKER_EXCHANGE_INTROSPECTORS), each spelled kind:address and joined by one space.
+	ClaimIntrospectors = "introspectors"
 )
 
 // Claims are a token session's claims: every claim the broker writes into the OAuth library's
@@ -76,7 +81,10 @@ const (
 //     it is set.
 //   - DispatchScopes is nil for a session that holds none, a machine login's, and for a Dispatch
 //     sign-in the scopes its person approved, non-nil and empty for one approved with none.
-//   - Every other string is stored only when it is set, CI and Act only when non-nil.
+//   - Introspectors is a []string here and its names joined by one space when stored, in the order
+//     the setting names them. A nil Introspectors is a token bound to no account, which holds no
+//     claim.
+//   - PersonPod is stored only when true; every other string only when set, CI and Act only when non-nil.
 //
 // WriteExtra is the one writer and ReadClaims the one reader. No code reads a claim by its key or
 // by a type assertion past them. MarshalJSON and UnmarshalJSON write and read the same stored form,
@@ -88,6 +96,8 @@ type Claims struct {
 	Session string `json:"session"`
 	// Person is the person the token acts for, "" for one that names none.
 	Person string `json:"person"`
+	// PersonPod marks a token exchanged from a person's pod, not the person's own decision.
+	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token naming no person is, "" for one that names a person.
 	Service string `json:"service"`
 	// Machine is the machine account a person's sign-in acted through, "" for every other token.
@@ -123,6 +133,11 @@ type Claims struct {
 	DispatchScopes *[]string `json:"dispatch_scopes,omitempty"`
 	// Act is the RFC 8693 act claim of a delegation, nil for a token no actor acted for.
 	Act *Actor `json:"act,omitempty"`
+	// Introspectors are the listed callers (BROKER_API_ACCOUNTS) the token's exchange entry is
+	// bound to, each spelled kind:address: the introspection route answers the token live to them
+	// alone (oauth.Provider.IntrospectAs), and answers this claim to nobody. Nil for a token whose
+	// entry no account is bound to.
+	Introspectors []string `json:"introspectors,omitempty"`
 }
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as
@@ -175,6 +190,11 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	decided := c.ProjectScope != ""
 	putString(extra, ClaimSession, c.Session, decided)
 	putString(extra, ClaimPerson, c.Person, decided)
+	if c.PersonPod {
+		extra[ClaimPersonPod] = true
+	} else {
+		delete(extra, ClaimPersonPod)
+	}
 	putString(extra, ClaimService, c.Service, decided)
 	putString(extra, ClaimMachine, c.Machine, false)
 	putString(extra, ClaimProjectScope, c.ProjectScope, false)
@@ -212,6 +232,11 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		extra[ClaimActor] = c.Act.claim()
 	}
+	if c.Introspectors == nil {
+		delete(extra, ClaimIntrospectors)
+	} else {
+		extra[ClaimIntrospectors] = strings.Join(c.Introspectors, " ")
+	}
 }
 
 // putString sets key to value when value is set or always holds, and deletes it otherwise.
@@ -226,13 +251,23 @@ func putString(extra map[string]any, key, value string, always bool) {
 // ReadClaims reads the claims extra holds: the library's Extra map as the exchange wrote it, as
 // it reads back out of a stored row's JSON, or a subject token's claims, whose sub, username,
 // client_id, scope, aud and every other key that is none of Claims' it leaves alone. A JSON null
-// is a claim not held. Each claim that is not in the form the broker writes it in is named in a
-// *ClaimsError, and the Claims answered beside it hold every claim that is.
+// is a claim not held, except introspectors: no writer stores it null (WriteExtra deletes it), and
+// a null read as not held would make a bound row live to every listed caller, so it is malformed.
+// Each claim that is not in the form the broker writes it in is named in a *ClaimsError, and the
+// Claims answered beside it hold every claim that is.
 func ReadClaims(extra map[string]any) (Claims, error) {
 	var c Claims
 	var bad ClaimsError
 	readString(extra, ClaimSession, &c.Session, &bad)
 	readString(extra, ClaimPerson, &c.Person, &bad)
+	if value, held := extra[ClaimPersonPod]; held && value != nil {
+		marked, ok := value.(bool)
+		if !ok {
+			bad.add(ClaimPersonPod, fmt.Errorf("is a %T, not a bool", value))
+		} else {
+			c.PersonPod = marked
+		}
+	}
 	readString(extra, ClaimService, &c.Service, &bad)
 	readString(extra, ClaimMachine, &c.Machine, &bad)
 	readString(extra, ClaimProjectScope, &c.ProjectScope, &bad)
@@ -277,6 +312,14 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 			bad.add(ClaimActor, err)
 		} else {
 			c.Act = actor
+		}
+	}
+	if value, held := extra[ClaimIntrospectors]; held {
+		names, ok := value.(string)
+		if !ok {
+			bad.add(ClaimIntrospectors, fmt.Errorf("is a %T, not a string", value))
+		} else {
+			c.Introspectors = append([]string{}, strings.Fields(names)...)
 		}
 	}
 	if len(bad.Claims) > 0 {

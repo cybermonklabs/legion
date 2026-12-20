@@ -58,7 +58,7 @@ func (c caller) principal(auth routeAuth) Principal {
 			Service: c.session.Service, Person: c.session.Person, Session: c.session.Session,
 			Projects: c.session.Projects, recorded: c.enrollment}
 	case authAccount:
-		return Principal{Kind: answer.CallerAccount, Subject: c.verified.Address, Service: c.account.Name, recorded: c.account.Name}
+		return Principal{Kind: answer.CallerAccount, Subject: c.proved.Address, Service: c.account.Name, recorded: c.account.Name}
 	case authService:
 		return Principal{Kind: answer.CallerService, Subject: c.service.Subject, Service: c.service.Service, Person: c.service.Person,
 			recorded: serviceIdentity(c.service)}

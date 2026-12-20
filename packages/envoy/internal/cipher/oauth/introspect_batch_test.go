@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -28,6 +29,10 @@ func (k standingThatPanics) PersonStanding(ctx context.Context, person string) (
 	}
 	return k.Keeper.PersonStanding(ctx, person)
 }
+
+// batchReader is the listed caller these batch calls ask as. No fixture binds a token's entry to
+// any account, so every position reads as it would to any listed caller.
+var batchReader = identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:dispatch:dispatch"}
 
 // TestAHoldCheckThatPanicsLeavesItsPersonUncheckable: IntrospectBatch asks the hold gate on
 // goroutines of its own, where no HTTP server recovers a panic. With Dispatch down and the
@@ -50,7 +55,7 @@ func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 	d.pastCache()
 
 	tokens := []string{ada, bob, ada, bob}
-	results, err := f.provider.IntrospectBatch(t.Context(), tokens)
+	results, err := f.provider.IntrospectBatch(t.Context(), tokens, batchReader)
 	if err != nil || len(results) != len(tokens) {
 		t.Fatalf("IntrospectBatch = %d results, %v; want %d", len(results), err, len(tokens))
 	}

@@ -2202,9 +2202,10 @@ const formContentType = "application/x-www-form-urlencoded"
 // credentialFields are the fields whose value is a credential, in a request or an answer and at
 // any depth: the transcript names each of those and shows every other field in full, since a
 // refusal's own sentence is the evidence. code is a machine login's user code in a request and an
-// approve request's code in a token answer; the one code shownValue shows is a refusal's.
+// approve request's code in a token answer; the one code shownValue shows is a refusal's. tokens is
+// a batch introspection's list of access tokens.
 var credentialFields = map[string]bool{
-	"subject_token": true, "actor_token": true, "token": true, "pod_token": true,
+	"subject_token": true, "actor_token": true, "token": true, "tokens": true, "pod_token": true,
 	"access_token": true, "refresh_token": true, "id_token": true,
 	"device_code": true, "user_code": true, "code": true, "code_verifier": true,
 	"client_secret": true, "client_assertion": true, "assertion": true, "proxy_password": true,

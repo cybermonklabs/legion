@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_test.go
 //
 // The GitHub stand-in (github.go) does what it says it does, driven through the broker's own
-// GitHub App minter. The other stand-ins' rows, and the service helpers both files use, are in
-// airlocktest_test.go.
+// GitHub App minter. Its routes that leave the API, git and a job log's redirect, are in
+// github_routes_test.go, and a token's expiry on every route in github_expiry_test.go; the other
+// stand-ins' rows, and the service helpers these files use, are in airlocktest_test.go.
 package proxyrulestest
 
 import (
@@ -874,49 +875,61 @@ func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
 }
 
 // TestTheGitHubStandRoutesARequestByItsOneTable: route reads githubRoutes alone. A request is the
-// route of the first row it is, with the account, repository, commit and permission its path and
-// its row name. GET and HEAD /app are the one route, and another method of /app is none. A token
-// request is the route of the owner whose installation id it names, and no route for an id no owner
-// holds or one that is no number. A path of more or fewer segments than a row's, or an empty
-// segment where the row names one, is no route, and a path of three segments under /repos/ is a
-// repository even where its name is keys. A change to what GitHubOperations answers changes no
-// route.
+// route of the first row it is, with the account, repository, commit, job and permission its path
+// and its row name. GET and HEAD /app are the one route, and another method of /app is none. A
+// token request is the route of the owner whose installation id it names, and no route for an id
+// no owner holds or one that is no number. git's smart HTTP is contents at read, and at write for a
+// push (git-receive-pack, asked for by path or by its service query). A path of more or fewer
+// segments than a row's, or an empty segment where the row names one, is no route, and a path of
+// three segments under /repos/ is a repository even where its name is keys. A change to what
+// GitHubOperations answers changes no route.
 func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
 	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}})
 	statuses := "/repos/acme-org/proofs/statuses/" + GitHubCommitSHA
+	gitRead := githubRoute{name: "git", owner: "acme-org", repository: "proofs", permission: "contents", level: "read"}
+	gitWrite := gitRead
+	gitWrite.level = "write"
 	for _, row := range []struct {
-		method, path string
-		want         githubRoute
+		method, path, query string
+		want                githubRoute
 	}{
-		{http.MethodGet, "/app", githubRoute{name: "app"}},
-		{http.MethodHead, "/app", githubRoute{name: "app"}},
-		{http.MethodPost, "/app", githubRoute{}},
-		{http.MethodGet, "/app/", githubRoute{}},
-		{http.MethodGet, "/app/installations", githubRoute{name: "installations"}},
-		{http.MethodPost, "/app/installations/9/access_tokens", githubRoute{name: "token", owner: "zed-org"}},
-		{http.MethodPost, "/app/installations/8/access_tokens", githubRoute{}},
-		{http.MethodPost, "/app/installations/seven/access_tokens", githubRoute{}},
-		{http.MethodPost, "/app/installations//access_tokens", githubRoute{}},
-		{http.MethodGet, "/app/installations/7/access_tokens", githubRoute{}},
-		{http.MethodGet, "/installation/repositories", githubRoute{name: "installation-repositories"}},
-		{http.MethodDelete, "/installation/token", githubRoute{name: "revoke"}},
-		{http.MethodGet, "/installation/token", githubRoute{}},
-		{http.MethodGet, "/repos/acme-org/proofs", githubRoute{name: "repository", owner: "acme-org", repository: "proofs"}},
-		{http.MethodGet, "/repos/acme-org/keys", githubRoute{name: "repository", owner: "acme-org", repository: "keys"}},
-		{http.MethodGet, "/repos/acme-org/proofs/", githubRoute{}},
-		{http.MethodGet, "/repos/acme-org", githubRoute{}},
-		{http.MethodGet, "/repos//proofs", githubRoute{}},
-		{http.MethodPost, "/repos/acme-org/proofs", githubRoute{}},
-		{http.MethodGet, "/repos/acme-org/proofs/keys", githubRoute{name: "keys", owner: "acme-org", repository: "proofs", permission: "administration", level: "read"}},
-		{http.MethodGet, "/repos/acme-org/proofs/keys/1", githubRoute{}},
-		{http.MethodGet, "/orgs/acme-org/installations", githubRoute{name: "org-installations", owner: "acme-org", permission: "organization_administration", level: "read"}},
-		{http.MethodGet, "/orgs//installations", githubRoute{}},
-		{http.MethodPost, statuses, githubRoute{name: "statuses", owner: "acme-org", repository: "proofs", sha: GitHubCommitSHA, permission: "statuses", level: "write"}},
-		{http.MethodPost, "/repos/acme-org/proofs/statuses/", githubRoute{}},
-		{http.MethodGet, statuses, githubRoute{}},
+		{http.MethodGet, "/app", "", githubRoute{name: "app"}},
+		{http.MethodHead, "/app", "", githubRoute{name: "app"}},
+		{http.MethodPost, "/app", "", githubRoute{}},
+		{http.MethodGet, "/app/", "", githubRoute{}},
+		{http.MethodGet, "/app/installations", "", githubRoute{name: "installations"}},
+		{http.MethodPost, "/app/installations/9/access_tokens", "", githubRoute{name: "token", owner: "zed-org"}},
+		{http.MethodPost, "/app/installations/8/access_tokens", "", githubRoute{}},
+		{http.MethodPost, "/app/installations/seven/access_tokens", "", githubRoute{}},
+		{http.MethodPost, "/app/installations//access_tokens", "", githubRoute{}},
+		{http.MethodGet, "/app/installations/7/access_tokens", "", githubRoute{}},
+		{http.MethodGet, "/installation/repositories", "", githubRoute{name: "installation-repositories"}},
+		{http.MethodDelete, "/installation/token", "", githubRoute{name: "revoke"}},
+		{http.MethodGet, "/installation/token", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs", "", githubRoute{name: "repository", owner: "acme-org", repository: "proofs"}},
+		{http.MethodGet, "/repos/acme-org/keys", "", githubRoute{name: "repository", owner: "acme-org", repository: "keys"}},
+		{http.MethodGet, "/repos/acme-org/proofs/", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org", "", githubRoute{}},
+		{http.MethodGet, "/repos//proofs", "", githubRoute{}},
+		{http.MethodPost, "/repos/acme-org/proofs", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs/keys", "", githubRoute{name: "keys", owner: "acme-org", repository: "proofs", permission: "administration", level: "read"}},
+		{http.MethodGet, "/repos/acme-org/proofs/keys/1", "", githubRoute{}},
+		{http.MethodGet, "/orgs/acme-org/installations", "", githubRoute{name: "org-installations", owner: "acme-org", permission: "organization_administration", level: "read"}},
+		{http.MethodGet, "/orgs//installations", "", githubRoute{}},
+		{http.MethodPost, statuses, "", githubRoute{name: "statuses", owner: "acme-org", repository: "proofs", sha: GitHubCommitSHA, permission: "statuses", level: "write"}},
+		{http.MethodPost, "/repos/acme-org/proofs/statuses/", "", githubRoute{}},
+		{http.MethodGet, statuses, "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs/actions/jobs/42/logs", "", githubRoute{name: "logs", owner: "acme-org", repository: "proofs", job: "42", permission: "actions", level: "read"}},
+		{http.MethodGet, "/repos/acme-org/proofs/actions/jobs//logs", "", githubRoute{}},
+		{http.MethodGet, "/acme-org/proofs.git/info/refs", "service=git-upload-pack", gitRead},
+		{http.MethodPost, "/acme-org/proofs.git/git-upload-pack", "", gitRead},
+		{http.MethodGet, "/acme-org/proofs.git/info/refs", "service=git-receive-pack", gitWrite},
+		{http.MethodPost, "/acme-org/proofs.git/git-receive-pack", "", gitWrite},
+		{http.MethodGet, "/acme-org/.git/info/refs", "", githubRoute{}},
+		{http.MethodDelete, "/acme-org/proofs.git/info/refs", "", githubRoute{}},
 	} {
-		if got := stand.route(Request{Method: row.method, Path: row.path}); got != row.want {
-			t.Errorf("%s %s routes as %+v; want %+v", row.method, row.path, got, row.want)
+		if got := stand.route(Request{Method: row.method, Path: row.path, Query: row.query}); got != row.want {
+			t.Errorf("%s %s?%s routes as %+v; want %+v", row.method, row.path, row.query, got, row.want)
 		}
 	}
 
@@ -930,57 +943,64 @@ func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandRevalidatesCommitsOnlyUnderTheTokenItGaveTheETag: GET
-// /repos/{owner}/{repo}/commits answers the commits with an ETag, and 304 and no body to the next
+// TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag: GET /repos/{owner}/{repo}
+// and GET /repos/{owner}/{repo}/commits each answer with an ETag, and 304 and no body to the next
 // read under the same token that names that ETag in If-None-Match. A read under another token of
-// the same scope that names it is answered the commits again, under a new ETag, as GitHub answers
-// a validator another credential was given; a token the stand never minted is refused 401.
-func TestTheGitHubStandRevalidatesCommitsOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
-	service := newService(t, ServiceOptions{Plain: true})
-	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
-	scope := acmeScope("widgets")
-	scope.Value = githubname.ValueToken
-	mint := func() string {
-		t.Helper()
-		minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
-		if err != nil || minted.Value == "" {
-			t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
-		}
-		return minted.Value
-	}
-	first, second := mint(), mint()
-	read := func(token, etag string) (int, string, string) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/acme-org/widgets/commits", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		if etag != "" {
-			request.Header.Set("If-None-Match", etag)
-		}
-		answer, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the commits: %v", err)
-		}
-		defer answer.Body.Close()
-		body := new(strings.Builder)
-		if _, err := io.Copy(body, answer.Body); err != nil {
-			t.Fatalf("read the answer: %v", err)
-		}
-		return answer.StatusCode, answer.Header.Get("ETag"), body.String()
-	}
-	status, etag, body := read(first, "")
-	if status != http.StatusOK || etag == "" || !strings.Contains(body, GitHubCommitSHA) {
-		t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and the commits", status, etag, body)
-	}
-	if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
-		t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
-	}
-	if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, GitHubCommitSHA) {
-		t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and the commits", status, other, body)
-	}
-	if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
-		t.Errorf("a credential the stand never minted read the commits: %d %s; want 401", status, body)
+// the same scope that names it is answered whole again, under a new ETag, as GitHub answers a
+// validator another credential was given; a token the stand never minted is refused 401.
+func TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
+	for _, route := range []struct{ path, holds string }{
+		{"/repos/acme-org/widgets", `"full_name":"acme-org/widgets"`},
+		{"/repos/acme-org/widgets/commits", GitHubCommitSHA},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			service := newService(t, ServiceOptions{Plain: true})
+			service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
+			scope := acmeScope("widgets")
+			scope.Value = githubname.ValueToken
+			mint := func() string {
+				t.Helper()
+				minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
+				if err != nil || minted.Value == "" {
+					t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
+				}
+				return minted.Value
+			}
+			first, second := mint(), mint()
+			read := func(token, etag string) (int, string, string) {
+				t.Helper()
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+route.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+token)
+				if etag != "" {
+					request.Header.Set("If-None-Match", etag)
+				}
+				answer, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatalf("read %s: %v", route.path, err)
+				}
+				defer answer.Body.Close()
+				body := new(strings.Builder)
+				if _, err := io.Copy(body, answer.Body); err != nil {
+					t.Fatalf("read the answer: %v", err)
+				}
+				return answer.StatusCode, answer.Header.Get("ETag"), body.String()
+			}
+			status, etag, body := read(first, "")
+			if status != http.StatusOK || etag == "" || !strings.Contains(body, route.holds) {
+				t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and %s", status, etag, body, route.holds)
+			}
+			if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
+				t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
+			}
+			if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, route.holds) {
+				t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and %s", status, other, body, route.holds)
+			}
+			if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
+				t.Errorf("a credential the stand never minted read %s: %d %s; want 401", route.path, status, body)
+			}
+		})
 	}
 }

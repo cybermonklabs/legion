@@ -113,7 +113,7 @@ func principalRows() map[string]principalRow {
 		"sessionEndAuth":  {auth: authProof, caller: session, want: sessionWant},
 		"renewAuth":       {auth: authRenewProof, caller: session, want: sessionWant},
 		"accountAuth": {auth: authAccount,
-			caller: caller{account: Account{Name: "dispatch"}, verified: identity.Account{Kind: "kubernetes", Address: exampleAccount}},
+			caller: caller{account: Account{Name: "dispatch"}, proved: identity.Account{Kind: "kubernetes", Address: exampleAccount}},
 			want:   Principal{Kind: answer.CallerAccount, Subject: exampleAccount, Service: "dispatch", recorded: "dispatch"}},
 		"serviceAuth": {auth: authService, caller: caller{service: login}, want: loginWant},
 		"edgeListenerAuth": {auth: authEdgeListener,
@@ -220,7 +220,8 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 				return read, id == exampleEnrollment, nil
 			},
 			Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
-		settings := &requests.Machine{PodOperators: map[string]string{account: operator}, ServicesByAccount: map[string]string{account: service}}
+		settings := &requests.Machine{Persons: &enroll.Service{PodOperators: map[string]string{account: operator}},
+			ServicesByAccount: map[string]string{account: service}}
 		s := &server{deps: Deps{PublicURL: publicURL, Proof: verifier, Machine: settings}}
 		signed, err := proof.Sign(key, exampleEnrollment, http.MethodGet, publicURL+path, time.Now())
 		if err != nil {

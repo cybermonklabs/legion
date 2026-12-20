@@ -44,12 +44,13 @@ func (m *Machine) principalOf(e enrollmentRow) SessionPrincipal {
 
 // ProvedSession is the session a verified session proof authenticates, normalized as the policy
 // reads it (principalOf) from the enrollment row that proof's own verification read
-// (proof.Subject.Enrollment, enroll.Service.Lookup), with a copy of its projects. It reads nothing
+// (proof.Subject.Enrollment, enroll.Service.Lookup), with a copy of its projects. It reads no row
 // itself: the person and the service come from the settings the broker booted with, applied at
-// each call (operatorOf, serviceOf), so a broker started again with another BROKER_POD_OPERATORS
-// or service setting applies it to the session's next request.
+// each call (operatorOf, serviceOf), and for a person's pod of a role namespace from a reading of
+// its roster group (rosterOf), so a broker started again with another BROKER_POD_OPERATORS or
+// service setting applies it to the session's next request.
 func (m *Machine) ProvedSession(subject proof.Subject) SessionPrincipal {
 	row := subject.Enrollment
 	return m.principalOf(enrollmentRow{ID: subject.EnrollmentID, Kind: row.Kind, Operator: row.Operator, Service: row.Service,
-		Subject: row.Subject, SessionID: row.Session, Projects: slices.Clone(row.Projects)})
+		Subject: row.Subject, Issuer: row.Issuer, SessionID: row.Session, Projects: slices.Clone(row.Projects)})
 }

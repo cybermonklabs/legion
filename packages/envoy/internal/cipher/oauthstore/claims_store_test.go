@@ -44,7 +44,9 @@ func claimsCases(credential string) []claimsCase {
 			AccountSubject: "109000000000000000001", CredentialCreatedAt: 1794900000, AsOf: "2026-11-18T09:30:00.123456Z",
 			CI: &claimsRun, CredentialID: credential, Operator: "ada@example.com", RecordID: "22222222-3333-4444-8555-666666666666",
 			Host: "example-host", DispatchScopes: &scopes,
-			Act: &oauthwire.Actor{Subject: "109000000000000000002", ClientID: "example-client", Act: &oauthwire.Actor{Subject: "prior-actor"}},
+			Act:           &oauthwire.Actor{Subject: "109000000000000000002", ClientID: "example-client", Act: &oauthwire.Actor{Subject: "prior-actor"}},
+			PersonPod:     true,
+			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"},
 		},
 	}, {
 		name: "claims held empty",
@@ -262,8 +264,9 @@ func TestEveryClaimRoundTripsThroughTheStore(t *testing.T) {
 // approverAccount (the account, and the credential's creation time as Unix seconds),
 // machineCredential and its neighbours (credential_id), machine.Service.decideDevice (record_id,
 // operator, host, and a Dispatch sign-in's dispatch_scopes as a list), the library's
-// SetClaimActor (act) and a result entry's run (ci). The values are neutral examples with the
-// stored JSON types. typed is what each reads as.
+// SetClaimActor (act), a result entry's run (ci), a person's pod's mark (person_pod as true) and a
+// bound entry's listed callers (introspectors as their space-joined names). The values are neutral
+// examples with the stored JSON types. typed is what each reads as.
 type existingShape struct {
 	name, stored string
 	typed        oauthwire.Claims
@@ -314,6 +317,17 @@ func existingShapes() []existingShape {
 		name:   "a token an exchange decided before the list, with no projects claim",
 		stored: `{"session":"old-1","person":"ada@example.com","service":"","project_scope":"person"}`,
 		typed:  oauthwire.Claims{Session: "old-1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson},
+	}, {
+		name:   "a person's pod's token",
+		stored: `{"session":"agent-1","person":"ada@example.com","person_pod":true,"service":"","project_scope":"person","projects":""}`,
+		typed: oauthwire.Claims{Session: "agent-1", Person: "ada@example.com", PersonPod: true, ProjectScope: oauthwire.ProjectScopePerson,
+			Projects: []string{}},
+	}, {
+		name: "a read entry's token bound to two listed callers",
+		stored: `{"session":"reader-1","person":"","service":"example-reader","project_scope":"none","projects":"",` +
+			`"introspectors":"kubernetes:system:serviceaccount:example-ns:example-dispatch kubernetes:system:serviceaccount:example-ns:example-listener"}`,
+		typed: oauthwire.Claims{Session: "reader-1", Service: "example-reader", ProjectScope: oauthwire.ProjectScopeNone, Projects: []string{},
+			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"}},
 	}}
 }
 

@@ -51,10 +51,24 @@ type Enrollment struct {
 	// Operator is the person the enrollment was made for, nil for none. Service is the service of
 	// the launcher credential that enrolled it, nil for a person's machine. Subject is a pod's
 	// verified service account or the credential subject a machine's session recorded, nil for
-	// every other session.
-	Operator, Service, Subject *string
+	// every other session. Issuer is the URL of the issuer whose token proved a pod's Subject, nil
+	// for a pod enrolled before enrollments recorded one and for every other kind.
+	Operator, Service, Subject, Issuer *string
 	// Projects are the Dispatch projects the enrollment named, empty for none.
 	Projects []string
+}
+
+// presentedKey carries the thumbprint of a key whose signature Verify has checked. Lookups may
+// compare it with their pinned key before performing authorization decisions.
+type presentedKey struct{}
+
+// MatchesPresentedKey reports whether pinned matches the verified proof key carried by ctx. It
+// returns true when ctx did not come from Verify, preserving the lookup's direct-call behaviour.
+// A false result lets a lookup return the pinned key without consulting authorization dependencies;
+// Verify then refuses the proof as ErrInvalid.
+func MatchesPresentedKey(ctx context.Context, pinned string) bool {
+	presented, ok := ctx.Value(presentedKey{}).(string)
+	return !ok || presented == pinned
 }
 
 type Verifier struct {
@@ -74,7 +88,8 @@ type Verifier struct {
 // Verify returns the Subject a proof authenticates. Lookup, LookupLauncher and Replay errors are
 // returned unwrapped (never ErrInvalid) so callers can distinguish an internal failure from an
 // invalid proof; every other failure is ErrInvalid wrapped with a reason that never quotes the
-// proof or the key.
+// proof or the key. A lookup error that comes with a thumbprint is returned only to a proof by
+// that key: any other key is ErrInvalid.
 func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now time.Time) (Subject, error) {
 	var c claims
 	key, err := jws.Verify(jws.StripSpaces(compact), typeHeader, &c, &c.JTI)
@@ -91,24 +106,33 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if c.Method != method || c.URL != url {
 		return Subject{}, fmt.Errorf("%w: htm/htu do not match the request", ErrInvalid)
 	}
+	presented, keyErr := thumbprintOf(*key)
+	if keyErr != nil {
+		return Subject{}, fmt.Errorf("%w: thumbprint", ErrInvalid)
+	}
+	// Only this package can attach the thumbprint, after the signature was verified. A lookup can
+	// compare it against its stored key before asking an authorization dependency.
+	lookupCtx := context.WithValue(ctx, presentedKey{}, presented)
 	var thumbprint string
 	var live bool
 	var enrollment Enrollment
 	if c.EnrollmentID != "" {
-		enrollment, live, err = v.Lookup(ctx, c.EnrollmentID)
+		enrollment, live, err = v.Lookup(lookupCtx, c.EnrollmentID)
 		thumbprint = enrollment.Thumbprint
 	} else {
-		thumbprint, live, err = v.LookupLauncher(ctx, c.LauncherID)
+		thumbprint, live, err = v.LookupLauncher(lookupCtx, c.LauncherID)
 	}
 	if err != nil {
+		// A lookup may answer its enrolled thumbprint beside its error, as the broker's does for a
+		// person's pod its roster refuses: the key is compared first, so a caller holding only an
+		// enrollment id draws ErrInvalid, and never the error's answer or the log line it writes.
+		if thumbprint != "" && presented != thumbprint {
+			return Subject{}, fmt.Errorf("%w: key is not the enrolled key", ErrInvalid)
+		}
 		return Subject{}, err
 	}
 	if !live {
 		return Subject{}, fmt.Errorf("%w: not live", ErrNotLive)
-	}
-	presented, err := thumbprintOf(*key)
-	if err != nil {
-		return Subject{}, fmt.Errorf("%w: thumbprint", ErrInvalid)
 	}
 	if presented != thumbprint {
 		return Subject{}, fmt.Errorf("%w: key is not the enrolled key", ErrInvalid)

@@ -7,6 +7,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -85,7 +86,7 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 			req := oauth2.NewAccessRequest(session)
 			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
 
-			_, _, err := introspectionAnswer(req)
+			_, _, _, err := introspectionAnswer(req, nil)
 			if !errors.Is(err, ErrStoredClaimMalformed) {
 				t.Fatalf("introspectionAnswer(%s) err = %v, want ErrStoredClaimMalformed", tc.name, err)
 			}
@@ -100,5 +101,45 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 				t.Errorf("introspectionAnswer(%s) err = %q, want malformedClaimOwner naming credential %q", tc.name, err.Error(), credentialID)
 			}
 		})
+	}
+}
+
+// TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller: a token whose introspectors claim
+// is no string or a JSON null, rows no broker wrote, is not live to a listed caller and names
+// nothing of itself to it, as a token bound to other callers is, and the refusal says why the
+// claim did not read; inside the broker, which no binding holds, it is the malformed row it is. A
+// token bound to the reader is live to it, and one bound to another is not.
+//
+// Control: drop the unread-binding term of introspectionAnswer's check; both rows answer
+// ErrStoredClaimMalformed, whose text names the session, to the listed caller. Read a JSON null
+// introspectors claim as not held in oauthwire.ReadClaims; the null row answers the token live.
+func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
+	t.Parallel()
+	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}
+	answer := func(introspectors any, reader *identity.Account) (oauthwire.Introspection, *boundElsewhere, error) {
+		session := oauthstore.NewExchangeSession()
+		session.Extra = map[string]any{
+			oauthwire.ClaimSession: "bound-session", oauthwire.ClaimPerson: "ada@example.com", oauthwire.ClaimService: "",
+			oauthwire.ClaimProjectScope: oauthwire.ProjectScopePerson, oauthwire.ClaimProjects: "",
+			oauthwire.ClaimIntrospectors: introspectors,
+		}
+		req := oauth2.NewAccessRequest(session)
+		req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
+		got, _, elsewhere, err := introspectionAnswer(req, reader)
+		return got, elsewhere, err
+	}
+	for _, stored := range []any{[]any{introspectorName(reader)}, nil} {
+		if got, elsewhere, err := answer(stored, &reader); err != nil || got.Active || elsewhere == nil || elsewhere.session != "bound-session" || !strings.Contains(elsewhere.malformed, oauthwire.ClaimIntrospectors) {
+			t.Errorf("a binding claim stored as %#v, read by a listed caller = %+v, %+v, %v; want not live, refused as bound elsewhere naming the unread claim, no error", stored, got, elsewhere, err)
+		}
+		if _, _, err := answer(stored, nil); !errors.Is(err, ErrStoredClaimMalformed) {
+			t.Errorf("a binding claim stored as %#v, read inside the broker = %v; want ErrStoredClaimMalformed", stored, err)
+		}
+	}
+	if got, elsewhere, err := answer(introspectorName(reader), &reader); err != nil || !got.Active || elsewhere != nil {
+		t.Errorf("a token bound to its reader = %+v, %+v, %v; want live", got, elsewhere, err)
+	}
+	if got, elsewhere, err := answer("kubernetes:system:serviceaccount:example-ns:other", &reader); err != nil || got.Active || elsewhere == nil || elsewhere.malformed != "" {
+		t.Errorf("a token bound to another caller = %+v, %+v, %v; want not live, refused as bound elsewhere with a binding that reads", got, elsewhere, err)
 	}
 }

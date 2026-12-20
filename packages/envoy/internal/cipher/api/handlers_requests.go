@@ -258,6 +258,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	var bounded *requests.LifetimeBoundError
 	var noProgress *requests.SuccessorNotLaterError
 	switch {
+	case rosterUnavailable(w, "create request", err):
+		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
 		return
@@ -505,6 +507,8 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 	deadline := recorder.Arrived(s.clock).Add(wait)
 	req, err := s.readHeld(ctx, id, enrollmentID, deadline)
 	switch {
+	case rosterUnavailable(w, "read request", err):
+		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such request")
 		return
@@ -605,6 +609,8 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
 	switch {
+	case rosterUnavailable(w, "cancel request", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -663,6 +669,8 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		return
 	}
 	switch {
+	case rosterUnavailable(w, "read grant values", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -738,6 +746,8 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	}
 	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID)
 	switch {
+	case rosterUnavailable(w, "revoke grant", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return

@@ -5,17 +5,22 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"authelia.com/provider/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Introspect is what the broker knows about token, for the introspection route to answer with.
+// Introspect is what the broker knows about token, for a reader inside the broker that asks
+// through no listed caller, the NATS auth service: IntrospectAs is the introspection route's, for
+// the listed caller that asks there, and the one that holds a token to its entry's binding.
 //
 // It is built on the library's IntrospectToken rather than NewIntrospectionRequest: that one
 // authenticates its caller as an OAuth client, and this route's caller is Dispatch, authenticated
@@ -75,11 +80,28 @@ import (
 // *oauthstore.IssuerUnavailableError, never an answer: the library would answer a token it could
 // not check as not active.
 func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+	return p.introspectFor(ctx, token, nil)
+}
+
+// IntrospectAs is Introspect for reader, the listed caller (BROKER_API_ACCOUNTS) that asks at the
+// introspection route. A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the
+// accounts its entry names alone (oauthwire.Claims.Introspectors): to a reader that is not one of
+// them it is answered not live, as a token the broker never issued is, before the hold is read,
+// so that reader learns nothing more of it, and the answer is logged at WARN naming the reader,
+// the accounts the token is bound to and its session, never the token. A token bound to none is
+// answered as Introspect answers it.
+func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectFor(ctx, token, &reader)
+}
+
+// introspectFor is Introspect's answer for reader, nil for a reader inside the broker, which no
+// binding holds, with its ValidFor, the issuer ring pinned first.
+func (p *Provider) introspectFor(ctx context.Context, token string, reader *identity.Account) (oauthwire.Introspection, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token)
+	answer, err := p.introspect(ctx, token, reader)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
@@ -133,9 +155,9 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-// introspect is Introspect's answer before its ValidFor: every check of the token and of its
-// person's hold.
-func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+// introspect is introspectFor's answer before its ValidFor: every check of the token, of its
+// binding to reader and of its person's hold.
+func (p *Provider) introspect(ctx context.Context, token string, reader *identity.Account) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
@@ -149,11 +171,46 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 	if kind != oauth2.AccessToken {
 		return oauthwire.Introspection{}, nil
 	}
-	answer, person, err := introspectionAnswer(request)
+	answer, person, elsewhere, err := introspectionAnswer(request, reader)
+	if elsewhere != nil {
+		elsewhere.log(1)
+	}
 	if err != nil || !answer.Active {
 		return answer, err
 	}
 	return p.withHold(ctx, answer, person)
+}
+
+// boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry
+// binds it to other listed callers (oauthwire.Claims.Introspectors) or its binding claim does not
+// read as one, which names no reader: the reader's account, the accounts the token is bound to and
+// its session, never the token. malformed is why the binding claim did not read, empty where it
+// did: the introspectors entry of the claims error alone, which names the type the claim holds and
+// never its value, since the other claims' entries can quote a stored value.
+type boundElsewhere struct {
+	reader, bound, session, malformed string
+}
+
+// log writes the one WARN line of a call that answered positions such tokens not live: the
+// scalar route's one, or a batch's first with the count of its positions so answered, so a batch
+// of 50,000 bound tokens writes one line and not 50,000.
+func (b *boundElsewhere) log(positions int) {
+	attrs := []any{"account", b.reader, "bound", b.bound, "session", b.session, "positions", positions}
+	if b.malformed != "" {
+		attrs = append(attrs, "malformed", b.malformed)
+	}
+	slog.Warn("broker: introspection answered a token bound to other accounts as not live", attrs...)
+}
+
+// unreadBindingCause is the introspectors entry of bad, the claims error a binding claim that
+// did not read is named in, as ClaimsError.Error writes each entry.
+func unreadBindingCause(bad *oauthwire.ClaimsError) string {
+	for _, claim := range bad.Claims {
+		if claim.Claim == oauthwire.ClaimIntrospectors {
+			return fmt.Sprintf("the %s claim %v", claim.Claim, claim.Err)
+		}
+	}
+	return ""
 }
 
 // introspectionAnswer constructs the scalar answer from a validated access request, before
@@ -161,32 +218,45 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 // about beside it: the answer's person or, for a machine login's own token, which names none, the
 // login's operator (oauthwire.Claims.Operator). Batch introspection uses the same mapping. The
 // token's claims are read through the one reader (oauthwire.ReadClaims): any *oauthwire.ClaimsError
-// is ErrStoredClaimMalformed, naming the row (malformedClaimOwner).
-func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, string, error) {
+// is ErrStoredClaimMalformed, naming the row (malformedClaimOwner). For reader, a listed caller,
+// a token whose entry is bound to other accounts (oauthwire.Claims.Introspectors), or whose
+// binding claim does not read as one, is answered not live before any of that, and the refusal is
+// answered beside it for the caller to log (boundElsewhere); nil is a reader inside the broker,
+// which no binding holds.
+func introspectionAnswer(request oauth2.Requester, reader *identity.Account) (oauthwire.Introspection, string, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
 	}
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok || session.DefaultSession == nil {
-		return answer, "", nil
+		return answer, "", nil, nil
+	}
+	claims, err := session.Claims()
+	var malformed *oauthwire.ClaimsError
+	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
+	if reader != nil && (unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(*reader))) {
+		refused := &boundElsewhere{reader: introspectorName(*reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session}
+		if unreadBinding {
+			refused.malformed = unreadBindingCause(malformed)
+		}
+		return oauthwire.Introspection{}, "", refused, nil
 	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
 	}
-	claims, err := session.Claims()
 	if err != nil {
 		// Any stored claim that does not read in its typed form (*oauthwire.ClaimsError) is a
 		// permanent row error, not a database outage: ErrStoredClaimMalformed, naming the row
 		// (malformedClaimOwner) so an operator reads which row to look at rather than an outage.
-		var malformed *oauthwire.ClaimsError
-		if errors.As(err, &malformed) {
-			return oauthwire.Introspection{}, "", fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
+		if malformed != nil {
+			return oauthwire.Introspection{}, "", nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
 		}
-		return oauthwire.Introspection{}, "", fmt.Errorf("oauth: the token's claims: %w", err)
+		return oauthwire.Introspection{}, "", nil, fmt.Errorf("oauth: the token's claims: %w", err)
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
+	answer.PersonPod = claims.PersonPod
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		// The sign-in the token was traded from, which its own row names as every token of the
@@ -214,14 +284,14 @@ func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, str
 			// is not live either. A person token of that release stored no project claim at all,
 			// which meant then what an empty list means now, so it reads as naming none; a machine
 			// login's own token, which no exchange decided, carries neither claim.
-			return oauthwire.Introspection{}, "", nil
+			return oauthwire.Introspection{}, "", nil, nil
 		}
-		return answer, person, nil
+		return answer, person, nil, nil
 	}
 	if len(claims.Projects) > 0 {
 		answer.Projects = claims.Projects
 	}
-	return answer, person, nil
+	return answer, person, nil, nil
 }
 
 // withHold is answer with the hold gate's Verdict on person, the person introspectionAnswer
