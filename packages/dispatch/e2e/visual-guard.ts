@@ -56,24 +56,33 @@ const listedViews: readonly string[] = shotList.live;
 const listedAuthReads: readonly string[] = shotList.auth;
 
 /** The sign-in routes' prefix: the routes package mounts them beside the API (`/auth/whoami`,
- *  `/auth/logout`), and the OpenAPI document names none of them. */
+ *  `/auth/logout`), and the OpenAPI documents name none of them. */
 const AUTH_PREFIX = "/auth/";
 
-/** The route table's GET routes, as the committed OpenAPI document names them. Two Go tests hold
- *  that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
+/** The route table's GET routes, as the OpenAPI documents of `/api/v1` and `/api/v2` name them,
+ *  each assembled from the entries the Go emitter commits (packages/contracts/README.md). Two Go
+ *  tests hold each version's document to the table:
+ *  TestOpenAPIDocumentHasOneOperationPerMountedRoute and
  *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
- *  openapi_test.go), so a route the server mounts is a route here. */
-const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url);
-const getRoutes: readonly (readonly string[])[] = Object.entries(
-  plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
-)
-  .filter(([, item]) => plainObject(item)?.get !== undefined)
-  .map(([route]) => route.split("/"));
-if (getRoutes.length === 0) {
-  throw new Error(
-    `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
-  );
-}
+ *  openapi_test.go), so a route the server mounts is a route here. No route of one version matches
+ *  a path of the other, so one table of both keeps `routeOf`'s precedence. */
+const OPENAPI_FILES = [
+  new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url),
+  new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+];
+const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) => {
+  const routes = Object.entries(
+    plainObject(plainObject(JSON.parse(readFileSync(file, "utf8")))?.paths) ?? {}
+  )
+    .filter(([, item]) => plainObject(item)?.get !== undefined)
+    .map(([route]) => route.split("/"));
+  if (routes.length === 0) {
+    throw new Error(
+      `${file.pathname} names no GET route: every read of its version would be one of no route`
+    );
+  }
+  return routes;
+});
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 

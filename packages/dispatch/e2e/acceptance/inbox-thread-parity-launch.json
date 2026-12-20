@@ -1,0 +1,67 @@
+{
+  "kinds": [
+    "selected-conversation/refresh",
+    "selected-conversation/withdrawal",
+    "selected-conversation/registry-rename",
+    "selected-conversation/reply",
+    "issue-comment/add",
+    "issue-comment/edit",
+    "issue-comment/delete",
+    "spec-comment/add",
+    "spec-comment/edit",
+    "spec-comment/delete",
+    "document-comment/add",
+    "document-comment/edit",
+    "document-comment/delete",
+    "unanchored-document-comment/add",
+    "unanchored-document-comment/edit",
+    "unanchored-document-comment/delete",
+    "answered-ask/add",
+    "answered-ask/edit",
+    "answered-ask/delete",
+    "issue-message/add",
+    "issue-message/edit",
+    "issue-message/delete",
+    "agent/add",
+    "open-ask/add",
+    "open-ask/edit",
+    "open-ask/delete",
+    "approval/add",
+    "approval/edit",
+    "approval/delete",
+    "decision/add",
+    "decision/edit",
+    "decision/delete",
+    "decision-reply/add",
+    "decision-reply/edit",
+    "decision-reply/delete",
+    "retired-decision/add",
+    "retired-decision/edit",
+    "retired-decision/delete"
+  ],
+  "pairs": {
+    "candidate/base": 450,
+    "base/base": 450,
+    "candidate/candidate": 90,
+    "delay-control": 90,
+    "positive-control": 450
+  },
+  "familyLevel": 0.05,
+  "witnessFamilyLevel": 0.01,
+  "unavailableCaps": {
+    "pairing": 0.02,
+    "kind": 0.05
+  },
+  "delayControl": {
+    "kind": "selected-conversation/withdrawal",
+    "event": "message.withdrawn"
+  },
+  "positiveControl": {
+    "form": "seeded-refresh-delay",
+    "kind": "selected-conversation/refresh",
+    "event": "message.created",
+    "rate": 0.1,
+    "seed": 3826,
+    "exactLagShare": 0.75
+  }
+}
