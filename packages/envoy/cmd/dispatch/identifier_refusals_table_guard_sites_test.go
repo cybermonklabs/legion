@@ -248,10 +248,10 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 			}
 		}
 	}
-	r4RequireOpeningFacts(t, label, pool, owes)
+	r4RequireOpeningFacts(t, label, pool, owes, bound)
 	w.before = w.snapshot(t)
 	if awaitCursors && r4AwaitCursors(t, pool, label, w.before) {
-		r4RequireOpeningFacts(t, label, pool, owes)
+		r4RequireOpeningFacts(t, label, pool, owes, bound)
 		w.before = w.snapshot(t)
 	}
 	images, err := identifierWindowImages(pool.Config().ConnString(), w.before)
@@ -285,9 +285,11 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // each related-terms refresh a check started committing its project's totals
 // (identifierTermStatsRefreshesOwed), and, outside another window, each agent wake the stack's
 // listener owes for earlier work (r4OwedWakesPending), which it stores after the 9 s it holds a copy
-// left to a live session's consumer, long after the step that sent it. The suggestion outcome sweep
-// is held apart (openR4Window). A pass that does not come within r4WindowSettleBound fails the case,
-// named. It then waits for each document compaction the stack's serving process will make within
+// left to a live session's consumer, long after the step that sent it, and the refresh of the
+// sign-in confirmation of the person the stack signed in as where it lapses within lead
+// (signInConfirmationBusy). The suggestion outcome sweep is held apart (openR4Window). A pass that
+// does not come within r4WindowSettleBound fails the case, named. It then waits for each document
+// compaction the stack's serving process will make within
 // lead (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather
 // than r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes
 // only doc_updates and doc_compaction_owed, which carry no trigger, so it starts none of those
@@ -391,6 +393,13 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 			}
 			for _, c := range copies {
 				held[c.seq] = c
+			}
+			reason, _, err := s.signInConfirmationBusy(ctx, lead)
+			if err != nil {
+				t.Fatalf("%s R4 window: %v", label, err)
+			}
+			if reason != "" {
+				busy = append(busy, reason)
 			}
 		}
 		return strings.Join(busy, "; "), len(busy) == 0
@@ -1281,9 +1290,10 @@ func r4RequireAtWindows(t testing.TB, pool *pgxpool.Pool, what string, pending f
 
 // r4RequireOpeningFacts reads once more, right before a window's opening snapshot, what the window
 // waited for: the agent wakes owed on owes, the stack its settle readied outside another window
-// (r4OwedWakesPending), and each fact a case waited for before its windows on pool
-// (r4RequireAtWindows). Work still owed fails t, named.
-func r4RequireOpeningFacts(t *testing.T, label string, pool *pgxpool.Pool, owes *identifierRoleStack) {
+// (r4OwedWakesPending), whether the sign-in confirmation of the person owes signed in as lapses
+// within the window's bound (identifierSignInLapseInWindow), and each fact a case waited for before
+// its windows on pool (r4RequireAtWindows). Work still owed fails t, named.
+func r4RequireOpeningFacts(t *testing.T, label string, pool *pgxpool.Pool, owes *identifierRoleStack, bound time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 	defer cancel()
@@ -1294,6 +1304,15 @@ func r4RequireOpeningFacts(t *testing.T, label string, pool *pgxpool.Pool, owes 
 		}
 		if pending != "" {
 			t.Fatalf("%s R4 window opens while agent wakes are owed: %s", label, pending)
+		}
+		if owes.Creds.PersonCookie != nil {
+			lapse, err := owes.signInConfirmationLapse(ctx)
+			if err != nil {
+				t.Fatalf("%s R4 window: %v", label, err)
+			}
+			if err := identifierSignInLapseInWindow(owes.Role, lapse, bound); err != nil {
+				t.Fatalf("%s R4 window opens while %v", label, err)
+			}
 		}
 	}
 	r4OpeningFactsMu.Lock()
