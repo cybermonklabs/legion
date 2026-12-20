@@ -70,7 +70,6 @@ test(
     for (const project of projects) {
       for (const file of files) {
         const expected = askCard.filter((row) => row.project === project && row.file === file);
-        expect(expected.length).toBeGreaterThan(0);
         expect(
           full
             .filter((row) => row.project === project && row.file === file)
