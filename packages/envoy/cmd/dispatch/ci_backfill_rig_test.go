@@ -385,7 +385,7 @@ func (r *backfillRig) storeRun(sha string, id, suite int64, name string, unresol
 		conclusion, completed_at, html_url, unresolved, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
 		stream_seq, stream_epoch, delivery)
 		values ($1, 1, $2, $3, $4, 15368, 'github-actions', $5, 'completed', 'success', now(), 'https://github.com/x', $6,
-		now(), now(), now(), now(), 1, 1, 'seeded-' || $1::text)`, id, backfillRepo, sha, name, suite, unresolved)
+		now(), now(), now(), now(), 1, 1, $7)`, id, backfillRepo, sha, name, suite, unresolved, fmt.Sprintf("seeded-%d", id))
 }
 
 // run runs `envoy-dispatch ci-backfill args` on the rig and answers its exit code and its output.
