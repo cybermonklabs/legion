@@ -74,7 +74,6 @@
 # expect: //packages/daemon/internal/repocache:repocache_test
 # expect: //packages/daemon/internal/reviewround:reviewround_test
 # expect: //packages/daemon/internal/rolefile:rolefile_test
-# expect: //packages/daemon/internal/runtime/fake:fake_test
 # expect: //packages/daemon/internal/runtime/sandbox:sandbox_test
 # expect: //packages/daemon/internal/runtime/shellprefix:shellprefix_test
 # expect: //packages/daemon/internal/runtime/tmux:tmux_test
@@ -621,7 +620,6 @@
 //packages/daemon/internal/rolefile:rolefile
 //packages/daemon/internal/rolefile:rolefile_test
 //packages/daemon/internal/runtime/fake:fake
-//packages/daemon/internal/runtime/fake:fake_test
 //packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig
 //packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig_lib
 //packages/daemon/internal/runtime/sandbox:sandbox
