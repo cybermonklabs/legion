@@ -75,13 +75,15 @@ go_test_part(
 with_tools_test(
     name = "airlock_model",
     timeout = "long",
+    # Bazel splits each test argument as a Bourne shell would, so the quotes keep the build
+    # command one argument of `bash -c`.
     args = [
         "--in",
         "packages/envoy/internal/cipher/proxyrules/lean",
         "--",
         "bash",
         "-c",
-        "lake build && test -x .lake/build/bin/airlock-model",
+        "'lake build && test -x .lake/build/bin/airlock-model'",
     ],
     data = glob(
         ["lean/**"],
