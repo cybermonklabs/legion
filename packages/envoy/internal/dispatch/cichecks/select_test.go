@@ -648,6 +648,7 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 		200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 	}
 	recovery := "Re-run the job in the newest workflow run, or push a new head."
+	noOne := "do not give one outcome"
 	checkRows(t, []selectRow{
 		{
 			name: "an older suite whose re-run holds the run of the higher id and another outcome",
@@ -673,7 +674,7 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "success", 8)),
-			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", recovery}},
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", noOne}, saysNot: []string{"two outcomes", recovery}},
 		},
 		{
 			name: "a newest suite whose runs no recorded attempt places, beside the latest run's pass",
@@ -681,7 +682,7 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(2, 10)),
 			}, ran(20, selectName, 200, "failure", 11), ran(21, selectName, 200, "success", 12), ran(30, selectName, 100, "success", 13)),
-			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", recovery}},
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", noOne}, saysNot: []string{recovery}},
 		},
 		{
 			name: "the latest run's suite whose runs no recorded attempt places, beside the newest suite's pass",
@@ -689,7 +690,7 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(2, 10)),
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 			}, ran(20, selectName, 200, "success", 6), ran(30, selectName, 100, "failure", 11), ran(31, selectName, 100, "success", 12)),
-			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"check run 20 (success", "workflow run 1001 (check suite 100), which reads ambiguous", recovery}},
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"check run 20 (success", "workflow run 1001 (check suite 100), which reads ambiguous", noOne}, saysNot: []string{recovery}},
 		},
 		{
 			name: "two suites that are each ambiguous themselves",
@@ -697,7 +698,7 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "failure", 1), ran(31, selectName, 100, "success", 2)),
-			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "workflow run 1001 (check suite 100), which reads ambiguous", recovery}},
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "workflow run 1001 (check suite 100), which reads ambiguous", noOne}, saysNot: []string{"two outcomes", recovery}},
 		},
 	})
 }

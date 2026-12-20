@@ -905,7 +905,7 @@ func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 		t.Fatalf("%d pooled connections are in use while a sync waits on GitHub; want 0, because no fetch may run inside a transaction", use.InUse)
 	}
 
-	infra := waitForSync(t, syncRepoInBackground(importer, infraRepo), "acme/infra's sync, while legion/arch's was held")
+	infra := waitForSync(t, syncProjectInBackground(importer, "CORE", infraRepo), "acme/infra's sync, while legion/arch's was held")
 	if infra.err != nil || infra.source.LastCommit == nil || *infra.source.LastCommit != commitInfraOne {
 		t.Fatalf("acme/infra answered %+v (err %v); want the row at %s with no error", infra.source, infra.err, commitInfraOne)
 	}
@@ -2522,13 +2522,7 @@ type syncAnswer struct {
 // syncInBackground starts process's sync of CORE's source from archRepo and answers it on the
 // channel.
 func syncInBackground(process *Importer) <-chan syncAnswer {
-	return syncRepoInBackground(process, archRepo)
-}
-
-// syncRepoInBackground starts process's sync of CORE's source from repo and answers it on the
-// channel.
-func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
-	return syncProjectInBackground(process, "CORE", repo)
+	return syncProjectInBackground(process, "CORE", archRepo)
 }
 
 // syncProjectInBackground starts process's sync of project's source from repo and answers it on
@@ -2558,7 +2552,7 @@ func countFlightsTaken(process *Importer) *atomic.Int32 {
 // underneath it meanwhile, because the test still holds the read that flight is stopped at.
 func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
 	t.Helper()
-	answer := syncRepoInBackground(process, repo)
+	answer := syncProjectInBackground(process, "CORE", repo)
 	testwait.Until(t, "the later caller to hold the flight already running", func() (int32, bool) {
 		held := taken.Load()
 		return held, held >= 2

@@ -285,9 +285,12 @@ func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
 // decide is the answer of counted, the runs of name that count, by id: R7's rules 4 to 7.
 func (s *selection) decide(name string, counted []Run) Answer {
 	var ran []Run
+	bySuite := map[int64][]Run{}
 	for _, suite := range suitesOf(counted) {
 		facts, _ := s.factsOf(suite[0])
-		ran = append(ran, withoutCopies(suite, recordedAttempts(facts.Attempts))...)
+		kept := withoutCopies(suite, recordedAttempts(facts.Attempts))
+		bySuite[suite[0].SuiteID] = kept
+		ran = append(ran, kept...)
 	}
 	slices.SortFunc(ran, byID)
 	counting := withoutSkipped(ran)
@@ -321,11 +324,11 @@ func (s *selection) decide(name string, counted []Run) Answer {
 	// of the latest run, a copy included, which a reader of the head's runs sees last.
 	newest := slices.MaxFunc(counting, func(a, b Run) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
 	latest := slices.MaxFunc(withoutSkipped(counted), byID)
-	byLatest := s.suiteOutcome(name, runsOfSuite(ran, latest.SuiteID))
+	byLatest := s.suiteOutcome(name, bySuite[latest.SuiteID])
 	if newest.SuiteID == latest.SuiteID {
 		return byLatest
 	}
-	byNewest := s.suiteOutcome(name, runsOfSuite(ran, newest.SuiteID))
+	byNewest := s.suiteOutcome(name, bySuite[newest.SuiteID])
 	// A reading that decided carries its run's conclusion and an ambiguous one carries none, so a
 	// decided byLatest whose conclusion byNewest shares means both decided alike.
 	if byLatest.Case == "" && byLatest.Conclusion == byNewest.Conclusion {
@@ -335,34 +338,29 @@ func (s *selection) decide(name string, counted []Run) Answer {
 		AttemptsUnrecorded: byNewest.AttemptsUnrecorded || byLatest.AttemptsUnrecorded}
 }
 
-// runsOfSuite is the runs of ran in suite.
-func runsOfSuite(ran []Run, suite int64) []Run {
-	var runs []Run
-	for _, run := range ran {
-		if run.SuiteID == suite {
-			runs = append(runs, run)
-		}
-	}
-	return runs
-}
-
 // readingsDetail is the ambiguous detail of name where the newest suite of its workflow, newest's,
-// and the suite of its latest run, latest's, give two outcomes: it names each suite with its
-// workflow run and what it gives, and the recovery.
+// and the suite of its latest run, latest's, give no one outcome: it names each suite with its
+// workflow run and the run it gives, or its own ambiguity, whose detail carries its recovery.
+// Where both decided, the two outcomes' recovery follows.
 func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, latest Run, byLatest Answer) string {
-	reading := func(run Run, answer Answer) string {
-		where := fmt.Sprintf("check suite %d", run.SuiteID)
-		if suite, known := s.factsOf(run); known {
-			where = fmt.Sprintf("workflow run %d (check suite %d)", suite.WorkflowRunID, run.SuiteID)
+	reading := func(of Run, answer Answer) string {
+		where := fmt.Sprintf("check suite %d", of.SuiteID)
+		if suite, known := s.factsOf(of); known {
+			where = fmt.Sprintf("workflow run %d (check suite %d)", suite.WorkflowRunID, of.SuiteID)
 		}
 		if answer.Case != "" {
 			return fmt.Sprintf("%s, which reads %s: %s", where, answer.Case, answer.Detail)
 		}
-		decided := answer.Runs[0]
-		return fmt.Sprintf("%s, which gives check run %d (%s, %s)", where, decided.ID, answer.Conclusion, decided.URL)
+		run := answer.Runs[0]
+		return fmt.Sprintf("%s, which gives check run %d (%s, %s)", where, run.ID, answer.Conclusion, run.URL)
 	}
-	return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, give two outcomes: the newest suite is %s; the suite of the latest run is %s. Re-run the job in the newest workflow run, or push a new head.",
-		name, s.head.Place, s.workflowWords(latest), reading(newest, byNewest), reading(latest, byLatest))
+	readings := fmt.Sprintf("the newest suite is %s; the suite of the latest run is %s.", reading(newest, byNewest), reading(latest, byLatest))
+	if byNewest.Case == "" && byLatest.Case == "" {
+		return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, give two outcomes: %s Re-run the job in the newest workflow run, or push a new head.",
+			name, s.head.Place, s.workflowWords(latest), readings)
+	}
+	return fmt.Sprintf("The CI runs named %s at %s, in check suites %s, do not give one outcome: %s",
+		name, s.head.Place, s.workflowWords(latest), readings)
 }
 
 // suiteOutcome is the outcome of one suite whose runs of name, copies left out and every counting
