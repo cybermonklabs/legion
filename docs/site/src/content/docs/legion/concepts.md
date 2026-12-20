@@ -863,7 +863,11 @@ and the base. The issue then ends by that architect's `done` on a child, or by a
 a root, without waiting for the base to merge. The merge that carries the change to the default
 branch or to a branch that is not another issue's closes the open pull requests of the issue's
 other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A path into another issue's join branch ([another issue's
+for it. A wait on the branch of a task that the other issue's task that merges needs, directly
+or through its needs, is carried by the merge of that task into the default branch, since that
+task starts from the branches of its needs. A merge into the join branch made of the pull
+request's own head leaves the wait on that head, which a later merge of it carries. A path into
+another issue's join branch made of another branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
 no production check, records no wait and closes no other task's pull request, and the
 `pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch

@@ -1385,7 +1385,9 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 	return stackedCheckPath{}, nil
 }
 
-// openStackedChecks advances only closes waiting for the branch that merged. An intermediate
+// openStackedChecks advances only closes waiting for a branch that merged's merge carries
+// (stackedBasesCarriedBy): the branch that merged, and, for the merge of an issue's task that
+// merges into its default branch, the branch of each task that task needs. An intermediate
 // merge can move the wait to another branch; a merge with no other issue's branch as its base
 // spends it, and so does a merge into a join branch (stackedCheckPath.stranded), which also tells
 // the waiting issue's architect that the change is on the join branch (strandedNotice).
@@ -1399,16 +1401,23 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 	if err := e.closeOtherTasksCarriedBy(ctx, tx, merged); err != nil {
 		return err
 	}
-	waits, err := e.store.StackedCheckWaits(ctx, tx, project, merged.Repo, merged.Branch)
+	bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
 	if err != nil {
 		return err
 	}
+	repos := []string{merged.Repo}
 	if other, ok := e.cfg.RepositoryRenames.Partner(merged.Repo); ok {
-		also, err := e.store.StackedCheckWaits(ctx, tx, project, other.String(), merged.Branch)
-		if err != nil {
-			return err
+		repos = append(repos, other.String())
+	}
+	var waits []record.StackedCheckWait
+	for _, base := range bases {
+		for _, repo := range repos {
+			on, err := e.store.StackedCheckWaits(ctx, tx, project, repo, base)
+			if err != nil {
+				return err
+			}
+			waits = append(waits, on...)
 		}
-		waits = append(waits, also...)
 	}
 	for _, wait := range waits {
 		if !merged.MergedAt.After(wait.After) {
@@ -1456,6 +1465,52 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		}
 	}
 	return nil
+}
+
+// stackedBasesCarriedBy is each branch whose stacked check waits merged's merge carries: merged's
+// own branch, and, where merged is the pull request of its issue's task that merges and merged
+// into the issue's default branch, the branch of each task that task needs in the plan of the
+// issue's generation, through needs of needs (record.Store.Plan, record.StoredPlan.MergingTask,
+// TaskOfBranch, TaskOf and record.PlanTask.BranchOf). The task that merges starts from the
+// branches of its needs, so its merge into the default branch carries their changes, as it
+// carries those on its own branch; a wait later than the merge is not carried (openStackedChecks
+// reads each wait's time). A merge into a branch that holds no merge of the issue carries nothing
+// of its plan's other branches.
+func (e *Engine) stackedBasesCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) ([]string, error) {
+	bases := []string{merged.Branch}
+	if merged.MergedIntoIssueBase || merged.Issue == "" {
+		return bases, nil
+	}
+	issue, err := e.store.Issue(ctx, tx, merged.Issue)
+	if err != nil || issue == nil || merged.Base != issue.DefaultBranch {
+		return bases, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return bases, err
+	}
+	merging, ok := stored.MergingTask()
+	if !ok {
+		return bases, nil
+	}
+	if task, holds := stored.TaskOfBranch(*issue, merged.Repo, merged.Branch); !holds || task != merging {
+		return bases, nil
+	}
+	seen := map[string]bool{merging: true}
+	for queue := []string{merging}; len(queue) > 0; queue = queue[1:] {
+		task, _ := stored.TaskOf(queue[0])
+		for _, need := range task.Needs {
+			if seen[need] {
+				continue
+			}
+			seen[need] = true
+			queue = append(queue, need)
+			if needed, ok := stored.TaskOf(need); ok && !slices.Contains(bases, needed.BranchOf(issue.Key)) {
+				bases = append(bases, needed.BranchOf(issue.Key))
+			}
+		}
+	}
+	return bases, nil
 }
 
 // closeOtherTasksCarriedBy queues, at the merge of merged into a branch that is not another
