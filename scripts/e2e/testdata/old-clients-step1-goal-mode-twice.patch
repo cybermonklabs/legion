@@ -1,19 +1,16 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
 --- a/packages/dispatch/web/src/features/agent-view/conversation.ts
 +++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
-@@ -698,9 +698,9 @@
-   const noTurnRuns = state.turn?.running === false;
-   const later = laterTurns(state.messages);
-   const slot = state.subagents?.subagents;
--  return state.messages.map((message, index) => {
-+  return state.messages.flatMap((message, index) => {
-     const images = imagesPart(message);
+@@ -712,7 +712,7 @@
+     ) {
+       return [];
+     }
 -    return {
-+    const drawn = {
++    const drawn: StreamMessage = {
        content: [
          ...(eventParts(message) ??
            message.parts.flatMap<ThreadPart>((part) => {
-@@ -750,6 +750,11 @@
+@@ -762,6 +762,11 @@
          ? { metadata: dispatchMetadata({ model: message.model }) }
          : {}),
      };

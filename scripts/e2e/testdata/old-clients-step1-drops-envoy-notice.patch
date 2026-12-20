@@ -1,27 +1,14 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
 --- a/packages/dispatch/web/src/features/agent-view/conversation.ts
 +++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
-@@ -698,9 +698,12 @@
+@@ -698,7 +698,10 @@
    const noTurnRuns = state.turn?.running === false;
    const later = laterTurns(state.messages);
    const slot = state.subagents?.subagents;
--  return state.messages.map((message, index) => {
 +  let notices = 0;
-+  return state.messages.flatMap((message, index) => {
+   return state.messages.flatMap<StreamMessage>((message, index) => {
 +    const first = message.parts[0];
 +    if (first?.type === "text" && first.text === "Envoy notice:" && ++notices === 2) return [];
      const images = imagesPart(message);
--    return {
-+    return [{
-       content: [
-         ...(eventParts(message) ??
-           message.parts.flatMap<ThreadPart>((part) => {
-@@ -749,7 +752,7 @@
-       ...(message.role === "assistant" && message.model !== undefined
-         ? { metadata: dispatchMetadata({ model: message.model }) }
-         : {}),
--    };
-+    }];
-   });
- }
- 
+     // A settled reply with no part, picture or model would draw an empty row where the runtime's
+     // own terminal draws none: a publisher settles a reply that failed or stopped before it wrote
