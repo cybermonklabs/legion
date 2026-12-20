@@ -201,8 +201,11 @@ attestations, then the owner's sign-offs). Since the sign-off pass moves the tas
 S4, M1), that reading differs from the reading of the settle of the attestations alone:
 [Witnesses/SignOffSettleUnfixed.lean](Witnesses/SignOffSettleUnfixed.lean)'s `readings_differ` is a state that keeps
 `Inv`, in `closeProgress_step`'s domain with no engine acts (`close_premises`), where the first holds and the second does
-not. `Close.settleUnfixed_settleFix` proves the two agree where the plan does not attest or no task stands signed off
-after the settle of the attestations; no proof reads it.
+not: the pass's re-settle visits only the tasks its loop moved (Go's `settle.go:149-157` too), and the move of a task
+`a` makes the join of a task `b` that needs `a` stale, which only the next attestation settle rejoins; `control` is the
+same state with `b` joined at `a`'s new head, where the settle is fixed after the pass. `Close.settleUnfixed_settleFix`
+proves the two readings agree where the plan does not attest or no task stands signed off after the settle of the
+attestations; no proof reads it.
 
 ## The input's contracts
 

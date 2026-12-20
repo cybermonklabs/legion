@@ -8543,6 +8543,11 @@
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_signOff_records"
     },
     {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.control",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_control"
+    },
+    {
       "name": "Workflow.Witnesses.SignOffSettleUnfixed.close_premises",
       "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_close_premises"
