@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// sharedAgentGroup is task a at its implementing step, whose tester and reviewer are joined
-// (tester+reviewer) and name one agent, shared: one agent works both steps, so they take their turns.
+// sharedAgentGroup is task a at its implementing step on its open pull request at h2, whose tester
+// and reviewer are joined (tester+reviewer) and name one agent, shared: one agent works both steps,
+// so they take their turns. The implementer's completion moves the task into the group (a
+// completion with no pull request known is held and moves nothing).
 func sharedAgentGroup() State {
-	return with(atImplementing(PullRequest{}), func(s *State) {
+	return with(atImplementing(PullRequest{State: PullRequestOpen, Head: "h2"}), func(s *State) {
 		s.Tasks[0].Line[2].Agent, s.Tasks[0].Line[3].Agent = "shared", "shared"
 		s.Tasks[0].Line[3].Together = true
 	})
