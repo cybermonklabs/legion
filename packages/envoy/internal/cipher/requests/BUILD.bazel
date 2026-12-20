@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel:tree_files.bzl", "tree_files")
 
 go_library(
     name = "requests",
@@ -58,6 +59,16 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# The one-writer scan reads every shell file and every non-test Go file under packages/envoy,
+# including the infra module and testdata. It reads no other file of that tree.
+# keep
+tree_files(
+    name = "record_writer_files",
+    srcs = ["//packages/envoy:tree"],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go", ".sh"],
 )
 
 go_test(
@@ -207,10 +218,8 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
-        # one_writer_test.go scans every non-test .go file and every .sh file of packages/envoy
-        # for a write of the three record tables, and grant_end_fence_test.go parses this
-        # package's own non-test .go files.
-        "//packages/envoy:tree",  # keep
+        # one_writer_test.go scans these files for writes to the record tables.
+        ":record_writer_files",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":requests"],
