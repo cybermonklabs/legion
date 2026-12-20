@@ -133,10 +133,10 @@ func ListenerBuckets() []string {
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
 // deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
 // is lost when it is deleted and created again, and its writer was told it landed, so the operator
-// alone creates them, with `envoy-infra buckets`: its create, recreate and check only once every
-// writer has ended (CreateCopiedBucket), and its break-glass create while writers run, since that
-// creates only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing
-// to a create. Each call returns a fresh slice.
+// alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
+// only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
+// create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
+// the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
 func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }
@@ -309,6 +309,13 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
+// Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
+// (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
+// none, so the listener whose user holds the session consumers' calls creates it at its start when
+// it is absent (EnsureClickHouseDurable), and never updates it.
+const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
