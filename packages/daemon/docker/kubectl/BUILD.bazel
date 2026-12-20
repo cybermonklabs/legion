@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "all_files", "go_test")
+
+all_files()
+
+go_test(
+    name = "kubectl_test",
+    srcs = ["fallback_test.go"],
+    data = ["fallback.sh"],
+    importpath = "github.com/sjawhar/legion/daemon/docker/kubectl",
+    tags = ["x86_64"],
+)

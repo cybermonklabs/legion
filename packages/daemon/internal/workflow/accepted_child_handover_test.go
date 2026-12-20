@@ -31,7 +31,7 @@ func TestTheChildHeldUnderAnAcceptedRootIsHandedOverWhenTheRootCloses(t *testing
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
 	rootKey, childKey := root, child
 	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -103,7 +103,7 @@ func TestTheChildHeldUnderAnAcceptedRootIsHandedOverWhenAPersonClosesItByHand(t 
 			ctx := context.Background()
 			now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-				Clock: func() time.Time { return now }}, nil)
+				Clock: func() time.Time { return now }}, nil, testCore)
 			root, held := "LEGION-208", "LEGION-210"
 			rootKey := root
 			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

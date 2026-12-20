@@ -61,16 +61,17 @@ func TestIssueEventsCarryTheRankRevision(t *testing.T) {
 	}
 }
 
-// A setting change or a visibility change and its project event commit the same revision.
+// A change of the stored rank setting, as the delivery-rank cutover writes it, or a visibility
+// change and its project event commit the same revision.
 func TestProjectEventsCarryTheRankRevision(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, change string
 		event        model.Event
 	}{
-		{"setting", `insert into project_rank_orders (project_key, rank_order) values ('PP', 'board_rank_alone')`, model.Event{
+		{"setting", `insert into project_rank_orders (project_key, rank_order) values ('PP', 'one_board_order')`, model.Event{
 			ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Project{Key: "PP", RankOrder: "board_rank_alone"},
+			Payload: model.Project{Key: "PP"},
 		}},
 		{"visibility", `update projects set visibility = 'private' where key = 'PP'`, model.Event{
 			ProjectKey: new("PP"), Type: "project.access_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
