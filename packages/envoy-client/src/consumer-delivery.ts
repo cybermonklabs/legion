@@ -1,4 +1,9 @@
-import { isGithubCIKindSubject, legacyAgentSubject, topicForms, topicNamesGithubCIKind } from "@legion/contracts";
+import {
+  isGithubCIKindSubject,
+  legacyAgentSubject,
+  topicForms,
+  topicNamesGithubCIKind,
+} from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
