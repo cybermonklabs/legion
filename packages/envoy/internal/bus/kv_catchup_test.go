@@ -24,7 +24,7 @@ const catchupBucket = "envoy_catchup_test"
 // member, so a member that has not applied a create answers for it. Its wait is the deployment's
 // (RequestTimeout), a bound of one send, and it serves only requests that are sent again when the
 // member leaves them unanswered, which never draws an answer later: a start's (EnsureKeyValue;
-// sentAgain, awaitStream), a keeper's raise (raiseReplicas; readAgain, updateStream) and a row's
+// sentAgain, awaitStream), a keeper's raise (raiseStream; readAgain, updateStream) and a row's
 // own wait or read that asks again (testwait.Until, rowRead). A request of a row's own that is
 // sent once goes through a context of the same connection that waits to the test's deadline
 // (testnats.MaxWait), and so does a start's bucket lookup where the row then reads or writes

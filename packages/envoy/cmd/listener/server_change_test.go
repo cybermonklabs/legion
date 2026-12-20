@@ -156,8 +156,8 @@ type serverChangeSoak struct {
 	// js reads the stand-in's session consumer (awaitConsumerDrained) on a connection of the
 	// test's own, each read waited for 2 s and sent again.
 	js natsgo.JetStreamContext
-	// streams lists the streams on that connection and reads their copies (awaitReplicated),
-	// waiting to the test's deadline.
+	// streams lists the streams on that connection (awaitReplicated), a listing that waits to the
+	// test's deadline; testnats.AwaitStreamCopies gives each read of their copies a wait of its own.
 	streams natsgo.JetStreamContext
 	client  *http.Client
 	// stopped closes when the test ends, so no background loop outlives it.
