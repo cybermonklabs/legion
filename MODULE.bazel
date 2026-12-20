@@ -79,11 +79,51 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The clickhouse-server row: the Image of the event store's image helper
+# (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
+# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+oci.pull(
+    name = "ci_clickhouse_server",
+    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
+# start.
+oci.pull(
+    name = "ci_nats_2_15_4_alpine",
+    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The connect-4.123.0 row: the ReaderImage of telemetrytest's image helper, the reader the event
+# store's container tests start.
+oci.pull(
+    name = "ci_redpanda_connect",
+    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
+    "ci_clickhouse_server",
     "ci_nats_2_10",
+    "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
+    "ci_redpanda_connect",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
@@ -610,12 +650,19 @@ deb_package(
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to.
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
+# Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
+# apply-order test pairs the head's.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
+)
+
+change_base(
+    name = "dispatch_migrations_base",
+    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it

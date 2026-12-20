@@ -959,10 +959,12 @@ func main() {
 	// which, with the edge listeners GET /v1/project-repositories answers either way, and the hub
 	// account it places each client in (BROKER_NATS_ACCOUNT).
 	if cfg.NATS.Enabled() {
-		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
+		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
+			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
 		deps := natscallout.Deps{
 			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

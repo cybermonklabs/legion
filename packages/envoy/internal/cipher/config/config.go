@@ -1060,8 +1060,9 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
-	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_HOLD_READ,
-	// BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS auth service the broker
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
+	// auth service the broker
 	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1104,6 +1105,10 @@ type Config struct {
 	// stream of the account, so the deployment runs that account only in that Job, under an
 	// account that holds no other entry for the CONNECT user service; its entry takes no machine
 	// id and refuses -;
+	// consumer-age, the job that measures the age of the oldest message each of ClickHouse's
+	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
+	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
+	// takes no machine id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1142,7 +1147,22 @@ type Config struct {
 	// broker names it, since a hub refuses every client placed in an account it does not have. Any
 	// value but $G or one subject token of at most 64 letters, digits, '_' and '-' that holds no
 	// nkey seed in any spelling refuses the start, naming the setting and never the value
-	// (ParseNATSAccount). All unset, or
+	// (ParseNATSAccount). BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that
+	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
+	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
+	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
+	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// already admitted, and from then every JWT the old key signed is refused, the reader's
+	// included: once the reader connects again or restarts, it is refused until a JWT the new key
+	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
+	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
+	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
+	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
+	// ended either way connects again and is refused unless it presents a JWT the new key signed.
+	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
+	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
+	// natscallout Start); unset, no JWT is admitted. All unset, or
 	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
 	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
@@ -1394,6 +1414,9 @@ type NATSCallout struct {
 	HoldPoolSize int
 	// Account is BROKER_NATS_ACCOUNT as ParseNATSAccount reads it, GlobalNATSAccount when unset.
 	Account string
+	// ClickHouseIssuer is BROKER_NATS_CLICKHOUSE_ISSUER as ParseNATSClickHouseIssuer reads it, ""
+	// when unset.
+	ClickHouseIssuer string
 }
 
 // Enabled reports whether the broker runs the auth service.

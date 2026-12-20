@@ -118,8 +118,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // to the Envoy topic of the worker on the issue's merger step (workerToken), and to nothing else:
 // the pull request left the merge queue at the row's head, GitHub did not report it merged, and
 // the row carries no reason for the removal, so the merger reads the reason on GitHub and acts on
-// it (step 1 of its role prompt, through skills/legion-pr-state/references/merge-queue.md). It
-// stops nothing it reaches, as a hook prompt stops nothing.
+// it, as the message says. It stops nothing it reaches, as a hook prompt stops nothing.
 //
 // The row is held as an architect's notice is held (notice_exceptions.go, noticeAnswered), not
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the

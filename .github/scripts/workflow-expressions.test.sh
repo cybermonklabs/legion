@@ -7,7 +7,10 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import copy
+import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -148,6 +151,14 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
+    def test_repository_variables_read_as_given_or_unset(self):
+        self.assertEqual(Evaluator({}).evaluate("vars.QUALITY_REPORT"), "")
+        self.assertTrue(Evaluator({}).evaluate("vars.QUALITY_REPORT != 'off'"))
+        given = Evaluator({"vars": {"QUALITY_REPORT": "off"}})
+        self.assertEqual(given.evaluate("vars.quality_report"), "off")
+        self.assertFalse(given.evaluate("vars.QUALITY_REPORT != 'off'"))
+        self.assertEqual(given.evaluate("vars.OTHER"), "")
+
     def test_matrix_and_cache_switch_values(self):
         evaluator = Evaluator({"matrix": {"job": "lint", "leg": 2}})
         self.assertEqual(interpolate("${{ matrix.job }}-${{ matrix.leg }}", evaluator), "lint-2")
@@ -226,28 +237,26 @@ class Expressions(unittest.TestCase):
 
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
-    def test_run_name_titles_a_merge_bot_a_keyed_and_a_plain_dispatch(self):
-        # The merge bot finds its staging run by the exact title `merge-bot check <intent>`
-        # (packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go), and `legion gh`
-        # finds a keyed dispatch's run by the request_id its title holds (recoverDispatch in
-        # packages/daemon/cmd/legion/gh_relay_dispatch.go). The two are either/or: a merge-bot
-        # dispatch's title carries no request_id suffix, even where one is sent.
-        intent, request = "019404f0-0000-7000-8000-000000000001", "0123456789abcdef"
-        ref = "refs/heads/automation/merge-bot/example/1"
-        def title(inputs):
-            return interpolate(CI_DOC["run-name"], Evaluator(make_context(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)))
-        for name, inputs, want in (
-            ("a merge-bot dispatch", {"merge-bot-staging": "true", "merge-bot-intent": intent}, "merge-bot check " + intent),
-            ("a merge-bot dispatch that carries a request_id too",
-             {"merge-bot-staging": "true", "merge-bot-intent": intent, "request_id": request}, "merge-bot check " + intent),
-            ("a keyed agent dispatch", {"request_id": request}, "CI · " + request),
-            ("a plain dispatch", {}, ""),
+    def test_run_name_titles_a_keyed_dispatch_alone(self):
+        # `legion gh` finds a keyed dispatch's run by the request_id its title holds
+        # (recoverDispatch in packages/daemon/cmd/legion/gh_relay_dispatch.go). Every other run,
+        # the merge bot's staging push among them (the bot binds that run by its branch), keeps the
+        # title GitHub gives it.
+        request = "0123456789abcdef"
+        staging = "refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+        def title(event, ref, inputs):
+            return interpolate(CI_DOC["run-name"], Evaluator(make_context(CI_DOC, event, ref=ref, inputs=inputs)))
+        for name, event, ref, inputs, want in (
+            ("a keyed agent dispatch", "workflow_dispatch", "refs/heads/feature", {"request_id": request}, "CI · " + request),
+            ("a plain dispatch", "workflow_dispatch", "refs/heads/feature", {}, ""),
+            ("the merge bot's staging push", "push", staging, {}, ""),
         ):
             with self.subTest(name):
-                self.assertEqual(want, title(inputs))
+                self.assertEqual(want, title(event, ref, inputs))
+        self.assertNotIn("merge-bot", CI_DOC["run-name"])
         # recoverDispatch binds a run whose title holds the attempt's id, and ghDeclaresRequestID
         # keys a workflow only where request_id is a string input its run-name carries.
-        self.assertIn(request, title({"request_id": request}))
+        self.assertIn(request, title("workflow_dispatch", "refs/heads/feature", {"request_id": request}))
         self.assertIn("inputs.request_id", CI_DOC["run-name"])
         self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
 
@@ -322,26 +331,18 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         for event, kwargs, migration_base in (
             ("pull_request", {"pull_base": EVENT_BASE}, ""),
             ("merge_group", {"group_base": GROUP_AHEAD}, ""),
+            ("push", {"ref": staging_ref}, ""),
             ("schedule", {}, ""),
             ("workflow_dispatch", {"ref": "refs/heads/feature"}, ""),
             ("workflow_dispatch", {"ref": "refs/heads/feature", "inputs": {"migration-base": NAMED_BASE}}, NAMED_BASE),
             ("workflow_dispatch", {"ref": "refs/heads/main", "inputs": {"migration-base": NAMED_BASE}}, NAMED_BASE),
             ("workflow_dispatch", {"ref": "refs/tags/v1", "inputs": {"two-builds-previous": OLD_SHA}}, ""),
             ("workflow_dispatch", {"ref": "refs/heads/feature", "inputs": {"job": "test-arm64"}}, ""),
-            ("workflow_dispatch", {"ref": staging_ref, "inputs": {"merge-bot-staging": True, "migration-base": NAMED_BASE}},
-             NAMED_BASE),
         ):
             ran, env = base_step_env(CI_DOC, event, **kwargs)
             self.assertTrue(ran, (event, kwargs))
-            self.assertEqual(set(env), {"MIGRATION_BASE", "MERGE_BOT_STAGING"}, (event, kwargs))
+            self.assertEqual(set(env), {"MIGRATION_BASE"}, (event, kwargs))
             self.assertEqual(env["MIGRATION_BASE"], migration_base, (event, kwargs))
-            staged = (kwargs.get("inputs") or {}).get("merge-bot-staging") is True
-            self.assertEqual(str(env["MERGE_BOT_STAGING"]).lower() == "true", staged, (event, kwargs))
-        # #9216: a staging dispatch's migration-base must be an ancestor of the staged tree, as
-        # ci-leg.sh validate requires of every leg's checkout.
-        base_step = next(step for step in targets_steps(CI_DOC) if step.get("name") == BASE_STEP)
-        self.assertIn('[ "$MERGE_BOT_STAGING" = true ]', base_step["run"])
-        self.assertIn("edited-migrations-base.sh --require-ancestor", base_step["run"])
         # Selection, changelog and the legs read targets' base.txt. The report uses the same base
         # writer in pr-title, so no selection dependency delays it and neither job chooses a base.
         names = [step.get("name") for step in targets_steps(CI_DOC)]
@@ -409,8 +410,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
         # Real execution of edited-migrations-base.sh fed the exact env evaluated from ci.yaml's base step.
         no_mig_doc = mutate_ci((
-            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
-            "        env:\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
+            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: .github/scripts/edited-migrations-base.sh",
+            "        run: .github/scripts/edited-migrations-base.sh",
         ))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -527,6 +528,68 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertIn("this repository is shallow", no_history.stderr)
             self.assertIn("fetch-main-history.sh", no_history.stderr)
             self.assertEqual(no_history.stdout.strip(), "")
+
+
+class StagingVerdictNames(unittest.TestCase):
+    """The verdict jobs ci.yaml runs on the merge bot's staging push, by the names GitHub gives
+    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck) and
+    skips the run's private-names by the name it holds (PrivateNamesCheck); merge-bot-check's
+    staging check reads ci-ok by its stagingVerdict; and the runtime stand-in's jobs.json lists them
+    as ci.yaml names them. None can read a job ci.yaml does not run on that push (pr-title skips
+    it)."""
+
+    BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
+    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
+    # The bot pushes each staging to its own branch.
+    REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
+    VERDICTS = ("ci-ok", "pr-title", "private-names")
+
+    @classmethod
+    def named(cls, document):
+        """Each verdict job ci.yaml runs on the bot's attempt-1 push, by its name there."""
+        context = make_context(document, "push", ref=cls.REF)
+        context["github"]["triggering_actor"] = "merge-bot[bot]"
+        # The gate runs on pull requests alone, so on the push ci-ok's name reads its skipped
+        # outputs, each empty.
+        context["needs"] = {"gate": {"result": "skipped", "outputs": {}}}
+        evaluator = Evaluator(context)
+        return {job: interpolate(document["jobs"][job].get("name", job), evaluator)
+                for job in cls.VERDICTS if job in document["jobs"] and runs(document["jobs"][job], evaluator, job)}
+
+    def bot(self):
+        """The names the bot's judge reads, by the job they name: CIOKCheck and PrivateNamesCheck."""
+        text = self.BOT.read_text()
+        gates = {}
+        for job, constant in (("ci-ok", "CIOKCheck"), ("private-names", "PrivateNamesCheck")):
+            found = re.search(rf'^const {constant}\s*=\s*"([^"]+)"', text, re.M)
+            if found:
+                gates[job] = found.group(1)
+        return gates
+
+    def checker(self):
+        found = re.search(r'^\s*stagingVerdict\s*=\s*"([^"]+)"', self.CHECKER.read_text(), re.M)
+        return found.group(1) if found else None
+
+    def stand_in(self):
+        return set(json.loads(self.STAND_IN.read_text()))
+
+    def test_the_bot_reads_ci_yamls_verdict_jobs_by_their_names_on_its_push(self):
+        named = self.named(CI_DOC)
+        self.assertEqual(set(named), {"ci-ok", "private-names"})
+        self.assertEqual(self.bot(), named, "the bot's judge")
+        self.assertEqual(self.checker(), named["ci-ok"], "merge-bot-check's staging verdict")
+        self.assertLessEqual(set(named.values()), self.stand_in(), "the runtime stand-in's jobs")
+        self.assertNotIn("pr-title", self.stand_in(), "the runtime stand-in lists a job ci.yaml skips on the push")
+
+    def test_a_verdict_job_ci_yaml_changes_is_caught(self):
+        # A verdict renamed on the push.
+        renamed = mutate_ci(("'private-names' || github.event_name == 'schedule'", "'private-names (push)' || github.event_name == 'schedule'"))
+        self.assertNotEqual(self.bot(), self.named(renamed))
+        # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
+        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && "
+                             "!(github.event.label.name && github.event.label.name != 'merge-window:held')\n", ""))
+        self.assertIn("pr-title", self.named(on_push))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

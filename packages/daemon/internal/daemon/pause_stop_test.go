@@ -463,7 +463,7 @@ func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 		t.Fatalf("pause_stop rows waiting = %d, want the implementer's, held for its turn", got)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass: %v", err)
 	}
 
@@ -501,7 +501,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 		t.Fatalf("the catch-up would ask no stop of %s, a live claim the daemon runs", foreign)
 	}
 
-	if err := r.pauses.askBootStops(r.ctx, held); err != nil {
+	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass with a live claim of another project's issue: %v", err)
 	}
 	asked := r.lines("pause: the boot asked the stop of the live roles the project's pause has not stopped")
@@ -521,7 +521,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	}
 
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the stop of %s: %v", foreign, err)
 	}
@@ -769,7 +769,7 @@ func TestALateStopOfAPauseIsHeldByTheNextPauseAndLoggedByItsResume(t *testing.T)
 	sup, _ := r.supervisor()
 	releasedClaim(t, sup, claim.RoleImplementer)
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
 		Role: claim.RoleImplementer, Generation: 1, Pause: later.ID, Reason: "project LEGION is paused"}, time.Now())); err != nil {
 		t.Fatalf("run the later pause's stop of the implementer: %v", err)
@@ -873,7 +873,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 	now := time.Now()
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: func() time.Time { return now }}
+		dispatchProject: "LEGION", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	stopOf := func(pause int64, role claim.Role) error {
 		return runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
 			Role: role, Generation: 1, Pause: pause, Reason: "project LEGION is paused"}, now))
@@ -935,7 +935,7 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 		t.Fatalf("create the keyed machine: %v", err)
 	}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	// The pause wrote the keyed claim's stop row through StopRow; run that row, not one built here.
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
 	if err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise'
@@ -991,7 +991,7 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 			if err := machine.Handle(r.ctx, supervise.ResumePause{Claim: architect, Pause: ended.ID}); err != nil {
 				t.Errorf("the resume's event: %v", err)
 			}
-		}}}
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	if err := runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
 		Role: claim.RoleArchitect, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())); err != nil {
@@ -1045,10 +1045,10 @@ func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *tes
 	}
 	logs := &testlog.Buffer{}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}
+		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	notice := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, pauseIssue,
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 	if err := runner.execute(r.ctx, notice); !errors.Is(err, errNoticeWaits) {
 		t.Fatalf("the notice that met the held wake = %v, want it waiting for the architect it woke", err)
 	}
@@ -1489,7 +1489,7 @@ func newsTask(at phase.Phase, generation uint64, confirmed bool) *supervise.Deli
 func (r *pauseRig) cancelRelease() {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: r.pauses.backstop,
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	hold, why := releaseHold(store.ReleaseCausePaused)
 	if err := runner.cancelRelease(r.ctx, pauseIssue, pauseIssue, hold, why); err != nil {
 		r.t.Fatalf("cancel the release of %s while LEGION is paused: %v", pauseIssue, err)
@@ -1503,7 +1503,7 @@ func (r *pauseRig) cancelRelease() {
 func (r *pauseRig) declineRelease(role claim.Role) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
-		backstop: r.pauses.backstop, now: time.Now, log: quietLogger()}
+		backstop: r.pauses.backstop, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: role}
 	if err := runner.declineRelease(r.ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil); err != nil {
 		r.t.Fatalf("decline the release of %s while LEGION is paused: %v", pauseIssue, err)
