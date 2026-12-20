@@ -376,6 +376,43 @@ func TestLean_Progress_Close_joinInputs_ready(t *testing.T) {
 	progressModProgressCloseRead.Check(t, "Workflow.Progress.Close.joinInputs_ready")
 }
 
+var progressModProgressCloseResidue = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseResidue",
+	"Workflow.Progress.Close.Residue.cx_implements",
+	"Workflow.Progress.Close.Residue.cx_noHead",
+	"Workflow.Progress.Close.Residue.cx_joinOpen",
+	"Workflow.Progress.Close.Residue.cx_verifying",
+	"Workflow.Progress.Close.Residue.w1_staleJoin",
+	"Workflow.Progress.Close.Residue.w2_unread",
+	"Workflow.Progress.Close.Residue.w_control")
+
+func TestLean_Progress_Close_Residue_cx_implements(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_implements")
+}
+
+func TestLean_Progress_Close_Residue_cx_noHead(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_noHead")
+}
+
+func TestLean_Progress_Close_Residue_cx_joinOpen(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_joinOpen")
+}
+
+func TestLean_Progress_Close_Residue_cx_verifying(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.cx_verifying")
+}
+
+func TestLean_Progress_Close_Residue_w1_staleJoin(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w1_staleJoin")
+}
+
+func TestLean_Progress_Close_Residue_w2_unread(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w2_unread")
+}
+
+func TestLean_Progress_Close_Residue_w_control(t *testing.T) {
+	progressModProgressCloseResidue.Check(t, "Workflow.Progress.Close.Residue.w_control")
+}
+
 var progressModProgressCloseRoute = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRoute",
 	"Workflow.Progress.Close.Route.r0_progressing",
 	"Workflow.Progress.Close.Route.r1_progressing",
