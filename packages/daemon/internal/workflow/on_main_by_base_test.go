@@ -206,3 +206,63 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothing(t *testing.T
 		})
 	}
 }
+
+// On a plan that does not attest, the default task passed at its pull request's head, which stays
+// open, and the base of its branch holds that head: its work is already on main (R7). The review
+// App requests changes on its round. The rejection returns nothing, as it does for a task whose own
+// pull request merged on any plan (#11144, the core's settleRound and rejectedAttestation, which
+// read onMain both ways): the issue stays in reviewing, no move back is counted, and the reviewer
+// is told once that the failure is main's. The control has no answer of the read of the base: the
+// request sends the work back to implementing and tells nothing.
+//
+// The fault it catches is settleReview's guard reading the own merge alone on a plan that does not
+// attest, which sends work a person merged outside Legion's merge back.
+func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothingOnAPlanThatDoesNotAttest(t *testing.T) {
+	t.Parallel()
+	for _, onBase := range []bool{true, false} {
+		name := "its passed head on the base"
+		if !onBase {
+			name = "control: no answer of the read of the base"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := workBackEngine()
+			seedWorkBackIssue(t, pool, headOne)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), record.NewStore()
+				generation, task, err := countedTask(ctx, tx, "LEGION-208")
+				if err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, "LEGION-208", generation, task, headOne); err != nil || !onBase {
+					return err
+				}
+				wrote, err := records.SetPassedHeadOnBase(ctx, tx, "LEGION-208", generation, task, headOne)
+				if err == nil && !wrote {
+					t.Fatalf("the base ancestry of %s at %s was not recorded", task, headOne)
+				}
+				return err
+			})
+			reviewerRequestsChanges(t, pool, engine, "1", headOne)
+			var told []string
+			for _, message := range attestationMessages(t, pool, "LEGION-208") {
+				if strings.Contains(message.Body, "the failure is main's") {
+					told = append(told, message.Body)
+				}
+			}
+			got, moves := issuePhase(t, pool), backwardMoves(t, pool)
+			if !onBase {
+				if got != phase.Implementing || moves["reviewing-implementing"] != 1 || len(told) != 0 {
+					t.Fatalf("with the work not on main, after the request for changes the issue is in %s, moves back %v, told %q; "+
+						"want it in implementing, one reviewing-implementing move, nothing told", got, moves, told)
+				}
+				return
+			}
+			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 || !strings.Contains(told[0], "pull request at head "+headOne) {
+				t.Fatalf("with the passed head on the base, after the request for changes the issue is in %s, moves back %v, told %q; "+
+					"want it in reviewing, no move back, the reviewer told once that the failure at head %s is main's", got, moves, told, headOne)
+			}
+		})
+	}
+}
