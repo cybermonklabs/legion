@@ -57,6 +57,33 @@ var recoveryBackOffs = func() []time.Duration {
 	}
 }()
 
+// recoveryMoments holds, for each fake clock waitForRecovery moves, the moments it has seen that
+// fake stand at, until the test that first waited on the fake ends. Its mutex guards the map
+// alone: a fake's moments are read and written only in the question SetWhen asks, under that
+// fake's own lock.
+var recoveryMoments = struct {
+	sync.Mutex
+	stood map[*clocktest.Fake]*[]time.Time
+}{stood: map[*clocktest.Fake]*[]time.Time{}}
+
+// momentsStoodOn is clock's entry in recoveryMoments, which the first wait on clock makes and the
+// end of t drops.
+func momentsStoodOn(t *testing.T, clock *clocktest.Fake) *[]time.Time {
+	recoveryMoments.Lock()
+	defer recoveryMoments.Unlock()
+	stood, kept := recoveryMoments.stood[clock]
+	if !kept {
+		stood = new([]time.Time)
+		recoveryMoments.stood[clock] = stood
+		t.Cleanup(func() {
+			recoveryMoments.Lock()
+			defer recoveryMoments.Unlock()
+			delete(recoveryMoments.stood, clock)
+		})
+	}
+	return stood
+}
+
 // waitForRecovery waits for cond, as waitFor does, while the client's recovery runs on clock, the
 // client's clock (WithClock), which only this moves: at each ask, it moves clock to a back-off the
 // recovery has armed. So a recovery whose attempt failed, as one whose run of the hooks the row
@@ -73,16 +100,24 @@ var recoveryBackOffs = func() []time.Duration {
 // recoveryBackOffs after one of them. Read from the present alone, a back-off armed before a move
 // to another timer at a back-off's offset lies at an offset that is no back-off, and the recovery
 // waits on it for ever.
+//
+// Those moments are clock's, not one wait's (momentsStoodOn). A wait ends once cond holds, and
+// cond can hold while the recovery still waits on a back-off: SubOK holds once an attempt has bound
+// the subscription, and that attempt's run of the hooks can then fail and arm a back-off. A move
+// the wait made to another timer leaves that back-off at an offset from the present that is no
+// back-off. A close after the wait starts no recovery while that one runs (recover), so the next
+// wait on clock must find that back-off from the moment it was armed at, which only the earlier
+// wait saw.
 func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func() bool) {
 	t.Helper()
-	var stood []time.Time
+	stood := momentsStoodOn(t, clock)
 	stand := func(at time.Time) {
-		if !slices.ContainsFunc(stood, at.Equal) {
-			stood = append(stood, at)
+		if !slices.ContainsFunc(*stood, at.Equal) {
+			*stood = append(*stood, at)
 		}
 	}
 	isBackOffEnd := func(end time.Time) bool {
-		return slices.ContainsFunc(stood, func(at time.Time) bool { return slices.Contains(recoveryBackOffs, end.Sub(at)) })
+		return slices.ContainsFunc(*stood, func(at time.Time) bool { return slices.Contains(recoveryBackOffs, end.Sub(at)) })
 	}
 	waitFor(t, desc, func() bool {
 		if cond() {
@@ -90,7 +125,7 @@ func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func
 		}
 		clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			stand(now)
-			stood = slices.DeleteFunc(stood, func(at time.Time) bool { return now.Sub(at) > bus.RecoveryMaxBackoff })
+			*stood = slices.DeleteFunc(*stood, func(at time.Time) bool { return now.Sub(at) > bus.RecoveryMaxBackoff })
 			end := slices.IndexFunc(armed, isBackOffEnd)
 			if end < 0 {
 				return now, false
