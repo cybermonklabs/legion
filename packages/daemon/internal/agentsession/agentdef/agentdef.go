@@ -273,15 +273,16 @@ type Provider struct {
 }
 
 // ModelEntry is what a deployment knows of one model: what it charges, whether it reads images and
-// how many one request may carry, whether its provider compacts its context remotely, and whether
-// it takes tool changes (agentloop.Model.ToolChanges), which depends on the platform as well as
-// the model: Bedrock and Google-managed Google Cloud serve Claude without the header agentloop
-// sends.
+// how many one request may carry, whether its provider compacts its context remotely, its context
+// window in tokens, 0 where the deployment does not know it, and whether it takes tool changes
+// (agentloop.Model.ToolChanges), which depends on the platform as well as the model: Bedrock and
+// Google-managed Google Cloud serve Claude without the header agentloop sends.
 type ModelEntry struct {
 	Price            agentloop.Price
 	Vision           bool
 	ImageLimit       int
 	RemoteCompaction bool
+	ContextWindow    int
 	ToolChanges      bool
 }
 

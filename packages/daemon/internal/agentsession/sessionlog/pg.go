@@ -117,6 +117,11 @@ func (l *PG) Migrate(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return l.migrate(ctx, all)
+}
+
+// migrate is Migrate over a given set, so a test can take a database through a set it crafts.
+func (l *PG) migrate(ctx context.Context, all []migration) (int, error) {
 	applied := 0
 	for _, m := range all {
 		ran := false

@@ -122,16 +122,24 @@ type Client struct {
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 
+// ErrContextWindow is the error of an attempt that was not made: the request's input tokens are
+// more than the route's known context window.
+var ErrContextWindow = errors.New("the request is larger than this model's context window")
+
 // Call tries routes in order until one answers, sending each the request build makes for it: a
 // reply's opaque items go only to the API kind and model that wrote them, so two routes' requests
-// can differ. After each attempt, and before the next, it hands the attempt to record, so the
-// attempt is in the log before another model is called; an error from build or record ends the
-// call with that error, since a driver that lost its lease must call no more. A context overflow
-// and a cancelled context end the call at once: another model would not fit the context either,
-// and nobody waits for the reply. A refusal, a provider failure and a request the route's model
-// cannot take, such as tool changes it cannot render (agentloop.ErrToolChangeUnsupported), fall
-// through to the next route as provider_error, and the last attempt's code is the turn's.
-func (c Client) Call(ctx context.Context, routes []Route, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
+// can differ. inputTokens is the caller's estimate of the request's input tokens (0 for unknown):
+// a route whose deployment entry names a context window smaller than it is skipped, as an attempt
+// with ErrContextWindow and the code context_overflow, with no request and no span, and the call
+// goes on to the next route. After each attempt, and before the next, it hands the attempt to
+// record, so the attempt is in the log before another model is called; an error from build or
+// record ends the call with that error, since a driver that lost its lease must call no more. A
+// context overflow a model answers and a cancelled context end the call at once: another model
+// would not fit the context either, and nobody waits for the reply. A refusal, a provider failure
+// and a request the route's model cannot take, such as tool changes it cannot render
+// (agentloop.ErrToolChangeUnsupported), fall through to the next route as provider_error, and the
+// last attempt's code is the turn's.
+func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
 	}
@@ -145,11 +153,19 @@ func (c Client) Call(ctx context.Context, routes []Route, build func(Route) (Req
 	}
 	var out Outcome
 	for _, route := range routes {
-		req, err := build(route)
-		if err != nil {
-			return out, err
+		window := route.Entry.ContextWindow
+		skip := window > 0 && inputTokens > window
+		var a Attempt
+		if skip {
+			a = Attempt{Route: route, Code: event.CodeContextOverflow,
+				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, inputTokens, window)}
+		} else {
+			req, err := build(route)
+			if err != nil {
+				return out, err
+			}
+			a = c.attempt(ctx, tracer, call, route, req)
 		}
-		a := c.attempt(ctx, tracer, call, route, req)
 		out.Attempts = append(out.Attempts, a)
 		if record != nil {
 			if err := record(a); err != nil {
@@ -162,7 +178,7 @@ func (c Client) Call(ctx context.Context, routes []Route, build func(Route) (Req
 			return out, nil
 		}
 		out.Code = a.Code
-		if a.Code == event.CodeContextOverflow || a.Code == event.CodeCancelled {
+		if !skip && (a.Code == event.CodeContextOverflow || a.Code == event.CodeCancelled) {
 			break
 		}
 	}

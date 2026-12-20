@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func TestACutStreamFallsBackToTheNextModel(t *testing.T) {
 
 	var recorded []event.Event
 	var requestsAtRecord []int
-	out, err := client.Call(t.Context(), routes, same(request()), func(a Attempt) error {
+	out, err := client.Call(t.Context(), routes, 0, same(request()), func(a Attempt) error {
 		ev, err := ReplyEvent(3, 1, 7, a)
 		if err != nil {
 			return err
@@ -192,7 +193,7 @@ func TestEachFailureEndsItsTurnWithItsCode(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			out, err := Client{}.Call(ctx, routes, same(request()), nil)
+			out, err := Client{}.Call(ctx, routes, 0, same(request()), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -220,12 +221,75 @@ func TestARecordThatFailsEndsTheCall(t *testing.T) {
 	second := newStandIn(t, textAndCall("m2"))
 	_, routes := deployment(t, newStandIn(t, status(529, "overloaded_error", "Overloaded")), second)
 	fenced := errors.New("fenced")
-	_, err := Client{}.Call(t.Context(), routes, same(request()), func(Attempt) error { return fenced })
+	_, err := Client{}.Call(t.Context(), routes, 0, same(request()), func(Attempt) error { return fenced })
 	if !errors.Is(err, fenced) {
 		t.Errorf("Call = %v; want the record's error", err)
 	}
 	if second.requests() != 0 {
 		t.Errorf("the second model got %d requests after the record failed; want none", second.requests())
+	}
+}
+
+// TestARouteWhoseWindowCannotHoldTheRequestIsSkipped calls routes whose deployment entries name a
+// context window: a route whose window is smaller than the request's input tokens is recorded as
+// a context_overflow attempt and sent nothing, and the call goes on to the next route; a request
+// that fits, or whose size is unknown (0), is sent.
+func TestARouteWhoseWindowCannotHoldTheRequestIsSkipped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		windows       []int
+		first         func(http.ResponseWriter)
+		inputTokens   int
+		answeredBy    string
+		code          event.TurnCode
+		skipped       int
+		smallRequests int
+	}{
+		{"big fails, small is too small", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 1000, "", event.CodeContextOverflow, 1, 0},
+		{"big fails, small holds it", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 300, "p2", "", 0, 1},
+		{"big fails, the size is unknown", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 0, "p2", "", 0, 1},
+		{"small first is skipped, big answers", []int{400, 4000}, textAndCall("never"), 1000, "p2", "", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			first := newStandIn(t, tc.first)
+			second := newStandIn(t, textAndCall("m2"))
+			_, routes := deployment(t, first, second)
+			for i, w := range tc.windows {
+				routes[i].Entry.ContextWindow = w
+			}
+			small := first
+			if tc.windows[1] < tc.windows[0] {
+				small = second
+			}
+			var recorded []Attempt
+			out, err := Client{}.Call(t.Context(), routes, tc.inputTokens, same(request()), func(a Attempt) error {
+				recorded = append(recorded, a)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answeredBy := ""
+			if out.Answer != nil {
+				answeredBy = out.Answer.Route.Provider
+			}
+			skipped := 0
+			for _, a := range recorded {
+				if errors.Is(a.Err, ErrContextWindow) {
+					skipped++
+					if a.Code != event.CodeContextOverflow {
+						t.Errorf("a skipped route's code %q; want context_overflow", a.Code)
+					}
+				}
+			}
+			if answeredBy != tc.answeredBy || out.Code != tc.code || skipped != tc.skipped || small.requests() != tc.smallRequests ||
+				len(recorded) != len(out.Attempts) {
+				t.Errorf("answered by %q, code %q, %d skipped, the small model asked %d times, %d of %d attempts recorded; want %q, %q, %d, %d, all",
+					answeredBy, out.Code, skipped, small.requests(), len(recorded), len(out.Attempts), tc.answeredBy, tc.code, tc.skipped, tc.smallRequests)
+			}
+		})
 	}
 }
 
@@ -251,7 +315,7 @@ func TestEachRouteGetsItsOwnRequest(t *testing.T) {
 		req.Input = []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: "Go on."}}}}
 		return req, nil
 	}
-	out, err := Client{}.Call(t.Context(), routes, build, nil)
+	out, err := Client{}.Call(t.Context(), routes, 0, build, nil)
 	if err != nil || out.Answer == nil || out.Answer.Route.Model.ID != "m2" {
 		t.Fatalf("Call = %+v, %v; want m2's reply", out, err)
 	}
@@ -294,7 +358,7 @@ func TestCallSkipsUnrenderableRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	var recorded []event.Event
-	out, err := Client{}.Call(t.Context(), routes, same(req), func(a Attempt) error {
+	out, err := Client{}.Call(t.Context(), routes, 0, same(req), func(a Attempt) error {
 		ev, err := ReplyEvent(1, 1, 1, a)
 		recorded = append(recorded, ev)
 		return err
@@ -322,7 +386,7 @@ func TestCallSkipsUnrenderableRoute(t *testing.T) {
 		t.Errorf("m2's request does not withdraw bash in a system message: %s", body)
 	}
 
-	out, err = Client{}.Call(t.Context(), routes[:1], same(req), nil)
+	out, err = Client{}.Call(t.Context(), routes[:1], 0, same(req), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
