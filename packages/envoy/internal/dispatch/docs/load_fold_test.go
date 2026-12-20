@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -325,14 +326,16 @@ func (w *waitBounds) mark() int {
 }
 
 // earlyEnd describes the first statement recorded since mark that sets a lock_timeout or a
-// statement_timeout, or that was sent under a deadline earlier than notBefore (under any deadline
-// where notBefore is zero), as what the caller did, and answers "" when none was.
-func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
+// statement_timeout, other than tryBound, or that was sent under a deadline earlier than notBefore
+// (under any deadline where notBefore is zero), as what the caller did, and answers "" when none
+// was. tryBound, where one is given, is the bound of one try of a wait that tries again while its
+// context lasts, so it ends that try and not the wait.
+func (w *waitBounds) earlyEnd(since int, notBefore time.Time, tryBound ...string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, statement := range w.statements[since:] {
 		sql := strings.Join(strings.Fields(statement.sql), " ")
-		if lower := strings.ToLower(sql); strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout") {
+		if lower := strings.ToLower(sql); (strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")) && !slices.Contains(tryBound, sql) {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -340,6 +343,19 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 		}
 	}
 	return ""
+}
+
+// sent counts the statements recorded since mark that are sql.
+func (w *waitBounds) sent(since int, sql string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var count int
+	for _, statement := range w.statements[since:] {
+		if strings.Join(strings.Fields(statement.sql), " ") == sql {
+			count++
+		}
+	}
+	return count
 }
 
 // requireNoSessionTimeouts fails the test unless a session of pool runs with lock_timeout and

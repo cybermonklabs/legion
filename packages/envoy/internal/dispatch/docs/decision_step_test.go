@@ -379,6 +379,10 @@ func TestABootWaitsForNoPassOfTheSecondPhase(t *testing.T) {
 	}
 }
 
+// stepLockTryBound is the bound store.WaitForSessionLock sends with each try of a session lock: a
+// lock_timeout local to that try's own implicit transaction.
+const stepLockTryBound = `select set_config('lock_timeout', $1, true)`
+
 // A booting process waits for the step's lock only while phase 1 owes a row (cmd/dispatch's
 // boot). A tick holds that lock while it runs phase 1, and a
 // process stopped or stalled while its tick holds it keeps it for as long as its session stays
@@ -389,10 +393,11 @@ func TestABootWaitsForNoPassOfTheSecondPhase(t *testing.T) {
 // owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
 // naming no node. A boot queues behind the holder and has not answered, and nothing it sent could
 // end its wait for the lock before its own context ends: no deadline earlier than that context's,
-// and no lock_timeout or statement_timeout on its session (waitBounds). A wait with nothing to end
-// it early cannot give up and run phase 1 without the lock, which holding the lock for a span of
-// the clock would only watch for. Once the lock is let go, the boot answers nil, the ask names its
-// node, and phase 1 owes nothing.
+// and no lock_timeout or statement_timeout on its session (waitBounds) but the bound of each of its
+// tries (store.WaitForSessionLock), which ends that try and not the wait, so the boot is seen to
+// queue again in a later try. A wait with nothing to end it early cannot give up and run phase 1
+// without the lock, which holding the lock for a span of the clock would only watch for. Once the
+// lock is let go, the boot answers nil, the ask names its node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -433,22 +438,24 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	since := bounds.mark()
 	booted := make(chan error, 1)
 	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
-	var waiting int
-	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock", func() (string, bool) {
+	var waiting, tries int
+	testwait.Until(t, "the boot with phase 1 owed to queue behind the held step's lock in a try after its first", func() (string, bool) {
+		// Read before the count below, so a boot the count finds queued is in the last of these tries or a later one.
+		tries = bounds.sent(since, stepLockTryBound)
 		var err error
 		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
 			t.Fatalf("count the backends queued behind the step's lock: %v", err)
 		}
 		// Read after the count above, so it covers the lock statement of a boot that has queued.
-		if bound := bounds.earlyEnd(since, owedDeadline); bound != "" {
+		if bound := bounds.earlyEnd(since, owedDeadline, stepLockTryBound); bound != "" {
 			t.Fatalf("a boot with phase 1 owed %s while another session held the step's lock: that can end its wait for the lock before its own context does; want it to wait for the lock", bound)
 		}
 		select {
 		case err := <-booted:
-			t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
+			t.Fatalf("a boot with phase 1 owed answered %v after %d tries while another session held the step's lock, want it to wait for the lock", err, tries)
 		default:
 		}
-		return fmt.Sprintf("%d backends queued behind the step's lock", waiting), waiting > 0
+		return fmt.Sprintf("%d backends queued behind the step's lock after %d tries of it", waiting, tries), waiting > 0 && tries > 1
 	})
 	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
