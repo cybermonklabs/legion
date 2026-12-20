@@ -70,7 +70,9 @@ theorem finished_verifying {t : Task} (h : t.state = TaskVerifying) : Finished t
 
 /-- Each notice a configuration owes names its task and place. -/
 theorem noticeOwed_place {s : State} {t : Task} {n : Notice} (h : NoticeOwed s t n) : n.task = t.id ∧ n.place = t.«at» := by
-  cases h <;> exact ⟨rfl, rfl⟩
+  cases h with
+  | stopped _ _ _ _ _ ht hp _ _ => exact ⟨ht, hp⟩
+  | _ => exact ⟨rfl, rfl⟩
 
 /-- With distinct ids, the task of a list of `t`'s id is the one at `t`'s index. -/
 theorem task_at_index {l : List Task} (hN : (l.map (·.id)).Nodup) {i : Nat} (hi : i < l.length) {u : Task}
@@ -607,6 +609,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   | pullRequestClosed _ _ hc =>
     have h2 : (PullRequestOpen : String) = PullRequestClosed := hc
     exact absurd h2 (by decide)
+  | stopped _ _ _ _ hk _ _ _ _ => rw [hk]; decide
   | _ => dsimp only; decide
 
 /-! ## M8 -/

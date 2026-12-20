@@ -455,7 +455,7 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.Progress.Holds.ledger_held' depends on axioms: [propext] -/
+/-- info: 'Workflow.Progress.Holds.ledger_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ledger_held
 /-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms write_keeps_unheld

@@ -144,7 +144,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
-  | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
+  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
   | notice _ hn _ =>
