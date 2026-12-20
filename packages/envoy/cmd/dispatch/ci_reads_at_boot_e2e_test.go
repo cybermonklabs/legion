@@ -402,13 +402,15 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	s.restartSeq = grouped
 	second := s.start("the boot after the purge")
-	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote", func() (string, bool) {
+	// The alert policy dispatch-ci-intake-gap opens on a container log line its filter matches:
+	// textPayload=~"level=ERROR msg=\"<bootReadsGapLine>\"". The post quotes the filter, the captured
+	// line and the command the policy names, envoy-dispatch ci-backfill --statuses-only.
+	filterMatch := `level=ERROR msg="` + bootReadsGapLine + `"`
+	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
 		lines := second.Output.Lines(`msg="` + bootReadsGapLine + `"`)
-		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, "level=ERROR")
+		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
 	})
-	// The post checks the alert policy dispatch-ci-intake-gap's log filter against this line and
-	// quotes the command the policy names, envoy-dispatch ci-backfill --statuses-only.
-	t.Logf("the gap's ERROR line: %s", strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
+	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
 	bootReadsAwait(t, bootReadsGapCounter+" up by the row's messages and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
