@@ -34,8 +34,6 @@ namespace Workflow
 namespace Progress
 namespace Close
 
-open Workflow.SettleFrame (frame_holdRetro frame_enter)
-
 /-! ## The close, as the settle's last pass and the release of the agents -/
 
 /-- The state the settle's last pass reads: the attestations settled, the runs over ended, the held retros released,
@@ -64,74 +62,6 @@ theorem closeFact_eq (s : State) («at» : Core.Time) (mid post : List Act) :
   simp only [step_settle, step_agentAvailable]
 
 /-! ## The state the last pass reads keeps the rows' contract -/
-
-/-- The release of the held retros keeps every task's id. -/
-theorem releaseHeldRetro_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    (releaseHeldRetro st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
-  unfold Workflow.releaseHeldRetro
-  dsimp only [Id.run, pure, bind]
-  split
-  · rfl
-  refine forIn_range_inv P rfl fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hguard
-  split
-  · exact hb
-  generalize retroHoldOf b.s (b.s.tasks.getD ti default) = q
-  obtain ⟨hold, holds⟩ := q
-  dsimp only
-  split
-  · exact ((frame_holdRetro b ti _ hold default rfl).1.2.2.1).trans hb
-  · have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true := by
-      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hguard
-      simpa using hguard.1
-    have hlt : ti < b.s.tasks.length := by
-      by_cases hn : ti < b.s.tasks.length
-      · exact hn
-      · have hd0 : b.s.tasks.getD ti default = default := by
-          simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
-        rw [hd0, stepAt_nil rfl] at hstep
-        exact absurd hstep (by decide)
-    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id) =
-        b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-    have hlt' : ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).length := by
-      unfold putTask
-      rw [List.length_set]
-      exact hlt
-    have hget : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).getD ti default =
-        { b.s.tasks.getD ti default with state := TaskRunning } := C5Frames.getD_set_self hlt
-    have hN2 : ((putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id)).Nodup := by
-      rw [hids2, hb]; exact hN
-    have hidx : taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
-        (b.s.tasks.getD ti default).id = (ti, true) := by
-      have h1 := C5Frames.taskIndex_nodup hN2 hlt'
-      rw [hget] at h1
-      exact h1
-    have hf : (taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
-        (b.s.tasks.getD ti default).id).2 = true := by rw [hidx]
-    exact ((frame_enter _ _ _ _ _ _ hf hN2).1.2.2.1).trans (hids2.trans hb)
-
-/-- The carried joins keep every task's id. -/
-theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
-  unfold Workflow.joinCarried
-  dsimp only [Id.run, pure, bind]
-  split
-  · rfl
-  refine forIn_range_inv P rfl fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
-  obtain ⟨step, ok⟩ := q
-  dsimp only
-  split
-  · exact hb
-  · show (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) = _
-    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) =
-        b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-    exact hids2.trans hb
 
 /-- The stepping the settle of the attestations leaves (`settleAttestations`): its pass (`settlePass`: the finish, then
 each task read once against the tasks the finish left) repeated until a pass changes nothing, so one more pass changes
@@ -165,7 +95,7 @@ theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (�
   have h4 := Ok.joinCarried h3
   refine ⟨?_, h4.lines, h4.settings⟩
   unfold settleInput
-  rw [joinCarried_ids, releaseHeldRetro_ids _ (by rw [hids2]; exact hN), hids2]
+  rw [SettleFrame.joinCarried_ids, SettleFrame.releaseHeldRetro_ids _ (by rw [hids2]; exact hN), hids2]
 
 /-- The rows' contract, of a state whose tasks bear the input's ids and each a line of an input task. -/
 theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.map (·.id) = s.tasks.map (·.id))

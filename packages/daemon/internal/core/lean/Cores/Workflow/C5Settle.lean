@@ -750,74 +750,6 @@ next move is that join (`Progress.NextMove.join`). No pass before the last emits
 emits one only by `returnToJoin`, which writes its task so, and no later read of the pass writes that task again, its
 ids distinct (`lacking_loop`). -/
 
-/-- The release of the held retros keeps every task's id (as `Progress.Close.releaseHeldRetro_ids`). -/
-theorem releaseHeldRetro_keeps_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    (releaseHeldRetro st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
-  unfold Workflow.releaseHeldRetro
-  dsimp only [Id.run, pure, bind]
-  split
-  · rfl
-  refine forIn_range_inv P rfl fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hguard
-  split
-  · exact hb
-  generalize retroHoldOf b.s (b.s.tasks.getD ti default) = q
-  obtain ⟨hold, holds⟩ := q
-  dsimp only
-  split
-  · exact ((SettleFrame.frame_holdRetro b ti _ hold default rfl).1.2.2.1).trans hb
-  · have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true := by
-      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hguard
-      simpa using hguard.1
-    have hlt : ti < b.s.tasks.length := by
-      by_cases hn : ti < b.s.tasks.length
-      · exact hn
-      · have hd0 : b.s.tasks.getD ti default = default := by
-          simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
-        rw [hd0, stepAt_nil rfl] at hstep
-        exact absurd hstep (by decide)
-    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id) =
-        b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-    have hlt' : ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).length := by
-      unfold putTask
-      rw [List.length_set]
-      exact hlt
-    have hget : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).getD ti default =
-        { b.s.tasks.getD ti default with state := TaskRunning } := C5Frames.getD_set_self hlt
-    have hN2 : ((putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id)).Nodup := by
-      rw [hids2, hb]; exact hN
-    have hidx : taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
-        (b.s.tasks.getD ti default).id = (ti, true) := by
-      have h1 := C5Frames.taskIndex_nodup hN2 hlt'
-      rw [hget] at h1
-      exact h1
-    have hf : (taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
-        (b.s.tasks.getD ti default).id).2 = true := by rw [hidx]
-    exact ((SettleFrame.frame_enter _ _ _ _ _ _ hf hN2).1.2.2.1).trans (hids2.trans hb)
-
-/-- The carried joins keep every task's id (as `Progress.Close.joinCarried_ids`). -/
-theorem joinCarried_keeps_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
-  unfold Workflow.joinCarried
-  dsimp only [Id.run, pure, bind]
-  split
-  · rfl
-  refine forIn_range_inv P rfl fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
-  obtain ⟨step, ok⟩ := q
-  dsimp only
-  split
-  · exact hb
-  · show (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) = _
-    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) =
-        b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-    exact hids2.trans hb
-
 /-- `T` stands returned through a join wait to the place of the join `g`: running, waiting for its join at `g`'s place,
 its last implementation step. -/
 def JoinWaitsAt (T : Task) (g : Effect) : Prop :=
@@ -1022,7 +954,7 @@ theorem joinWait_moot_exact : JoinWaitMootExact step := by
   generalize endOverRuns sa none = mid at hR hRt hg ⊢
   have hNm : (mid.s.tasks.map (·.id)).Nodup := by rw [hRt, hAi]; exact hN
   have hB := AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))
-  have hBi := (joinCarried_keeps_ids (releaseHeldRetro mid)).trans (releaseHeldRetro_keeps_ids mid hNm)
+  have hBi := (SettleFrame.joinCarried_ids (releaseHeldRetro mid)).trans (SettleFrame.releaseHeldRetro_ids mid hNm)
   generalize joinCarried (releaseHeldRetro mid) = D at hB hBi hg ⊢
   have hND : (D.s.tasks.map (·.id)).Nodup := by rw [hBi]; exact hNm
   rcases returnLacking_waitJoin D hND g hg ⟨hk, hr⟩ with hgD | ⟨k, hkl, hkid, hs, hw, hat, hpl⟩

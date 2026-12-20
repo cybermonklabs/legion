@@ -1409,6 +1409,103 @@ def dupCase : Stepping :=
 def soloCase : Stepping :=
   { dupCase with s.tasks := [{ dupTask with wait := WaitAttestation }] }
 
+/-! ## The release of held retros and the join of carried joins keep every task's id -/
+
+private theorem forIn_val_inv {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
+    (h0 : P init) (hf : ∀ a b, P b → P (Id.run (f a b)).value) : P (Id.run (forIn l init f)) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hf a init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y => exact ih h1
+    | done y => exact h1
+
+private theorem forIn_range_val_inv {β : Type} (P : β → Prop) {n : Nat} {init : β}
+    {f : Nat → β → Id (ForInStep β)} (h0 : P init) (hf : ∀ i b, P b → P (Id.run (f i b)).value) :
+    P (Id.run (forIn [:n] init f)) := by
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  exact forIn_val_inv P h0 hf
+
+private theorem stepAt_no_line {t : Task} {p : Int64} (h : t.line = []) : (stepAt t p).2 = false := by
+  unfold stepAt
+  rw [h]
+  split
+  · rfl
+  · rename_i hc
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, List.length_nil] at hc
+    exact absurd (Int64.le_trans (Int64.not_lt.mp hc.1) (Int64.not_lt.mp hc.2)) (by decide)
+
+/-- The release of the held retros keeps every task's id. -/
+theorem releaseHeldRetro_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    (releaseHeldRetro st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
+  unfold Workflow.releaseHeldRetro
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  refine forIn_range_val_inv P rfl fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  rename_i hguard
+  split
+  · exact hb
+  generalize retroHoldOf b.s (b.s.tasks.getD ti default) = q
+  obtain ⟨hold, holds⟩ := q
+  dsimp only
+  split
+  · exact ((frame_holdRetro b ti _ hold default rfl).1.2.2.1).trans hb
+  · have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true := by
+      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hguard
+      simpa using hguard.1
+    have hlt : ti < b.s.tasks.length := by
+      by_cases hn : ti < b.s.tasks.length
+      · exact hn
+      · have hd0 : b.s.tasks.getD ti default = default := by
+          simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
+        rw [hd0, stepAt_no_line rfl] at hstep
+        exact absurd hstep (by decide)
+    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id) =
+        b.s.tasks.map (·.id) := map_id_set rfl
+    have hlt' : ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).length := by
+      unfold putTask
+      rw [List.length_set]
+      exact hlt
+    have hget : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).getD ti default =
+        { b.s.tasks.getD ti default with state := TaskRunning } := getD_set_self hlt
+    have hN2 : ((putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id)).Nodup := by
+      rw [hids2, hb]; exact hN
+    have hidx : taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+        (b.s.tasks.getD ti default).id = (ti, true) := by
+      have h1 := taskIndex_nodup hN2 hlt'
+      rw [hget] at h1
+      exact h1
+    have hf : (taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+        (b.s.tasks.getD ti default).id).2 = true := by rw [hidx]
+    exact ((frame_enter _ _ _ _ _ _ hf hN2).1.2.2.1).trans (hids2.trans hb)
+
+/-- The carried joins keep every task's id. -/
+theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
+  unfold Workflow.joinCarried
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  refine forIn_range_val_inv P rfl fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
+  obtain ⟨step, ok⟩ := q
+  dsimp only
+  split
+  · exact hb
+  · show (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) = _
+    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) =
+        b.s.tasks.map (·.id) := map_id_set rfl
+    exact hids2.trans hb
+
 end SettleFrame
 
 open SettleFrame in
