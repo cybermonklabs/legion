@@ -530,6 +530,8 @@ describe("the dispatch command surface", () => {
       .map((spec) => spec.name)
       .filter((tool) => commandFlags(tool).includes("--issue"))
       .map(commandName);
+    // A filter that matched no command would pass the loop below with no row.
+    expect(commands).toContain("comment");
     for (const command of commands) {
       const bare = parseCommand([...command.split(" "), "ACME-12", "--dry-run"], noFiles);
       expect(bare).toEqual(

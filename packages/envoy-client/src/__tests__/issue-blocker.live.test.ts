@@ -123,16 +123,15 @@ describe.skipIf(!dispatchStackEnabled)(
       return issues;
     }
 
-    /** `dispatch issue blocker <verb> --issue <issue> --blocked-by <key>…`, run as `session`, and
-     *  what it ended with: `runAs` spawns the child before its first await. */
+    /** `dispatch issue blocker <verb> --issue <issue> --blocked-by <key>…`, run as `SESSION`, and
+     *  what it ended with. */
     function blocker(
-      session: string,
       verb: "add" | "remove",
       issue: string,
       keys: readonly string[]
     ): Promise<DispatchRun> {
       const flags = keys.flatMap((key) => ["--blocked-by", key]);
-      return runAs(session, "issue", ["blocker", verb, "--issue", issue, ...flags]);
+      return runAs(SESSION, "issue", ["blocker", verb, "--issue", issue, ...flags]);
     }
 
     describe("dispatch issue blocker add on issue X blocked by A and B", () => {
@@ -141,7 +140,7 @@ describe.skipIf(!dispatchStackEnabled)(
         async () => {
           const { issue: x, a, b, c } = await rowIssues("ADDC", ["a", "b"]);
 
-          const run = await blocker(SESSION, "add", x, [c]);
+          const run = await blocker("add", x, [c]);
 
           expectPrinted(run, `${x}: blocked by ${printed([a, b, c])}; added ${c}`);
           expect(linksOf(`GET ${x}`, await read(x))).toEqual([a, b, c].sort());
@@ -156,7 +155,7 @@ describe.skipIf(!dispatchStackEnabled)(
         async () => {
           const { issue: y, a, b, c } = await rowIssues("REMB", ["a", "b", "c"]);
 
-          const run = await blocker(SESSION, "remove", y, [b]);
+          const run = await blocker("remove", y, [b]);
 
           expectPrinted(run, `${y}: blocked by ${printed([a, c])}; removed ${b}`);
           expect(linksOf(`GET ${y}`, await read(y))).toEqual([a, c].sort());
@@ -169,7 +168,7 @@ describe.skipIf(!dispatchStackEnabled)(
         async () => {
           const { issue: y, a } = await rowIssues("REMA", ["a"]);
 
-          const run = await blocker(SESSION, "remove", y, [a]);
+          const run = await blocker("remove", y, [a]);
 
           expect(run.code, JSON.stringify(run)).toBe(0);
           expect(linksOf(`GET ${y}`, await read(y))).toEqual([]);

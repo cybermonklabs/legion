@@ -1714,18 +1714,15 @@ describe("DispatchClient's writes", () => {
     );
   });
 
-  test.each(unjudged.filter(([name]) => name !== "a gateway's 404 page"))(
-    "%s with nothing landed stands as the refusal",
-    async (_, answer, status) => {
-      const { fetchImpl, sent } = scripted([answer()], { namesNoKey: true });
+  test.each(unjudged)("%s with nothing landed stands as the refusal", async (_, answer, status) => {
+    const { fetchImpl, sent } = scripted([answer()], { namesNoKey: true });
 
-      const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
+    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-      expect(sent).toHaveLength(1);
-      expect(error).toBeInstanceOf(DispatchServiceError);
-      expect((error as DispatchServiceError).status).toBe(status);
-    }
-  );
+    expect(sent).toHaveLength(1);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect((error as DispatchServiceError).status).toBe(status);
+  });
 
   // The deadline that ends a no-route retry's wait after an attempt that may have landed leaves the
   // write unsettled too, never the runtime's bare "The operation timed out." (the red team of the

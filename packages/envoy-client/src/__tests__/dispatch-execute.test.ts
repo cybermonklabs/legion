@@ -1098,7 +1098,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
   });
 
-  test("consumes every declared dispatch_ask argument", async () => {
+  test("each of ten dispatch_ask arguments shapes the ask's request", async () => {
     const fields = [
       "issue",
       "project",
