@@ -127,7 +127,10 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 
 // oweRerun runs the first stale step of the task at ti again in place while the task stands at its
 // merge (rerunStart, on the task as it stood at that place; LEGION, 2026-12-17 23:31Z, points 1-3).
-// The task itself stays at its merge and waits for nothing: every task is kept as it stood.
+// The task itself stays at its merge and waits for nothing: every task is kept as it stood. The
+// task's running agent is forgotten first, as a move's entry forgets it (enter): a rerun before this
+// one ended, or this start replaces one that has not run, and the start remembers its own agent
+// (enterReady) or holds for it, as the record reads the task then (the loader's rerun occupant).
 func (st *stepping) oweRerun(ti int, why string) {
 	t := st.s.Tasks[ti]
 	if len(t.Reruns) == 0 {
@@ -138,6 +141,7 @@ func (st *stepping) oweRerun(ti int, why string) {
 	if !ok || standing(t) != Merging {
 		return
 	}
+	st.forgetRunningAgent(t.ID)
 	tasks := slices.Clone(st.s.Tasks)
 	view := t
 	view.At = place
@@ -215,8 +219,10 @@ func (st *stepping) clearReruns(ti int) {
 }
 
 // rerunPassed records that the stale step at place passed again in place at the merge (LEGION,
-// 2026-12-17 23:31Z, point 2): its run ends passed, it leaves the task's reruns, and the next stale
-// step runs, or with none left the merger is told (A8).
+// 2026-12-17 23:31Z, point 2): its run ends passed, so the task no longer holds that step's agent
+// (CHECK's S3OnMain finding of 2026-12-20 10:58Z: kept, two tasks' crossed reruns each waited for
+// the other's finished agent), it leaves the task's reruns, and the next stale step runs, or with
+// none left the merger is told (A8).
 func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if len(t.Reruns) == 0 || t.Reruns[0] != place {
@@ -227,6 +233,7 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 		t.Reruns = nil
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.forgetRunningAgent(t.ID)
 	worked.Result = ResultPassed
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
