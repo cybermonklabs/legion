@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -133,18 +134,22 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
 }
 
-// StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
-// (CoreEvents.Start) and the core owed at once because the step's agent was free, with the marks of
-// owed, that owe_task, and its opening generation: the start whole, as the engine made it in the
-// fact this settle ends (handOff: its begun, its caller's marks and the pull request it selected,
-// which the start reads no second time), the hand-off giveStarts gives the core on ctx.
-func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
+// StartHandedStep starts role's step of task id of issue at place that the engine handed the
+// workflow core (CoreEvents.Start) and the core owed at once because the step's agent was free, with
+// the marks of owed, that owe_task, and its opening generation: the start whole, as the engine made
+// it in the fact this settle ends (handOff: its begun, its caller's marks and the pull request it
+// selected, which the start reads no second time), the hand-off of place among those giveStarts
+// gives the core on ctx, so each step of a join handed together starts on its own start.
+func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, role claim.Role,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
-	h, ok := ctx.Value(givenStartKey{}).(handOff)
-	if !ok || h.issue != issue.Key || h.task != id {
-		return fmt.Errorf("start the step of task %s of %s the workflow core owed at once: no start of it is handed to the core", id, issue.Key)
+	given, _ := ctx.Value(givenStartKey{}).([]handOff)
+	at := slices.IndexFunc(given, func(h handOff) bool { return h.issue == issue.Key && h.task == id && h.place == place })
+	if at < 0 {
+		return fmt.Errorf("start the step of task %s of %s at %s the workflow core owed at once: no start of it is handed to the core",
+			id, issue.Key, placeWords(place))
 	}
+	h := given[at]
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return err

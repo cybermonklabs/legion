@@ -33,13 +33,15 @@ type CoreEvents interface {
 	// entry and role are the entry and role of the run the start runs again (startAgainAt), 0 and ""
 	// for a start of a new entry or none: the core keeps that run's owed task.
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error
-	// Start hands the core every start of task's step at place of issue the engine makes and the core
-	// did not owe, busy or free, with begun, the start whole: the core decides, and
-	// Start answers what it made of it. It owes the start at once where the step's agent is free,
+	// Start hands the core every start of task's step at places of issue the engine makes and the
+	// core did not owe, busy or free: the core decides, and Start answers what it made of the start
+	// at each place, in the order of places. It owes a start at once where the step's agent is free,
 	// holds the one wait for that agent where it is busy, or answers nothing; the engine writes no
-	// wait of its own.
-	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
-		begun record.WaitedStart) (record.StartAnswer, error)
+	// wait of its own. places holds one place, whose start whole is begun, which that wait keeps; or
+	// the places of the steps of one join whose starts the fact holds (giveStarts), each owed on the
+	// start the engine made of it (StartHandedStep), and a member's wait keeps none.
+	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, places []record.TaskPlace, movedBack bool, reason string,
+		begun record.WaitedStart) ([]record.StartAnswer, error)
 	// Delivered tells the core, in the fact's transaction, that a writer of the fact finished unrun
 	// the outbox row carrying the start effect id owed (workflow.NewDelivered): the start is no
 	// longer live (OwedStartFinished).

@@ -55,6 +55,19 @@ func (w Walk) joins() bool {
 		w.Place.Position < len(w.Steps) && w.Steps[w.Place.Position].Together
 }
 
+// joinOf is the place of the first step of the join that holds place on w's task: place itself
+// where place is no step of the task, or no step before it is joined to it.
+func (w Walk) joinOf(place record.TaskPlace) record.TaskPlace {
+	if !w.Stored || place.Kind != record.PlaceStep || place.Position < 1 || place.Position > len(w.Steps) {
+		return place
+	}
+	first := place.Position
+	for first > 1 && w.Steps[first-1].Together {
+		first--
+	}
+	return record.TaskPlace{Kind: record.PlaceStep, Position: first}
+}
+
 // joinedPlace is the place of the step of the join w's task stands at whose phase role works, 0
 // where the task stands at no join or the join holds no step of role.
 func (w Walk) joinedPlace(role claim.Role) int {
