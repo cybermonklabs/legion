@@ -16,7 +16,8 @@ body: |-
     issue links the pull request, each close or merge written to the row alone stands open again
     and is read at once, so the end applies in full, and each that stayed open is read too; an end
     applied in full before the issue moved is not applied again. A clear of the issue's generation
-    keeps a row whose end was written alone, so a later return still applies that end in full. The
+    keeps a row whose end was written alone; after a later return its end is judged as any end
+    from an earlier run is, so an end GitHub made before the current run began records nothing. The
     workflow engine's readings of a task's pull request, the workflow core, and the API's
     completion, owed read and review do not count such a pull request as the issue's. This release
     adds a migration: the column `pull_requests.ended_while_left`, default false.

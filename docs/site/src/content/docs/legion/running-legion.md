@@ -322,12 +322,14 @@ at the next start.
 When a correction brings the issue back to a repository it worked on before, under either name of
 a configured rename, or the issue links one of these pull requests, each whose close or merge was
 written to the row alone stands open again, and the daemon reads it at once, so the close or
-merge applies in full; a return or a link reads each one that stayed open too, so a head pushed
-while the issue was away is followed. That holds whenever GitHub made the end and however many
-repositories the issue worked on between, and whatever generations a re-admission or a next
-change cleared meanwhile: a clear keeps a row whose close or merge was written alone. A close or
-merge applied in full before the issue moved is not applied again. GitHub's reopen of a close
-applied in full is not written while the issue is away;
+merge applies through the full path; a return or a link reads each one that stayed open too, so a
+head pushed while the issue was away is followed. That holds however many repositories the issue
+worked on between, and whatever generations a re-admission or a next change cleared meanwhile: a
+clear keeps a row whose close or merge was written alone. The full path judges the end as it
+judges any end from an earlier run: one GitHub made before the issue's current run began records
+nothing, and the row goes, with its clock kept. A close or merge applied in full before the issue
+moved is not applied again. GitHub's reopen of a close applied in full is not written while the
+issue is away;
 a return reads only open pull requests, so the start's read of the issue's task branches finds
 the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
 the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
