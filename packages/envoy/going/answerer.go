@@ -99,9 +99,6 @@ type Outcome struct {
 	// Final is the structured reply, set exactly when StructuredOutput is accepted. The
 	// stream carries its answer; its block is the caller's to draw.
 	Final *Final
-	// Usage is what the run's model calls used, summed, as their provider reported it; a call
-	// still out as its attempt ended, which left no step, reported none.
-	Usage agentloop.Usage
 	// ModelCalls is how many model calls the run made, a structured request refused with a 400
 	// included, and Searches how many searches, the seeding search included.
 	ModelCalls, Searches int
@@ -647,7 +644,7 @@ type answerRun struct {
 	// (settle), and drawn the tokens that call's attempts were charged; an attempt before the
 	// last, which the service answered with no reply, keeps its charge. Both stay empty where the
 	// answerer was configured with no pacer. used is what the run's model calls used, as their
-	// provider reported it, which Request.OnUsage and Outcome.Usage tell.
+	// provider reported it, which Request.OnUsage tells.
 	pace        sync.Mutex
 	reservation *modelpace.Reservation
 	drawn       int
@@ -885,7 +882,7 @@ func (r *answerRun) restart(filter *answerFilter) {
 func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	if r.request.OnOutcome != nil {
 		r.pace.Lock()
-		outcome.Usage, outcome.FirstCall = r.used, r.firstCall
+		outcome.FirstCall = r.firstCall
 		r.pace.Unlock()
 		outcome.ModelCalls, outcome.Searches, outcome.SeedBodyChars = r.steps.callsMade(), r.searches, r.seedBodies
 		if err := r.request.OnOutcome(outcome); err != nil {

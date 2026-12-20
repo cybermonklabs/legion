@@ -1873,8 +1873,8 @@ func TestTheOutcomeCountsTheRunsCallsSearchesAndSeed(t *testing.T) {
 	if outcome.ModelCalls != 2 || outcome.Searches != 1 {
 		t.Errorf("the outcome counts %d model calls and %d searches, want 2 and 1", outcome.ModelCalls, outcome.Searches)
 	}
-	if first := outcome.FirstCall; first.Input != 400 || first.CacheRead != 800 || !first.Metered || outcome.Usage.Input != 1700 {
-		t.Errorf("the first call's usage is %+v and the run's %+v, want the first call alone: 400 input and 800 read from the cache", first, outcome.Usage)
+	if first := outcome.FirstCall; first.Input != 400 || first.CacheRead != 800 || !first.Metered {
+		t.Errorf("the first call's usage is %+v, want 400 input and 800 read from the cache", first)
 	}
 	want := []int{
 		len([]rune(reads.bodies[routeHit.Key()])), len([]rune(reads.bodies[planHit.Key()])),
