@@ -262,10 +262,10 @@ func serverError(code, message string) func(*testing.T) error {
 // takes it.
 //
 // The owed ones leave the write owed, and the claim's next decision makes it: the row catches up
-// with what memory has held all along. The refused ones are the server, or the store in Go,
-// reading the row and deciding against it, which it would decide the same way again: the write is
-// attempted once, memory is built again over the row the store holds, which reads ready, nothing
-// is owed, and nothing is written again.
+// with what memory has held all along. The refused ones are the server reading the row and
+// deciding against it, which it would decide the same way again: the write is attempted once,
+// memory is built again over the row the store holds, which reads ready, nothing is owed, and
+// nothing is written again.
 //
 // What the owed ones share is not a type: one is a pgx type, one is the standard library's, two
 // are a server's answer about a connection it refused, carried inside a pgx type, and the rest
@@ -417,14 +417,6 @@ func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
 			err: func(*testing.T) error {
 				return &pgconn.PgError{Code: "23503", Message: `insert or update on table "claims" violates foreign key constraint`,
 					Severity: "ERROR", ConstraintName: "claims_tree_fkey"}
-			},
-		},
-		{
-			// The store's own refusal in Go, before any statement: it carries no SQLSTATE, and
-			// its type is what the rule reads.
-			name: "a row the store refused itself",
-			err: func(*testing.T) error {
-				return &RowRefusedError{Rule: RuleBigintFit, Err: errors.New("generation 18446744073709551615 fits no bigint column")}
 			},
 		},
 	} {

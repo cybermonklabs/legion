@@ -15,8 +15,10 @@
 # scripts/go-third-party-notices.sh builds go-licenses from, whose go.sum holds every checksum that
 # build reads), or module-mode downloads such as the listener image's go mod
 # download, the GOWORK=off builds that .github/scripts/build-envoy-command.sh runs in
-# packages/envoy for the architecture-check and spec-check actions, and the heldport wrapper
-# image's build of packages/envoy/infra.
+# packages/envoy for the architecture-check and spec-check actions, the heldport wrapper
+# image's build of packages/envoy/infra, and the listener image's envoy-infra build, in a workspace
+# of packages/envoy/infra and packages/envoy alone that holds no go.work.sum (`go work init . ..` in
+# packages/envoy/docker/Dockerfile).
 #
 # Why the worker image's workspace too: the go-modules stage drops packages/envoy/infra from its
 # go.work (its `go work edit -dropuse` RUN) and copies only the go.mod and go.sum of the modules
@@ -57,9 +59,11 @@
 #
 # Why the go.mod files: Bazel builds and tests every Go target at the one resolution of the root
 # workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
-# module's go.mod: the envoy server image (packages/envoy/docker/Dockerfile), the GOWORK=off
-# builds of build-envoy-command.sh, the heldport wrapper image's build of packages/envoy/infra,
-# and the worker image's go-modules stage, which drops packages/envoy/infra from its go.work. A
+# module's go.mod, or two: the envoy server image (packages/envoy/docker/Dockerfile), whose
+# envoy-infra build resolves from the go.mod files of packages/envoy/infra and packages/envoy in a
+# workspace of the two alone, the GOWORK=off builds of build-envoy-command.sh, the heldport wrapper
+# image's build of packages/envoy/infra, and the worker image's go-modules stage, which drops
+# packages/envoy/infra from its go.work. A
 # `go get` in one module raises that module's go.mod alone, and a new import can take
 # a package from a module that only another module's go.mod requires: Bazel would then test
 # versions that no shipped build links. go work sync writes into each module's go.mod the version
@@ -147,9 +151,10 @@ image_noops=()
 
 # The reader exits 3 when it refuses the Dockerfile, with an ::error line of its own, and with any
 # other status when it could not run. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
-# __pycache__ in the tree.
+# __pycache__ in the tree. The caller's PYTHONPATH stays after it: a Bazel target's declared PyYAML
+# is there (bazel/tools/defs.bzl).
 read_status=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - "$dockerfile" "$image_stage" \
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - "$dockerfile" "$image_stage" \
   > "$scratch/image-drops" 2> "$scratch/image.err" <<'PY' || read_status=$?
 import json
 import posixpath

@@ -151,9 +151,9 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			token, session, err := engine.reviewersClaim(ctx, tx, s)
-			if err == nil && (token != "" || session != "") {
-				return fmt.Errorf("the reviewer has claim %q and session %q, want both empty", token, session)
+			token, err := engine.reviewersClaim(ctx, tx, s)
+			if err == nil && token != "" {
+				return fmt.Errorf("the reviewer has claim %q, want none", token)
 			}
 			return err
 		})
