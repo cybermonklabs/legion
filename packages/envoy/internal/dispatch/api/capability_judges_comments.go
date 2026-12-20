@@ -54,7 +54,8 @@ func (s *server) judgeDocumentComment(ctx context.Context, q queryer, caller rul
 // whose owed repair only the write queues), and its turn. An anchor is judged on the transaction up
 // to its document (anchorDocument), and its mark is at-call: only the live document finds the quote
 // or the mark it names, and a suggestion's mark, which the write reads again for its kind
-// (suggestionMarkRefusal). A reply to an anchored root is at-call too, since its margin record is
+// (suggestionMarkRefusal). A reply that reopens its root reads the document the root's anchor names
+// (commentAnchorDocument), and a reply to an anchored root is at-call, since its margin record is
 // written into the live document. Past those, the index of the body the step carries.
 func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, owner owner) (*ruleAtCall, error) {
 	input := step.decoded.body.(commentInput)
@@ -114,8 +115,15 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 		}
 		return ruleAtCallOf(apicode.AnchorMissing, markFound, (*docs.Service).VerifyMark), nil
 	}
-	if thread.ReplyRoot != nil && thread.ReplyRoot.Anchor != nil {
-		return projectMarkAtCall(), nil
+	if root := thread.ReplyRoot; root != nil {
+		if replyReopensRoot(*root) {
+			if _, _, _, err := commentAnchorDocument(ctx, q, *root); err != nil {
+				return missingRowAtCall(err, anchorDocumentAtCall())
+			}
+		}
+		if root.Anchor != nil {
+			return projectMarkAtCall(), nil
+		}
 	}
 	if !prose {
 		return nil, nil
@@ -135,8 +143,9 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 // (editCommentRefusal), then the comment as the correction's prologue reads it with no lock: its
 // owner (ownerStatus, readsDeleted), its author and whether it is deleted
 // (commentCorrectionRefusal). The PATCH holds the edit to no If-Match, so no precondition applies.
-// The index of the body the step carries, with the block ids it carries, comes next, and then the
-// margin record the edit projects (threadMarkAtCall).
+// The document the comment's anchor names (commentAnchorDocument) comes next, then the index of the
+// body the step carries, with the block ids it carries, and the margin record the edit projects
+// (threadMarkAtCall).
 func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editCommentInput)
 	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
@@ -153,6 +162,9 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 	comment, err := s.correctedComment(ctx, q, step.path.PathValue("id"), writer, "edit")
 	if err != nil {
 		return nil, err
+	}
+	if _, _, _, err := commentAnchorDocument(ctx, q, comment); err != nil {
+		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	if prose {
 		var carried *refs.CarriedEdit
@@ -172,8 +184,9 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 
 // judgeCommentDelete judges a step of DELETE /api/v2/comments/{id} as deleteCommentV2 answers it:
 // its writer (correctionActorOf), the comment as the correction's prologue reads it with no lock
-// (correctedComment), then the reject of a pending anchored suggestion, which the live document
-// makes, and the margin record the delete projects (threadMarkAtCall).
+// (correctedComment), the document its anchor names (commentAnchorDocument), then the reject of a
+// pending anchored suggestion, which the live document makes, and the margin record the delete
+// projects (threadMarkAtCall).
 func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
 	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
@@ -183,6 +196,9 @@ func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleC
 	comment, err := s.correctedComment(ctx, q, step.path.PathValue("id"), writer, "delete")
 	if err != nil {
 		return nil, err
+	}
+	if _, _, _, err := commentAnchorDocument(ctx, q, comment); err != nil {
+		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	if comment.Suggestion != nil && comment.Anchor != nil && comment.Suggestion.Accepted == nil {
 		return ruleAtCallOf(apicode.InvalidOp,
@@ -209,10 +225,13 @@ func (s *server) correctedComment(ctx context.Context, q queryer, id string, wri
 // it: the arm's writer (requireActor's for a resolve, correctionActorOf's for the other states),
 // then the whole no-op and a resolve of a decided suggestion (commentStateChange), before any rule
 // after them, the closed issue's among them. Then the owner as the comment's lock reads it, with no
-// lock, a closed issue refused (refuseClosed), and the arm's own rules: a reopen of a reply
-// (reopenRefusal), an accept's or a reject's refusals of the suggestion (suggestionActionRefusal).
-// What the live document does is at-call, keyed by what the stored comment holds: an anchored
-// suggestion's accept or reject, and the margin record of an anchored thread's resolve or reopen.
+// lock, a closed issue refused (refuseClosed), a reopen of a reply (reopenRefusal), the document
+// the comment's anchor names (commentAnchorDocument), and the arm's own rules: an accept's or a
+// reject's refusals of the suggestion (suggestionActionRefusal). What the live document does is
+// at-call, keyed by what the stored comment holds: an anchored suggestion's accept or reject, and
+// the margin record of an anchored thread's resolve or reopen. The event of an orphaned mark that
+// an accept or a reject finds (queueOrphanedAnchorEvent) reads the anchor's document by the same
+// read with the same key, which this step has read already.
 func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	var sent commentStateInput
 	var actor model.Actor
@@ -248,11 +267,16 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 	if err := refuseClosed(open, refusedWhenClosed); err != nil {
 		return nil, err
 	}
-	switch sent.State {
-	case "open":
+	if sent.State == "open" {
 		if err := reopenRefusal(comment); err != nil {
 			return nil, err
 		}
+	}
+	if _, _, _, err := commentAnchorDocument(ctx, q, comment); err != nil {
+		return missingRowAtCall(err, anchorDocumentAtCall())
+	}
+	switch sent.State {
+	case "open":
 		return s.threadMarkAtCall(ctx, q, comment)
 	case "resolved":
 		if comment.Anchor != nil {
@@ -301,4 +325,12 @@ func (s *server) threadMarkAtCall(ctx context.Context, q queryer, comment model.
 func projectMarkAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.CapExceededTooLarge,
 		"the thread's margin record is projected into the live document, which only the call itself writes", (*docs.Service).ProjectMark)
+}
+
+// anchorDocumentAtCall is the read of the document a comment's anchor names
+// (commentAnchorDocument), whose key is the anchor's text, which no foreign key holds: a row the
+// check does not find, the call may yet find when it reads it.
+func anchorDocumentAtCall() *ruleAtCall {
+	return ruleAtCallOf(apicode.NotFound,
+		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands", commentAnchorDocument)
 }

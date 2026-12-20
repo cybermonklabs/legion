@@ -27,7 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"one, sent with no blocks or with the comment's current blocks where they start, answers the body as it " +
 			"stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does " +
 			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
-			"CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND. Otherwise this is the edit PATCH " +
+			"CAP_EXCEEDED past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, " +
+			"for a comment of a project the caller does not read. Otherwise this is the edit PATCH " +
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
 			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
 		Handler:  s.putCommentBodyV2,

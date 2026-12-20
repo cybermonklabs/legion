@@ -63,7 +63,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.AnchorMissing, err.Error())
 		return
 	}
-	writeError(w, r, apicode.InvalidBody, err.Error())
+	writeError(w, r, apicode.InternalError, "internal server error")
 }
 
 var handlerErrorWriters = map[string]bool{}

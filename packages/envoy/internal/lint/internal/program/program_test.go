@@ -115,6 +115,19 @@ func TestEachWayAnErrorLeavesItsFunctionIsASite(t *testing.T) {
 	}
 }
 
+// Each call that writes the answer's status is a site (program.WritesStatus), with how it reads
+// the status, and each result a function returns that is an error is kept with where it comes
+// from (Function.Returns), one row each, each in a package of its own.
+func TestEachStatusWrittenAndEachErrorReturnedIsKeptWithItsOrigin(t *testing.T) {
+	t.Parallel()
+	for _, way := range []string{"statuses", "returns"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/"+way)
+		})
+	}
+}
+
 // roots reports each root pass (program.IsRoot) and the packages its merged program holds, at
 // the package clause of its first _test.go file, or of its first file where it has none.
 var roots = &analysis.Analyzer{
