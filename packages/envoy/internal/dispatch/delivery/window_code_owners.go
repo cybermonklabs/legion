@@ -44,6 +44,13 @@ const windowFileReads = 100
 // windowFileReads, and legion's 530 or so rows within six hours take about 7.4 a pass.
 const windowFilesMaxAge = 6 * time.Hour
 
+// windowAgedFileReads bounds the rows older than windowFilesMaxAge one complete pass lists again.
+// The pass's time, not windowFileReads, is the tighter limit: complete passes ran 3m38s to 3m58s
+// of their four minutes on 2026-12-20, and a listing takes some 0.6 s, so ten add some 6 s. Ten
+// keep 530 rows within windowFilesMaxAge (7.4 a pass) and catch up a backlog of 530 old rows,
+// as after a deploy, in 53 passes, some four and a half hours.
+const windowAgedFileReads = 10
+
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
 // (merge_window_code_owners): the CODEOWNERS file it found at the base's head, Path "" and Content
 // "" where none exists. Unread says why it is no read, "" where it is one.
@@ -55,9 +62,10 @@ type WindowCodeOwners struct {
 // the CODEOWNERS file at base, the base's head this pass read, and records it whole or as unread;
 // a failed read keeps a whole read recorded at the same base, since the file there has not changed.
 // Then it reads the changed files of each pull request the window reads (ReadWindow) that has none
-// recorded at its head and base (readPullFiles), and, with the reads those leave, of each whose
-// recorded files are older than windowFilesMaxAge by the database's clock, the oldest first, at most
-// windowFileReads in all; such a row answers for its head row until it is read again. A rate limit,
+// recorded at its head and base (readPullFiles), and, with the reads those leave, of at most
+// windowAgedFileReads whose recorded files are older than windowFilesMaxAge by the database's
+// clock, the oldest first, at most windowFileReads in all; such a row answers for its head row
+// until it is read again. A rate limit,
 // or the pass's deadline, ends the repository's read; any other failure leaves what it could not
 // read unread and goes on. It first forgets the files of each pull request that is no longer open,
 // whatever the rules.
@@ -107,9 +115,9 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		}
 	}
 	slices.SortStableFunc(aged, func(a, b WindowPullRequest) int { return a.filesReadAt.Compare(b.filesReadAt) })
-	oldest := make([]PullRequestHead, len(aged))
-	for i, p := range aged {
-		oldest[i] = p.Head
+	oldest := make([]PullRequestHead, min(len(aged), windowAgedFileReads))
+	for i := range oldest {
+		oldest[i] = aged[i].Head
 	}
 	due := slices.Concat(unread, oldest)
 	for _, head := range due[:min(len(due), windowFileReads)] {

@@ -755,3 +755,41 @@ func TestOldFilesRowsAreListedAgainOldestFirst(t *testing.T) {
 		t.Fatalf("the pass after the rows aged listed the files of %v; want #8's, then #7's", got)
 	}
 }
+
+// A pass lists at most windowAgedFileReads of the rows older than windowFilesMaxAge again, the
+// oldest, so the time a backlog of old rows costs a pass stays bounded. Here twelve rows are made
+// seven to eighteen hours old; the next pass lists the ten oldest, oldest first, and the pass after
+// it the last two.
+func TestAPassListsAtMostTenOldFilesRows(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, files: map[int][]any{}}
+	r := newCodeOwnersReconcile(t, g)
+	g.mu.Lock()
+	for n := 7; n <= 18; n++ {
+		if n > 8 {
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+			g.pulls = append(g.pulls, windowTestPull(n, "main"))
+		}
+		g.files[n] = []any{file(fmt.Sprintf("skills/%d/SKILL.md", n), "")}
+	}
+	g.mu.Unlock()
+	codeOwnersPass(t, r)
+	if got := codeOwnersListed(g); len(got) != 12 {
+		t.Fatalf("the first pass listed the files of %v; want all twelve", got)
+	}
+	// #7 is the oldest, 18 hours; #18 the youngest, 7 hours.
+	if _, err := r.pool.Exec(t.Context(), `
+		update pull_request_window_files set read_at = now() - make_interval(hours => 25 - number)
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	codeOwnersPass(t, r)
+	if got, want := codeOwnersListed(g), []int{7, 8, 9, 10, 11, 12, 13, 14, 15, 16}; !slices.Equal(got, want) {
+		t.Fatalf("the pass after the rows aged listed the files of %v; want %v", got, want)
+	}
+	codeOwnersPass(t, r)
+	if got, want := codeOwnersListed(g), []int{17, 18}; !slices.Equal(got, want) {
+		t.Fatalf("the next pass listed the files of %v; want %v", got, want)
+	}
+}
