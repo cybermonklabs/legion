@@ -679,10 +679,11 @@ theorem report_lateMember_unchanged {s : State} {t : Core.Time} {r : Report} {ti
   exact ⟨rfl, rfl⟩
 
 /-- Rule 3, a late member report, once the next release turns `refuseLateMember` on: the same report is refused 409
-`HANDOFF_NO_RUN` by one effect, and nothing else changes. Proved now, under the switch, so turning it on is one line. -/
+`HANDOFF_NO_RUN` by one effect, in words of its own, and nothing else changes. Proved now, under the switch, so
+turning it on is one line. -/
 theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
     (hon : refuseLateMember = true) (hF : Fresh s r)
-    (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0) (hrole : r.role ≠ Merger)
+    (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0)
     (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
     (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
       (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
@@ -697,8 +698,18 @@ theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti :
   rw [report_late hrm hm0 hst]
   unfold lateMember
   simp only [c1, c2, c3, c4, hon, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-  rw [servesNoRun_other hrole]
   exact ⟨rfl, rfl⟩
+
+/-- Rule 3, a late member report, as a statement about state that holds under both values of `refuseLateMember`:
+warned or refused, the report changes nothing but the allocator, so no task, no member's row, no taken report and no
+spent key changes. -/
+theorem report_lateMember_state {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64} (hF : Fresh s r)
+    (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0)
+    (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
+    (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied := by
+  cases hon : refuseLateMember
+  · exact ⟨(report_lateMember_unchanged hF hg hg' h0 hrm hm0 hst).1, (report_lateMember_unchanged hF hg hg' h0 hrm hm0 hst).2.1⟩
+  · exact ⟨(report_lateMember_refused hon hF hg hg' h0 hrm hm0 hst).1, (report_lateMember_refused hon hF hg hg' h0 hrm hm0 hst).2.1⟩
 
 /-! ## 4. A completion with no fail passes for the group -/
 

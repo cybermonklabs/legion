@@ -65,9 +65,16 @@ func memberView(t Task, place int64) Task {
 	return t
 }
 
-// groupMember is the place of the active member of t's group whose step role works, 0 for none.
+// groupMember is the place of the member of t's group whose step role works, 0 for none: an active
+// member while t waits for nothing, and while t waits (its group's decision holds it, at the
+// group's first member or at its last) any member of the whole group, so a late report of a member
+// before the place t stands at is read as that member's too (lateMember).
 func groupMember(t Task, role string) int64 {
-	for _, p := range groupOf(t) {
+	members := groupOf(t)
+	if t.Wait != "" {
+		members = wholeGroupOf(t)
+	}
+	for _, p := range members {
 		if t.Line[p-1].Role == role {
 			return p
 		}

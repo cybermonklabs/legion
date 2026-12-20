@@ -78,6 +78,24 @@ theorem passUnchanged :
       passAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "t")] := by
   decide +kernel
 
+/-- The lint step's report of entry 2 sent again after the settle, changed: lint is the group's first member, before the
+place `a` stands at while the gate holds it at the last. -/
+def lintResent : Report :=
+  { resent with key := "lint-2-again", claim := "l", role := "lint", record := "rec-l3", session := "s-l" }
+
+def lintAfter : State × List Effect := step held (NewReport 210 lintResent)
+
+/-- An earlier member's late report is read as that member's too while the gate holds `a` at its group's last member
+(`groupMember` reads the whole group while the task waits): counted nowhere, its claim told once, no task changed. -/
+theorem earlierUnchanged :
+    (reportMember held lintResent).2 = 2 ∧
+      lintAfter.1.tasks = held.tasks ∧ lintAfter.1.applied = held.applied ∧
+      lintAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "l")] := by
+  decide +kernel
+
+/-- info: 'Workflow.Faults.HeldGroupReport.earlierUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms earlierUnchanged
+
 /-- The return held at the gate: lint (attesting) then the tester (attesting nothing), `a` at the first member. -/
 def returnHeld : State :=
   { held with

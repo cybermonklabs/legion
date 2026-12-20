@@ -192,9 +192,10 @@ def wholeGroupOf (t : Task) : List Int64 := groupOf (memberView t (groupStart t)
 /-- Go's `grouped`: `t` stands in a group of more than one step. -/
 def grouped (t : Task) : Bool := (wholeGroupOf t).length > 1
 
-/-- Go's `groupMember`: the place of the active member of `t`'s group whose step `role` works, 0 for none. -/
+/-- Go's `groupMember`: the place of the member of `t`'s group whose step `role` works, 0 for none: an active member
+while `t` waits for nothing, and any member of the whole group while `t` waits. -/
 def groupMember (t : Task) (role : String) : Int64 :=
-  ((groupOf t).find? fun p => (stepAt t p).1.role == role).getD 0
+  ((if t.wait != "" then wholeGroupOf t else groupOf t).find? fun p => (stepAt t p).1.role == role).getD 0
 
 /-- A line that joins no step gives no step that is joined, at any place. -/
 theorem stepAt_together_no_joins (t : Task) (p : Int64) (h : ∀ s ∈ t.line, s.together = false) :

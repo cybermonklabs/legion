@@ -1487,11 +1487,12 @@ def refuseLateMember : Bool := false
 rule 1 and the checks of its generation (rules 3 and 4) as `reportOn` answers them. Else no member's run of that group
 stands, and the report is counted nowhere: the state is left as it is but for the allocator, and one effect tells the
 report's agent it was not counted (`lateMemberWords`). Where `refuseLateMember`, it is refused `HANDOFF_NO_RUN`,
-unspent (`servesNoRun`), instead. -/
+unspent, in words of its own (`lateMemberRefusedWords`), instead. -/
 def lateMember (st : Stepping) (r : Report) (ti : Nat) : State × List Effect :=
   if decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation || r.generation != st.s.generation then
     (reportOn st r).out
-  else if refuseLateMember then servesNoRun st (st.s.tasks.getD ti default) r
+  else if refuseLateMember then
+    refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue (st.s.tasks.getD ti default).id r.role)
   else
     let t := st.s.tasks.getD ti default
     (emit st { (default : Effect) with

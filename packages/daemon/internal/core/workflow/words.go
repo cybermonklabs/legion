@@ -41,6 +41,13 @@ func lateMemberWords(issue, task, role string) string {
 		role, task, issue)
 }
 
+// lateMemberRefusedWords is the refusal of a late member's report once refuseLateMember is on: the
+// report serves no run, since its group's decision ended its step's run.
+func lateMemberRefusedWords(issue, task, role string) string {
+	return fmt.Sprintf("the %s's report on task %s of %s serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded",
+		role, task, issue)
+}
+
 func notTheStepsWorkerWords(claim, role, issue, worker string) string {
 	return fmt.Sprintf("%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing", claim, role, issue, worker)
 }
