@@ -69,7 +69,7 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
   await test.step("row 6: each control of the head and the sidebar writes", async () => {
     await pickFromList(listTrigger(head, /^Status/), "Todo");
     await expect.poll(async () => (await getIssue(issue.key)).status).toBe("todo");
-    await pickFromList(listTrigger(page, `Priority of ${issue.key}`), /^High/);
+    await pickFromList(listTrigger(page, `Priority of ${issue.key}`), /^P1/);
     await expect.poll(async () => (await getIssue(issue.key)).priority).toBe(1);
 
     await row(page, "Labels").getByRole("button", { name: "Edit labels" }).click();
@@ -124,9 +124,9 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
     const keys = blockers.map((blocker) => blocker.key);
     await save(keys.join(" "));
     await expect.poll(async () => (await getIssue(issue.key)).blocked_by).toEqual(keys);
-    await expect(blockedBy.locator(`a[href="/issues/${keys[2]}"]`)).toContainText(
-      "The third blocker"
-    );
+    await expect(
+      blockedBy.locator(`a[href="/issues/${keys[2]}"]`).locator("xpath=..")
+    ).toContainText("The third blocker");
     await save(`${keys[0]} ${keys[2]}`);
     await expect
       .poll(async () => (await getIssue(issue.key)).blocked_by)

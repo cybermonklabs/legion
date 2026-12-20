@@ -40,13 +40,23 @@ export function HeaderPullRequest({ issue }: { issue: IssueDetails }): ReactNode
     );
   if (shown === undefined) return null;
   const more = pullRequests.filter((link) => link.url !== shown.url).length;
+  // The pull request is words of the head's line, not a control: an inline link, and "+N more"
+  // after it as another, in a box the line lays out, which wraps them as words (the design's
+  // Part 5, 21.2 rules 3 and 5; `data-inline-words`).
   return (
-    <span className="flex min-w-0 max-w-full items-center gap-2" data-header-pull-request="">
-      <GitHubLink link={shown} />
+    <span className="min-w-0 max-w-full text-sm" data-header-pull-request="">
+      <GitHubLink inline link={shown} />
       {more === 0 ? null : (
-        <a className={`shrink-0 text-xs ${linkText} ${linkHoverText}`} href={`#${CODE_GROUP_ID}`}>
-          +{more} more
-        </a>
+        <>
+          {" "}
+          <a
+            className={`ml-1 text-xs ${linkText} ${linkHoverText}`}
+            data-inline-words=""
+            href={`#${CODE_GROUP_ID}`}
+          >
+            +{more} more
+          </a>
+        </>
       )}
     </span>
   );

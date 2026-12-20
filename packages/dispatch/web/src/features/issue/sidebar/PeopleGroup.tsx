@@ -200,7 +200,7 @@ export function PeopleGroup({
           assignee={issue.assignee}
           disabled={isClosed}
           issueKey={issue.key}
-          variant="header"
+          variant="row"
         />
       </SidebarRow>
       <SidebarRow label={SHARED_PROPERTY_LABELS.claim}>

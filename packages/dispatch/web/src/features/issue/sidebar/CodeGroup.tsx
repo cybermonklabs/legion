@@ -85,8 +85,10 @@ function LinkList({
       name={name}
     >
       {links.map((link) => (
-        <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-          <GitHubLink link={link} />
+        // Each link is words of its own line, not a control (the design's Part 5, 21.2 rule 3):
+        // an inline link in a box that wraps it as words.
+        <span className="min-w-0 max-w-full text-sm" key={link.url}>
+          <GitHubLink inline link={link} />
         </span>
       ))}
     </CappedGroup>

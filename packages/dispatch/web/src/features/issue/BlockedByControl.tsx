@@ -96,46 +96,39 @@ export function IssueKeyLine({
   // Inside `NoTooltips` each text carries one of the page's two marks (R21): the issue's key
   // and its title are the issue's own words, its status word is the page's.
   const page = usePageWords();
+  const title = issue === undefined ? "" : ` ${statusText(issue.status)} ${issue.title}`;
   return (
-    <Link
-      // The mark stands beside the entry's first line, never beside its second: below 80 rem
-      // under a finger every link is an inline flex box centred on its own box
-      // (`styles.css`), which put each mark beside the middle of a wrapped title
-      // (`sidebar-1196-new-390x844-whole-2.png`; the triage's item 37), so the line holds its
-      // own alignment there too. The 8 px between the mark and the words is the scale's
-      // (the design's Part 5, 21.2 rules 1, 2 and 5).
-      className={`flex w-full min-w-0 items-start! gap-2 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-      data-sidebar-issue={issueKey}
-      to={buildIssuePath({ key: issueKey, kind: "issue" })}
-    >
-      {issue === undefined ? null : (
-        <span className="mt-0.5 inline-flex shrink-0">
-          <StatusGlyph decorative status={issue.status} />
-        </span>
-      )}
-      <span className="min-w-0" {...page?.authorText}>
+    // The issue is a link of the one control height, its status icon and its key (the design's
+    // Part 5, 21.2 rules 1, 3 and 5: 28 px with a mouse, 36 px with a finger, with its 44 px press
+    // square), and its status word and its title follow it as the row's words, whole, wrapping
+    // under one another rather than growing the control. The link's name holds them all, so a
+    // reader of names hears the issue whole. The 8 px between the parts is the scale's.
+    <span className="flex w-full min-w-0 items-start gap-2">
+      <Link
+        aria-label={`${issueKey}${title}`}
+        className={`${dsGhostControlStart} shrink-0 gap-2 ${linkText} ${linkHoverText}`}
+        data-sidebar-issue={issueKey}
+        to={buildIssuePath({ key: issueKey, kind: "issue" })}
+      >
+        {issue === undefined ? null : <StatusGlyph decorative status={issue.status} />}
         {/* The key is one run and never breaks inside itself: the row drew "INFRA-" over
             "4869", which reads as another issue (`sidebar-1196-new-1440x900-whole-2.png`; the
-            triage's item 25; the design's Part 5, 22.4 fault 3). The title beside it gives
-            way instead. */}
-        <span className="font-semibold whitespace-nowrap" data-issue-key="">
+            triage's item 25; the design's Part 5, 22.4 fault 3). */}
+        <span className="font-semibold whitespace-nowrap" data-issue-key="" {...page?.authorText}>
           {issueKey}
         </span>
-        {issue === undefined ? null : (
-          <>
-            {/* The status word is one box: it moves under the key whole, never breaking inside
-                a word, and a longer custom status wraps inside it, never wider than the line. */}
-            <span
-              className={`mx-2 inline-block max-w-full text-xs ${textMutedOnSurface}`}
-              {...page?.pageChrome}
-            >
-              {statusText(issue.status)}
-            </span>
-            <span className={textPrimaryOnSurface}>{issue.title}</span>
-          </>
-        )}
-      </span>
-    </Link>
+      </Link>
+      {issue === undefined ? null : (
+        <span className="min-w-0 py-1 text-sm leading-5 [overflow-wrap:anywhere]">
+          <span className={`mr-2 text-xs ${textMutedOnSurface}`} {...page?.pageChrome}>
+            {statusText(issue.status)}
+          </span>
+          <span className={textPrimaryOnSurface} {...page?.authorText}>
+            {issue.title}
+          </span>
+        </span>
+      )}
+    </span>
   );
 }
 

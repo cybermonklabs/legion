@@ -35,42 +35,52 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
       className={`flex min-w-0 flex-1 items-center gap-x-2 text-xs leading-4 md:basis-64 ${textMutedOnSurface}`}
       data-header-tree=""
     >
-      {/* `!` keeps the project's link hidden below 768 px under a finger too: the touch floor in
-          `styles.css` sets every link's display outside any cascade layer, which outranks a
-          layered `max-md:hidden`. The "›" after it is no link, so the floor leaves it hidden. */}
-      <Link
-        className={`shrink-0 hover:underline max-md:hidden! ${linkHoverText}`}
-        to={buildProjectPath({ kind: "project", project: issue.project })}
-      >
-        {issue.project}
-      </Link>
+      {/* The project's and the parent's links are words of the tree's line, not controls: each
+          is an inline link in a box of its own (`data-inline-words`), which the line lays out
+          and, for the parent, cuts after it runs out of room (the design's Part 5, 21.2 rule 3).
+          The project's box is hidden below 768 px, with the "›" after it. */}
+      <span className="shrink-0 max-md:hidden">
+        <Link
+          className={`hover:underline ${linkHoverText}`}
+          data-inline-words=""
+          to={buildProjectPath({ kind: "project", project: issue.project })}
+        >
+          {issue.project}
+        </Link>
+      </span>
       <span aria-hidden="true" className="shrink-0 max-md:hidden">
         ›
       </span>
       {drawn.map((ancestor, index) => (
         <span className="flex min-w-0 items-center gap-x-2" key={ancestor.key}>
-          <Link
-            // Below 768 px the ancestor keeps its whole key (`max-md:shrink-0`): the key gave
-            // way there and the issue's own key was drawn over its parent's cut key
-            // (`header-481-today-390x844-whole-1.png`). The title it would draw is said in the
-            // link's name alone at that width, so the key is all the link takes.
-            className={`min-w-0 truncate hover:underline max-md:shrink-0 ${linkHoverText}`}
-            title={
-              ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`
-            }
-            to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
-          >
-            {ancestor.key}
-            {/* Only the parent shows its title; the ancestors above it are their keys. */}
-            {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
-              <>
-                {" "}
-                <span className={`max-md:sr-only ${textPrimaryOnSurface}`} data-breadcrumb-title="">
-                  {ancestor.title}
-                </span>
-              </>
-            )}
-          </Link>
+          {/* Below 768 px the ancestor keeps its whole key (`max-md:shrink-0`): the key gave way
+              there and the issue's own key was drawn over its parent's cut key
+              (`header-481-today-390x844-whole-1.png`). The title it would draw is said in the
+              link's name alone at that width, so the key is all the link takes. */}
+          <span className="min-w-0 truncate max-md:shrink-0" data-header-ancestor="">
+            <Link
+              className={`hover:underline ${linkHoverText}`}
+              data-inline-words=""
+              title={
+                ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`
+              }
+              to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
+            >
+              {ancestor.key}
+              {/* Only the parent shows its title; the ancestors above it are their keys. */}
+              {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
+                <>
+                  {" "}
+                  <span
+                    className={`max-md:sr-only ${textPrimaryOnSurface}`}
+                    data-breadcrumb-title=""
+                  >
+                    {ancestor.title}
+                  </span>
+                </>
+              )}
+            </Link>
+          </span>
           <span aria-hidden="true" className="shrink-0">
             ›
           </span>

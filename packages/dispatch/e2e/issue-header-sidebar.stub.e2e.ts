@@ -114,12 +114,14 @@ async function expectParentPath(page: Page, scene: HeaderSidebarScene): Promise<
   await openAt(page, `/issues/${scene.issue}`, 1440);
   const parent = page.locator("[data-header-tree]").locator(`a[href="/issues/${scene.parent}"]`);
   await expect(parent).toHaveAttribute("title", `${scene.parent} ${scene.parentTitle}`);
+  // The link is inline words; the box around it is what cuts the title on one line.
   const read = await parent.evaluate((link) => {
-    const style = getComputedStyle(link);
+    const box = link.parentElement ?? link;
+    const style = getComputedStyle(box);
     return {
-      cut: link.scrollWidth > link.clientWidth,
+      cut: box.scrollWidth > box.clientWidth,
       ellipsis: style.textOverflow === "ellipsis",
-      lines: Math.round(link.getBoundingClientRect().height / Number.parseFloat(style.lineHeight)),
+      lines: Math.round(box.getBoundingClientRect().height / Number.parseFloat(style.lineHeight)),
     };
   });
   expect.soft(read, "the parent's title is cut on one line").toEqual({
@@ -252,14 +254,20 @@ async function expectBlockers(page: Page, scene: HeaderSidebarScene, width: numb
   for (const [label, keys, titles] of lists) {
     const row = sidebar.locator(`[data-sidebar-row="${label}"]`);
     for (const [index, key] of keys.entries()) {
+      // The link is a control of the one height, its status icon and key; its status word and
+      // whole title follow it in the line as words, and its name holds them all.
       const link = row.locator(`a[href="/issues/${key}"]`);
+      const line = link.locator("xpath=..");
       await expect.soft(link, `${label} at ${width} px links ${key}`).toBeVisible();
       await expect
-        .soft(link, `${label} at ${width} px: ${key} with its title`)
+        .soft(line, `${label} at ${width} px: ${key} with its title whole`)
         .toContainText(titles[index] ?? "");
       await expect
-        .soft(link, `${label} at ${width} px: ${key}'s status word`)
+        .soft(line, `${label} at ${width} px: ${key}'s status word`)
         .toContainText(/Backlog|Todo|Triage/);
+      await expect
+        .soft(link, `${label} at ${width} px: ${key}'s link names the issue whole`)
+        .toHaveAccessibleName(new RegExp(`^${key} (Backlog|Todo|Triage) ${titles[index] ?? ""}$`));
     }
   }
   await expect(

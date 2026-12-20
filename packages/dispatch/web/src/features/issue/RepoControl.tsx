@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -32,12 +33,7 @@ import {
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
-import {
-  badgeReachHandlers,
-  badgeSelectPageTrigger,
-  badgeSelectPageWrapper,
-  badgeSelectTruncatedBadge,
-} from "./badge-select";
+import { badgeReachHandlers } from "./badge-select";
 import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
 import { SHARED_CONTROL_LABELS } from "./shared-page-words";
@@ -360,8 +356,12 @@ function RepositoryList({
     <div
       className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
+      {/* The control is a design control of the one control height (28 px with a mouse, 36 px
+          with a finger, with its 44 px press square), its words on the value's column and its
+          name ended in an ellipsis where it runs past the row (the design's Part 5, 21.2 rules
+          1 and 3). */}
       <span
-        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`inline-flex min-w-0 max-w-full ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         <MultiSelect
@@ -388,13 +388,13 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
-          triggerClassName={badgeSelectPageTrigger}
+          triggerClassName={`${dsGhostControlStart} min-w-0 max-w-full`}
           triggerDescribedBy={descriptionId}
           triggerTitle={title}
           value={value}
         >
           <span
-            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
+            className={`block min-w-0 truncate font-mono ${tone.text}`}
             title={resolvedRepo === null ? undefined : description}
           >
             {shown}

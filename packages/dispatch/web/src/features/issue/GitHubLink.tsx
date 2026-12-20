@@ -123,10 +123,23 @@ export function isPullRequestLink(link: ExternalLink): boolean {
  * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
  * is its ink with the underline, an unsafe address its quiet words, and the state and the
  * checks its label chips.
+ *
+ * `inline` draws the link on today's issue head and sidebar as words of its line, not as a
+ * control (the design's Part 5, 21.2 rules 3 and 5): one inline link that wraps as words, named
+ * `owner/repo#N` and the title beside it once read, or the whole address, with no cut, and the
+ * state and the checks after it as quiet chips. It carries `data-inline-words`, which keeps it
+ * inline under a finger too (`styles.css`).
  */
-export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
+export function GitHubLink({
+  inline = false,
+  link,
+}: {
+  inline?: boolean;
+  link: ExternalLink;
+}): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
+  const words = inline && page === null;
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
@@ -177,6 +190,30 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     retry: false,
   });
 
+  if (words) {
+    if (href === null) {
+      return (
+        <span
+          className={`[overflow-wrap:anywhere] ${textMutedOnSurface}`}
+          title={`Unsafe external link, not opened: ${link.url}`}
+        >
+          {link.url}
+        </span>
+      );
+    }
+    if (address === undefined) {
+      return (
+        <a
+          className={`underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          data-inline-words=""
+          href={href}
+          title={link.url}
+        >
+          {link.url}
+        </a>
+      );
+    }
+  }
   if (href === null) {
     return page === null ? (
       // Cut to its cell, so its title carries the whole address and why it is not a link: the
@@ -233,6 +270,29 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
+  if (words) {
+    const chip = `ml-2 rounded-full px-2 text-xs whitespace-nowrap ${badgeLow.bg} ${badgeLow.text}`;
+    return (
+      <>
+        <a
+          className={`underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          data-inline-words=""
+          href={href}
+          title={tooltips ? linkTitle : undefined}
+        >
+          <span className="font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
+          {reference === undefined ? null : <> {reference.title}</>}
+        </a>
+        {state === undefined ? null : <span className={chip}>{state}</span>}
+        {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+          <span className={chip}>checks: {checks.isError ? "unavailable" : checks.data}</span>
+        ) : null}
+      </>
+    );
+  }
   return (
     // The parts wrap on both pages: today's page draws the link in the sidebar's column (the
     // design's 11.2, Code), 312 px wide at 360 px and 384 px in the review margin, where the

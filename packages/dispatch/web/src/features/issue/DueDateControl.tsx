@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { dsHeight } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -55,7 +56,8 @@ interface DueDateLayout {
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
   today: {
     box: "w-full min-w-0",
-    clear: "absolute inset-y-0 right-0 inline-flex w-8",
+    clear:
+      "ds-control absolute inset-y-0 right-0 my-auto inline-flex h-7 w-7 pointer-coarse:h-9 pointer-coarse:w-9",
     line: "w-full min-w-0 flex-wrap",
     place: "inline-flex w-full min-w-0 max-w-md",
   },
@@ -315,7 +317,11 @@ export function DueDateControl({
           <>
             <input
               aria-label={dueDateControlName(issueKey)}
-              className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+              // Today's box is a design control of the one control height, 28 px with a mouse and
+              // 36 px with a finger, its words 14 px at both and 8 px in from its edge (the
+              // design's Part 5, 21.2 rules 1 and 3; `ds-control` keeps the 14 px a finger's
+              // floor would raise). The new page's box keeps its own.
+              className={`${page === null ? `ds-control ${dsHeight} px-2` : "min-h-11 py-0.5 pl-1.5 md:min-h-7"} ${layout.box} rounded-sm border text-sm outline-none focus-visible:ring-2 disabled:opacity-50 ${dueDate === null || page !== null ? (page === null ? "" : "pr-1.5") : "pr-8 pointer-coarse:pr-10"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
               disabled={disabled}
               onBlur={(event) => {
                 // Inside `NoTooltips` a focus moved from the box to its clear control stays in the
@@ -350,7 +356,7 @@ export function DueDateControl({
             {dueDate === null ? null : (
               <button
                 aria-label={`Clear the due date of ${issueKey}`}
-                className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                className={`${layout.clear} items-center justify-center rounded-sm ${page === null ? "text-sm" : "text-base"} outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
                 disabled={disabled}
                 onBlur={
                   page === null
