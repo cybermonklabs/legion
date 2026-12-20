@@ -248,10 +248,10 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	// (processMsg), so the first value is the first of the two the relay sent. Two subscriptions
 	// read apart cannot tell that order: a check of the read that finds none, followed by a wait on
 	// the frame, reports the frame first whenever both arrive while that wait runs, however the
-	// relay ordered them. The relay sends them in one goroutine on one connection, the read of the
-	// selection bucket its write begins with before the frame its pull after that write publishes
-	// (sessionRelays.relayNATS, sessionRelays.sendFrame), and on a loaded machine both can land
-	// within a millisecond of each other.
+	// relay sends them in one goroutine on one connection, the read of the selection bucket its
+	// write begins with (recordLastFloor, session_relay.go:2207) before the frame its pull after
+	// that write publishes (publishFrame, :2386), and on a loaded machine both can land within a
+	// millisecond of each other.
 	readSubject := "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
 	frameSubject := bus.DeliverSubject(sessionID)
 	ordered := make(chan *natsgo.Msg, 64)
