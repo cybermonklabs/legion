@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -145,8 +146,10 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes: when runtime is replaced, nil is
+	// none; with the Agent Sandbox runtime, nil is the real probe, and a probe set here runs in its
+	// place, as the live proof of the gateway-class mark sets one, since its kind cluster has no
+	// route for the agents' models, whose resolution the real probe holds the image to.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
@@ -333,6 +336,25 @@ type overrides struct {
 	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
 	// seam a test waits on before it holds those reads.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
+	// holdCatchUp runs once the boot's listing and its scan of the gateway-class marks have applied,
+	// the gateway-class lane running since before the listing, and before the catch-up of the
+	// roots that run or wait on a person (catchUpAwaiting), on the boot's own goroutine and on a
+	// context the daemon's stop ends; the catch-up begins once it returns. nil, in production, holds
+	// nothing. A test holds the catch-up there to read what runs before it ends
+	// (TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds).
+	holdCatchUp func(ctx context.Context)
+	// launchMarkRefused hands a test whose runtime is replaced (runtime) the callback the daemon
+	// gives the Sandbox runtime's launches for a gateway-class mark they could not write
+	// (sandbox.Options.LaunchMarkRefused, launchMarks), bound as the boot binds it, so the test's
+	// runtime calls it where the Sandbox runtime's relaunch would. nil, in production, hands nothing.
+	launchMarkRefused func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
+	// editSandboxOptions edits the Sandbox runtime's Options the boot builds under `runtime:
+	// kubernetes` when runtime is not replaced (prepareSandbox), after the daemon's own wiring of
+	// them: the live proof of the gateway-class mark (gateway_class_live_test.go) sets its agent
+	// stub there and its two holds of a launch (sandbox.Options.Agent, LaunchAfterTemplate and
+	// LaunchBeforeRunning), so the whole daemon runs the real Sandbox runtime on a kind cluster.
+	// nil, in production, edits nothing.
+	editSandboxOptions func(*sandbox.Options)
 }
 
 // plan is what the daemon resolved from its configuration before touching anything.
@@ -449,6 +471,7 @@ type plan struct {
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
@@ -460,6 +483,11 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run, which decides whether its background work holds another claim's adoption of the
+	// issue's working copy (supervisor.worksCurrentRun); nil without a workflow, where every claim's
+	// background work holds.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -482,6 +510,11 @@ type plan struct {
 	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
 	// runtime, which is handed no such reading.
 	launchRounds *launchRounds
+	// launchMarks is how the Kubernetes runtime's launches tell the workflow of a gateway-class
+	// mark they could not write (launchMarks, prepareSandbox, sandbox.Options.LaunchMarkRefused):
+	// a pointer, so the runtime built inside openSupervision and the boot that binds it once the
+	// workflow is open hold the one holder. Nil under tmux, whose panes run in no pod.
+	launchMarks *launchMarks
 	// pauseFlag is how the Kubernetes runtime's repository cache sweep reads the project's pause
 	// (pauseFlag, prepareSandbox, sandbox.Options.Paused): a pointer, so the factory built before
 	// the workflow opens and the boot that fills it once the pause is built hold the one holder.
@@ -542,9 +575,6 @@ type plan struct {
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
 	// instructionsCopies, which each launch reads again first; "" when the configuration names none.
 	planGuidance string
-	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
-	// under dispatch_token_broker, whose credential is the daemon's own (dispatchCredential).
-	dispatchToken string
 	// hookPrompts are the words boot read for each hook whose `prompt_file` names a file, by
 	// hook name (readBoot): the engine is given words and never a path (engineConfig).
 	hookPrompts map[string]string
@@ -769,7 +799,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
-		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
+		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
@@ -787,7 +817,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
 	} else {
-		err = prepareTmux(cfg, log, o, reads.dispatchToken, reads.tmux, &p)
+		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
 	}
 	if err != nil {
 		return plan{}, err

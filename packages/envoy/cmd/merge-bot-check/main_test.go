@@ -19,7 +19,11 @@ func checkFixture(t *testing.T, sub string, tc fixtureCase) {
 	args := []string{sub, "--from-file", filepath.Join("testdata", sub, tc.name+".json")}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
+	checkResult(t, tc, code, stdout.String()+stderr.String())
+}
+
+func checkResult(t *testing.T, tc fixtureCase, code int, text string) {
+	t.Helper()
 	if code != tc.code {
 		t.Fatalf("exit = %d, want %d: %s", code, tc.code, text)
 	}

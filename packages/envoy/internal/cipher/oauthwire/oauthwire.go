@@ -105,6 +105,11 @@ const (
 	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
 	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
+	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
+	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
+	// no request, registration or enrolment may state a name that opens it
+	// (exchange.PersonPodNamed), or a caller who learned a pod's UID could bind its name first.
+	PersonPodSessionPrefix = "pod/"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
 	ExtraCredentialID = "credential_id"
@@ -749,6 +754,8 @@ type Introspection struct {
 	Session string `json:"session,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
+	// PersonPod marks a token exchanged from a person's pod.
+	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no

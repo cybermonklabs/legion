@@ -12,10 +12,8 @@ import (
 // Among admissions with no remaining predecessor, the window's earliest readiness and then
 // pull-request number choose the next one (mergewindow.CompareAdmissionReadiness).
 //
-// CompareRank is a strict partial order: two projects can be unordered while two members of
-// one project have an order. A pairwise sort with readiness as its fallback can invert that
-// precedence through a third member, so Order selects a linear extension of the whole set,
-// as the window's queue-cap selection does.
+// Different issues share one rank order across projects. Only pull requests of one issue,
+// or with no issue, tie; readiness breaks those ties without moving a lower rank first.
 //
 // prs are the snapshot's pull requests, which carry each rank; an admission of a pull request
 // the snapshot does not hold ranks lowest and goes into no group (Build).

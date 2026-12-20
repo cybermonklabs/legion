@@ -220,7 +220,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1, (*stepRecordsRig).seedStoredDefaultReviewJoin)
+	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
 	tester := r.worker(claim.RoleTester)
@@ -233,18 +233,11 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 		}
 		return nil
 	})
-	// The reviewer starts with the tester on the same head, takes its task while the tester works,
-	// and its pane too outlives the daemon and connects to the new one.
-	reviewer := r.worker(claim.RoleReviewer)
-	reviewer.take()
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Testing)
-	reviewer.ownTurn()
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
-	r.waitPhase(phase.Accepting)
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -363,20 +356,20 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		completed_at = $3, entry = entry + 1, entry_raised_at = $2 where issue = $1 and role = 'tester'`, r.key, earlierStart, time.Time{})
 	// A transition into testing clears the handoff the tester reported for its last round
 	// (workflow's clearHandoff, which empties what its phaseHandoff lists) before it raises the
-	// tester's entry, so the new entry reads as not completed; the claim, the record the tester
-	// last named and the rounds stand.
+	// tester's entry, so the new entry reads as not completed; the claim and the rounds stand.
 	if got := r.phaseOf(claim.RoleTester); got.HandoffCommit != "" || got.HandoffRecord != "" || got.HandoffVersion != 0 ||
 		got.Verdict != "" || got.Summary != "" || got.Decision != nil || !got.CompletedAt.IsZero() ||
-		got.Claim != testerRow.Claim || got.LastHandoff != testerRow.LastHandoff || got.Rounds != testerRow.Rounds || got.Pass != testerRow.Pass ||
+		got.Claim != testerRow.Claim || got.Pass != testerRow.Pass ||
 		got.Entry != testerRow.Entry+1 || !got.EntryRaisedAt.Equal(earlierStart) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The ways back of the plan roles' and the plan's migrations drop columns this release's read of
-	// a phases row names, so they run once the reads above are done; the earlier release's writes
-	// name neither those columns nor the plan's tables, so the store is the same as had they run
-	// first. Plan roles' runs first: plan_roles has a foreign key to issue_plans, which
-	// rollBackOwnersPlans drops.
+	// The ways back of the handoff report's, the plan roles' and the plan's migrations drop columns
+	// this release's read of a phases row names, so they run once the reads above are done; the
+	// earlier release's writes name neither those columns nor the plan's tables, so the store is the
+	// same as had they run first. The handoff report's runs first, as the newest of them; then plan
+	// roles': plan_roles has a foreign key to issue_plans, which rollBackOwnersPlans drops.
+	r.rollBackHandoffReport()
 	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
 	var left *string
@@ -507,6 +500,15 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+// rollBackHandoffReport runs the way back of 20261217084902_phase_handoff_report
+// (handoffReportMigration) after the current-record reads finish: it drops phases.handoff_report
+// and phases.handoff_session, which this release's read of a phases row names, and adds
+// last_handoff again. It runs before rollBackPlanRoles, as a rollback runs the newer way back first.
+func (r *stepRecordsRig) rollBackHandoffReport() {
+	r.t.Helper()
+	r.exec(headerWayBack(r.t, handoffReportMigration))
+}
+
 // rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
 // finish and before rollBackOwnersPlans drops issue_plans, which plan_roles references.
 // Deleting its migration row makes the roll forward recreate the table and column.
@@ -516,7 +518,8 @@ func (r *stepRecordsRig) rollBackPlanRoles() {
 }
 
 // rollBackAboveTheStepKey runs the shared migration chain above the key of a phases row by its
-// step, with only plan roles deferred to rollBackPlanRoles for the current-record reads.
+// step, with only the handoff report and plan roles deferred to rollBackHandoffReport and
+// rollBackPlanRoles for the current-record reads.
 // Other blocks keep the order migrations.WaysBackAbove gives them, and none is omitted.
 // Project-scoped blocks run for the rig's project; global blocks run once.
 //
@@ -578,10 +581,10 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		return nil
 	}
-	roles := wayBackOf(r.t, planRolesMigration)
+	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		if block == roles {
-			return nil // roles runs after the current-record reads finish.
+		if block == roles || block == handoffReport {
+			return nil // roles and the handoff report run after the current-record reads finish.
 		}
 		return apply(block)
 	})
@@ -611,8 +614,8 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // the last paragraph of its migration's header), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
 // first as their migrations' headers give them, before it, but for those above the key by step,
-// which run in rollBackAboveTheStepKey, including join reports, or, for plan roles, in
-// rollBackPlanRoles after the reads.
+// which run in rollBackAboveTheStepKey, including join reports, or, for the handoff report and
+// plan roles, in rollBackHandoffReport and rollBackPlanRoles after the reads.
 // This helper first drops plan_steps.together and deletes that migration's version row.
 // It then runs the outbox kinds' way back, which restores outbox_kind_check from the table's rows.
 // That way back drops the outbox's foreign key to outbox_kinds, then drops the table and deletes
@@ -744,7 +747,7 @@ func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 	planner.model = "stand-in/planner-first"
 	planner.take()
 	req := api.HandoffCompleteRequest{Summary: "planned"}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(planner.session, "plan")
+	req.Report = r.report(planner.session, "plan")
 	req.GrantID = planner.grant()
 	if status, body := r.heldRequest(planner, "stand-in/planner-second", "/legion/v1/handoff/complete", req); status != http.StatusOK {
 		t.Fatalf("the planner's completion = %d %s, want 200", status, body)
