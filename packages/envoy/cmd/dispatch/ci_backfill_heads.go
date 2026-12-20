@@ -73,7 +73,7 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 		if err != nil {
 			return nil, err
 		}
-		if owed {
+		if owed || true {
 			heads = append(heads, h)
 		}
 	}
