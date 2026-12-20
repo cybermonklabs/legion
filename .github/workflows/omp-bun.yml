@@ -161,7 +161,7 @@ jobs:
 
   build-darwin:
     name: build darwin-arm64
-    needs: mode
+    needs: [mode, build-linux]
     runs-on: macos-15
     # 360 and the build step's 330 are the hosted maximum until the first measured build binds them.
     timeout-minutes: 360
@@ -180,7 +180,7 @@ jobs:
 
   test-linux:
     name: test linux-x64
-    needs: [mode, build-linux]
+    needs: [mode, build-linux, build-darwin]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -275,7 +275,7 @@ jobs:
 
   test-darwin:
     name: test darwin-arm64
-    needs: [mode, build-darwin]
+    needs: [mode, build-darwin, test-linux]
     runs-on: macos-15
     timeout-minutes: 120
     permissions:

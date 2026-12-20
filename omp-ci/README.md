@@ -58,6 +58,8 @@ commit beside the later run's branch commit. A change to the workflow or scripts
 
 The job names are the check-run names GitHub shows.
 
+The jobs run one at a time: mode, Linux build, Darwin build, Linux tests, then Darwin tests.
+
 - `mode` reads `target.json` with `target.sh read`, prints its fields, and passes them to the build and test jobs.
 - `build linux-x64` (`ubuntu-24.04`) and `build darwin-arm64` (`macos-15`) check out this branch's commit as `tool/`
   (this directory only) and cybermonklabs/bun at `OMP_TREE_SHA` as `tree/`, both with `persist-credentials: false`.
