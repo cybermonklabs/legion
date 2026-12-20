@@ -6,6 +6,7 @@ go_library(
         "fixtures.go",
         "githubtest.go",
         "rate_limit.go",
+        "recorder.go",
         "request_timeout.go",
         "webhook.go",
     ],
@@ -50,7 +51,10 @@ go_library(
 
 go_test(
     name = "githubtest_test",
-    srcs = ["webhook_test.go"],
+    srcs = [
+        "recorder_test.go",
+        "webhook_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":githubtest"],
 )
