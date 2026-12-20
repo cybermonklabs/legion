@@ -1029,6 +1029,48 @@ check "and says only the rules this script spells ran" "$(contains "$out" "$publ
 check "its receipt names the public-only mode, the title rule and rules 1 to 3" \
   "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
 
+echo "case: a pull request's text check that did not reach its verdict prints no receipt"
+# check-pr-text.sh and gh-read.sh copied beside a stand-in check-private-names.sh, so the check can
+# end as no finished run of it does: killed after it read the list, not started, or stopped partway
+# before its closing line.
+stubbed="$work/stubbed-check"
+mkdir -p "$stubbed"
+cp "$script_dir/check-pr-text.sh" "$script_dir/gh-read.sh" "$stubbed/"
+real_pr_text_script=$pr_text_script
+pr_text_script="$stubbed/check-pr-text.sh"
+# stub_check <shell text>: the stand-in check, which runs that text.
+stub_check() {
+  printf '#!/usr/bin/env bash\n%s\n' "$1" > "$stubbed/check-private-names.sh"
+  chmod +x "$stubbed/check-private-names.sh"
+}
+stub_check 'echo "check-private-names: PRIVATE_NAME_TERMS: 3 terms read"; kill -KILL $$'
+clean_pr
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a check killed after it read the list: the run fails with the check's exit" "$(is "$status" 137)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+stub_check 'echo "check-private-names: PRIVATE_NAME_TERMS: 3 terms read"; exit 1'
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a check that stops partway with exit 1, before its closing line: the run fails" "$(is "$status" 1)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+chmod -x "$stubbed/check-private-names.sh"
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a check that does not start: the run fails with the shell's exit" "$(is "$status" 126)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+export PRIVATE_NAME_PUBLIC_ONLY=yes
+GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
+check "public-only, a check that does not start: prints no receipt" "$(is "$(receipts "$out")" 0)"
+unset PRIVATE_NAME_PUBLIC_ONLY
+pr_text_script=$real_pr_text_script
+# The report's sed fails on a temporary directory whose name holds a parenthesis, and loses the
+# check's report with it: the run has no verdict, whatever the check's own exit was.
+mkdir -p "$work/tmp(x"
+TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
+check "a lost report: exits 2, the check's refusal, not sed's 1" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+
 echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
 list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")
 write_pr_text "Keep the inbox order" "$list_only_body" "fix: keep the order" "fix/$key-7"

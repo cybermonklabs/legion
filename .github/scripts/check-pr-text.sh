@@ -82,7 +82,7 @@
 # apply no rule, so it is refused with exit 2, as a PR_TEXT_LIST_ONLY other than yes or no is,
 # before anything is read.
 #
-# THE RECEIPT. Once check-private-names.sh has run, each run whose rules ran prints one line,
+# THE RECEIPT. Each run whose check reached its verdict prints one line once the check has run,
 # `PR_TEXT_RECEIPT` and a JSON object: `mode` (with-list, no-list, public-only or list-only);
 # `rules`, the rules the run applied, `title` for the title rule and check-private-names.sh's
 # numbers for its rules (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]);
@@ -90,10 +90,11 @@
 # updatedAt from the answer the run read its text from. The rules are read from what ran, not from
 # the mode asked for: a run with the list that check-private-names.sh says read no term (an unset
 # or empty list on a pull request's event, a review's or a run outside Actions, where it warns and
-# keeps the other rules' exit) reports `no-list` and ["title","1","2","3"]. A run that stops before
-# the check, or that the check refuses with exit 2, applied no rule as a whole and prints no
-# receipt. It holds no text, no hash, no term and no key; a reading of the runs tells which edits
-# a run covered from that line alone.
+# keeps the other rules' exit) reports `no-list` and ["title","1","2","3"]. The check reached its
+# verdict when it exits 0 or 1 and prints its closing line; a run that stops before the check, or
+# whose check is refused with exit 2, is killed, does not start or stops partway, or whose report
+# is lost, applied no rule as a whole and prints no receipt. It holds no text, no hash, no term and
+# no key; a reading of the runs tells which edits a run covered from that line alone.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -520,15 +521,23 @@ done
 # The guard scans these by their absolute names; the log names each by the part after the
 # temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
-status=0
+# Each command's exit is kept apart (pipefail alone gives sed's when sed fails too): a sed that
+# failed lost the check's report, so the run has no verdict, which exit 2 says.
+pipe=(0 0)
 PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
-  > "$work/report" || status=$?
+  > "$work/report" || pipe=("${PIPESTATUS[@]}")
+status=${pipe[0]}
+if [ "${pipe[1]}" -ne 0 ]; then status=2; fi
 cat "$work/report"
-# THE RECEIPT, from what ran: a run the check refused (exit 2) applied no rule and prints none, and
-# a run with the list that check-private-names.sh says read no term (it warns and keeps the other
-# rules' exit where the event allows it) applied rules 1 to 3 and the title rule alone.
-if [ "$status" -ne 2 ]; then
+# THE RECEIPT, from what ran. Only a check that reached its verdict applied its rules: it exits 0
+# or 1 and prints its closing line, the count of findings or the line that names none. Any other
+# end (a refusal with exit 2, a signal, a script that did not start, a stop partway) applied no
+# rule as a whole and prints no receipt. A run with the list that the check says read no term (it
+# warns and keeps the other rules' exit where the event allows it) applied rules 1 to 3 and the
+# title rule alone.
+if { [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; } &&
+  grep -qE '^check-private-names: ([0-9]+ finding\(s\) |no file or path names )' "$work/report"; then
   if [ "$mode" = with-list ] &&
     ! grep -qE '^check-private-names: PRIVATE_NAME_TERMS: [0-9]+ terms? read$' "$work/report"; then
     mode=no-list rules='["title","1","2","3"]'
