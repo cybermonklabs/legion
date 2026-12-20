@@ -69,13 +69,9 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	}
 }
 
-// A daemon one release older reads run_retros through record's RunRetro, NewestRunRetro and
-// OpenRetroOfIssue, over runRetroColumns and scanRunRetro, which this release leaves as they were:
-// it scans ended_by as text and refuses no value of it. So a row ended by each cause
-// 20261220065920_retro_end_causes adds reads through that path with its cause and its end, and an
-// ended retro is open to none of those reads: the release before refuses its late report, naming
-// its end by its own default words.
-func TestTheReleaseBeforeReadsARetroEndedByEachNewCause(t *testing.T) {
+// Each new cause and its end remain visible through RunRetro and NewestRunRetro, while
+// OpenRetroOfIssue excludes the ended retro.
+func TestTheRunRetroReadsKeepEachNewEndCause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)

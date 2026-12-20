@@ -473,7 +473,7 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 	t.Parallel()
 	r, root := retroAtTheMerge(t)
 	key, gen := root.Key, root.Generation
-	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+	mustTake(t, "merged-42", r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}))
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 	if row, _ := runRetroOf(t, r.pool, key, gen); !row.open() {
 		t.Fatalf("the run_retros row after the merge = %+v, want the retro beside the merge still open", row)
@@ -486,12 +486,12 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 	leftItsMerge(t, r, key, gen, record.RetroEndMergeMoved, "the move of the merge from a to d after a's merge")
 }
 
-// A retro left open under a task the plan no longer names as the one that merges, as a release
-// before writeVersion ended such a retro left it past a version that removed that task or made a
-// new task need it, is the retro of that task still: its report is taken, ends the retro's own run
-// passed and writes its rating onto that run's record (retroRunStep, rateRetroRun), and writes no
-// record of the task that merges now. Each case writes the version's rows by hand, past
-// writeVersion, which now ends the retro instead.
+// A retro left open under a task the plan no longer names as the one that merges, as data an
+// earlier release wrote can hold it past a version that removed that task or made a new task need
+// it, is the retro of that task still: its report is taken, ends the retro's own run passed and
+// writes its rating onto that run's record (retroRunStep, rateRetroRun), and writes no record of
+// the task that merges now. Each case writes the version's rows by hand, past writeVersion, which
+// ends such a retro.
 //
 // The fault it catches is a report rated on the record of the plan's task that merges (its
 // control: retroReported rating and naming the end of the retro of retroScope's task, under which
